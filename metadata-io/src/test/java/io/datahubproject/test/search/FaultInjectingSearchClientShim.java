@@ -1,6 +1,7 @@
 package io.datahubproject.test.search;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.metadata.utils.elasticsearch.BulkProcessorFlushResult;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.responses.GetIndexResponse;
 import com.linkedin.metadata.utils.elasticsearch.responses.RawResponse;
@@ -13,6 +14,7 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -524,8 +526,41 @@ public class FaultInjectingSearchClientShim implements SearchClientShim<Object> 
   }
 
   @Override
+  public BulkProcessorFlushResult flushBulkProcessorAndAwait(
+      long timeout, @Nonnull TimeUnit timeUnit) {
+    return delegate.flushBulkProcessorAndAwait(timeout, timeUnit);
+  }
+
+  @Override
   public void closeBulkProcessor() {
     delegate.closeBulkProcessor();
+  }
+
+  @Override
+  public void closeBulkProcessorWithin(long timeoutMillis)
+      throws InterruptedException, java.util.concurrent.TimeoutException {
+    delegate.closeBulkProcessorWithin(timeoutMillis);
+  }
+
+  @Override
+  public boolean claimBulkProcessorClose() {
+    return delegate.claimBulkProcessorClose();
+  }
+
+  @Override
+  public boolean hasReceivedBulkWrites() {
+    return delegate.hasReceivedBulkWrites();
+  }
+
+  @Override
+  public int pendingBulkWriteCount() {
+    return delegate.pendingBulkWriteCount();
+  }
+
+  @Override
+  @Nonnull
+  public java.util.List<String> pendingBulkItems() {
+    return delegate.pendingBulkItems();
   }
 
   @Override

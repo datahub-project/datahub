@@ -14,6 +14,7 @@
 import { test, expect } from '../../fixtures/base-test';
 import { NavbarPage } from '../../pages/navbar.page';
 import { GLOBAL_FEATURE_FLAGS } from '../../utils/test-feature-flags';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 test.describe('navbar redesign', () => {
   let navbarPage: NavbarPage;
@@ -23,27 +24,27 @@ test.describe('navbar redesign', () => {
     navbarPage = new NavbarPage(page, logger, logDir);
   });
 
-  test('navbar sidebar is visible', async () => {
+  test('navbar sidebar is visible', { tag: [DomainTag.Catalog] }, async () => {
     await navbarPage.navigateToHome();
     await navbarPage.verifyNavbarSidebarVisible();
   });
 
-  test('navbar logo is visible', async () => {
+  test('navbar logo is visible', { tag: [DomainTag.Catalog] }, async () => {
     await navbarPage.navigateToHome();
     await navbarPage.verifyNavbarLogoVisible();
   });
 
-  test('navbar toggler is visible', async () => {
+  test('navbar toggler is visible', { tag: [DomainTag.Catalog] }, async () => {
     await navbarPage.navigateToHome();
     await navbarPage.verifyNavbarTogglerVisible();
   });
 
-  test('navbar menus are present', async () => {
+  test('navbar menus are present', { tag: [DomainTag.Catalog] }, async () => {
     await navbarPage.navigateToHome();
     await navbarPage.verifyNavbarMenusExist();
   });
 
-  test('navbar toggle collapses and expands', async () => {
+  test('navbar toggle collapses and expands', { tag: [TestTag.P0, DomainTag.Catalog] }, async () => {
     await navbarPage.navigateToHome();
     await navbarPage.verifyNavbarSidebarVisible();
 

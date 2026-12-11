@@ -1,7 +1,19 @@
 import logging
 from dataclasses import dataclass, field as dataclass_field
 from enum import Enum
-from typing import Dict, List, Literal, Optional, Union
+from typing import (
+    Annotated,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 import pydantic
 from pydantic import field_validator, model_validator
@@ -11,15 +23,30 @@ from datahub.configuration.common import (
     AllowDenyPattern,
     ConfigEnum,
     ConfigModel,
+    Enables,
+    Filters,
     HiddenFromDocs,
     TransparentSecretStr,
 )
 from datahub.configuration.source_common import DatasetSourceConfigMixin, PlatformDetail
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
+from datahub.ingestion.agent.verdicts import Verdict, VerdictContext, ancestors_in
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
-from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
+from datahub.ingestion.source.common.subtypes import (
+    BIAssetSubTypes,
+    BIContainerSubTypes,
+)
+from datahub.ingestion.source.powerbi.m_query.odbc import (
+    ODBC_ONLY_MODELED_PLATFORMS,
+    normalize_dsn_key,
+    normalize_platform_name,
+)
+from datahub.ingestion.source.powerbi.powerbi_selection import (
+    ACTIVE_WORKSPACE_STATE,
+    probe_workspace_verdict,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
     StatefulStaleMetadataRemovalConfig,
@@ -137,8 +164,10 @@ class Constant:
     ORIGINAL_REPORT_OBJECT_ID = "originalReportObjectId"
     APP_SUB_TYPE = "App"
     STATE = "state"
-    ACTIVE = "Active"
+    ACTIVE = ACTIVE_WORKSPACE_STATE
     SQL_PARSING_FAILURE = "SQL Parsing Failure"
+    EXTERNAL_QUERY_NOT_MAPPED = "BigQuery EXTERNAL_QUERY connection not mapped"
+    M_QUERY_NAVIGATION_UNRESOLVED = "M-Query navigation not resolved to a table"
     M_QUERY_NULL = '"null"'
     REPORT_WEB_URL = "reportWebUrl"
     USERS = "users"
@@ -157,6 +186,24 @@ class Constant:
 
     # Storage mode values
     DIRECT_LAKE = "DirectLake"
+    ADD_ROWS_API_ENABLED = "addRowsAPIEnabled"
+
+    # workspace_apis mode: regular-API endpoints and refresh-history keys
+    DATASET_REFRESHES = "DATASET_REFRESHES"
+    WORKSPACE_USERS = "WORKSPACE_USERS"
+    REQUEST_ID = "requestId"
+    REFRESH_TYPE = "refreshType"
+    START_TIME = "startTime"
+    END_TIME = "endTime"
+    REFRESH_STATUS_COMPLETED = "Completed"
+    CUSTOM_OPERATION_REFRESH = "REFRESH"
+    VISUAL_COUNT = "visualCount"
+    VISUAL_TYPES = "visualTypes"
+    TOP = "$top"
+    # Scan-API column types reproduced for TMDL-sourced columns
+    COLUMN_TYPE_DATA = "Data"
+    COLUMN_TYPE_CALCULATED = "Calculated"
+    NULL_DATA_TYPE = "Null"
 
 
 @dataclass
@@ -227,6 +274,13 @@ class SupportedDataPlatform(Enum):
         datahub_data_platform_name="odbc",
     )
 
+    # Starburst's Power BI connectors target Trino-protocol clusters, ingested
+    # under the "trino" platform (there is no separate "starburst" platform).
+    STARBURST_TRINO = DataPlatformPair(
+        powerbi_data_platform_name="Starburst",
+        datahub_data_platform_name="trino",
+    )
+
     # Fabric OneLake for DirectLake lineage (Lakehouse/Warehouse tables)
     FABRIC_ONELAKE = DataPlatformPair(
         powerbi_data_platform_name="FabricOneLake",
@@ -265,6 +319,47 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     m_query_resolver_errors: int = 0
     m_query_resolver_no_lineage: int = 0
     m_query_resolver_successes: int = 0
+    # Per EXTERNAL_QUERY connection (not per upstream table URN).
+    m_query_external_query_connections_resolved: int = 0
+    m_query_external_query_connections_unmapped: int = 0
+    m_query_external_query_failures: int = 0
+    # Indexes into athena_table_platform_override of overrides that matched at
+    # least one upstream (whether or not a higher-priority entry won); used to warn
+    # once per run about overrides that never matched.
+    # The leading underscore keeps these meaningless indexes out of the report.
+    _athena_table_platform_overrides_matched: Set[int] = dataclass_field(
+        default_factory=set
+    )
+
+    # workspace_apis mode (Fabric item definitions)
+    fabric_definitions_fetched: int = 0
+    fabric_definitions_failed: int = 0
+    # Semantic models only: the all-failed check must not count reports.
+    semantic_model_definitions_fetched: int = 0
+    semantic_model_definitions_failed: int = 0
+    semantic_model_definitions_unsupported: int = 0
+    fabric_report_definitions_denied: int = 0
+    dataset_parameters_failed: int = 0
+    fabric_lro_timeouts: int = 0
+    tmdl_tables_parsed: int = 0
+    tmdl_parts_failed: int = 0
+    tmdl_parts_incomplete: int = 0
+    report_definitions_parsed: int = 0
+    report_definitions_failed: int = 0
+    report_definition_parts_failed: int = 0
+    report_pages_unmatched: int = 0
+    report_field_references_resolved: int = 0
+    report_field_references_unresolved: int = 0
+    relationships_parsed: int = 0
+    relationships_skipped: int = 0
+    relationships_unresolved: int = 0
+    measure_references_unresolved: int = 0
+    directlake_lineage_unresolved: int = 0
+    directlake_lineage_withheld: int = 0
+    model_internal_lineage_withheld: int = 0
+    semantic_models_not_processed: int = 0
+    refresh_history_fetched: int = 0
+    refresh_history_unparseable: int = 0
 
     # Populated only when emit_semantic_model_entities is enabled.
     semantic_models_emitted: int = 0
@@ -283,10 +378,35 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     def report_charts_dropped(self, view: str) -> None:
         self.filtered_charts.append(view)
 
+    def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None:
+        self._athena_table_platform_overrides_matched.update(indexes)
+
+    def unmatched_athena_overrides(
+        self, overrides: Sequence["AthenaPlatformOverride"]
+    ) -> List["AthenaPlatformOverride"]:
+        return [
+            override
+            for index, override in enumerate(overrides)
+            if index not in self._athena_table_platform_overrides_matched
+        ]
+
 
 # Lookup of PowerBI datasourceType -> DataPlatformPair; safe to share globally.
 POWERBI_TYPE_TO_DATA_PLATFORM_PAIR: Dict[str, DataPlatformPair] = {
     item.value.powerbi_data_platform_name: item.value for item in SupportedDataPlatform
+}
+
+# Lookup of DataHub platform -> its PowerBI datasourceTypes (dataset_type_mapping
+# keys). Databricks has two, so this maps to a list.
+DATAHUB_PLATFORM_TO_POWERBI_TYPES: Dict[str, List[str]] = {
+    datahub_name: [
+        item.value.powerbi_data_platform_name
+        for item in SupportedDataPlatform
+        if item.value.datahub_data_platform_name == datahub_name
+    ]
+    for datahub_name in {
+        item.value.datahub_data_platform_name for item in SupportedDataPlatform
+    }
 }
 
 
@@ -307,37 +427,50 @@ class DataBricksPlatformDetail(PlatformDetail):
     )
 
 
+def _strip_and_reject_blank(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("must not be empty or whitespace")
+    return stripped
+
+
 class OraclePlatformDetail(PlatformDetail):
     default_schema: Optional[str] = pydantic.Field(
         default=None,
         description=(
             "Owner/schema applied to unqualified table references inside "
             '``Oracle.Database(…, Query="…")`` inline native SQL, so they resolve '
-            "to your ingested Oracle datasets. Not used by hierarchical navigation."
+            "to your ingested Oracle datasets. Also used for ODBC SQL queries "
+            "(``Odbc.Query``) when dsn_to_database_schema gives the DSN no schema. "
+            "Not used by hierarchical navigation."
         ),
     )
     default_database: Optional[str] = pydantic.Field(
         default=None,
         description=(
-            "Database segment prepended to the table name when the "
-            "``Oracle.Database`` connection is a bare TNS alias or descriptor "
-            "(which carries no database). Set this to match the database segment "
-            "your Oracle ingestion uses, only when that ingestion emits 3-part "
-            "``database.schema.table`` URNs (``add_database_name_to_urn: true``); "
-            "leave unset for the default 2-part URNs and for EZ-Connect "
-            "``host:port/service`` connections."
+            "Database segment prepended to the table name to opt into 3-part "
+            "``database.schema.table`` Oracle URNs. Used on three paths: (1) native "
+            "``Oracle.Database`` SQL when the connection is a bare TNS alias or "
+            "descriptor (which carries no database), (2) ODBC hierarchical "
+            "navigation when the navigation does not itself supply a database node, "
+            "and (3) ODBC SQL queries (``Odbc.Query``). On the ODBC paths a "
+            "navigation database wins, then the database segment of a "
+            "dsn_to_database_schema value (including a one-part value), and only "
+            "then default_database; without default_database, ODBC URNs carry no "
+            "database. Set this to match the "
+            "database segment your Oracle ingestion uses, only when that ingestion "
+            "emits 3-part ``database.schema.table`` URNs "
+            "(``add_database_name_to_urn: true``); leave unset for the default "
+            "2-part URNs and for EZ-Connect ``host:port/service`` connections."
         ),
     )
 
     @field_validator("default_schema", "default_database")
     @classmethod
-    def _strip_and_reject_blank(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("must not be empty or whitespace")
-        return stripped
+    def _validate_optional_str(cls, value: Optional[str]) -> Optional[str]:
+        return _strip_and_reject_blank(value)
 
     # Requires at least one knob. This is also relied on to disambiguate
     # OraclePlatformDetail from a plain PlatformDetail in the
@@ -398,8 +531,10 @@ class AthenaPlatformOverride(ConfigModel):
     """
     Configuration for overriding the platform of Athena federated tables.
 
-    Use this when Athena queries data from federated sources (e.g., MySQL, PostgreSQL)
-    and you want the lineage to point to the actual source platform instead of Athena.
+    Use this when Athena queries data from federated sources (e.g., MySQL) and you
+    want the lineage to point to the actual source platform instead of Athena. The
+    rewritten URN keeps Athena's database.table name, so it only matches targets whose
+    own source plugin emits two-part names.
     """
 
     database: str = pydantic.Field(
@@ -412,13 +547,95 @@ class AthenaPlatformOverride(ConfigModel):
     )
     platform: str = pydantic.Field(
         min_length=1,
-        description="The target DataHub platform name (e.g., 'mysql', 'postgres').",
+        description="The target DataHub platform name (e.g., 'mysql'). The URN keeps "
+        "Athena's database.table name, so only targets whose source plugin emits "
+        "two-part names match; a three-tier target such as 'postgres' (which emits "
+        "database.schema.table) never joins.",
     )
     dsn: Optional[str] = pydantic.Field(
         default=None,
         description="Optional DSN to scope this override to a specific data source. "
         "If specified, this override only applies when the query comes from this DSN.",
     )
+    platform_instance: Optional[str] = pydantic.Field(
+        default=None,
+        description="Optional platform_instance of the target platform. Set this when "
+        "the federated source (e.g. the MySQL server) is ingested under a "
+        "platform_instance, so the overridden lineage URN matches that connector's "
+        "entities. The Athena platform_instance is never carried over — it names an "
+        "Athena deployment, not the source. Leave unset to target instance-less "
+        "entities.",
+    )
+    env: Optional[str] = pydantic.Field(
+        default=None,
+        description="Optional environment of the target platform's entities (e.g. "
+        "'PROD'). Set this when the federated source is ingested under a different "
+        "env than the Athena server. Leave unset to keep the Athena server's env.",
+    )
+
+    @field_validator("platform_instance")
+    @classmethod
+    def _validate_platform_instance(cls, value: Optional[str]) -> Optional[str]:
+        return _strip_and_reject_blank(value)
+
+    @field_validator("env")
+    @classmethod
+    def _validate_env(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if value.upper() not in builder.ALL_ENV_TYPES:
+            raise ValueError(
+                f"env must be one of {builder.ALL_ENV_TYPES}, found {value}"
+            )
+        return value.upper()
+
+
+class BigQueryExternalQueryPlatformDetail(PlatformDetail):
+    """Maps a BigQuery ``EXTERNAL_QUERY`` connection to the external source it federates to.
+
+    BigQuery federation (``EXTERNAL_QUERY(connection, sql)``) runs the inner SQL on an
+    external engine such as Cloud SQL or AlloyDB (which expose MySQL/PostgreSQL). The
+    connection id (``project.region.connection``) does not reveal the external platform,
+    so this mapping supplies it, letting PowerBI lineage point at the real upstream table
+    on that platform instead of failing to resolve a URN. ``platform`` must be a
+    recognized DataHub platform (see ``SupportedDataPlatform``).
+    """
+
+    platform: str = pydantic.Field(
+        min_length=1,
+        description="Target DataHub platform of the external source the EXTERNAL_QUERY "
+        "federates to (e.g. 'postgres', 'mysql', 'snowflake').",
+    )
+    default_database: Optional[str] = pydantic.Field(
+        default=None,
+        description="Database prepended to unqualified or 2-part table names in the "
+        "federated (inner) SQL. The EXTERNAL_QUERY connection id does not carry the "
+        "external database name, so set this when your external source's ingestion emits "
+        "3-part database.schema.table URNs so the lineage URNs match.",
+    )
+    default_schema: Optional[str] = pydantic.Field(
+        default=None,
+        description="Schema applied to unqualified table references in the federated "
+        "(inner) SQL.",
+    )
+
+    @field_validator("platform")
+    @classmethod
+    def _validate_known_platform(cls, value: str) -> str:
+        known_platforms = {
+            item.value.datahub_data_platform_name for item in SupportedDataPlatform
+        }
+        if value not in known_platforms:
+            raise ValueError(
+                f"platform '{value}' is not a recognized DataHub platform. "
+                f"Known platforms: {sorted(known_platforms)}."
+            )
+        return value
+
+    @field_validator("default_schema", "default_database")
+    @classmethod
+    def _validate_optional_str(cls, value: Optional[str]) -> Optional[str]:
+        return _strip_and_reject_blank(value)
 
 
 # Workspace ``type`` values returned by the PowerBI admin API for personal
@@ -459,6 +676,19 @@ class PowerBiAppUrlPattern(ConfigEnum):
     REDIRECT_BASED = "REDIRECT_BASED"
 
 
+# Workspace role names returned by GET /groups/{id}/users (groupUserAccessRight).
+WORKSPACE_ROLES = ("Admin", "Member", "Contributor", "Viewer")
+
+
+class PowerBiMetadataApiMode(ConfigEnum):
+    # Admin Scanner API (POST /admin/workspaces/getInfo): needs tenant-admin
+    # API access; the only source of endorsements, apps and per-item users.
+    ADMIN_SCAN = "ADMIN_SCAN"
+    # Workspace-scoped Power BI + Fabric APIs (semantic-model TMDL and report
+    # definitions): needs the Contributor role on each workspace instead.
+    WORKSPACE_APIS = "WORKSPACE_APIS"
+
+
 class PowerBiDashboardSourceConfig(
     StatefulIngestionConfigBase, DatasetSourceConfigMixin, IncrementalLineageConfigMixin
 ):
@@ -488,7 +718,9 @@ class PowerBiDashboardSourceConfig(
         " Note: This field works in conjunction with 'workspace_type_filter' and both must be considered when filtering workspaces.",
     )
     # PowerBi workspace name
-    workspace_name_pattern: AllowDenyPattern = pydantic.Field(
+    workspace_name_pattern: Annotated[
+        AllowDenyPattern, Filters(BIContainerSubTypes.POWERBI_WORKSPACE)
+    ] = pydantic.Field(
         default=AllowDenyPattern.allow_all(),
         description="Regex patterns to filter PowerBI workspaces in ingestion by name."
         " By default all names are allowed unless they are filtered by ID using 'workspace_id_pattern'."
@@ -533,23 +765,60 @@ class PowerBiDashboardSourceConfig(
         description="A mapping of ODBC DSN to database names with optional schema names "
         "(some database platforms such a MySQL use the table name pattern 'database.table', "
         "while others use the pattern 'database.schema.table'). "
-        "This mapping is used in conjunction with ODBC SQL query parsing. "
-        "If SQL queries used with ODBC do not reference fully qualified tables names, "
-        "then you should configure mappings for your DSNs. "
+        "This mapping is used both for ODBC SQL query parsing and for ODBC "
+        "hierarchical navigation. If ODBC SQL queries do not reference fully "
+        "qualified table names, or if the hierarchical navigation steps do not "
+        "expose every level of the qualified name (e.g. a driver that reports no "
+        "catalog, so navigation starts at the schema), then you should "
+        "configure mappings for your DSNs to supply the missing high-order levels. "
         "For example with an ODBC connection string 'DSN=database' where the database "
         "is 'prod' you would configure the mapping as 'database: prod'. "
-        "If the database is 'prod' and the schema is 'data' then mapping would be 'database: prod.data'.",
+        "If the database is 'prod' and the schema is 'data' then mapping would be 'database: prod.data'. "
+        "For Oracle, on both hierarchical navigation and ODBC SQL queries, use "
+        "'database.schema': a one-part value is not used as the schema, and the "
+        "database segment only appears in the URN when default_database is set for "
+        "the server in server_to_platform_instance. When it does, this mapping's "
+        "database (one-part value included) wins over default_database, so a one-part "
+        "schema name here would become the database. Oracle ODBC SQL queries fall back "
+        "to default_schema when this mapping gives no schema. For MySQL, Teradata and "
+        "Hive ODBC SQL queries, the part navigation uses (the database for MySQL and "
+        "Teradata, the schema or a one-part value for Hive) fills only unqualified "
+        "table names. The other per-platform rules apply to hierarchical "
+        "navigation only: for other ODBC SQL queries the value is passed to the SQL "
+        "parser as the default database and schema unchanged.",
     )
     # Athena federated table platform override
     athena_table_platform_override: List[AthenaPlatformOverride] = pydantic.Field(
         default=[],
         description="List of platform overrides for Athena federated queries. "
         "Use this to override the platform when Athena queries data from federated sources "
-        "(e.g., MySQL, PostgreSQL) via ODBC. The lineage will point to the actual source "
-        "platform instead of Athena. "
+        "(e.g., MySQL) via ODBC. The lineage will point to the actual source "
+        "platform instead of Athena. The rewritten URN keeps the database.table name, "
+        "so only targets whose source plugin emits two-part names (not three-tier "
+        "platforms such as Postgres) match. "
         "This override is applied AFTER catalog stripping, so use 2-part names "
         "(database.table), not 3-part names (catalog.database.table). "
         "Overrides with a DSN specified take precedence over those without.",
+    )
+    bigquery_external_query_connection_to_platform: Dict[
+        str, BigQueryExternalQueryPlatformDetail
+    ] = pydantic.Field(
+        default={},
+        description="Mapping from a BigQuery ``EXTERNAL_QUERY`` connection id "
+        "(``project.region.connection``, the first argument of EXTERNAL_QUERY) to the "
+        "external source it federates to. BigQuery federation runs the inner SQL on an "
+        "external engine such as Cloud SQL or AlloyDB (which expose MySQL/PostgreSQL); "
+        "configure this so PowerBI lineage resolves to the real upstream table on that "
+        "platform instead of failing. The value sets the target `platform` (required, "
+        "must be one of `athena`, `bigquery`, `databricks`, `fabric-onelake`, "
+        "`hive`, `mssql`, `mysql`, `odbc`, `oracle`, `postgres`, `redshift` or "
+        "`snowflake`, and its "
+        "PowerBI name must remain in `dataset_type_mapping` if you narrow that mapping) "
+        "plus optional `platform_instance`, `env`, `default_database`, and "
+        "`default_schema`. Requires `extract_lineage`, `native_query_parsing`, and "
+        "`enable_advance_lineage_sql_construct`. If the outer native query cannot be "
+        "parsed, lineage is skipped for the whole table (native upstreams included), "
+        "not just the federated part.",
     )
     # deprecated warning
     _dataset_type_mapping = pydantic_field_deprecated(
@@ -564,7 +833,9 @@ class PowerBiDashboardSourceConfig(
     )
     # timeout for meta-data scanning
     scan_timeout: int = pydantic.Field(
-        default=60, description="timeout for PowerBI metadata scanning"
+        default=60,
+        description="Seconds to wait for a PowerBI admin scan to complete, and, with "
+        "`metadata_api_mode: workspace_apis`, for each Fabric getDefinition operation.",
     )
     scan_batch_size: int = pydantic.Field(
         default=1,
@@ -580,13 +851,17 @@ class PowerBiDashboardSourceConfig(
     # Enable/Disable extracting ownership information of Dashboard
     extract_ownership: bool = pydantic.Field(
         default=False,
-        description="Whether ownership should be ingested. Admin API access is required if this setting is enabled. "
+        description="Whether ownership should be ingested. Admin API access is required if this setting is enabled, "
+        "except with `metadata_api_mode: workspace_apis`, where owners are derived from workspace role assignments. "
         "Note that enabling this may overwrite owners that you've added inside DataHub's web application.",
     )
-    # Enable/Disable extracting report information
-    extract_reports: bool = pydantic.Field(
-        default=True, description="Whether reports should be ingested"
-    )
+    # Enable/Disable extracting report information. When off,
+    # PowerBiAPI.fill_regular_metadata_detail skips the report listing outright.
+    extract_reports: Annotated[
+        bool,
+        Enables(BIAssetSubTypes.REPORT),
+        Enables(BIAssetSubTypes.POWERBI_PAGINATED_REPORT),
+    ] = pydantic.Field(default=True, description="Whether reports should be ingested")
     # Configure ingestion of ownership
     ownership: OwnershipMapping = pydantic.Field(
         default=OwnershipMapping(),
@@ -596,9 +871,13 @@ class PowerBiDashboardSourceConfig(
         default=None,
         description="Get only recently modified workspaces based on modified_since datetime '2023-02-10T00:00:00.0000000Z', excludeInActiveWorkspaces limit to last 30 days",
     )
-    extract_dashboards: bool = pydantic.Field(
-        default=True,
-        description="Whether to ingest PBI Dashboard and Tiles as Datahub Dashboard and Chart",
+    # When off, PowerBiAPI.fill_regular_metadata_detail skips the dashboard
+    # listing outright.
+    extract_dashboards: Annotated[bool, Enables(BIAssetSubTypes.DASHBOARD)] = (
+        pydantic.Field(
+            default=True,
+            description="Whether to ingest PBI Dashboard and Tiles as Datahub Dashboard and Chart",
+        )
     )
     # Enable/Disable extracting dataset schema
     extract_dataset_schema: bool = pydantic.Field(
@@ -609,7 +888,9 @@ class PowerBiDashboardSourceConfig(
     # Enable/Disable extracting lineage information of PowerBI Dataset
     extract_lineage: bool = pydantic.Field(
         default=True,
-        description="Whether lineage should be ingested between X and Y. Admin API access is required if this setting is enabled",
+        description="Whether lineage should be ingested between X and Y. Admin API access is required if this setting is enabled, "
+        "except with `metadata_api_mode: workspace_apis`, where lineage is read from the semantic-model definitions "
+        "(TMDL partitions).",
     )
     # Enable/Disable extracting endorsements to tags. Please notice this may overwrite
     # any existing tags defined to those entities
@@ -729,7 +1010,7 @@ class PowerBiDashboardSourceConfig(
     include_workspace_name_in_dataset_urn: bool = pydantic.Field(
         default=False,
         description="It is recommended to set this to true, as it helps prevent the overwriting of datasets."
-        "Read section #11560 at https://docs.datahub.com/docs/how/updating-datahub/ before enabling this option."
+        "Read section #11560 at https://docs.datahub.com/docs/how/breaking-changes/ before enabling this option."
         "To maintain backward compatibility, this is set to False.",
     )
 
@@ -756,6 +1037,158 @@ class PowerBiDashboardSourceConfig(
         description="timeout in seconds for Metadata Rest Api.",
     )
 
+    metadata_api_mode: PowerBiMetadataApiMode = pydantic.Field(
+        default=PowerBiMetadataApiMode.ADMIN_SCAN,
+        description="Which API family supplies semantic-model metadata (tables, columns, "
+        "measures, M expressions, lineage). `admin_scan` (default) uses the Admin Scanner "
+        "API and requires tenant-level admin API access. `workspace_apis` instead reads "
+        "semantic-model (TMDL) and report definitions through the Fabric item APIs and "
+        "needs only the Contributor role on each ingested workspace plus the tenant "
+        "setting 'Service principals can use Fabric APIs'. In `workspace_apis` mode "
+        "endorsements, apps, `modified_since` and per-report owners are unavailable "
+        "(ownership comes from workspace roles), and the `environment` must be COMMERCIAL.",
+    )
+    extract_model_relationships: bool = pydantic.Field(
+        default=False,
+        description="Emit semantic-model relationships as foreign-key constraints on the "
+        "`from` table's schema. Requires `metadata_api_mode: workspace_apis` and "
+        "`extract_dataset_schema`.",
+    )
+    extract_report_field_usage: bool = pydantic.Field(
+        default=False,
+        description="Read each report's definition to record which model columns and "
+        "measures its visuals use, emitted as `inputFields` on the page charts together "
+        "with visual counts and types. Adds one Fabric getDefinition call per report. "
+        "Requires `metadata_api_mode: workspace_apis`, `extract_reports` and "
+        "`extract_dataset_schema`.",
+    )
+    extract_refresh_history: bool = pydantic.Field(
+        default=False,
+        description="Fetch each dataset's most recent refresh and emit it as an Operation "
+        "aspect on the dataset's tables. Adds one API call per dataset; works in both "
+        "metadata API modes and needs only the Viewer role, but uses the workspace "
+        "API, so it cannot be combined with `admin_apis_only`.",
+    )
+
+    @classmethod
+    def probe_provider_class(cls) -> type:
+        # Late import: powerbi_probe imports this module, so a top-level import
+        # would be circular.
+        from datahub.ingestion.source.powerbi.powerbi_probe import (
+            PowerBiMetadataProbe,
+        )
+
+        return PowerBiMetadataProbe
+
+    @classmethod
+    def probe_unfiltered_kinds(cls) -> Set[str]:
+        """Reports and dashboards are ingested whole for every workspace the
+        recipe keeps; no pattern applies below a workspace (powerbi.py filters
+        only in get_allowed_workspaces)."""
+        return {
+            str(BIAssetSubTypes.REPORT),
+            str(BIAssetSubTypes.POWERBI_PAGINATED_REPORT),
+            str(BIAssetSubTypes.DASHBOARD),
+        }
+
+    def probe_ancestor_kinds(self, kind: str) -> Optional[Sequence[str]]:
+        """Reports and dashboards are fetched only for allowed workspaces
+        (get_workunits_internal iterates get_allowed_workspaces). A parent
+        judged this way is judged by name only, since --parent carries no id
+        or type; the override below warns about the other two halves."""
+        return ancestors_in(
+            (str(BIContainerSubTypes.POWERBI_WORKSPACE),),
+            kind,
+            self.probe_unfiltered_kinds(),
+        )
+
+    def probe_verdict_override(self, ctx: VerdictContext) -> Optional[Verdict]:
+        return probe_workspace_verdict(
+            self,
+            ctx,
+            workspace_kind=str(BIContainerSubTypes.POWERBI_WORKSPACE),
+            child_kinds=self.probe_unfiltered_kinds(),
+        )
+
+    @model_validator(mode="after")
+    def validate_workspace_apis_mode(self) -> "PowerBiDashboardSourceConfig":
+        if self.metadata_api_mode != PowerBiMetadataApiMode.WORKSPACE_APIS:
+            return self
+        if self.admin_apis_only:
+            raise ValueError(
+                "metadata_api_mode: workspace_apis cannot be combined with "
+                "admin_apis_only: true; the two modes use disjoint API families."
+            )
+        admin_only_features = [
+            name
+            for name, enabled in (
+                ("modified_since", self.modified_since is not None),
+                ("extract_app", self.extract_app),
+                ("extract_endorsements_to_tags", self.extract_endorsements_to_tags),
+                (
+                    "filter_dataset_endorsements",
+                    not self.filter_dataset_endorsements.is_allow_all(),
+                ),
+            )
+            if enabled
+        ]
+        if admin_only_features:
+            raise ValueError(
+                f"{admin_only_features} require the Admin Scanner API and are not "
+                "available with metadata_api_mode: workspace_apis."
+            )
+        if self.environment == PowerBiEnvironment.GOVERNMENT:
+            raise ValueError(
+                "metadata_api_mode: workspace_apis is only supported for the "
+                "COMMERCIAL environment; the Fabric API has no verified GCC endpoint."
+            )
+        owner_criteria = self.ownership.owner_criteria
+        if (
+            self.extract_ownership
+            and owner_criteria
+            and not set(owner_criteria) & set(WORKSPACE_ROLES)
+        ):
+            # Owners come from workspace roles in this mode, so criteria that
+            # name only item-level access rights would silently match nobody.
+            raise ValueError(
+                f"With metadata_api_mode: workspace_apis, ownership.owner_criteria "
+                f"is matched against workspace roles and must include at least one "
+                f"of {list(WORKSPACE_ROLES)}; got {owner_criteria}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_refresh_history_needs_workspace_api(
+        self,
+    ) -> "PowerBiDashboardSourceConfig":
+        # /groups/{id}/datasets/{id}/refreshes has no admin-API variant.
+        if self.extract_refresh_history and self.admin_apis_only:
+            raise ValueError(
+                "extract_refresh_history requires the workspace API and cannot be "
+                "combined with admin_apis_only: true."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_definition_enrichment_flags(self) -> "PowerBiDashboardSourceConfig":
+        # Both flags are derived from TMDL / report definitions, which only the
+        # workspace_apis mode fetches, and attach to schema fields.
+        for flag, extra_requirements in (
+            ("extract_model_relationships", ("extract_dataset_schema",)),
+            (
+                "extract_report_field_usage",
+                ("extract_dataset_schema", "extract_reports"),
+            ),
+        ):
+            if not getattr(self, flag):
+                continue
+            if self.metadata_api_mode != PowerBiMetadataApiMode.WORKSPACE_APIS:
+                raise ValueError(f"{flag} requires metadata_api_mode: workspace_apis.")
+            missing = [name for name in extra_requirements if not getattr(self, name)]
+            if missing:
+                raise ValueError(f"{flag} requires these flags enabled: {missing}")
+        return self
+
     @model_validator(mode="after")
     def validate_extract_column_level_lineage(self) -> "PowerBiDashboardSourceConfig":
         flags = [
@@ -781,6 +1214,31 @@ class PowerBiDashboardSourceConfig(
 
         return self
 
+    @model_validator(mode="after")
+    def validate_external_query_requires_advanced_sql(
+        self,
+    ) -> "PowerBiDashboardSourceConfig":
+        # Federation resolution only runs while extracting lineage inside
+        # parse_custom_sql, which requires all of these flags. Fail fast so a configured
+        # mapping cannot silently no-op.
+        if not self.bigquery_external_query_connection_to_platform:
+            return self
+        missing = [
+            flag
+            for flag in (
+                "extract_lineage",
+                "native_query_parsing",
+                "enable_advance_lineage_sql_construct",
+            )
+            if not getattr(self, flag)
+        ]
+        if missing:
+            raise ValueError(
+                "bigquery_external_query_connection_to_platform requires these "
+                f"flags enabled: {missing}"
+            )
+        return self
+
     @field_validator("server_to_platform_instance", mode="after")
     @classmethod
     def _reject_case_insensitive_duplicate_server_keys(cls, value: Dict) -> Dict:
@@ -789,17 +1247,19 @@ class PowerBiDashboardSourceConfig(
         # contained both ``EDWPSFN`` and ``edwpsfn``, that fallback would pick
         # one silently by dict insertion order — a wrong-platform-instance
         # outcome. Reject the ambiguity at config-load time.
+        # The resolver's fallback also drops surrounding braces (ODBC DSN keys),
+        # so "{My DSN}" and "my dsn" collide the same way.
         seen: Dict[str, str] = {}
         for key in value:
-            lower = key.lower()
-            if lower in seen:
+            folded = normalize_dsn_key(key)
+            if folded in seen:
                 raise ValueError(
                     "server_to_platform_instance has case-insensitive duplicate keys: "
-                    f"{seen[lower]!r} and {key!r}. Recipe keys must differ in more "
-                    "than just case (the resolver falls back to a case-insensitive "
-                    "match for Oracle TNS aliases)."
+                    f"{seen[folded]!r} and {key!r}. Recipe keys must differ in more "
+                    "than case or surrounding braces (the resolver falls back to a "
+                    "case-insensitive match for Oracle TNS aliases and ODBC DSNs)."
                 )
-            seen[lower] = key
+            seen[folded] = key
         return value
 
     @field_validator("dataset_type_mapping", mode="after")
@@ -816,10 +1276,7 @@ class PowerBiDashboardSourceConfig(
 
     @model_validator(mode="after")
     def workspace_id_backward_compatibility(self) -> "PowerBiDashboardSourceConfig":
-        if (
-            self.workspace_id_pattern == AllowDenyPattern.allow_all()
-            and self.workspace_id
-        ):
+        if self.workspace_id_pattern.is_allow_all() and self.workspace_id:
             logger.warning(
                 "workspace_id_pattern is not set but workspace_id is set, setting workspace_id as "
                 "workspace_id_pattern. workspace_id will be deprecated, please use workspace_id_pattern instead."
@@ -827,10 +1284,7 @@ class PowerBiDashboardSourceConfig(
             self.workspace_id_pattern = AllowDenyPattern(
                 allow=[f"^{self.workspace_id}$"]
             )
-        elif (
-            self.workspace_id_pattern != AllowDenyPattern.allow_all()
-            and self.workspace_id
-        ):
+        elif not self.workspace_id_pattern.is_allow_all() and self.workspace_id:
             logger.warning(
                 "workspace_id will be ignored in favour of workspace_id_pattern. workspace_id will be deprecated, "
                 "please use workspace_id_pattern only."
@@ -874,9 +1328,62 @@ class PowerBiDashboardSourceConfig(
                 parts = value.split(".")
                 if len(parts) != 1 and len(parts) != 2:
                     raise ValueError(
-                        f"dsn_to_database_schema invalid mapping value: {value}"
+                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
+                        "expected 'database' or 'database.schema'"
                     )
+                # Reject blank segments (e.g. "project.", ".dataset", "."); an empty
+                # segment would otherwise backfill an empty database/schema level and
+                # produce malformed qualified names like "project..table".
+                if any(not part.strip() for part in parts):
+                    raise ValueError(
+                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
+                        "segments must not be blank or whitespace-only"
+                    )
+                # Normalise so downstream lookups need not re-strip; also collapses
+                # e.g. "prod . data" to "prod.data".
+                dsn_mapping[_key] = ".".join(part.strip() for part in parts)
 
+        return self
+
+    # Defined after validate_dsn_to_database_schema so shape errors win and the
+    # values compared here are already normalised.
+    @model_validator(mode="after")
+    def _reject_case_insensitive_duplicate_dsn_keys(
+        self,
+    ) -> "PowerBiDashboardSourceConfig":
+        # Windows ODBC DSNs are case-insensitive, so DSN lookups fall back to a
+        # case- and brace-insensitive key match. Keys differing only in case or
+        # braces are allowed when they map to the same value (recipes written
+        # before that fallback had to list every spelling), but conflicting values
+        # would be picked by dict order. Values are compared the way they are consumed: platform names by
+        # exactly what normalize_platform_name resolves them to (e.g. "Amazon
+        # Redshift" and "AmazonRedshift" are both redshift; unrecognised names all
+        # resolve to None and are skipped identically), database/schema values
+        # ignoring case when lineage URNs are lowercased.
+        def platform(mapped: str) -> Optional[str]:
+            return normalize_platform_name(mapped)[0]
+
+        def database_schema(mapped: str) -> str:
+            return mapped.lower() if self.convert_lineage_urns_to_lowercase else mapped
+
+        checks: List[Tuple[str, Dict[str, str], Callable[[str], Optional[str]]]] = [
+            ("dsn_to_platform_name", self.dsn_to_platform_name, platform),
+            ("dsn_to_database_schema", self.dsn_to_database_schema, database_schema),
+        ]
+        for field_name, mapping, comparable in checks:
+            seen: Dict[str, str] = {}
+            for key, mapped in mapping.items():
+                folded = normalize_dsn_key(key)
+                if folded in seen and comparable(mapping[seen[folded]]) != comparable(
+                    mapped
+                ):
+                    raise ValueError(
+                        f"{field_name} maps keys that name the same DSN to "
+                        f"different values: {seen[folded]!r} and {key!r}. DSN names "
+                        "are case-insensitive and may be written with or without "
+                        "braces, so give each DSN a single value."
+                    )
+                seen.setdefault(folded, key)
         return self
 
     def get_from_dataset_type_mapping(
@@ -918,6 +1425,46 @@ class PowerBiDashboardSourceConfig(
         """
         return self.get_from_dataset_type_mapping(platform_name) is not None
 
+    def get_upstream_from_dataset_type_mapping(
+        self, platform_pair: DataPlatformPair
+    ) -> Optional[Union[str, PlatformDetail]]:
+        platform_name = platform_pair.powerbi_data_platform_name
+        value = self.get_from_dataset_type_mapping(platform_name)
+        if value is not None:
+            return value
+        is_known_platform = (
+            platform_name in POWERBI_TYPE_TO_DATA_PLATFORM_PAIR
+            or platform_name.replace(" ", "") in POWERBI_TYPE_TO_DATA_PLATFORM_PAIR
+        )
+        if is_known_platform:
+            return None
+        # ODBC upstreams carry the driver's platform name (e.g. "SQL Server",
+        # "IBM DB2", "Teradata"), which is not a dataset_type_mapping key. A
+        # platform with a SupportedDataPlatform member follows that member's key
+        # ("Sql" for SQL Server); one without has no default key, so if
+        # OdbcLineage models its URN shape it follows the Odbc entry, for both the
+        # lineage filter and the platform instance. Any other platform is emitted
+        # only when the recipe maps its PowerBI name explicitly (caught above).
+        native_keys = DATAHUB_PLATFORM_TO_POWERBI_TYPES.get(
+            platform_pair.datahub_data_platform_name
+        )
+        if native_keys:
+            for key in native_keys:
+                value = self.get_from_dataset_type_mapping(key)
+                if value is not None:
+                    return value
+            return None
+        if platform_pair.datahub_data_platform_name not in ODBC_ONLY_MODELED_PLATFORMS:
+            return None
+        return self.get_from_dataset_type_mapping(
+            SupportedDataPlatform.ODBC.value.powerbi_data_platform_name
+        )
+
+    def is_upstream_platform_in_dataset_type_mapping(
+        self, platform_pair: DataPlatformPair
+    ) -> bool:
+        return self.get_upstream_from_dataset_type_mapping(platform_pair) is not None
+
     @model_validator(mode="after")
     def validate_athena_table_platform_override(
         self,
@@ -937,5 +1484,27 @@ class PowerBiDashboardSourceConfig(
                     f"for {override.database}.{override.table} is not a recognized DataHub platform. "
                     f"Known platforms: {sorted(known_platforms)}."
                 )
+
+        # Matching ignores case, so entries for the same dsn/database/table
+        # (including ones that differ only in case) must not point at different
+        # targets, or the first one listed would win silently.
+        seen: Dict[
+            Tuple[Optional[str], str, str], Tuple[str, Optional[str], Optional[str]]
+        ] = {}
+        for override in self.athena_table_platform_override:
+            key = (
+                normalize_dsn_key(override.dsn) if override.dsn is not None else None,
+                override.database.casefold(),
+                override.table.casefold(),
+            )
+            target = (override.platform, override.platform_instance, override.env)
+            if key in seen and seen[key] != target:
+                raise ValueError(
+                    "athena_table_platform_override: entries for "
+                    f"{override.database}.{override.table} (dsn={override.dsn}) "
+                    "map to different targets. Matching ignores case, so keep "
+                    "one entry per table."
+                )
+            seen.setdefault(key, target)
 
         return self

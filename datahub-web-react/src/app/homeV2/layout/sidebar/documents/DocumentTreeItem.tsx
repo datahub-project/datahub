@@ -6,7 +6,8 @@ import styled from 'styled-components';
 import { DocumentSourceLogo } from '@app/document/DocumentSourceLogo';
 import { pickTreeIcon } from '@app/document/utils/documentUtils';
 import { DocumentActionsMenu } from '@app/homeV2/layout/sidebar/documents/DocumentActionsMenu';
-import Loading from '@app/shared/Loading';
+import { DraggableDocumentRow } from '@app/homeV2/layout/sidebar/documents/DocumentTreeItem.components';
+import Loading from '@app/sharedV2/Loading';
 import HierarchicalBrowseTreeRow from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/HierarchicalBrowseTreeRow';
 import { TREE_ROW_ENTITY_ICON_SIZE } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/constants';
 import {
@@ -89,6 +90,12 @@ interface DocumentTreeItemProps {
      * list stays pinned at the top instead of jumping to the open document.
      */
     suppressSelectionScroll?: boolean;
+    /** Optional inline badge after the title (SaaS). */
+    afterLabel?: React.ReactNode;
+    /** Optional secondary line under the title (parent breadcrumb). */
+    belowLabel?: React.ReactNode;
+    /** Enables drag-to-move. Requires a DocumentTreeDragDropProvider ancestor. */
+    isDraggable?: boolean;
 }
 
 export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
@@ -111,12 +118,17 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
     parentUrn,
     multiSelect = false,
     suppressSelectionScroll = false,
+    afterLabel,
+    belowLabel,
+    isDraggable = false,
 }) => {
     const { t } = useTranslation('home.v2');
     // Pin ⋮/+ visible while a portaled menu/dialog is open (mouse leaves the row).
     const [forceShowActions, setForceShowActions] = useState(false);
     const rowRef = useRef<HTMLDivElement>(null);
     const didScrollForSelectionRef = useRef(false);
+    // External (platform-sourced) docs can't be re-parented, matching the Move dialog.
+    const canDrag = isDraggable && !isExternal;
 
     // Deep links mount the selected row after ancestors expand — scroll once (auto).
     // Skipped after sort changes so Name / Last modified stay at the top of the list.
@@ -214,7 +226,7 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
         );
     }
 
-    return (
+    const row = (
         <HierarchicalBrowseTreeRow
             ref={rowRef}
             className="tree-item-container"
@@ -226,10 +238,15 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
             icon={restingIcon}
             label={title}
             labelTitle={title}
+            afterLabel={afterLabel}
+            belowLabel={belowLabel}
             trailing={trailing}
             onSelect={() => handleItemClick()}
             onToggleExpand={onToggleExpand}
             isLoadingChildren={!!isLoading}
         />
     );
+
+    if (!canDrag) return row;
+    return <DraggableDocumentRow urn={urn}>{row}</DraggableDocumentRow>;
 };

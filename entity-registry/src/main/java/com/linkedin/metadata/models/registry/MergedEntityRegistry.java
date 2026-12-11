@@ -14,10 +14,13 @@ import com.linkedin.metadata.models.EventSpec;
 import com.linkedin.metadata.models.ModelValidationException;
 import com.linkedin.metadata.models.RelationshipEdgeUniquenessValidator;
 import com.linkedin.metadata.models.annotation.EntityAnnotation;
+import com.linkedin.metadata.models.annotation.SearchableAnnotationValidator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -90,7 +93,11 @@ public class MergedEntityRegistry implements EntityRegistry {
     for (Map.Entry<String, EntitySpec> e2Entry : patchEntityRegistry.getEntitySpecs().entrySet()) {
       EntitySpec candidate;
       if (entityNameToSpec.containsKey(e2Entry.getKey())) {
-        candidate = mergeEntitySpecs(entityNameToSpec.get(e2Entry.getKey()), e2Entry.getValue());
+        candidate =
+            mergeEntitySpecs(
+                entityNameToSpec.get(e2Entry.getKey()),
+                e2Entry.getValue(),
+                patchEntityRegistry instanceof PatchEntityRegistry);
       } else {
         candidate = e2Entry.getValue();
       }
@@ -101,6 +108,10 @@ public class MergedEntityRegistry implements EntityRegistry {
       }
       pendingEntitySpecs.put(e2Entry.getKey(), candidate);
     }
+
+    Map<String, EntitySpec> mergedEntitySpecs = new HashMap<>(entityNameToSpec);
+    mergedEntitySpecs.putAll(pendingEntitySpecs);
+    SearchableAnnotationValidator.validateSharedLabels(mergedEntitySpecs.values());
 
     // Merge Aspect Specs
     // (Fixed issue where custom defined aspects are not included in the API specification.)
@@ -180,10 +191,8 @@ public class MergedEntityRegistry implements EntityRegistry {
   }
 
   /**
-   * Validates that searchGroup values are compatible between existing and new entity specs. Rules:
-   * 1. If only one registry defines searchGroup (not default), it's compatible 2. If both define
-   * the same searchGroup, it's compatible 3. If both define different non-default searchGroups,
-   * it's incompatible
+   * Validates that searchGroup values are compatible between existing and new entity specs. Unset
+   * groups are overridable. Two explicit different groups are incompatible.
    */
   private void validateSearchGroupCompatibility(
       EntitySpec existingEntitySpec, EntitySpec newEntitySpec, ValidationResult validationResult) {
@@ -191,18 +200,17 @@ public class MergedEntityRegistry implements EntityRegistry {
     String existingSearchGroup = existingEntitySpec.getSearchGroup();
     String newSearchGroup = newEntitySpec.getSearchGroup();
 
-    // If both have the same searchGroup, it's compatible
-    if (existingSearchGroup.equals(newSearchGroup)) {
+    if (Objects.equals(existingSearchGroup, newSearchGroup)) {
       return;
     }
 
-    // If one has default and the other doesn't, it's compatible
-    if (EntityAnnotation.DEFAULT_SEARCH_GROUP.equals(existingSearchGroup)
-        || EntityAnnotation.DEFAULT_SEARCH_GROUP.equals(newSearchGroup)) {
+    // Unset (entity-named) is compatible with an explicit group from the other registry.
+    if (EntityAnnotation.isSearchGroupUnset(existingSearchGroup)
+        || EntityAnnotation.isSearchGroupUnset(newSearchGroup)) {
       return;
     }
 
-    // If both have non-default different searchGroups, it's incompatible
+    // If both have explicit different searchGroups, it's incompatible
     validationResult.setValid(false);
     validationResult
         .getValidationFailures()
@@ -213,7 +221,8 @@ public class MergedEntityRegistry implements EntityRegistry {
                 existingEntitySpec.getName(), existingSearchGroup, newSearchGroup));
   }
 
-  private EntitySpec mergeEntitySpecs(EntitySpec existingEntitySpec, EntitySpec newEntitySpec) {
+  private EntitySpec mergeEntitySpecs(
+      EntitySpec existingEntitySpec, EntitySpec newEntitySpec, boolean fromModelPlugin) {
     Map<String, AspectSpec> aspectSpecMap = new HashMap<>(existingEntitySpec.getAspectSpecMap());
     aspectSpecMap.putAll(newEntitySpec.getAspectSpecMap());
 
@@ -223,9 +232,21 @@ public class MergedEntityRegistry implements EntityRegistry {
     // 3. If both define searchGroup and they're different, this is an error (should be caught in
     // validation)
     String mergedSearchGroup = determineSearchGroup(existingEntitySpec, newEntitySpec);
-    // viewUnrestricted: true if either side marks the entity unrestricted
-    boolean mergedViewUnrestricted =
-        existingEntitySpec.isViewUnrestricted() || newEntitySpec.isViewUnrestricted();
+    // viewUnrestricted: true if either side marks the entity unrestricted. A model plugin cannot
+    // lift view-based access control from an entity it only extends; the base value wins.
+    boolean mergedViewUnrestricted;
+    if (fromModelPlugin) {
+      mergedViewUnrestricted = existingEntitySpec.isViewUnrestricted();
+      if (newEntitySpec.isViewUnrestricted() && !mergedViewUnrestricted) {
+        log.warn(
+            "Ignoring viewUnrestricted=true from a model plugin for existing entity {}; the entity"
+                + " stays view-restricted.",
+            existingEntitySpec.getName());
+      }
+    } else {
+      mergedViewUnrestricted =
+          existingEntitySpec.isViewUnrestricted() || newEntitySpec.isViewUnrestricted();
+    }
 
     // If the base is a config spec, always create another config spec.
     if (existingEntitySpec instanceof ConfigEntitySpec) {
@@ -252,34 +273,25 @@ public class MergedEntityRegistry implements EntityRegistry {
   }
 
   /**
-   * Determines the searchGroup to use when merging two entity specs. Rules: 1. If only one registry
-   * defines searchGroup (not default), use that one 2. If both define the same searchGroup, use
-   * that one 3. If both define different searchGroups, this is an error (should be caught in
-   * validation) 4. If neither defines searchGroup, use default
+   * Determines the searchGroup to use when merging two entity specs. Unset is overridable by an
+   * explicit group. Two explicit different groups are an error (caught in validation).
    */
   private String determineSearchGroup(EntitySpec existingEntitySpec, EntitySpec newEntitySpec) {
     String existingSearchGroup = existingEntitySpec.getSearchGroup();
     String newSearchGroup = newEntitySpec.getSearchGroup();
 
-    // If both have the same searchGroup, use it
-    if (existingSearchGroup.equals(newSearchGroup)) {
+    if (Objects.equals(existingSearchGroup, newSearchGroup)) {
       return existingSearchGroup;
     }
 
-    // If one has default and the other doesn't, use the non-default one
-    if (EntityAnnotation.DEFAULT_SEARCH_GROUP.equals(existingSearchGroup)
-        && !EntityAnnotation.DEFAULT_SEARCH_GROUP.equals(newSearchGroup)) {
+    if (EntityAnnotation.isSearchGroupUnset(existingSearchGroup)) {
       return newSearchGroup;
     }
 
-    if (!EntityAnnotation.DEFAULT_SEARCH_GROUP.equals(existingSearchGroup)
-        && EntityAnnotation.DEFAULT_SEARCH_GROUP.equals(newSearchGroup)) {
+    if (EntityAnnotation.isSearchGroupUnset(newSearchGroup)) {
       return existingSearchGroup;
     }
 
-    // If both have non-default different searchGroups, this is an error
-    // This should be caught in validation, but if we get here, use the existing one
-    // and log a warning
     log.warn(
         "Conflicting searchGroups for entity {}: existing='{}', new='{}'. Using existing searchGroup.",
         existingEntitySpec.getName(),
@@ -297,6 +309,13 @@ public class MergedEntityRegistry implements EntityRegistry {
           String.format("Failed to find entity with name %s in EntityRegistry", entityName));
     }
     return entityNameToSpec.get(lowercaseEntityName);
+  }
+
+  /** Looks the name up in this registry's map, so a miss doesn't build an exception. */
+  @Nonnull
+  @Override
+  public Optional<EntitySpec> findEntitySpec(@Nonnull final String entityName) {
+    return Optional.ofNullable(entityNameToSpec.get(entityName.toLowerCase()));
   }
 
   @Nonnull

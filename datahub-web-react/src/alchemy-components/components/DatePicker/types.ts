@@ -12,6 +12,10 @@ export type DatePickerProps = {
     placeholder?: string;
     'data-testid'?: string;
     label?: string;
+    showTime?: boolean | Record<string, any>;
+    format?: string;
+    /** Shows an X in the input that clears a picked date, as Select's showClear does. */
+    showClear?: boolean;
 };
 
 type DatePickerState = {

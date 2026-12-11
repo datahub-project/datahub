@@ -1,6 +1,8 @@
 // Playwright configuration for  DataHub E2E tests
 import { defineConfig, devices } from '@playwright/test';
 
+const JUNIT_OPTIONS = { outputFile: 'test-results/junit.xml', embedAnnotationsAsProperties: true };
+
 export default defineConfig({
   testDir: './tests',
   timeout: 60 * 1000,
@@ -8,9 +10,11 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   workers: process.env.CI ? 1 : 4,
+  // embedAnnotationsAsProperties writes each test's `domains` annotation (utils/test-tags.ts)
+  // into the JUnit report, so a failing test names its owning domain.
   reporter: process.env.CI
-    ? [['blob'], ['html'], ['junit', { outputFile: 'test-results/junit.xml' }], ['line']]
-    : [['html'], ['junit', { outputFile: 'test-results/junit.xml' }], ['list']],
+    ? [['blob'], ['html'], ['junit', JUNIT_OPTIONS], ['line']]
+    : [['html'], ['junit', JUNIT_OPTIONS], ['list']],
   use: {
     baseURL: process.env.BASE_URL || 'http://localhost:9002',
     trace: 'retain-on-failure',
@@ -33,7 +37,7 @@ export default defineConfig({
 
   webServer: {
     command: 'cd ../../.. && ./gradlew quickstartDebug',
-    url: 'http://localhost:9002',
+    url: process.env.BASE_URL || 'http://localhost:9002',
     // PLAYWRIGHT_REUSE_SERVER=1 lets the Docker-based CI pipeline start DataHub
     // externally (via run-quickstart.sh) and reuse it, rather than re-launching
     // via quickstartDebug and conflicting on port 9002.

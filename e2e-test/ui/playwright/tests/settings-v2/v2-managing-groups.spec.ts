@@ -15,13 +15,14 @@
 
 import { test } from '../../fixtures/base-test';
 import { GroupsPage } from '../../pages/settings/groups.page';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 function createTestId() {
   return Math.floor(Math.random() * 100000);
 }
 
 test.describe('create and manage group', () => {
-  test('create a simple group', async ({ page, cleanup }) => {
+  test('create a simple group', { tag: [DomainTag.Catalog] }, async ({ page, cleanup }) => {
     const testId = createTestId();
     const groupName = `Test Group ${testId}`;
 
@@ -31,7 +32,7 @@ test.describe('create and manage group', () => {
     await groupsPage.deleteGroup(groupName);
   });
 
-  test('create group and update group info', async ({ page, cleanup }) => {
+  test('create group and update group info', { tag: [DomainTag.Catalog] }, async ({ page, cleanup }) => {
     const testId = createTestId();
     const groupName = `Test Group ${testId}`;
     const newName = `Updated Group ${testId}`;
@@ -50,7 +51,7 @@ test.describe('create and manage group', () => {
     await groupsPage.deleteGroup(newName);
   });
 
-  test('create group and edit description', async ({ page, cleanup }) => {
+  test('create group and edit description', { tag: [DomainTag.Catalog] }, async ({ page, cleanup }) => {
     const testId = createTestId();
     const groupName = `Test Group ${testId}`;
     const description = 'Initial description';
@@ -68,7 +69,7 @@ test.describe('create and manage group', () => {
     await groupsPage.deleteGroup(groupName);
   });
 
-  test('create group and add owner', async ({ page, cleanup }) => {
+  test('create group and add owner', { tag: [DomainTag.Catalog] }, async ({ page, cleanup }) => {
     const testId = createTestId();
     const groupName = `Test Group ${testId}`;
 
@@ -85,7 +86,7 @@ test.describe('create and manage group', () => {
     await groupsPage.deleteGroup(groupName);
   });
 
-  test('create group and add member', async ({ page, cleanup }) => {
+  test('create group and add member', { tag: [TestTag.P0, DomainTag.Catalog] }, async ({ page, cleanup }) => {
     const testId = createTestId();
     const groupName = `Test Group ${testId}`;
 

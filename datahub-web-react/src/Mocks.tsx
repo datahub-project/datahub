@@ -1,17 +1,21 @@
 import React from 'react';
 
-import { Entity } from '@app/entity/Entity';
-import { VIEW_ENTITY_PAGE } from '@app/entity/shared/constants';
-import { GenericEntityProperties } from '@app/entity/shared/types';
-import { ViewBuilderState } from '@app/entity/view/types';
-import { EntityCapabilityType } from '@app/entityV2/Entity';
-import { DEFAULT_APP_CONFIG } from '@src/appConfigContext';
+import { Entity, EntityCapabilityType } from '@app/entityV2/Entity';
+import { VIEW_ENTITY_PAGE } from '@app/entityV2/shared/constants';
+import { GenericEntityProperties } from '@app/entityV2/shared/types';
+import { ViewBuilderState } from '@app/entityV2/view/types';
+import { AppConfigWithoutPolicyPrivileges, DEFAULT_APP_CONFIG } from '@src/appConfigContext';
 
 import { AppConfigDocument, GetEntityCountsDocument } from '@graphql/app.generated';
 import { GetBrowsePathsDocument, GetBrowseResultsDocument } from '@graphql/browse.generated';
 import { GetDataFlowDocument } from '@graphql/dataFlow.generated';
 import { GetDataJobDocument } from '@graphql/dataJob.generated';
-import { GetDatasetDocument, GetDatasetSchemaDocument, UpdateDatasetDocument } from '@graphql/dataset.generated';
+import {
+    GetDatasetDocument,
+    GetDatasetSchemaDocument,
+    GetDatasetSchemaStructuralDocument,
+    UpdateDatasetDocument,
+} from '@graphql/dataset.generated';
 import { GetGlossaryTermDocument, GetGlossaryTermQuery } from '@graphql/glossaryTerm.generated';
 import { GetMeDocument } from '@graphql/me.generated';
 import { GetMlModelDocument } from '@graphql/mlModel.generated';
@@ -30,7 +34,6 @@ import {
 import { GetTagDocument } from '@graphql/tag.generated';
 import { GetUserDocument } from '@graphql/user.generated';
 import {
-    AppConfig,
     Container,
     DataFlow,
     DataHubView,
@@ -75,6 +78,7 @@ const entityPrivileges: EntityPrivileges = {
     canEditSchemaFieldTags: true,
     canEditSchemaFieldGlossaryTerms: true,
     canEditSchemaFieldDescription: true,
+    canEditSchemaFieldProperties: true,
     canEditQueries: true,
     canEditEmbed: true,
     canManageEntity: true,
@@ -121,13 +125,14 @@ export const user1 = {
                     },
                 },
                 associatedUrn: 'urn:li:corpuser:1',
+                context: null,
                 attribution: null,
             },
         ],
     },
     settings: {
         __typename: 'CorpUserSettings',
-        appearance: { __typename: 'CorpUserAppearanceSettings', showSimplifiedHomepage: false, showThemeV2: false },
+        appearance: { __typename: 'CorpUserAppearanceSettings', showSimplifiedHomepage: false },
         views: { __typename: 'CorpUserViewSettings', defaultView: null },
         homePage: null,
     },
@@ -142,8 +147,18 @@ const user2 = {
     username: 'john',
     urn: 'urn:li:corpuser:3',
     type: EntityType.CorpUser,
-    properties: {
+    info: {
         __typename: 'CorpUserInfo',
+        email: 'john@domain.com',
+        active: true,
+        displayName: 'john',
+        title: 'Eng',
+        firstName: 'John',
+        lastName: 'Joyce',
+        fullName: 'John Joyce',
+    },
+    properties: {
+        __typename: 'CorpUserProperties',
         email: 'john@domain.com',
         active: true,
         displayName: 'john',
@@ -195,6 +210,7 @@ const user2 = {
                     },
                 },
                 associatedUrn: 'urn:li:corpuser:3',
+                context: null,
                 attribution: null,
             },
         ],
@@ -204,9 +220,9 @@ const user2 = {
         appearance: { __typename: 'CorpUserAppearanceSettings', showSimplifiedHomepage: false },
         views: { __typename: 'CorpUserViewSettings', defaultView: null },
         homePage: null,
+        locale: null,
     },
     editableInfo: null,
-    info: null,
 };
 
 export const dataPlatform = {
@@ -258,6 +274,7 @@ export const dataset1 = {
     platformNativeType: 'TABLE',
     name: 'The Great Test Dataset',
     origin: 'PROD',
+    env: 'PROD',
     tags: ['Private', 'PII'],
     uri: 'www.google.com',
     privileges: {
@@ -331,6 +348,8 @@ export const dataset1 = {
         ],
     },
     usageStats: null,
+    latestFullTableProfile: null,
+    latestPartitionProfile: null,
     datasetProfiles: [
         {
             timestampMillis: 0,
@@ -352,11 +371,15 @@ export const dataset1 = {
     deprecation: null,
     testResults: null,
     statsSummary: null,
+    incidents: null,
+    siblings: null,
+    siblingsSearch: null,
     embed: null,
-    browsePathV2: { path: [{ name: 'test', entity: null }], __typename: 'BrowsePathV2' },
+    browsePathV2: { path: [{ name: 'test', entity: null, __typename: 'BrowsePathEntry' }], __typename: 'BrowsePathV2' },
     autoRenderAspects: [],
     structuredProperties: null,
     forms: null,
+    notes: [],
     activeIncidents: null,
     settings: null,
 };
@@ -385,6 +408,7 @@ export const dataset2 = {
     platformNativeType: 'TABLE',
     name: 'Some Other Dataset',
     origin: 'PROD',
+    env: 'PROD',
     tags: ['Outdated'],
     uri: 'www.google.com',
     properties: {
@@ -392,6 +416,7 @@ export const dataset2 = {
         description: 'This is some other dataset, so who cares!',
         customProperties: [],
         origin: 'PROD',
+        env: 'PROD',
         externalUrl: null,
     },
     editableProperties: null,
@@ -425,6 +450,8 @@ export const dataset2 = {
         },
     },
     usageStats: null,
+    latestFullTableProfile: null,
+    latestPartitionProfile: null,
     datasetProfiles: [
         {
             timestampMillis: 0,
@@ -453,11 +480,15 @@ export const dataset2 = {
     deprecation: null,
     testResults: null,
     statsSummary: null,
+    incidents: null,
+    siblings: null,
+    siblingsSearch: null,
     embed: null,
-    browsePathV2: { path: [{ name: 'test', entity: null }], __typename: 'BrowsePathV2' },
+    browsePathV2: { path: [{ name: 'test', entity: null, __typename: 'BrowsePathEntry' }], __typename: 'BrowsePathV2' },
     autoRenderAspects: [],
     structuredProperties: null,
     forms: null,
+    notes: [],
     activeIncidents: null,
     settings: null,
 };
@@ -491,6 +522,7 @@ export const dataset3 = {
     platformNativeType: 'STREAM',
     name: 'Yet Another Dataset',
     origin: 'PROD',
+    env: 'PROD',
     uri: 'www.google.com',
     properties: {
         __typename: 'DatasetProperties',
@@ -498,6 +530,7 @@ export const dataset3 = {
         qualifiedName: 'Yet Another Dataset',
         description: 'This and here we have yet another Dataset (YAN). Are there more?',
         origin: 'PROD',
+        env: 'PROD',
         customProperties: [
             {
                 __typename: 'CustomPropertiesEntry',
@@ -578,6 +611,7 @@ export const dataset3 = {
                     },
                 },
                 associatedUrn: 'urn:li:dataset:3',
+                context: null,
                 attribution: null,
             },
         ],
@@ -606,6 +640,7 @@ export const dataset3 = {
                 },
                 attribution: null,
                 associatedUrn: 'urn:li:dataset:3',
+                context: null,
                 actor: {
                     __typename: 'CorpUser',
                     urn: 'urn:li:corpuser:admin',
@@ -731,6 +766,8 @@ export const dataset3 = {
 const dataset3WithSchema = {
     dataset: {
         __typename: 'Dataset',
+        // Both schema queries select the urn; the hook only accepts results for the current dataset.
+        urn: 'urn:li:dataset:3',
         schemaMetadata: {
             __typename: 'SchemaMetadata',
             aspectVersion: 0,
@@ -802,6 +839,7 @@ const dataset4 = {
         name: 'Fourth Test Dataset',
         description: 'This and here we have yet another Dataset (YAN). Are there more?',
         origin: 'PROD',
+        env: 'PROD',
         customProperties: [{ key: 'propertyAKey', value: 'propertyAValue' }],
         externalUrl: 'https://data.hub',
     },
@@ -815,6 +853,7 @@ const dataset5 = {
         name: 'Fifth Test Dataset',
         description: 'This and here we have yet another Dataset (YAN). Are there more?',
         origin: 'PROD',
+        env: 'PROD',
         customProperties: [{ key: 'propertyAKey', value: 'propertyAValue', associatedUrn: 'urn:li:dataset:5' }],
         externalUrl: 'https://data.hub',
         lastModified: dataset3.properties?.lastModified,
@@ -830,6 +869,7 @@ const dataset6 = {
         qualifiedName: 'Fully Qualified Name of Sixth Test Dataset',
         description: 'This and here we have yet another Dataset (YAN). Are there more?',
         origin: 'PROD',
+        env: 'PROD',
         customProperties: [{ key: 'propertyAKey', value: 'propertyAValue', associatedUrn: 'urn:li:dataset:6' }],
         externalUrl: 'https://data.hub',
         lastModified: dataset3.properties?.lastModified,
@@ -848,6 +888,7 @@ export const container1 = {
         __typename: 'ContainerProperties',
     },
     autoRenderAspects: [],
+    browsePathV2: null,
     __typename: 'Container',
 } as Container;
 
@@ -863,6 +904,7 @@ export const container2 = {
         __typename: 'ContainerProperties',
     },
     autoRenderAspects: [],
+    browsePathV2: null,
     __typename: 'Container',
 } as Container;
 
@@ -1054,6 +1096,7 @@ const glossaryTerm3 = {
     },
     deprecation: null,
     autoRenderAspects: [],
+    parentNodes: null,
     __typename: 'GlossaryTerm',
 } as GlossaryTerm;
 
@@ -1197,6 +1240,7 @@ const dataFlow1 = {
                     },
                 },
                 associatedUrn: 'urn:li:dataFlow:1',
+                context: null,
                 attribution: null,
             },
         ],
@@ -1283,6 +1327,7 @@ export const dataJob1 = {
                     },
                 },
                 associatedUrn: 'urn:li:dataJob:1',
+                context: null,
                 attribution: null,
             },
         ],
@@ -1310,6 +1355,7 @@ export const dataJob1 = {
     autoRenderAspects: [],
     activeIncidents: null,
     health: [],
+    browsePathV2: null,
 } as DataJob;
 
 export const dataJob2 = {
@@ -1373,6 +1419,7 @@ export const dataJob2 = {
                     },
                 },
                 associatedUrn: 'urn:li:dataJob:2',
+                context: null,
                 attribution: null,
             },
         ],
@@ -1385,6 +1432,7 @@ export const dataJob2 = {
     autoRenderAspects: [],
     activeIncidents: null,
     health: [],
+    browsePathV2: null,
 } as DataJob;
 
 export const dataJob3 = {
@@ -1450,6 +1498,7 @@ export const dataJob3 = {
                     },
                 },
                 associatedUrn: 'urn:li:dataJob:3',
+                context: null,
                 attribution: null,
             },
         ],
@@ -1463,6 +1512,7 @@ export const dataJob3 = {
     autoRenderAspects: [],
     activeIncidents: null,
     health: [],
+    browsePathV2: null,
 } as DataJob;
 
 const mlModel = {
@@ -1472,6 +1522,7 @@ const mlModel = {
     name: 'trust model',
     description: 'a ml trust model',
     origin: 'PROD',
+    env: 'PROD',
     lastIngested: null,
     exists: true,
     platform: {
@@ -1538,6 +1589,7 @@ const mlModel = {
                     },
                 },
                 associatedUrn: 'urn:li:mlModel:(urn:li:dataPlatform:sagemaker,trustmodel,PROD)',
+                context: null,
                 attribution: null,
             },
         ],
@@ -1558,6 +1610,7 @@ const mlModelGroup = {
     name: 'trust model group',
     description: 'a ml trust model group',
     origin: 'PROD',
+    env: 'PROD',
     platform: {
         urn: 'urn:li:dataPlatform:kafka',
         name: 'Kafka',
@@ -1630,6 +1683,11 @@ const recommendationModules = [
                 entity: {
                     ...dataset2,
                 },
+                params: {
+                    contentParams: {
+                        count: 1,
+                    },
+                },
             },
         ],
     },
@@ -1669,6 +1727,11 @@ const recommendationModules = [
                     urn: 'urn:li:tag:TestTag',
                     name: 'TestTag',
                 },
+                params: {
+                    contentParams: {
+                        count: 1,
+                    },
+                },
             },
         ],
     },
@@ -1705,6 +1768,22 @@ export const mocks = [
             query: GetDatasetSchemaDocument,
             variables: {
                 urn: 'urn:li:dataset:3',
+            },
+        },
+        result: {
+            data: {
+                ...dataset3WithSchema,
+            },
+        },
+    },
+    {
+        // Phase-1 (structural) query of the two-phase schema load: same payload as the full
+        // schema mock — the structural selection is a subset of it.
+        request: {
+            query: GetDatasetSchemaStructuralDocument,
+            variables: {
+                urn: 'urn:li:dataset:3',
+                skipSiblingsSearch: false,
             },
         },
         result: {
@@ -2912,7 +2991,7 @@ export const mocks = [
                             ],
                         },
                     ],
-                    searchFlags: { getSuggestions: true },
+                    searchFlags: { getSuggestions: true, includeStructuredPropertyFacets: true },
                 },
             },
         },
@@ -3415,6 +3494,7 @@ export const mocks = [
                         managePolicies: true,
                         manageIdentities: true,
                         manageDomains: true,
+                        manageAllDataProducts: true,
                         manageTags: true,
                         viewManageTags: true,
                         createDomains: true,
@@ -3440,6 +3520,9 @@ export const mocks = [
                         manageFeatures: true,
                         manageHomePageTemplates: true,
                         manageDocuments: true,
+                        createDocuments: true,
+                        manageServiceAccounts: true,
+                        manageCustomFabricTypes: true,
                     },
                 },
             },
@@ -3694,7 +3777,7 @@ export const mocksWithSearchFlagsOff = [
                         ...DEFAULT_APP_CONFIG.featureFlags,
                         showSearchFiltersV2: false,
                     },
-                } as AppConfig,
+                } as AppConfigWithoutPolicyPrivileges,
             },
         },
     },
@@ -3705,8 +3788,10 @@ export const platformPrivileges: PlatformPrivileges = {
     managePolicies: true,
     manageIdentities: true,
     manageServiceAccounts: true,
+    manageCustomFabricTypes: true,
     generatePersonalAccessTokens: true,
     manageDomains: true,
+    manageAllDataProducts: true,
     manageIngestion: true,
     manageSecrets: true,
     manageTokens: true,
@@ -3726,6 +3811,7 @@ export const platformPrivileges: PlatformPrivileges = {
     createBusinessAttributes: true,
     manageBusinessAttributes: true,
     manageDocuments: true,
+    createDocuments: true,
     manageStructuredProperties: true,
     viewStructuredPropertiesPage: true,
     manageApplications: true,

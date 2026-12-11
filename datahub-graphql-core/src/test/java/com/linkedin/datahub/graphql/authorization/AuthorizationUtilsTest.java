@@ -11,6 +11,8 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.authorization.AuthUtil;
+import com.datahub.authorization.AuthorizationRequest;
+import com.datahub.authorization.EntitySpec;
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
 import com.linkedin.common.SubTypes;
 import com.linkedin.common.urn.Urn;
@@ -18,6 +20,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.generated.Container;
+import com.linkedin.datahub.graphql.generated.ContainerProperties;
 import com.linkedin.datahub.graphql.generated.ViewProperties;
 import com.linkedin.knowledge.DocumentInfo;
 import com.linkedin.metadata.aspect.AspectRetriever;
@@ -26,8 +30,12 @@ import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.service.DocumentAuthorizationUtils;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.testng.annotations.DataProvider;
@@ -43,6 +51,27 @@ public class AuthorizationUtilsTest {
   private static final Urn TEST_SCHEMA_FIELD_URN =
       UrnUtils.getUrn(
           "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset,PROD),field_foo)");
+  private static final Urn TEST_DATASET_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset,PROD)");
+  private static final Urn TEST_STRUCTURED_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:test.property");
+
+  // Container implements HasProperties, so the generated class carries a covariant bridge
+  // getProperties() returning EntityProperties next to the concrete one. Which of the two a
+  // reflective lookup returns depends on JVM method order, so assert the lookup contract directly
+  // and also exercise restrictEntity end to end.
+  @Test
+  public void testRestrictEntityResolvesConcreteGetterNotBridge() throws Exception {
+    assertEquals(
+        AuthorizationUtils.findGetter(Container.class, "properties").getReturnType(),
+        ContainerProperties.class);
+
+    Container container = new Container();
+    container.setUrn("urn:li:container:abc");
+    container.setProperties(new ContainerProperties());
+    Container restricted = AuthorizationUtils.restrictEntity(container, Container.class);
+    assertEquals(restricted.getUrn(), "urn:li:container:abc");
+  }
 
   @Test
   public void testRestrictedViewProperties() {
@@ -55,13 +84,13 @@ public class AuthorizationUtilsTest {
             .setLogic("testLogic")
             .build();
 
+    // logic is nullable in the schema (PR #16319 made it so, matching formattedLogic, since it's
+    // withheld rather than empty-stringed when the actor lacks VIEW_ENTITY_QUERIES) —
+    // restrictEntity
+    // reflects that via the field's absent @Nonnull annotation and nulls it out, same as
+    // formattedLogic, rather than the "" placeholder still used for @Nonnull String fields.
     String expected =
-        ViewProperties.builder()
-            .setMaterialized(true)
-            .setLanguage("")
-            .setLogic("")
-            .build()
-            .toString();
+        ViewProperties.builder().setMaterialized(true).setLanguage("").build().toString();
 
     assertEquals(
         AuthorizationUtils.restrictEntity(viewProperties, ViewProperties.class).toString(),
@@ -120,6 +149,116 @@ public class AuthorizationUtilsTest {
   public void testCanManageDocuments() {
     QueryContext mockContext = getMockAllowContext();
     assertTrue(AuthorizationUtils.canManageDocuments(mockContext));
+  }
+
+  @Test
+  public void testCanEditPropertiesWithStructuredPropertyUrnsAllowed() {
+    QueryContext context = getMockAllowContext();
+    assertTrue(
+        AuthorizationUtils.canEditProperties(
+            TEST_DATASET_URN, context, List.of(TEST_STRUCTURED_PROPERTY_URN)));
+  }
+
+  @Test
+  public void testCanEditPropertiesWithStructuredPropertyUrnsDenied() {
+    QueryContext context = getMockDenyContext();
+    assertFalse(
+        AuthorizationUtils.canEditProperties(
+            TEST_DATASET_URN, context, List.of(TEST_STRUCTURED_PROPERTY_URN)));
+  }
+
+  @Test
+  public void testCanEditPropertiesWithEmptyStructuredPropertyUrns() {
+    QueryContext allowContext = getMockAllowContext();
+    QueryContext denyContext = getMockDenyContext();
+    assertTrue(
+        AuthorizationUtils.canEditProperties(
+            TEST_DATASET_URN, allowContext, Collections.emptyList()));
+    assertFalse(
+        AuthorizationUtils.canEditProperties(
+            TEST_DATASET_URN, denyContext, Collections.emptyList()));
+  }
+
+  // getMockAllowContext/getMockDenyContext allow or deny regardless of privilege or resource, so
+  // the tests above would pass even if the structured property urns were never forwarded to the
+  // authorizer. This test asserts the urns actually reach the authorizer as sub-resources.
+  @Test
+  public void testCanEditPropertiesForwardsStructuredPropertyUrnsAsSubResources() {
+    QueryContext context = getMockAllowContext();
+    Urn propertyUrn1 = UrnUtils.getUrn("urn:li:structuredProperty:test.p1");
+    Urn propertyUrn2 = UrnUtils.getUrn("urn:li:structuredProperty:test.p2");
+
+    AuthorizationUtils.canEditProperties(
+        TEST_DATASET_URN, context, List.of(propertyUrn1, propertyUrn2));
+
+    ArgumentCaptor<AuthorizationRequest> requestCaptor =
+        ArgumentCaptor.forClass(AuthorizationRequest.class);
+    Mockito.verify(context.getAuthorizer(), Mockito.atLeastOnce())
+        .authorize(requestCaptor.capture());
+
+    Set<String> subResourceEntities =
+        requestCaptor.getAllValues().stream()
+            .flatMap(request -> request.getSubResources().stream())
+            .map(EntitySpec::getEntity)
+            .collect(Collectors.toSet());
+
+    assertTrue(subResourceEntities.contains(propertyUrn1.toString()));
+    assertTrue(subResourceEntities.contains(propertyUrn2.toString()));
+  }
+
+  @Test
+  public void testCanEditStructuredPropertiesUsesSharedDecision() {
+    assertTrue(
+        AuthorizationUtils.canEditStructuredProperties(
+            TEST_DATASET_URN, getMockAllowContext(), List.of(TEST_STRUCTURED_PROPERTY_URN)));
+    assertFalse(
+        AuthorizationUtils.canEditStructuredProperties(
+            TEST_DATASET_URN, getMockDenyContext(), List.of(TEST_STRUCTURED_PROPERTY_URN)));
+  }
+
+  @Test
+  public void testCanEditStructuredPropertiesFlagUsesWildcardSubResource() {
+    QueryContext context = getMockAllowContext();
+    AuthorizationUtils.canEditStructuredProperties(
+        TEST_DATASET_URN, context, List.of(com.linkedin.metadata.Constants.WILDCARD_URN));
+
+    ArgumentCaptor<AuthorizationRequest> requestCaptor =
+        ArgumentCaptor.forClass(AuthorizationRequest.class);
+    Mockito.verify(context.getAuthorizer(), Mockito.atLeastOnce())
+        .authorize(requestCaptor.capture());
+    assertTrue(
+        requestCaptor.getAllValues().stream()
+            .flatMap(request -> request.getSubResources().stream())
+            .anyMatch(
+                spec ->
+                    com.linkedin.metadata.Constants.WILDCARD_URN
+                        .toString()
+                        .equals(spec.getEntity())));
+  }
+
+  /**
+   * An empty list names no property, so it is not a wildcard and it is not allowed without a
+   * policy. It takes the same entity-level check as {@code canEditProperties}.
+   */
+  @Test
+  public void testCanEditStructuredPropertiesEmptyCollectionIsNotAWildcard() {
+    QueryContext allow = getMockAllowContext();
+    Mockito.clearInvocations(allow.getAuthorizer());
+    assertTrue(
+        AuthorizationUtils.canEditStructuredProperties(
+            TEST_DATASET_URN, allow, Collections.emptyList()));
+    ArgumentCaptor<AuthorizationRequest> requestCaptor =
+        ArgumentCaptor.forClass(AuthorizationRequest.class);
+    Mockito.verify(allow.getAuthorizer(), Mockito.atLeastOnce()).authorize(requestCaptor.capture());
+    assertTrue(
+        requestCaptor.getAllValues().stream()
+            .allMatch(
+                request ->
+                    request.getSubResources() == null || request.getSubResources().isEmpty()));
+
+    assertFalse(
+        AuthorizationUtils.canEditStructuredProperties(
+            TEST_DATASET_URN, getMockDenyContext(), Collections.emptyList()));
   }
 
   @Test

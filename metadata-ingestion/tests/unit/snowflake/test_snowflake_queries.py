@@ -3,7 +3,7 @@ import itertools
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 from unittest.mock import Mock, patch
 
 import pytest
@@ -469,36 +469,6 @@ class TestSnowflakeQueriesExtractorOptimization:
 
         return extractor
 
-    def test_skip_query_fetch_when_all_features_disabled(self):
-        """Test that query fetching is skipped when all query features are disabled."""
-        extractor = self._create_mock_extractor(
-            include_lineage=False,
-            include_queries=False,
-            include_usage_statistics=False,
-            include_query_usage_statistics=False,
-            include_operations=False,
-        )
-
-        # Mock the fetch methods
-        with (
-            patch.object(extractor, "fetch_users", return_value={}) as mock_fetch_users,
-            patch.object(
-                extractor, "fetch_copy_history", return_value=[]
-            ) as mock_fetch_copy_history,
-            patch.object(
-                extractor, "fetch_query_log", return_value=[]
-            ) as mock_fetch_query_log,
-        ):
-            # Execute the method
-            list(extractor.get_workunits_internal())
-
-            # Verify fetch_users was called (always needed for setup)
-            mock_fetch_users.assert_called_once()
-
-            # Verify expensive fetches were NOT called
-            mock_fetch_copy_history.assert_not_called()
-            mock_fetch_query_log.assert_not_called()
-
     def test_fetch_queries_when_lineage_enabled(self):
         """Test that query fetching happens when lineage is enabled."""
         extractor = self._create_mock_extractor(
@@ -711,6 +681,56 @@ class TestSnowflakeQueryParser:
         assert result.session_id == "session_123"
         assert result.default_db == "test_db"
         assert result.default_schema == "test_schema"
+
+    def test_refresh_dynamic_table_statement_is_filtered(self):
+        """fetch_query_log drops dynamic-table refresh bookkeeping statements before parsing,
+        so they feed neither lineage nor usage (and cannot cross-attribute)."""
+        config = SnowflakeQueriesExtractorConfig(
+            window=BaseTimeWindowConfig(
+                start_time=datetime(2021, 1, 1, tzinfo=timezone.utc),
+                end_time=datetime(2021, 1, 2, tzinfo=timezone.utc),
+            ),
+        )
+        mock_identifiers = Mock(spec=SnowflakeIdentifierBuilder)
+        mock_identifiers.platform = "snowflake"
+        mock_identifiers.identifier_config = SnowflakeIdentifierConfig()
+        mock_identifiers.get_user_identifier = Mock(return_value="u")
+
+        extractor = SnowflakeQueriesExtractor(
+            connection=Mock(),
+            config=config,
+            structured_report=Mock(),
+            filters=Mock(),
+            identifiers=mock_identifiers,
+        )
+
+        parsed_query_types = []
+
+        def spy(row, users):
+            parsed_query_types.append(row["QUERY_TYPE"])
+            return iter(())
+
+        with (
+            patch.object(extractor, "_parse_audit_log_row", side_effect=spy),
+            patch.object(
+                extractor.structured_reporter,
+                "report_exc",
+                return_value=contextlib.nullcontext(),
+            ),
+            patch.object(
+                extractor.connection,
+                "query",
+                return_value=[
+                    {"QUERY_TYPE": "REFRESH_DYNAMIC_TABLE_AT_REFRESH_VERSION"},
+                    {"QUERY_TYPE": "SELECT"},
+                ],
+            ),
+        ):
+            list(extractor.fetch_query_log({}))
+
+        # The refresh row is dropped before the parser; only the SELECT reaches it.
+        assert parsed_query_types == ["SELECT"]
+        assert extractor.report.num_dynamic_table_refresh_stmts_filtered == 1
 
     def test_parse_query_with_valid_columns_returns_preparsed_query(self):
         """Test that queries with all valid column names return PreparsedQuery."""
@@ -2237,6 +2257,70 @@ class TestStreamUpstreamMultiTableInsert:
         assert isinstance(results[0], ObservedQuery)
         assert extractor.report.num_create_temp_view_queries_observed == 1
 
+    @pytest.mark.parametrize(
+        "prefix, select_list",
+        [
+            ("", "id"),
+            ("-- refresh the interactive table nightly\n", "id"),
+            ("-- create interactive table for daily sums\n", "id"),
+            ("", "id as target_lag"),
+        ],
+    )
+    def test_interactive_table_ctas_falls_back_with_rewritten_text(
+        self, prefix, select_list
+    ):
+        """ACCESS_HISTORY omits the CTAS target of an interactive table -> parse the text."""
+        extractor = self._create_mock_extractor()
+        row = self._audit_row(
+            query_text=(
+                f"{prefix}create or replace interactive table db.s.it cluster by (id) "
+                f"as select {select_list} from db.s.src"
+            ),
+            direct_objects_accessed=[
+                {
+                    "objectName": "DB.S.SRC",
+                    "objectDomain": "Table",
+                    "columns": [{"columnName": "ID"}],
+                }
+            ],
+            objects_modified=[],
+        )
+        row["QUERY_TYPE"] = "CREATE_TABLE_AS_SELECT"
+
+        results = list(extractor._parse_audit_log_row(row, {}))
+
+        assert len(results) == 1
+        assert isinstance(results[0], ObservedQuery)
+        assert f"{prefix}create or replace table db.s.it" in results[0].query
+        assert extractor.report.num_interactive_table_ctas_observed == 1
+
+    @pytest.mark.parametrize(
+        "columns", ["", "(id int comment 'built as select from src') "]
+    )
+    def test_dynamic_interactive_table_ctas_is_not_parsed(self, columns):
+        """A TARGET_LAG create gets lineage from its definition, not the query log."""
+        extractor = self._create_mock_extractor()
+        row = self._audit_row(
+            query_text=(
+                f"create or replace interactive table db.s.it {columns}cluster by (id) "
+                "target_lag = '1 minute' warehouse = wh as select id from db.s.src"
+            ),
+            direct_objects_accessed=[
+                {
+                    "objectName": "DB.S.SRC",
+                    "objectDomain": "Table",
+                    "columns": [{"columnName": "ID"}],
+                }
+            ],
+            objects_modified=[],
+        )
+        row["QUERY_TYPE"] = "CREATE_TABLE_AS_SELECT"
+
+        results = list(extractor._parse_audit_log_row(row, {}))
+
+        assert not any(isinstance(r, ObservedQuery) for r in results)
+        assert extractor.report.num_interactive_table_ctas_observed == 0
+
     def test_single_target_clean_stream_uses_preparsed_path(self):
         """Single-target stream INSERT with clean metadata -> PreparsedQuery with CLL."""
         extractor = self._create_mock_extractor()
@@ -2982,7 +3066,7 @@ class TestTablesForDatabaseQueryWithFilter:
     def test_tables_for_database_no_filter(self):
         """Test tables_for_database generates valid SQL without filter."""
         query = SnowflakeQuery.tables_for_database(
-            "TEST_DB", table_types={"BASE TABLE", "EXTERNAL TABLE"}
+            "TEST_DB", table_types={"BASE TABLE", "EXTERNAL TABLE", "INTERACTIVE TABLE"}
         )
 
         # Should be parseable by sqlglot
@@ -3002,7 +3086,7 @@ class TestTablesForDatabaseQueryWithFilter:
         )
         query = SnowflakeQuery.tables_for_database(
             "TEST_DB",
-            table_types={"BASE TABLE", "EXTERNAL TABLE"},
+            table_types={"BASE TABLE", "EXTERNAL TABLE", "INTERACTIVE TABLE"},
             table_filter=table_filter,
         )
 
@@ -3018,28 +3102,30 @@ class TestTablesForDatabaseQueryWithFilter:
 
     def test_tables_for_database_with_table_types(self):
         """Test tables_for_database correctly applies table_types filtering."""
-        # Default includes both BASE TABLE and EXTERNAL TABLE
         query_default = SnowflakeQuery.tables_for_database(
-            "TEST_DB", table_types={"BASE TABLE", "EXTERNAL TABLE"}
+            "TEST_DB", table_types={"BASE TABLE", "EXTERNAL TABLE", "INTERACTIVE TABLE"}
         )
         assert "'BASE TABLE'" in query_default
         assert "'EXTERNAL TABLE'" in query_default
+        assert "'INTERACTIVE TABLE'" in query_default
         assert "COALESCE(is_dynamic" not in query_default
 
-        # Only BASE TABLE (excludes external tables)
         query_base_only = SnowflakeQuery.tables_for_database(
             "TEST_DB", table_types={"BASE TABLE"}
         )
         assert "'BASE TABLE'" in query_base_only
         assert "'EXTERNAL TABLE'" not in query_base_only
+        assert "'INTERACTIVE TABLE'" not in query_base_only
 
         # Exclude dynamic tables (uses COALESCE to handle NULL values)
         query_no_dynamic = SnowflakeQuery.tables_for_database(
             "TEST_DB",
-            table_types={"BASE TABLE", "EXTERNAL TABLE"},
+            table_types={"BASE TABLE", "EXTERNAL TABLE", "INTERACTIVE TABLE"},
             exclude_dynamic_tables=True,
         )
         assert "COALESCE(is_dynamic, 'NO') = 'NO'" in query_no_dynamic
+        # Lag-refreshing interactive tables report IS_DYNAMIC='YES' but stay in.
+        assert "OR table_type = 'INTERACTIVE TABLE'" in query_no_dynamic
 
         # Only BASE TABLE and exclude dynamic tables
         query_base_no_dynamic = SnowflakeQuery.tables_for_database(
@@ -3794,3 +3880,228 @@ class TestColumnCaseInParsedLineage:
         assert isinstance(entry, PreparsedQuery)
         assert entry.column_usage is not None
         assert set(entry.column_usage[self.UPSTREAM]) == {expected}
+
+
+class TestDynamicTableLineageSuppression:
+    """Query-log rows that WRITE a dynamic table (the CUSTOM_INCREMENTAL refresh MERGE, or a
+    CREATE ... AS SELECT) are dropped before parsing, so the definition/INPUTS path is authoritative
+    for dynamic-table lineage and the spurious self-loop / phantom-CLL edges never get emitted."""
+
+    def _extractor(self, dynamic_table_identifiers):
+        mock_connection = Mock()
+        mock_connection.query.return_value = []
+        config = SnowflakeQueriesExtractorConfig(
+            window=BaseTimeWindowConfig(
+                start_time=datetime(2026, 4, 30, tzinfo=timezone.utc),
+                end_time=datetime(2026, 4, 30, 23, 59, 59, tzinfo=timezone.utc),
+            ),
+        )
+        structured_report = SourceReport()
+        return SnowflakeQueriesExtractor(
+            connection=mock_connection,
+            config=config,
+            structured_report=structured_report,
+            filters=Mock(spec=SnowflakeFilter),
+            identifiers=SnowflakeIdentifierBuilder(
+                identifier_config=SnowflakeIdentifierConfig(),
+                structured_reporter=structured_report,
+            ),
+            redundant_run_skip_handler=None,
+            dynamic_table_identifiers=dynamic_table_identifiers,
+        )
+
+    def _row(self, objects_modified, query_id="dt-q1", query_type="MERGE"):
+        return {
+            "QUERY_ID": query_id,
+            "ROOT_QUERY_ID": None,
+            "QUERY_TEXT": "merge into prod.public.my_dt as t using (...) on ...",
+            "QUERY_TYPE": query_type,
+            "SESSION_ID": "s1",
+            "USER_NAME": "u",
+            "ROLE_NAME": "r",
+            "QUERY_START_TIME": datetime(2026, 4, 30, 12, 0, 0, tzinfo=timezone.utc),
+            "END_TIME": datetime(2026, 4, 30, 12, 0, 1, tzinfo=timezone.utc),
+            "QUERY_DURATION": 1,
+            "ROWS_INSERTED": 0,
+            "ROWS_UPDATED": 0,
+            "ROWS_DELETED": 0,
+            "DEFAULT_DB": "prod",
+            "DEFAULT_SCHEMA": "public",
+            "QUERY_COUNT": 1,
+            "QUERY_SECONDARY_FINGERPRINT": None,
+            "DIRECT_OBJECTS_ACCESSED": json.dumps(
+                [
+                    {
+                        "objectName": "prod.public.src",
+                        "objectDomain": "Table",
+                        "columns": [],
+                    }
+                ]
+            ),
+            "OBJECTS_MODIFIED": json.dumps(objects_modified),
+            "OBJECT_MODIFIED_BY_DDL": None,
+        }
+
+    def _dt_identifier(self):
+        ids = SnowflakeIdentifierBuilder(
+            identifier_config=SnowflakeIdentifierConfig(),
+            structured_reporter=SourceReport(),
+        )
+        return ids.get_dataset_identifier_from_qualified_name("PROD.PUBLIC.MY_DT")
+
+    def _modified(self, object_name):
+        return [{"objectName": object_name, "objectDomain": "Table", "columns": []}]
+
+    def _reached_parser(self, extractor, rows):
+        """Drive fetch_query_log over `rows`; return the QUERY_IDs that reached the parser (i.e. were
+        not dropped by the pre-parse filters)."""
+        reached = []
+
+        def spy(row, users):
+            reached.append(row.get("QUERY_ID"))
+            return iter(())
+
+        with (
+            patch.object(extractor, "_parse_audit_log_row", side_effect=spy),
+            patch.object(
+                extractor.structured_reporter,
+                "report_exc",
+                return_value=contextlib.nullcontext(),
+            ),
+            patch.object(extractor.connection, "query", return_value=rows),
+        ):
+            list(extractor.fetch_query_log({}))
+        return reached
+
+    def test_dynamic_table_write_dropped_regular_kept(self):
+        """A row writing a known dynamic table is dropped before parsing; a row writing a regular
+        table is not."""
+        dt_id = self._dt_identifier()
+        extractor = self._extractor(dynamic_table_identifiers={dt_id})
+        rows = [
+            self._row(self._modified("PROD.PUBLIC.MY_DT"), query_id="dt-row"),
+            self._row(
+                self._modified("PROD.PUBLIC.REGULAR_TABLE"), query_id="regular-row"
+            ),
+        ]
+
+        reached = self._reached_parser(extractor, rows)
+
+        assert reached == ["regular-row"]
+        assert extractor.report.num_dynamic_table_write_stmts_filtered == 1
+
+    def test_empty_dynamic_table_set_no_suppression(self):
+        """With no known dynamic tables (e.g. standalone queries mode) nothing is suppressed."""
+        extractor = self._extractor(dynamic_table_identifiers=set())
+        rows = [self._row(self._modified("PROD.PUBLIC.MY_DT"), query_id="dt-row")]
+
+        reached = self._reached_parser(extractor, rows)
+
+        assert reached == ["dt-row"]
+        assert extractor.report.num_dynamic_table_write_stmts_filtered == 0
+
+    def test_modified_object_missing_name_does_not_crash(self):
+        """A modified-object entry without objectName is skipped, not fatal (row reaches the parser)."""
+        dt_id = self._dt_identifier()
+        extractor = self._extractor(dynamic_table_identifiers={dt_id})
+        rows = [
+            self._row([{"objectDomain": "Table", "columns": []}], query_id="noname-row")
+        ]
+
+        reached = self._reached_parser(extractor, rows)
+
+        assert reached == ["noname-row"]
+        assert extractor.report.num_dynamic_table_write_stmts_filtered == 0
+
+    def test_malformed_objects_modified_does_not_abort_stage(self):
+        """Unexpected OBJECTS_MODIFIED shapes (invalid JSON, a non-list, a non-dict element, or a
+        non-string objectName) must not raise out of the pre-parse check, which would abort the whole
+        query-log stage and silently drop every remaining row. Each such row instead falls through to
+        the parser."""
+        dt_id = self._dt_identifier()
+        extractor = self._extractor(dynamic_table_identifiers={dt_id})
+        invalid_json = self._row(
+            self._modified("PROD.PUBLIC.REGULAR_TABLE"), query_id="invalid-json"
+        )
+        invalid_json["OBJECTS_MODIFIED"] = "{not valid json"  # unparseable string
+        non_list = self._row(
+            self._modified("PROD.PUBLIC.REGULAR_TABLE"), query_id="non-list"
+        )
+        non_list["OBJECTS_MODIFIED"] = json.dumps(
+            {"objectName": "PROD.PUBLIC.MY_DT"}
+        )  # a dict, not a list
+        non_dict_element = self._row(
+            self._modified("PROD.PUBLIC.REGULAR_TABLE"), query_id="non-dict-element"
+        )
+        non_dict_element["OBJECTS_MODIFIED"] = json.dumps(
+            ["a bare string"]
+        )  # a list whose element is not a dict
+        non_string_name = self._row(
+            self._modified("PROD.PUBLIC.REGULAR_TABLE"), query_id="non-string"
+        )
+        non_string_name["OBJECTS_MODIFIED"] = json.dumps(
+            [{"objectName": 123}]
+        )  # objectName is not a string
+        good = self._row(self._modified("PROD.PUBLIC.REGULAR_TABLE"), query_id="good")
+
+        reached = self._reached_parser(
+            extractor,
+            [invalid_json, non_list, non_dict_element, non_string_name, good],
+        )
+
+        # No malformed row raised out of the pre-parse filter, so every row reached the parser.
+        assert reached == [
+            "invalid-json",
+            "non-list",
+            "non-dict-element",
+            "non-string",
+            "good",
+        ]
+
+    def test_collect_and_lookup_use_matching_identifier_forms(self):
+        """The seam: the DT set is BUILT with get_dataset_identifier (as _process_tables does) but a
+        query-log row is matched with get_dataset_identifier_from_qualified_name. If those two ever
+        normalize the same table differently, suppression silently stops, so pin them with real
+        builders (no mocks, no building the set via the lookup method)."""
+        ids = SnowflakeIdentifierBuilder(
+            identifier_config=SnowflakeIdentifierConfig(),
+            structured_reporter=SourceReport(),
+        )
+        dt_id = ids.get_dataset_identifier(
+            "MY_DT", "PUBLIC", "PROD"
+        )  # the collection method
+        extractor = self._extractor(dynamic_table_identifiers={dt_id})
+        rows = [self._row(self._modified("PROD.PUBLIC.MY_DT"), query_id="dt-row")]
+
+        reached = self._reached_parser(extractor, rows)
+
+        assert reached == []  # dropped: the lookup form matched the collected form
+        assert extractor.report.num_dynamic_table_write_stmts_filtered == 1
+
+    def test_dynamic_table_identifiers_held_by_reference_reflects_late_population(self):
+        """The extractor holds the DT identifier set by reference, so tables discovered after it is
+        constructed are still suppressed. A copy would silently turn a construct-before-discovery
+        reordering into a no-op."""
+        shared: Set[str] = (
+            set()
+        )  # empty at construction, as if built before schema discovery
+        extractor = self._extractor(dynamic_table_identifiers=shared)
+        shared.add(self._dt_identifier())  # discovery populates the set afterwards
+        rows = [self._row(self._modified("PROD.PUBLIC.MY_DT"), query_id="dt-row")]
+
+        reached = self._reached_parser(extractor, rows)
+
+        assert reached == []  # suppressed via the identifier added after construction
+
+    def test_parse_audit_log_row_accepts_preparsed_objects_modified(self):
+        """_parse_audit_log_row must accept an already-parsed OBJECTS_MODIFIED (a list) rather than
+        re-parsing it; json.loads on a list would raise TypeError."""
+        dt_id = self._dt_identifier()
+        extractor = self._extractor(dynamic_table_identifiers={dt_id})
+        row = self._row(self._modified("PROD.PUBLIC.REGULAR_TABLE"), query_id="regular")
+        row["OBJECTS_MODIFIED"] = self._modified(
+            "PROD.PUBLIC.REGULAR_TABLE"
+        )  # already parsed
+
+        # Must not raise (a missing isinstance guard would json.loads(list) -> TypeError).
+        list(extractor._parse_audit_log_row(row, {}))

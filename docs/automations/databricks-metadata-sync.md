@@ -32,6 +32,7 @@ The Databricks Metadata Sync automation provides comprehensive metadata synchron
 
 - **Automated Tag Propagation**: Seamlessly sync DataHub Tags to Unity Catalog tables, columns, catalogs, and schemas
 - **Description Synchronization**: Automatically propagate DataHub descriptions to Unity Catalog objects as comments
+- **Logical Model Descriptions**: Optionally sync the descriptions that tables and columns get from a logical model (see [Logical model descriptions](#logical-model-descriptions))
 - **Bidirectional Updates**: Maintain consistency by automatically removing Tags and descriptions from Unity Catalog when they are removed in DataHub
 - **Selective Propagation**: Configure specific Tags for propagation, or sync all Tags
 - **Historical Backfill**: Initialize Tags and Descriptions for assets on Databricks with current DataHub Tags & Descriptions.
@@ -63,6 +64,7 @@ _Note: If using governed tags, you may also need ASSIGN permission on the tag po
 
 - **MODIFY**: Required to update comments/descriptions on Unity Catalog objects (tables, columns, catalogs, schemas)
 - **SELECT**: Required alongside MODIFY for table and column description operations
+- **Ownership of views**: Databricks lets only a view's owner change its comments, so MODIFY isn't enough for views. To sync descriptions to a view and its columns, the service principal must own the view (or be a member of the group that owns it).
 
 ### Example Permission Configuration
 
@@ -152,6 +154,7 @@ Choose between:
 
 - **Tags**: Sync Tags for Tables, Columns, Catalogs, & Schemas (Unity Catalog only)
 - **Descriptions**: Sync descriptions for Tables, Columns, Catalogs & Schemas as comments (Unity Catalog & legacy Hive Metastore)
+  - **Sync descriptions from logical models**: Shown when **Descriptions** is selected. Off by default. See [Logical model descriptions](#logical-model-descriptions).
 
 <p align="center">
   <img width="60%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/automation/saas/databricks-metadata-sync/select-action.png" alt="Select Sync Action"/>
@@ -170,9 +173,17 @@ Complete the Databricks connection configuration:
 
 #### Required Connection Details
 
-- **Workspace URL**: Your Databricks workspace URL (e.g., `https://abcsales.cloud.databricks.com`)
-- **Warehouse ID**: The SQL warehouse ID used for executing for metadata operations (e.g., `fab3e5fg0bcbfc56`)
-- **Token**: Databricks personal access token or service principal token
+- **Workspace URL** (`workspace_url`): Your Databricks workspace URL (e.g., `https://abcsales.cloud.databricks.com`)
+- **Warehouse Id** (`warehouse_id`): The SQL warehouse ID used for executing for metadata operations (e.g., `fab3e5fg0bcbfc56`)
+- **Authentication Type**: How the automation signs in to Databricks. Pick one:
+
+| Authentication Type           | Fields                                                                                                                                            | Use for                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Personal Access Token         | **Personal Access Token** (`token`)                                                                                                               | A personal access token of a user or service principal                     |
+| OAuth M2M (Service Principal) | **Client ID** (`client_id`) and **Client Secret** (`client_secret`)                                                                               | An OAuth secret of a Databricks service principal. Both fields are needed. |
+| Azure AD (Service Principal)  | **Azure Tenant ID**, **Azure Client ID** and **Azure Client Secret** (`azure_auth.tenant_id`, `azure_auth.client_id`, `azure_auth.client_secret`) | A Microsoft Entra ID service principal on Azure Databricks                 |
+
+The automation fails to start if its recipe holds credentials for more than one type, or only one of `client_id` and `client_secret`. A recipe created through the API with no credentials at all uses Databricks' default authentication on the machine that runs the automation, such as `DATABRICKS_*` environment variables on a remote executor.
 
 <p align="center">
   <img width="60%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/automation/saas/databricks-metadata-sync/connection-config.png" alt="Connection Configuration"/>
@@ -193,6 +204,14 @@ Provide automation metadata:
 - **Category**: Select an appropriate category for organization
 
 Click **Save and Run** to activate the automation and begin real-time synchronization.
+
+## Which Assets the Automation Acts On
+
+The automation acts on every Databricks table and column in DataHub, and on the catalogs and schemas they belong to. It has no setting to limit it to some catalogs or schemas. It writes to `<catalog>.<schema>.<table>` in the workspace it connects to, taking those three parts from the end of the table's name in DataHub, so a platform instance in that name is ignored.
+
+If you ingest more than one Databricks workspace, each automation therefore also tries to write the tags and descriptions of the other workspaces' tables to its own workspace. Those writes fail where its workspace has no table with the same catalog, schema and table name, and change that table where it has one.
+
+The recipe also accepts a top-level `platform_instance` setting. It doesn't limit which assets the automation writes to, and it currently has no effect on the sync.
 
 ## Historical Data Synchronization
 
@@ -231,6 +250,17 @@ Confirm successful metadata syncing by examining Unity Catalog objects:
 2. **Browse Catalog**: Open the Unity Catalog explorer
 3. **Inspect Objects**: Select tables or columns to view applied tags and comments
 
+## Logical model descriptions
+
+When you sync Descriptions, you can also select **Sync descriptions from logical models** (off by default, since it replaces existing comments). Descriptions that a table or column gets from its logical model are then synced as comments, unless it has a description edited in DataHub, which always wins. Descriptions that arrive through lineage are not synced. Initialize writes the logical-model description of every linked table and column.
+
+:::note Limitations
+
+- Removing a logical-model description does not clear the comment in Databricks. Clear it there too, or the next ingestion imports it back.
+- Clearing a description edited in DataHub leaves the Databricks comment unchanged instead of restoring the logical-model description. Run Initialize to write it again.
+
+:::
+
 ## Troubleshooting
 
 ### Common Issues and Solutions
@@ -244,7 +274,7 @@ Confirm successful metadata syncing by examining Unity Catalog objects:
 #### Connection Issues
 
 - Validate Databricks workspace URL format
-- Ensure access token is valid and not expired
+- Ensure the access token or OAuth client secret is valid and not expired
 - Verify warehouse ID is correct and accessible
 - Check network connectivity between DataHub and Databricks
 

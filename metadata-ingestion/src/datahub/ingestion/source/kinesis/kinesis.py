@@ -61,6 +61,7 @@ class KinesisRegionKey(ContainerKey):
     "Opt-in via `glue_schema_registry.enabled` (AWS Glue Schema Registry)",
 )
 @capability(SourceCapability.DELETION_DETECTION, "Via stateful ingestion")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Defaults to the AWS account id")
 class KinesisSource(StatefulIngestionSourceBase, TestableSource):
     """DataHub ingestion source for AWS Kinesis.
 
@@ -203,7 +204,7 @@ class KinesisSource(StatefulIngestionSourceBase, TestableSource):
         yield from gen_containers(
             container_key=region_key,
             name=region,
-            sub_types=[GenericContainerSubTypes.KINESIS_REGION.value],
+            sub_types=[GenericContainerSubTypes.AWS_REGION.value],
             description=f"AWS region {region}",
             external_url=f"https://console.aws.amazon.com/kinesis/home?region={region}",
         )

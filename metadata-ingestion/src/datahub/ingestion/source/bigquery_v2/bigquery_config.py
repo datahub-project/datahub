@@ -2,10 +2,20 @@ import logging
 import re
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from pydantic import (
     Field,
+    NonNegativeInt,
     PositiveInt,
     PrivateAttr,
     ValidationInfo,
@@ -13,7 +23,14 @@ from pydantic import (
     model_validator,
 )
 
-from datahub.configuration.common import AllowDenyPattern, ConfigModel, HiddenFromDocs
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigModel,
+    Filters,
+    HiddenFromDocs,
+    Qualifier,
+    SupportedSources,
+)
 from datahub.configuration.env_vars import get_bigquery_schema_parallelism
 from datahub.configuration.source_common import (
     EnvConfigMixin,
@@ -25,14 +42,26 @@ from datahub.configuration.time_window_config import (
     BucketDuration,
 )
 from datahub.configuration.validate_field_removal import pydantic_removed_field
+from datahub.ingestion.agent.verdicts import ancestors_in
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationSourceConfigMixin,
 )
 from datahub.ingestion.source.bigquery_v2.bigquery_connection import (
     BigQueryConnectionConfig,
 )
+from datahub.ingestion.source.common.subtypes import (
+    DatasetContainerSubTypes,
+    DatasetSubTypes,
+)
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
-from datahub.ingestion.source.sql.sql_config import SQLCommonConfig, SQLFilterConfig
+from datahub.ingestion.source.profiling.config import (
+    ProfilingConfig,
+    coerce_profiling_config_instance,
+)
+from datahub.ingestion.source.sql.sql_config import (
+    SQLCommonConfig,
+    SQLFilterConfig,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulLineageConfigMixin,
     StatefulProfilingConfigMixin,
@@ -42,6 +71,9 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 from datahub.ingestion.source.usage.usage_common import BaseUsageConfig
 
 logger = logging.getLogger(__name__)
+
+# Shared with BigQueryQueriesExtractorConfig so the two generated docs stay in sync.
+CAPTURE_JOB_LABELS_DESCRIPTION = "If enabled, capture BigQuery job labels (for example the `airflow-dag` and `airflow-task` labels set by Airflow's `BigQueryInsertJobOperator`) as custom properties on Query entities. When the same query runs with different labels, the most recently observed labels are kept."
 
 DEFAULT_BQ_SCHEMA_PARALLELISM = get_bigquery_schema_parallelism()
 
@@ -70,6 +102,14 @@ EXTRACT_COLUMN_LINEAGE_IGNORED_MESSAGE: str = (
     "`include_column_lineage_with_gcs`."
 )
 
+# Emitted both at config-validation time and into the ingestion report, so it lives here
+# rather than being duplicated at the two call sites.
+LINKED_DATASET_LINEAGE_NEEDS_TABLE_LINEAGE_MESSAGE = (
+    "`include_linked_dataset_lineage` is set but `include_table_lineage` is False; "
+    "the linked-dataset COPY lineage (the feature's main output) will not be emitted. "
+    "Subtype and source properties are still emitted when `include_schema_metadata` is enabled."
+)
+
 # Regexp for sharded tables.
 # A sharded table is a table that has a suffix of the form _yyyymmdd or yyyymmdd, where yyyymmdd is a date.
 # The regexp checks for valid dates in the suffix (e.g. 20200101, 20200229, 20201231) and if the date is not valid
@@ -77,6 +117,104 @@ EXTRACT_COLUMN_LINEAGE_IGNORED_MESSAGE: str = (
 _BIGQUERY_DEFAULT_SHARDED_TABLE_REGEX: str = (
     "((.+\\D)[_$]?)?(\\d\\d\\d\\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))$"
 )
+
+
+class BigQueryProfilingConfig(ProfilingConfig):
+    # Redeclared with Annotated[...] so schema_extra.supported_sources survives
+    # on the subclass -- a plain redeclaration drops it.
+    use_sampling: Annotated[bool, SupportedSources(["bigquery"])] = Field(
+        # On by default here, unlike the shared config: BigQuery implements sampling.
+        default=True,
+        description="Whether to profile column level stats on a sample of the table rather "
+        "than all of it. Smaller tables are not sampled.",
+    )
+
+    fallback_partition_values: Dict[str, Union[str, int, float]] = Field(
+        default_factory=dict,
+        description="Fallback values for partition columns when partition discovery fails. Keys are column "
+        "names, values are the fallback values to use (string, int, or float). For non-date columns, the "
+        "values are used directly. Example: {'batch': 'default', 'region': 'us-east-1'}",
+    )
+
+    partition_fetch_timeout: PositiveInt = Field(
+        default=30,
+        description="Timeout in seconds for each partition value fetch query. On timeout the "
+        "table is treated as having no discoverable partition, so it is either skipped or "
+        "(for require_partition_filter=false tables) profiled without a partition filter.",
+    )
+
+    partition_fetch_max_bytes_billed: Optional[PositiveInt] = Field(
+        default=None,
+        description="Optional ceiling (in bytes) on the data scanned by each partition-value "
+        "fetch query. These probes group by a partition column across the table, so on a very "
+        "large table they can scan a lot of data. Set this to fail such a probe fast instead "
+        "of billing for a full-column scan; on failure the table is treated as having no "
+        "discoverable partition. Left unset (no cap) by default because a low ceiling would "
+        "spuriously fail discovery on legitimately large tables; `partition_fetch_timeout` "
+        "already bounds runaway probes by time.",
+    )
+
+    copy_partition_field_profiles_to_full_table_profile: bool = Field(
+        default=False,
+        description="When profiling a partition, also emit a full-table profile "
+        "(`partitionSpec.partition` of `FULL_TABLE_SNAPSHOT (from partition <id>)`, the "
+        "profile the dataset Stats tab shows first) whose column stats are copied from "
+        "that partition profile. Off by default. The copied column stats still describe "
+        "only the profiled partition, but the UI labels them as full-table stats. For a "
+        "sharded table the partition is the latest shard. `rowCount` on the full-table "
+        "profile stays the table total. Sampled partitions and partition "
+        "profiles without column stats are not copied; the report lists them. Each "
+        "profiling run shows twice in profiling history. Turning this off later does not "
+        "remove copies already emitted: the latest copy keeps taking precedence over "
+        "partition profiles until a newer full-table profile replaces it.",
+    )
+
+    profiling_row_limit: NonNegativeInt = Field(
+        default=1000000,
+        description="Maximum number of rows returned to the profiler for a table (applied as a LIMIT "
+        "on generated profiling SQL); distinct from `sample_size`, which controls row-level "
+        "sampling. A LIMIT does not cap BigQuery bytes scanned. Set to 0 to disable this row "
+        "limit, though a safety LIMIT still applies to unpartitioned tables above ~1M rows.",
+    )
+
+    skip_stale_tables: bool = Field(
+        default=False,
+        description="Opt-in: skip profiling for tables not modified within `staleness_threshold_days` "
+        "(default 365). Uses last_altered (BigQuery's last_modified_time) for both regular and "
+        "external tables. This helps avoid profiling abandoned or archived tables. Disabled by "
+        "default; set to true to enable.",
+    )
+
+    staleness_threshold_days: PositiveInt = Field(
+        default=365,
+        description="Number of days after which a table is considered stale and profiling will be skipped "
+        "if skip_stale_tables is enabled. Must be positive; disable the behavior with "
+        "skip_stale_tables=false rather than setting this to 0.",
+    )
+
+    partition_datetime_window_days: Optional[NonNegativeInt] = Field(
+        default=None,
+        description="Opt-in: limit profiling to partitions within this many days from the selected partition "
+        "date. For example, if set to 30 and the selected partition is '2025-08-15', only partitions from "
+        "'2025-07-16' to '2025-08-15' will be included in profiling. Defaults to None (windowing disabled); "
+        "set to a number of days to enable. This helps focus profiling on recent data patterns and improves "
+        "performance.",
+    )
+
+    @field_validator("fallback_partition_values", mode="before")
+    @classmethod
+    def reject_bool_fallback_values(cls, v: object) -> object:
+        # Must run in mode="before": a YAML `true`/`false` is otherwise coerced to 1/0 by
+        # the Union[str, int, float] field before an after-validator sees it (bool is an
+        # int subclass), so the wrong partition could be selected silently. Inspect the
+        # raw mapping here and reject bools; leave other shapes for normal validation.
+        if isinstance(v, dict):
+            for col, val in v.items():
+                if isinstance(val, bool):
+                    raise ValueError(
+                        f"fallback_partition_values[{col!r}] must be a string, int, or float, not bool"
+                    )
+        return v
 
 
 class BigQueryBaseConfig(ConfigModel):
@@ -213,8 +351,24 @@ class GcsDatasetLineageProviderConfigBase(ConfigModel):
     )
 
 
+def _qualify_dataset_regex(regex: str) -> str:
+    r"""A `dataset_pattern` entry with no `.` names the dataset alone, so it is
+    made to match `<project_id>.<dataset_name>`: `a` becomes `.*\.a`. An entry
+    with a `|` is also wrapped in a group, `a|b` becomes `.*\.(?:a|b)`, so every
+    alternative stays behind the prefix. An entry with a `.` is taken to name
+    the project already and is kept as written, including a dataset-name regex
+    such as `staging_.*`: write `.*\.staging_.*` instead.
+    """
+    if "." in regex:
+        return regex
+    anchor, body = ("^", regex[1:]) if regex.startswith("^") else ("", regex)
+    if "|" in body:
+        body = "(?:" + body + ")"
+    return anchor + r".*\." + body
+
+
 class BigQueryFilterConfig(SQLFilterConfig):
-    project_ids: List[str] = Field(
+    project_ids: Annotated[List[str], Qualifier()] = Field(
         default_factory=list,
         description=(
             "Ingests specified project_ids. Use this property if you want to specify what projects to ingest or "
@@ -232,12 +386,23 @@ class BigQueryFilterConfig(SQLFilterConfig):
         ),
     )
 
-    project_id_pattern: AllowDenyPattern = Field(
+    project_id_pattern: Annotated[
+        AllowDenyPattern, Filters(DatasetContainerSubTypes.BIGQUERY_PROJECT)
+    ] = Field(
         default=AllowDenyPattern.allow_all(),
         description="Regex patterns for project_id to filter in ingestion.",
     )
 
-    dataset_pattern: AllowDenyPattern = Field(
+    # Annotated so the probe resolves Schema to *this* field. Without the hint it
+    # falls back to the `<kind>_pattern` name convention, which finds the
+    # schema_pattern alias below -- and that alias is allow-all unless the recipe
+    # sets it, so `probe filter --kind Schema` reported every dataset included
+    # while ingestion filtered on dataset_pattern and excluded most of them. A
+    # verdict that says "this will be ingested" about something that will not is
+    # the failure the command exists to prevent.
+    dataset_pattern: Annotated[
+        AllowDenyPattern, Filters(DatasetContainerSubTypes.SCHEMA)
+    ] = Field(
         default=AllowDenyPattern.allow_all(),
         description="Regex patterns for dataset to filter in ingestion. Specify regex to only match the schema name. "
         "e.g. to match all tables in schema analytics, use the regex 'analytics'",
@@ -257,39 +422,42 @@ class BigQueryFilterConfig(SQLFilterConfig):
     )
 
     # NOTE: `schema_pattern` is added here only to hide it from docs.
+    # Deliberately not annotated with Filters(...): it is a deprecated alias that
+    # the validator below folds into dataset_pattern, and only when
+    # dataset_pattern is unset. Labelling it would point an agent at a field that
+    # is ignored whenever the canonical one is set.
     schema_pattern: HiddenFromDocs[AllowDenyPattern] = Field(
         default=AllowDenyPattern.allow_all(),
     )
 
     @model_validator(mode="after")
     def backward_compatibility_configs_set(self) -> Any:
-        dataset_pattern = self.dataset_pattern
-        schema_pattern = self.schema_pattern
-
+        # Patterns are replaced, never edited in place: a pattern that was
+        # already used caches its compiled regexes, and would keep matching
+        # the old entries. See AllowDenyPattern.with_fields.
         if (
-            dataset_pattern == AllowDenyPattern.allow_all()
-            and schema_pattern != AllowDenyPattern.allow_all()
+            self.dataset_pattern.is_allow_all()
+            and not self.schema_pattern.is_allow_all()
         ):
             logging.warning(
                 "dataset_pattern is not set but schema_pattern is set, using schema_pattern as dataset_pattern. "
                 "schema_pattern will be deprecated, please use dataset_pattern instead."
             )
-            self.dataset_pattern = schema_pattern
-            dataset_pattern = schema_pattern
+            self.dataset_pattern = self.schema_pattern.with_fields()
         elif (
-            dataset_pattern != AllowDenyPattern.allow_all()
-            and schema_pattern != AllowDenyPattern.allow_all()
+            not self.dataset_pattern.is_allow_all()
+            and not self.schema_pattern.is_allow_all()
         ):
             logging.warning(
                 "schema_pattern will be ignored in favour of dataset_pattern. schema_pattern will be deprecated,"
                 " please use dataset_pattern only."
             )
 
+        dataset_pattern = self.dataset_pattern
         match_fully_qualified_names = self.match_fully_qualified_names
 
         if (
-            dataset_pattern is not None
-            and dataset_pattern != AllowDenyPattern.allow_all()
+            not dataset_pattern.is_allow_all()
             and match_fully_qualified_names is not None
             and not match_fully_qualified_names
         ):
@@ -299,17 +467,13 @@ class BigQueryFilterConfig(SQLFilterConfig):
                 "The config option `match_fully_qualified_names` is deprecated and will be "
                 "removed in a future release."
             )
-        elif match_fully_qualified_names and dataset_pattern is not None:
-            adjusted = False
-            for lst in [dataset_pattern.allow, dataset_pattern.deny]:
-                for i, pattern in enumerate(lst):
-                    if "." not in pattern:
-                        if pattern.startswith("^"):
-                            lst[i] = r"^.*\." + pattern[1:]
-                        else:
-                            lst[i] = r".*\." + pattern
-                        adjusted = True
-            if adjusted:
+        elif match_fully_qualified_names:
+            allow = [_qualify_dataset_regex(p) for p in dataset_pattern.allow]
+            deny = [_qualify_dataset_regex(p) for p in dataset_pattern.deny]
+            if allow != dataset_pattern.allow or deny != dataset_pattern.deny:
+                self.dataset_pattern = dataset_pattern.with_fields(
+                    allow=allow, deny=deny
+                )
                 logger.warning(
                     "`dataset_pattern` was adjusted to match against fully qualified schema names,"
                     " of the form `<project_id>.<dataset_name>`."
@@ -402,6 +566,19 @@ class BigQueryV2Config(
         "dataset-scoped but covers base tables only.",
     )
 
+    include_materialized_view_stats: bool = Field(
+        default=False,
+        description="Emit row count and size statistics for materialized views. Materialized view "
+        "stats are fetched from the BigQuery `tables.get` API (a metadata-only call that does not "
+        "scan data and does not require `profiling.enabled`). The stats are emitted as a "
+        "`datasetProfile` aspect so they appear in the DataHub UI Stats panel. Defaults to `False` "
+        "(opt-in): set to `True` to make one `tables.get` call per materialized view (capped at "
+        "1000 per dataset, after which remaining MVs in that dataset are ingested without stats) "
+        "and emit `datasetProfile` for them. The same call also populates the view's `lastModified` "
+        "in dataset properties. Both the fetch and the emit respect `view_pattern` and "
+        "`profile_pattern`, so excluded MVs make no API call.",
+    )
+
     debug_include_full_payloads: bool = Field(
         default=False,
         description="Include full payload into events. It is only for debugging and internal use.",
@@ -439,10 +616,26 @@ class BigQueryV2Config(
         default=True,
         description="If enabled, generate query popularity statistics. Only applicable if `use_queries_v2` is enabled.",
     )
+    capture_job_labels_as_query_properties: bool = Field(
+        default=False,
+        description=f"{CAPTURE_JOB_LABELS_DESCRIPTION} Only applicable if `use_queries_v2` is enabled.",
+    )
 
     @property
     def have_table_data_read_permission(self) -> bool:
         return self.use_tables_list_query_v2 or self.is_profiling_enabled()
+
+    def probe_ancestor_kinds(self, kind: str) -> Optional[Sequence[str]]:
+        # Datasets sit in projects, not databases: the SQL default would judge
+        # the project against a database_pattern BigQuery does not have.
+        return ancestors_in(
+            (
+                DatasetContainerSubTypes.BIGQUERY_PROJECT,
+                DatasetContainerSubTypes.SCHEMA,
+            ),
+            kind,
+            (DatasetSubTypes.TABLE, DatasetSubTypes.VIEW),
+        )
 
     column_limit: int = Field(
         default=300,
@@ -600,6 +793,16 @@ class BigQueryV2Config(
         "Set to True if your project has datasets in regions beyond `region-us` and `region-eu`.",
     )
 
+    profiling: BigQueryProfilingConfig = Field(
+        default_factory=BigQueryProfilingConfig,
+        description="Profiling related configs",
+    )
+
+    @field_validator("profiling", mode="before")
+    @classmethod
+    def coerce_profiling_config(cls, v: object) -> object:
+        return coerce_profiling_config_instance(v)
+
     pushdown_deny_usernames: List[str] = Field(
         default=[],
         description="List of user email patterns using SQL LIKE syntax (e.g., 'bot_%', '%@%.iam.gserviceaccount.com') "
@@ -694,7 +897,7 @@ class BigQueryV2Config(
         # Create a copy to avoid modifying the input dictionary, preventing state contamination in tests
         values = deepcopy(values)
         # Extra default SQLAlchemy option for better connection pooling and threading.
-        # https://docs.sqlalchemy.org/en/14/core/pooling.html#sqlalchemy.pool.QueuePool.params.max_overflow
+        # https://docs.sqlalchemy.org/en/20/core/pooling.html#sqlalchemy.pool.QueuePool.params.max_overflow
         values.setdefault("options", {}).setdefault("max_overflow", -1)
 
         return values
@@ -753,22 +956,11 @@ class BigQueryV2Config(
         return self
 
     @model_validator(mode="after")
-    def warn_linked_dataset_lineage_missing_dependencies(self) -> "BigQueryV2Config":
+    def warn_linked_dataset_lineage_needs_table_lineage(self) -> "BigQueryV2Config":
         # The COPY edge, this feature's main output, is gated on table lineage; with it
         # off the flag produces nothing, so warn rather than silently no-op.
         if self.include_linked_dataset_lineage and not self.include_table_lineage:
-            logger.warning(
-                "`include_linked_dataset_lineage` is set but `include_table_lineage` "
-                "is False - the linked-dataset COPY lineage is the feature's main "
-                "output and will not be emitted. Subtype and source properties are "
-                "still emitted."
-            )
-        if self.include_linked_dataset_lineage and not self.include_schema_metadata:
-            logger.warning(
-                "`include_linked_dataset_lineage` is set but `include_schema_metadata` "
-                "is False - linked datasets are detected during the schema pass, so "
-                "with it disabled nothing is detected and the feature is inert."
-            )
+            logger.warning(LINKED_DATASET_LINEAGE_NEEDS_TABLE_LINEAGE_MESSAGE)
         return self
 
     @model_validator(mode="after")

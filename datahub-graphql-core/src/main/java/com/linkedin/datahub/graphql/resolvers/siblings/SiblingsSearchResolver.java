@@ -22,6 +22,7 @@ import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
@@ -73,6 +74,7 @@ public class SiblingsSearchResolver implements DataFetcher<CompletableFuture<Scr
     final QueryContext context = environment.getContext();
     final ScrollAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final List<EntityType> entityTypes = resolveEntityTypes(input);
 
@@ -97,14 +99,12 @@ public class SiblingsSearchResolver implements DataFetcher<CompletableFuture<Scr
         _viewService,
         entityTypes,
         input.getQuery(),
-        SearchUtils.combineFilters(inputFilter, baseFilter),
+        FilterUtils.combineFilters(inputFilter, baseFilter),
         input.getViewUrn(),
         input.getSearchFlags(),
         input.getCount(),
         input.getScrollId(),
         input.getKeepAlive(),
-        List.of(),
-        List.of(),
         this.getClass().getSimpleName());
   }
 
@@ -149,7 +149,7 @@ public class SiblingsSearchResolver implements DataFetcher<CompletableFuture<Scr
 
     return new SiblingsSearchBatchLoader.Key(
         entity.getUrn(),
-        SearchUtils.getSearchEntityNames(context.getOperationContext(), entityTypes),
+        SearchUtils.getSearchEntityNames(context.getOperationContext(), entityTypes, null),
         query,
         ResolverUtils.buildFilter(null, input.getOrFilters()),
         input.getSearchFlags() == null

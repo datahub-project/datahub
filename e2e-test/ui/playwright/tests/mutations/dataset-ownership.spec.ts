@@ -12,10 +12,12 @@
  *   6-9. Add/remove group ownership (Business Owner, Data Steward, None, Technical Owner)
  */
 
+import type { Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/base-test';
 import { DatasetPage } from '../../pages/dataset.page';
 import { GroupsPage } from '../../pages/groups.page';
 import { LoginPage } from '../../pages/login.page';
+import { DomainTag } from '../../utils/test-tags';
 
 const testId = Math.floor(Math.random() * 100000);
 const username = `Example Name ${testId}`;
@@ -26,6 +28,18 @@ const groupName = `Test group ${testId}`;
 const DATASET_URN = 'urn:li:dataset:(urn:li:dataPlatform:hive,SampleCypressHiveDataset,PROD)';
 const DATASET_NAME = 'SampleCypressHiveDataset';
 
+/**
+ * Owned assets on a user or group profile come from search, which lags the ownership write.
+ * Wait for the profile to open, then reload until the dataset is listed.
+ */
+async function expectOwnedAssetAfterIndexing(page: Page, profileUrl: RegExp): Promise<void> {
+  await page.waitForURL(profileUrl);
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByText(DATASET_NAME)).toBeVisible({ timeout: 10000 });
+  }).toPass({ timeout: 60000 });
+}
+
 test.describe.skip('add, remove ownership for dataset', () => {
   test.describe.configure({ mode: 'serial' });
 
@@ -35,7 +49,7 @@ test.describe.skip('add, remove ownership for dataset', () => {
     });
   });
 
-  test('create test user and test group, add user to a group', async ({ page }) => {
+  test('create test user and test group, add user to a group', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const groupsPage = new GroupsPage(page);
     const loginPage = new LoginPage(page);
 
@@ -76,37 +90,41 @@ test.describe.skip('add, remove ownership for dataset', () => {
   });
 
   for (const ownerType of ['Business Owner', 'Data Steward', 'None', 'Technical Owner']) {
-    test(`open test dataset page, add and remove user ownership (${ownerType})`, async ({ page, logger, logDir }) => {
-      // userHref is dynamic — contains the test-run-specific testId in the URN
-      const userHref = `[href="/user/urn:li:corpuser:example${testId}@example.com/owner of"]`;
-      const datasetPage = new DatasetPage(page, logger, logDir);
-      await datasetPage.navigateToDataset(DATASET_URN);
-      await expect(page.getByText(DATASET_NAME)).toBeVisible({ timeout: 30000 });
-      await datasetPage.addOwner(username, ownerType);
-      // Verify in owned assets
-      // eslint-disable-next-line playwright/no-wait-for-timeout
-      await page.waitForTimeout(3000);
-      await page.getByText(username).click();
-      await expect(page.getByText(DATASET_NAME)).toBeVisible({ timeout: 30000 });
-      await datasetPage.navigateToDataset(DATASET_URN);
-      await datasetPage.removeOwner(username, userHref);
-    });
+    test(
+      `open test dataset page, add and remove user ownership (${ownerType})`,
+      { tag: [DomainTag.Catalog] },
+      async ({ page, logger, logDir }) => {
+        // userHref is dynamic — contains the test-run-specific testId in the URN
+        const userHref = `[href="/user/urn:li:corpuser:example${testId}@example.com/owner of"]`;
+        const datasetPage = new DatasetPage(page, logger, logDir);
+        await datasetPage.navigateToDataset(DATASET_URN);
+        await expect(page.getByText(DATASET_NAME)).toBeVisible({ timeout: 30000 });
+        await datasetPage.addOwner(username, ownerType);
+        // Verify in owned assets
+        await page.getByText(username).click();
+        await expectOwnedAssetAfterIndexing(page, /\/user\//);
+        await datasetPage.navigateToDataset(DATASET_URN);
+        await datasetPage.removeOwner(username, userHref);
+      },
+    );
   }
 
   for (const ownerType of ['Business Owner', 'Data Steward', 'None', 'Technical Owner']) {
-    test(`open test dataset page, add and remove group ownership (${ownerType})`, async ({ page, logger, logDir }) => {
-      // groupHref is dynamic — contains the test-run-specific testId in the URN
-      const groupHref = `[href="/group/urn:li:corpGroup:${testId}/owner of"]`;
-      const datasetPage = new DatasetPage(page, logger, logDir);
-      await datasetPage.navigateToDataset(DATASET_URN);
-      await expect(page.getByText(DATASET_NAME)).toBeVisible({ timeout: 30000 });
-      await datasetPage.addOwner(groupName, ownerType);
-      // eslint-disable-next-line playwright/no-wait-for-timeout
-      await page.waitForTimeout(3000);
-      await page.getByText(groupName).click();
-      await expect(page.getByText(DATASET_NAME)).toBeVisible({ timeout: 30000 });
-      await datasetPage.navigateToDataset(DATASET_URN);
-      await datasetPage.removeOwner(groupName, groupHref);
-    });
+    test(
+      `open test dataset page, add and remove group ownership (${ownerType})`,
+      { tag: [DomainTag.Catalog] },
+      async ({ page, logger, logDir }) => {
+        // groupHref is dynamic — contains the test-run-specific testId in the URN
+        const groupHref = `[href="/group/urn:li:corpGroup:${testId}/owner of"]`;
+        const datasetPage = new DatasetPage(page, logger, logDir);
+        await datasetPage.navigateToDataset(DATASET_URN);
+        await expect(page.getByText(DATASET_NAME)).toBeVisible({ timeout: 30000 });
+        await datasetPage.addOwner(groupName, ownerType);
+        await page.getByText(groupName).click();
+        await expectOwnedAssetAfterIndexing(page, /\/group\//);
+        await datasetPage.navigateToDataset(DATASET_URN);
+        await datasetPage.removeOwner(groupName, groupHref);
+      },
+    );
   }
 });

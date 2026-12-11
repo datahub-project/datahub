@@ -1,10 +1,12 @@
 import logging
-from datetime import datetime
-from typing import Dict, Iterable, List, Optional
+from collections import defaultdict
+from functools import partial
+from typing import (
+    Iterable,
+    List,
+    Optional,
+)
 
-import datahub.emitter.mce_builder as builder
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import add_entity_to_container, gen_containers
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SourceCapability,
@@ -16,71 +18,43 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import (
     CapabilityReport,
+    MetadataWorkUnitProcessor,
     SourceReport,
     TestableSource,
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.common.subtypes import (
-    BIContainerSubTypes,
-    DatasetSubTypes,
-)
+from datahub.ingestion.source.qlik_sense.app_state import QlikAppStateHandler
 from datahub.ingestion.source.qlik_sense.config import (
     Constant,
-    PlatformDetail,
     QlikSourceConfig,
     QlikSourceReport,
 )
-from datahub.ingestion.source.qlik_sense.data_classes import (
-    FIELD_TYPE_MAPPING,
-    KNOWN_DATA_PLATFORM_MAPPING,
-    App,
-    AppKey,
-    BoxType,
-    Chart,
-    QlikDataset,
-    QlikTable,
-    SchemaField as QlikDatasetSchemaField,
-    Sheet,
-    Space,
-    SpaceKey,
+from datahub.ingestion.source.qlik_sense.constants import (
+    CHECKPOINT_KEEP_FAILED_TITLE,
+    CHECKPOINT_TOO_LARGE_TITLE,
 )
 from datahub.ingestion.source.qlik_sense.qlik_api import QlikAPI
+from datahub.ingestion.source.qlik_sense.qlik_base_api import QlikBaseAPI
+from datahub.ingestion.source.qlik_sense.qlik_onprem_api import QlikOnPremAPI
+from datahub.ingestion.source.qlik_sense.source.end_of_run import EndOfRunMixin
+from datahub.ingestion.source.state.entity_removal_state import (
+    GenericCheckpointState,
+)
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalHandler,
+    auto_stale_entity_removal,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
-from datahub.metadata.com.linkedin.pegasus2avro.common import (
-    Status,
-    SubTypes,
-    TimeStamp,
+from datahub.ingestion.source_report.ingestion_stage import (
+    LINEAGE_EXTRACTION,
+    METADATA_EXTRACTION,
 )
-from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
-    DatasetLineageType,
-    DatasetProperties,
-    FineGrainedLineage,
-    FineGrainedLineageDownstreamType,
-    FineGrainedLineageUpstreamType,
-    Upstream,
-    UpstreamLineage,
+from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
+    AutoStaleEntityRemovalProcessor,
 )
-from datahub.metadata.com.linkedin.pegasus2avro.schema import (
-    MySqlDDL,
-    NullType,
-    SchemaField,
-    SchemaMetadata,
-)
-from datahub.metadata.schema_classes import (
-    AuditStampClass,
-    ChangeAuditStampsClass,
-    ChartInfoClass,
-    DashboardInfoClass,
-    DataPlatformInstanceClass,
-    OwnerClass,
-    OwnershipClass,
-    OwnershipTypeClass,
-    SchemaFieldDataTypeClass,
-)
-from datahub.sql_parsing.sqlglot_lineage import create_lineage_sql_parsed_result
 
 # Logger instance
 logger = logging.getLogger(__name__)
@@ -97,7 +71,7 @@ logger = logging.getLogger(__name__)
 )
 @capability(
     SourceCapability.LINEAGE_FINE,
-    "Disabled by default.",
+    "Enabled by default, can be disabled via configuration `include_column_lineage`",
 )
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @capability(
@@ -106,35 +80,157 @@ logger = logging.getLogger(__name__)
 )
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
-class QlikSenseSource(StatefulIngestionSourceBase, TestableSource):
+class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource):
     """
     This plugin extracts the following:
-    - Qlik Sense Spaces and Apps as Container.
-    - Qlik Datasets
+    - Qlik Sense Spaces (Cloud) or Streams (Enterprise on Windows) and Apps as Container.
+    - Qlik Datasets (Cloud)
+    - Tables of each app's data model
     - Sheets as dashboard and its charts
     """
 
-    config: QlikSourceConfig
-    reporter: QlikSourceReport
-    platform: str = "qlik-sense"
+    platform = "qlik-sense"
 
     def __init__(self, config: QlikSourceConfig, ctx: PipelineContext):
         super().__init__(config, ctx)
         self.config = config
         self.reporter = QlikSourceReport()
-        try:
-            self.qlik_api = QlikAPI(self.config)
-        except Exception as e:
-            logger.warning(e)
-            exit(
-                1
-            )  # Exit pipeline as we are not able to connect to Qlik Client Service.
+        self.ui_host = config.ui_hostname()
+        self._data_connections = None
+        self._file_sources_by_app = {}
+        self._app_space_ids = {}
+        self._apps_variables_unread = set()
+        self._only_added_tables = {}
+        self._apps_file_paths_unknown = set()
+        self._apps_with_includes = set()
+        self._reported_include_apps = set()
+        self._resolved_file_qris = set()
+        self._unmapped_files = {}
+        self._unmapped_qvd_files = set()
+        self._script_spellings = {}
+        self._script_spellings_built_from = None
+        self._linked_unmapped_files = set()
+        self._linked_storage_qvds = set()
+        self._superseded_file_urns = defaultdict(set)
+        self._share_file_urns = set()
+        self._share_file_instances = {}
+        self._kept_storage_file_stores = {}
+        self._unmapped_file_stores = defaultdict(dict)
+        self._app_end_of_run_urns = defaultdict(set)
+        self._app_read_unmapped_files = defaultdict(set)
+        self._app_read_graph_named = defaultdict(set)
+        self._app_qris = {}
+        self._lineage_upstreams = {}
+        self._upstream_graph_read_failures = []
+        self._apps_graph_named_kept = set()
+        self._graph_named_resources = {}
+        self._graph_resource_writers = {}
+        self._reload_files = {}
+        self._reload_files_unread = set()
+        self._reload_path_failures = []
+        self._unseen_spaces = {}
+        self._listed_space_names = None
+        self._graph_resource_readers = {}
+        self._allowed_space_ids = set()
+        self._reported_no_graph = False
+        self._unnamed_field_lineage = set()
+        self._datasets_without_qri = False
+        self._listed_dataset_qris = set()
+        self._excluded_datasets_without_qri = False
+        self._pending_table_lineage = []
+        self._pending_stored_files = []
+        self._app_table_urns_by_qri = {}
+        self._table_urns_by_app = {}
+        self._previous_app_table_urns = set()
+        self._apps_tables_known = set()
+        self._apps_tables_unknown = set()
+        self._apps_graph_tables_unresolved = set()
+        self._deferred_fingerprints = {}
+        self._app_qvds = {}
+        self._apps_qvds_unknown = {}
+        self._app_stored_files = {}
+        self._unresolved_qvd_loads = 0
+        self._unlabelled_qvd_loads = 0
+        self._binary_source_apps = (
+            set(self.config.on_prem.binary_file_to_app.values())
+            if self.config.on_prem is not None
+            else set()
+        )
+        self._app_urns = {}
+        self._kept_app_ids = set()
+        self._app_model_fields = {}
+        self._binary_links = []
+        self._apps_with_binary_tables = set()
+        self._last_parsed = None
+        self._data_model_fields = {}
+        self._dataset_store_sources = {}
+        self._dataset_store_field_sources = {}
+        self._dataset_store_fields_unknown = set()
+        self._untyped_tables = {}
+        self._dataset_field_types = {}
+        self._field_names_by_id = {}
+        # Owned here rather than by the automatic processor so that entities of
+        # apps skipped as unchanged or only partly read can be kept in the state.
+        self.stale_entity_removal_handler = StaleEntityRemovalHandler(
+            state_provider=self.state_provider,
+            report=self.reporter,
+            config=self.config,
+            state_type_class=GenericCheckpointState,
+            pipeline_name=ctx.pipeline_name,
+            run_id=ctx.run_id,
+            platform=self.platform,
+        )
+        self.app_state = QlikAppStateHandler(
+            state_provider=self.state_provider,
+            config=self.config,
+            pipeline_name=ctx.pipeline_name,
+            run_id=ctx.run_id,
+            stale_job_id=self.stale_entity_removal_handler.job_id
+            if self.stale_entity_removal_handler.is_checkpointing_enabled()
+            else None,
+        )
+        self._fingerprint_salt = None
+        self._change_check_failures = []
+        self._checkpoint_load_failures = []
+        self._checkpoint_unread_apps = set()
+        if config.skips_unchanged_apps() and not self._skips_unchanged_apps():
+            self.reporter.warning(
+                title="skip_unchanged_apps is ignored",
+                message="Skipping unchanged apps needs stateful ingestion, so every "
+                "app is read.",
+            )
+        self._warn_unused_on_prem_options()
+        self.qlik_api = self._create_api(self.config)
+
+    def _warn_unused_on_prem_options(self) -> None:
+        on_prem = self.config.on_prem
+        if on_prem is None:
+            return
+        if on_prem.binary_file_to_app and not on_prem.read_data_model:
+            self.reporter.warning(
+                title="binary_file_to_app is ignored",
+                message="It needs read_data_model: the tables a BINARY load brings "
+                "in are only known from the app's data model.",
+            )
+        if on_prem.server_cert_hostname and not on_prem.verify_server_hostname:
+            self.reporter.warning(
+                title="server_cert_hostname is not used for TLS",
+                message="verify_server_hostname is false, so it is only used for "
+                "Qlik UI URLs.",
+            )
+
+    @staticmethod
+    def _create_api(config: QlikSourceConfig) -> QlikBaseAPI:
+        return QlikOnPremAPI(config) if config.on_prem else QlikAPI(config)
 
     @staticmethod
     def test_connection(config_dict: dict) -> TestConnectionReport:
         test_report = TestConnectionReport()
         try:
-            QlikAPI(QlikSourceConfig.parse_obj_allow_extras(config_dict))
+            config = QlikSourceConfig.parse_obj_allow_extras(config_dict)
+            api = QlikSenseSource._create_api(config)
+            if isinstance(api, QlikOnPremAPI):
+                api.check_engine_port()
             test_report.basic_connectivity = CapabilityReport(capable=True)
         except Exception as e:
             test_report.basic_connectivity = CapabilityReport(
@@ -147,448 +243,15 @@ class QlikSenseSource(StatefulIngestionSourceBase, TestableSource):
         config = QlikSourceConfig.model_validate(config_dict)
         return cls(config, ctx)
 
-    def _gen_space_key(self, space_id: str) -> SpaceKey:
-        return SpaceKey(
-            space=space_id,
-            platform=self.platform,
-            instance=self.config.platform_instance,
+    def get_excluded_workunit_processors(self):
+        return [AutoStaleEntityRemovalProcessor]
+
+    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
+        processors = super().get_workunit_processors()
+        processors.append(
+            partial(auto_stale_entity_removal, self.stale_entity_removal_handler)
         )
-
-    def _gen_app_key(self, app_id: str) -> AppKey:
-        return AppKey(
-            app=app_id,
-            platform=self.platform,
-            instance=self.config.platform_instance,
-        )
-
-    def _get_audit_stamp(self, date: datetime, username: str) -> AuditStampClass:
-        return AuditStampClass(
-            time=int(date.timestamp() * 1000),
-            actor=builder.make_user_urn(username),
-        )
-
-    def _get_allowed_spaces(self) -> List[Space]:
-        all_spaces = self.qlik_api.get_spaces()
-        allowed_spaces = [
-            space
-            for space in all_spaces
-            if self.config.space_pattern.allowed(space.name)
-        ]
-        logger.info(f"Number of spaces = {len(all_spaces)}")
-        self.reporter.report_number_of_spaces(len(all_spaces))
-        logger.info(f"Number of allowed spaces = {len(allowed_spaces)}")
-        return allowed_spaces
-
-    def _gen_space_workunit(self, space: Space) -> Iterable[MetadataWorkUnit]:
-        """
-        Map Qlik space to Datahub container
-        """
-        owner_username: Optional[str] = None
-        if space.ownerId:
-            owner_username = self.qlik_api.get_user_name(space.ownerId)
-        yield from gen_containers(
-            container_key=self._gen_space_key(space.id),
-            name=space.name,
-            description=space.description,
-            sub_types=[BIContainerSubTypes.QLIK_SPACE],
-            extra_properties={Constant.TYPE: str(space.type)},
-            owner_urn=(
-                builder.make_user_urn(owner_username)
-                if self.config.ingest_owner and owner_username
-                else None
-            ),
-            external_url=f"https://{self.config.tenant_hostname}/catalog?space_filter={space.id}",
-            created=int(space.createdAt.timestamp() * 1000),
-            last_modified=int(space.updatedAt.timestamp() * 1000),
-        )
-
-    def _gen_entity_status_aspect(self, entity_urn: str) -> MetadataWorkUnit:
-        return MetadataChangeProposalWrapper(
-            entityUrn=entity_urn, aspect=Status(removed=False)
-        ).as_workunit()
-
-    def _gen_entity_owner_aspect(
-        self, entity_urn: str, user_name: str
-    ) -> MetadataWorkUnit:
-        aspect = OwnershipClass(
-            owners=[
-                OwnerClass(
-                    owner=builder.make_user_urn(user_name),
-                    type=OwnershipTypeClass.DATAOWNER,
-                )
-            ]
-        )
-        return MetadataChangeProposalWrapper(
-            entityUrn=entity_urn,
-            aspect=aspect,
-        ).as_workunit()
-
-    def _gen_dashboard_urn(self, dashboard_identifier: str) -> str:
-        return builder.make_dashboard_urn(
-            platform=self.platform,
-            platform_instance=self.config.platform_instance,
-            name=dashboard_identifier,
-        )
-
-    def _gen_dashboard_info_workunit(
-        self, sheet: Sheet, app_id: str
-    ) -> MetadataWorkUnit:
-        dashboard_urn = self._gen_dashboard_urn(sheet.id)
-        custom_properties: Dict[str, str] = {"chartCount": str(len(sheet.charts))}
-        dashboard_info_cls = DashboardInfoClass(
-            title=sheet.title,
-            description=sheet.description,
-            charts=[
-                builder.make_chart_urn(
-                    platform=self.platform,
-                    platform_instance=self.config.platform_instance,
-                    name=chart.qId,
-                )
-                for chart in sheet.charts
-            ],
-            lastModified=ChangeAuditStampsClass(
-                created=self._get_audit_stamp(sheet.createdAt, sheet.ownerId),
-                lastModified=self._get_audit_stamp(sheet.updatedAt, sheet.ownerId),
-            ),
-            customProperties=custom_properties,
-            dashboardUrl=f"https://{self.config.tenant_hostname}/sense/app/{app_id}/sheet/{sheet.id}/state/analysis",
-        )
-        return MetadataChangeProposalWrapper(
-            entityUrn=dashboard_urn, aspect=dashboard_info_cls
-        ).as_workunit()
-
-    def _gen_charts_workunit(
-        self, charts: List[Chart], input_tables: List[QlikTable], app_id: str
-    ) -> Iterable[MetadataWorkUnit]:
-        """
-        Map Qlik Chart to Datahub Chart
-        """
-        input_tables_urns: List[str] = []
-        for table in input_tables:
-            table_identifier = self._get_app_table_identifier(table)
-            if table_identifier:
-                input_tables_urns.append(self._gen_qlik_dataset_urn(table_identifier))
-
-        for chart in charts:
-            chart_urn = builder.make_chart_urn(
-                platform=self.platform,
-                platform_instance=self.config.platform_instance,
-                name=chart.qId,
-            )
-
-            yield self._gen_entity_status_aspect(chart_urn)
-
-            custom_properties = {
-                "Dimension": str(chart.qDimension),
-                "Measure": str(chart.qMeasure),
-            }
-
-            yield MetadataChangeProposalWrapper(
-                entityUrn=chart_urn,
-                aspect=ChartInfoClass(
-                    title=chart.title,
-                    description=chart.visualization,
-                    lastModified=ChangeAuditStampsClass(),
-                    customProperties=custom_properties,
-                    inputs=input_tables_urns,
-                ),
-            ).as_workunit()
-
-            yield from add_entity_to_container(
-                container_key=self._gen_app_key(app_id),
-                entity_type="chart",
-                entity_urn=chart_urn,
-            )
-
-    def _gen_sheets_workunit(self, app: App) -> Iterable[MetadataWorkUnit]:
-        """
-        Map Qlik Sheet to Datahub dashboard
-        """
-        for sheet in app.sheets:
-            dashboard_urn = self._gen_dashboard_urn(sheet.id)
-
-            yield self._gen_entity_status_aspect(dashboard_urn)
-
-            yield self._gen_dashboard_info_workunit(sheet, app.id)
-
-            yield from add_entity_to_container(
-                container_key=self._gen_app_key(app.id),
-                entity_type="dashboard",
-                entity_urn=dashboard_urn,
-            )
-
-            dpi_aspect = self._gen_dataplatform_instance_aspect(dashboard_urn)
-            if dpi_aspect:
-                yield dpi_aspect
-
-            owner_username = self.qlik_api.get_user_name(sheet.ownerId)
-            if self.config.ingest_owner and owner_username:
-                yield self._gen_entity_owner_aspect(dashboard_urn, owner_username)
-
-            yield from self._gen_charts_workunit(sheet.charts, app.tables, app.id)
-
-    def _gen_app_table_upstream_lineage(
-        self, dataset_urn: str, table: QlikTable
-    ) -> Optional[MetadataWorkUnit]:
-        upstream_dataset_urn: Optional[str] = None
-        if table.type == BoxType.BLACKBOX:
-            upstream_dataset_platform_detail = (
-                self.config.data_connection_to_platform_instance.get(
-                    table.dataconnectorName,
-                    PlatformDetail(
-                        env=self.config.env,
-                        platform_instance=self.config.platform_instance,
-                    ),
-                )
-            )
-            if not table.selectStatement:
-                return None
-            upstream_dataset_urn = create_lineage_sql_parsed_result(
-                query=table.selectStatement.strip(),
-                default_db=None,
-                platform=KNOWN_DATA_PLATFORM_MAPPING.get(
-                    table.dataconnectorPlatform, table.dataconnectorPlatform
-                ),
-                env=upstream_dataset_platform_detail.env,
-                platform_instance=upstream_dataset_platform_detail.platform_instance,
-            ).in_tables[0]
-        elif table.type == BoxType.LOADFILE:
-            upstream_dataset_urn = self._gen_qlik_dataset_urn(
-                f"{table.spaceId}.{table.databaseName}".lower()
-            )
-
-        if upstream_dataset_urn:
-            # Generate finegrained lineage
-            fine_grained_lineages = [
-                FineGrainedLineage(
-                    upstreamType=FineGrainedLineageUpstreamType.FIELD_SET,
-                    upstreams=[
-                        builder.make_schema_field_urn(upstream_dataset_urn, field.name)
-                    ],
-                    downstreamType=FineGrainedLineageDownstreamType.FIELD,
-                    downstreams=[
-                        builder.make_schema_field_urn(dataset_urn, field.name)
-                    ],
-                )
-                for field in table.datasetSchema
-            ]
-            return MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=UpstreamLineage(
-                    upstreams=[
-                        Upstream(
-                            dataset=upstream_dataset_urn, type=DatasetLineageType.COPY
-                        )
-                    ],
-                    fineGrainedLineages=fine_grained_lineages,
-                ),
-            ).as_workunit()
-        else:
-            return None
-
-    def _gen_app_table_properties(
-        self, dataset_urn: str, table: QlikTable
-    ) -> MetadataWorkUnit:
-        dataset_properties = DatasetProperties(
-            name=table.tableName,
-            qualifiedName=table.tableAlias,
-        )
-        dataset_properties.customProperties.update(
-            {
-                Constant.TYPE: "Qlik Table",
-                Constant.DATACONNECTORID: table.dataconnectorid,
-                Constant.DATACONNECTORNAME: table.dataconnectorName,
-            }
-        )
-        return MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn, aspect=dataset_properties
-        ).as_workunit()
-
-    def _get_app_table_identifier(self, table: QlikTable) -> Optional[str]:
-        if table.tableQri:
-            return table.tableQri.lower()
-        return None
-
-    def _gen_app_tables_workunit(
-        self, tables: List[QlikTable], app_id: str
-    ) -> Iterable[MetadataWorkUnit]:
-        for table in tables:
-            table_identifier = self._get_app_table_identifier(table)
-            if not table_identifier:
-                continue
-            dataset_urn = self._gen_qlik_dataset_urn(table_identifier)
-
-            yield self._gen_entity_status_aspect(dataset_urn)
-
-            yield self._gen_schema_metadata(table_identifier, table.datasetSchema)
-
-            yield self._gen_app_table_properties(dataset_urn, table)
-
-            yield from add_entity_to_container(
-                container_key=self._gen_app_key(app_id),
-                entity_type="dataset",
-                entity_urn=dataset_urn,
-            )
-
-            dpi_aspect = self._gen_dataplatform_instance_aspect(dataset_urn)
-            if dpi_aspect:
-                yield dpi_aspect
-
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=SubTypes(typeNames=[DatasetSubTypes.QLIK_DATASET]),
-            ).as_workunit()
-
-            upstream_lineage_workunit = self._gen_app_table_upstream_lineage(
-                dataset_urn, table
-            )
-            if upstream_lineage_workunit:
-                yield upstream_lineage_workunit
-
-    def _gen_app_workunit(self, app: App) -> Iterable[MetadataWorkUnit]:
-        """
-        Map Qlik App to Datahub container
-        """
-        owner_username = self.qlik_api.get_user_name(app.ownerId)
-        yield from gen_containers(
-            container_key=self._gen_app_key(app.id),
-            name=app.qTitle,
-            description=app.description,
-            sub_types=[BIContainerSubTypes.QLIK_APP],
-            parent_container_key=self._gen_space_key(app.spaceId),
-            extra_properties={Constant.QRI: app.qri, Constant.USAGE: app.qUsage},
-            owner_urn=(
-                builder.make_user_urn(owner_username)
-                if self.config.ingest_owner and owner_username
-                else None
-            ),
-            external_url=f"https://{self.config.tenant_hostname}/sense/app/{app.id}/overview",
-            created=int(app.createdAt.timestamp() * 1000),
-            last_modified=int(app.updatedAt.timestamp() * 1000),
-        )
-        yield from self._gen_sheets_workunit(app)
-        yield from self._gen_app_tables_workunit(app.tables, app.id)
-
-    def _gen_qlik_dataset_urn(self, dataset_identifier: str) -> str:
-        return builder.make_dataset_urn_with_platform_instance(
-            name=dataset_identifier,
-            env=self.config.env,
-            platform=self.platform,
-            platform_instance=self.config.platform_instance,
-        )
-
-    def _gen_dataplatform_instance_aspect(
-        self, entity_urn: str
-    ) -> Optional[MetadataWorkUnit]:
-        if self.config.platform_instance:
-            aspect = DataPlatformInstanceClass(
-                platform=builder.make_data_platform_urn(self.platform),
-                instance=builder.make_dataplatform_instance_urn(
-                    self.platform, self.config.platform_instance
-                ),
-            )
-            return MetadataChangeProposalWrapper(
-                entityUrn=entity_urn, aspect=aspect
-            ).as_workunit()
-        else:
-            return None
-
-    def _gen_schema_fields(
-        self, schema: List[QlikDatasetSchemaField]
-    ) -> List[SchemaField]:
-        schema_fields: List[SchemaField] = []
-        for field in schema:
-            schema_field = SchemaField(
-                fieldPath=field.name,
-                type=SchemaFieldDataTypeClass(
-                    type=(
-                        FIELD_TYPE_MAPPING.get(field.dataType, NullType)()
-                        if field.dataType
-                        else NullType()
-                    )
-                ),
-                nativeDataType=field.dataType if field.dataType else "",
-                nullable=field.nullable,
-                isPartOfKey=field.primaryKey,
-            )
-            schema_fields.append(schema_field)
-        return schema_fields
-
-    def _gen_schema_metadata(
-        self, dataset_identifier: str, dataset_schema: List[QlikDatasetSchemaField]
-    ) -> MetadataWorkUnit:
-        dataset_urn = self._gen_qlik_dataset_urn(dataset_identifier)
-
-        schema_metadata = SchemaMetadata(
-            schemaName=dataset_identifier,
-            platform=builder.make_data_platform_urn(self.platform),
-            version=0,
-            hash="",
-            platformSchema=MySqlDDL(tableSchema=""),
-            fields=self._gen_schema_fields(dataset_schema),
-        )
-
-        return MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn, aspect=schema_metadata
-        ).as_workunit()
-
-    def _gen_dataset_properties(
-        self, dataset_urn: str, dataset: QlikDataset
-    ) -> MetadataWorkUnit:
-        dataset_properties = DatasetProperties(
-            name=dataset.name,
-            description=dataset.description,
-            qualifiedName=dataset.name,
-            externalUrl=f"https://{self.config.tenant_hostname}/dataset/{dataset.itemId}",
-            created=TimeStamp(time=int(dataset.createdAt.timestamp() * 1000)),
-            lastModified=TimeStamp(time=int(dataset.updatedAt.timestamp() * 1000)),
-        )
-        dataset_properties.customProperties.update(
-            {
-                Constant.QRI: dataset.secureQri,
-                Constant.SPACEID: dataset.spaceId,
-                Constant.TYPE: "Qlik Dataset",
-                Constant.DATASETTYPE: dataset.type,
-                Constant.SIZE: str(dataset.size),
-                Constant.ROWCOUNT: str(dataset.rowCount),
-            }
-        )
-
-        return MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn, aspect=dataset_properties
-        ).as_workunit()
-
-    def _get_qlik_dataset_identifier(self, dataset: QlikDataset) -> str:
-        return f"{dataset.spaceId}.{dataset.name}".lower()
-
-    def _gen_dataset_workunit(self, dataset: QlikDataset) -> Iterable[MetadataWorkUnit]:
-        dataset_identifier = self._get_qlik_dataset_identifier(dataset)
-        dataset_urn = self._gen_qlik_dataset_urn(dataset_identifier)
-
-        yield self._gen_entity_status_aspect(dataset_urn)
-
-        yield self._gen_schema_metadata(dataset_identifier, dataset.datasetSchema)
-
-        yield self._gen_dataset_properties(dataset_urn, dataset)
-
-        yield from add_entity_to_container(
-            container_key=self._gen_space_key(dataset.spaceId),
-            entity_type="dataset",
-            entity_urn=dataset_urn,
-        )
-
-        dpi_aspect = self._gen_dataplatform_instance_aspect(dataset_urn)
-        if dpi_aspect:
-            yield dpi_aspect
-
-        owner_username = self.qlik_api.get_user_name(dataset.ownerId)
-        if self.config.ingest_owner and owner_username:
-            yield self._gen_entity_owner_aspect(dataset_urn, owner_username)
-
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=SubTypes(typeNames=[DatasetSubTypes.QLIK_DATASET]),
-        ).as_workunit()
+        return processors
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         """
@@ -596,17 +259,62 @@ class QlikSenseSource(StatefulIngestionSourceBase, TestableSource):
         """
         logger.info("Qlik Sense plugin execution is started")
         allowed_spaces = self._get_allowed_spaces()
-        for allowed_space in allowed_spaces:
-            yield from self._gen_space_workunit(allowed_space)
-            for item in self.qlik_api.get_items(
-                "personal"
-                if allowed_space.id == Constant.PERSONAL_SPACE_ID
-                else allowed_space.id
-            ):
-                if isinstance(item, App):
-                    yield from self._gen_app_workunit(item)
-                elif isinstance(item, QlikDataset):
-                    yield from self._gen_dataset_workunit(item)
+        skip_unchanged = self._skips_unchanged_apps()
+        record_state = self.app_state.is_checkpointing_enabled()
+        if skip_unchanged:
+            self._init_fingerprint_salt()
+        space_names = {space.id: space.name for space in allowed_spaces}
+        self._allowed_space_ids = set(space_names)
+        with self.reporter.new_stage(METADATA_EXTRACTION):
+            for space in allowed_spaces:
+                yield from self._gen_space_workunit(space)
+            logger.info(f"Reading the items of {len(allowed_spaces)} spaces")
+            # Items of all spaces share one pool of workers, so max_workers bounds
+            # the whole run.
+            items = self.qlik_api.get_items(
+                [
+                    "personal" if space.id == Constant.PERSONAL_SPACE_ID else space.id
+                    for space in allowed_spaces
+                ],
+                is_unchanged=self._is_app_unchanged if skip_unchanged else None,
+            )
+            for item in items:
+                space_id = getattr(item, "spaceId", "")
+                yield from self._gen_item_workunits(
+                    item, space_names.get(space_id, space_id), record_state
+                )
+        with self.reporter.new_stage(LINEAGE_EXTRACTION):
+            yield from self._gen_pending_table_lineage()
+            yield from self._gen_dataset_store_lineage()
+            yield from self._gen_stored_table_types()
+            yield from self._gen_qvd_lineage()
+            yield from self._gen_binary_lineage()
+            # Before any file is placed, so the spellings hold every STORE.
+            graph_named_apps = self._read_graph_named_reloads()
+            yield from self._gen_unmapped_file_entities()
+            yield from self._gen_graph_named_resources(graph_named_apps)
+            yield from self._gen_storage_qvd_types()
+        self._record_end_of_run_urns()
+        self._report_end_of_run()
+        if self.reporter.failures:
+            # Like the stale entity removal state, a failed run keeps the last
+            # read of the apps it did not reach.
+            try:
+                self.app_state.keep_unrecorded_apps()
+            except Exception as e:
+                self.reporter.failure(
+                    title=CHECKPOINT_KEEP_FAILED_TITLE,
+                    message="The last read of apps this run did not record could "
+                    "not be kept, so the next run reads them again.",
+                    exc=e,
+                )
+        if self.app_state.is_too_large():
+            self.reporter.warning(
+                title=CHECKPOINT_TOO_LARGE_TITLE,
+                message="Unchanged apps are not skipped and partly read apps are "
+                "reported as failures until it fits. Raise "
+                "stateful_ingestion.max_checkpoint_state_size.",
+            )
 
     def get_report(self) -> SourceReport:
         return self.reporter

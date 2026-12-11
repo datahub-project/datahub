@@ -67,6 +67,7 @@ public class AuthUtilTest {
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,3,PROD)");
   private static final Urn TEST_GLOBAL_SETTINGS_URN = UrnUtils.getUrn("urn:li:globalSettings:0");
   private static final Urn TEST_DOCUMENT_URN = UrnUtils.getUrn("urn:li:document:new-document");
+  private static final Urn TEST_INVITE_TOKEN_URN = UrnUtils.getUrn("urn:li:inviteToken:test-token");
 
   @Test
   public void testSimplePrivilegeGroupBuilder() {
@@ -88,6 +89,68 @@ public class AuthUtilTest {
             AuthUtil.lookupEntityAPIPrivilege(MANAGE, Constants.POLICY_ENTITY_NAME)),
         new DisjunctivePrivilegeGroup(
             List.of(new ConjunctivePrivilegeGroup(List.of("MANAGE_POLICIES")))));
+  }
+
+  /**
+   * Create, update and delete on a customFabricType are allowed by Manage Environments, or by the
+   * matching entity privilege on that environment.
+   */
+  @Test
+  public void testCustomFabricTypeApiPrivileges() {
+    final Urn fabricTypeValue = UrnUtils.getUrn("urn:li:customFabricType:MY_ENV");
+    final Urn otherValue = UrnUtils.getUrn("urn:li:customFabricType:OTHER_ENV");
+    Authorizer authorizer =
+        mockAuthorizer(
+            Map.of(
+                TEST_AUTH_A.getActor().toUrnStr(),
+                Map.of("MANAGE_CUSTOM_FABRIC_TYPES", Set.of(fabricTypeValue, otherValue)),
+                TEST_AUTH_B.getActor().toUrnStr(),
+                Map.of(
+                    "CREATE_ENTITY", Set.of(fabricTypeValue),
+                    "EDIT_ENTITY", Set.of(fabricTypeValue),
+                    "DELETE_ENTITY", Set.of(fabricTypeValue))));
+    Authentication noGrants = new Authentication(new Actor(ActorType.USER, "testC"), "");
+
+    for (com.linkedin.metadata.authorization.ApiOperation operation :
+        List.of(CREATE, UPDATE, DELETE)) {
+      assertTrue(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(TEST_AUTH_A, authorizer),
+              operation,
+              List.of(fabricTypeValue, otherValue)),
+          "MANAGE_CUSTOM_FABRIC_TYPES allows " + operation);
+      assertTrue(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(TEST_AUTH_B, authorizer), operation, List.of(fabricTypeValue)),
+          "Entity privilege on the environment allows " + operation);
+      assertFalse(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(TEST_AUTH_B, authorizer), operation, List.of(otherValue)),
+          "Entity privilege on one environment does not cover another for " + operation);
+      assertFalse(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(noGrants, authorizer), operation, List.of(fabricTypeValue)),
+          "No privilege denies " + operation);
+    }
+  }
+
+  /** Reading an environment accepts the same entity privileges as reading any other entity. */
+  @Test
+  public void testCustomFabricTypeReadMatchesGenericEntityRead() {
+    final Urn fabricTypeValue = UrnUtils.getUrn("urn:li:customFabricType:MY_ENV");
+    Authorizer authorizer =
+        mockAuthorizer(
+            Map.of(
+                TEST_AUTH_A.getActor().toUrnStr(),
+                Map.of("GET_ENTITY_PRIVILEGE", Set.of(fabricTypeValue))));
+    Authentication noGrants = new Authentication(new Actor(ActorType.USER, "testC"), "");
+
+    assertTrue(
+        AuthUtil.isAuthorizedEntityUrns(
+            TestAuthSession.from(TEST_AUTH_A, authorizer), READ, List.of(fabricTypeValue)));
+    assertFalse(
+        AuthUtil.isAuthorizedEntityUrns(
+            TestAuthSession.from(noGrants, authorizer), READ, List.of(fabricTypeValue)));
   }
 
   @Test
@@ -343,6 +406,78 @@ public class AuthUtilTest {
   }
 
   @Test
+  public void testInviteTokenRestApiAuthorization() {
+    final String actorEditOnly = "urn:li:corpuser:inviteTokenEdit";
+    final String actorManage = "urn:li:corpuser:inviteTokenManage";
+    final String actorView = "urn:li:corpuser:inviteTokenView";
+
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                actorEditOnly,
+                Map.of(
+                    "EDIT_ENTITY", Set.of(TEST_INVITE_TOKEN_URN),
+                    "CREATE_ENTITY", Set.of(TEST_INVITE_TOKEN_URN)),
+                actorManage,
+                Map.of(
+                    PoliciesConfig.MANAGE_USER_CREDENTIALS_PRIVILEGE.getType(),
+                    Set.of(TEST_INVITE_TOKEN_URN)),
+                actorView,
+                Map.of(
+                    "VIEW_ENTITY_PAGE", Set.of(TEST_INVITE_TOKEN_URN),
+                    "GET_ENTITY_PRIVILEGE", Set.of(TEST_INVITE_TOKEN_URN))));
+
+    Authentication authEditOnly =
+        new Authentication(new Actor(ActorType.USER, "inviteTokenEdit"), "");
+    Authentication authManage =
+        new Authentication(new Actor(ActorType.USER, "inviteTokenManage"), "");
+    Authentication authView = new Authentication(new Actor(ActorType.USER, "inviteTokenView"), "");
+
+    assertFalse(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authView, mockAuthorizer), READ, List.of(TEST_INVITE_TOKEN_URN)),
+        "Standard entity read privileges must not authorize inviteToken read");
+
+    assertFalse(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authEditOnly, mockAuthorizer),
+            READ,
+            List.of(TEST_INVITE_TOKEN_URN)),
+        "EDIT_ENTITY must not authorize inviteToken read");
+
+    assertTrue(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authManage, mockAuthorizer), READ, List.of(TEST_INVITE_TOKEN_URN)),
+        "MANAGE_USER_CREDENTIALS should authorize inviteToken read");
+
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authEditOnly, mockAuthorizer),
+            ENTITY,
+            List.of(
+                Pair.of(ChangeType.UPSERT, TEST_INVITE_TOKEN_URN),
+                Pair.of(ChangeType.CREATE_ENTITY, TEST_INVITE_TOKEN_URN))),
+        Map.of(
+            Pair.of(ChangeType.UPSERT, TEST_INVITE_TOKEN_URN), 403,
+            Pair.of(ChangeType.CREATE_ENTITY, TEST_INVITE_TOKEN_URN), 403),
+        "EDIT_ENTITY and CREATE_ENTITY must not authorize inviteToken mutation");
+
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authManage, mockAuthorizer),
+            ENTITY,
+            List.of(
+                Pair.of(ChangeType.UPSERT, TEST_INVITE_TOKEN_URN),
+                Pair.of(ChangeType.DELETE, TEST_INVITE_TOKEN_URN),
+                Pair.of(ChangeType.CREATE_ENTITY, TEST_INVITE_TOKEN_URN))),
+        Map.of(
+            Pair.of(ChangeType.UPSERT, TEST_INVITE_TOKEN_URN), 200,
+            Pair.of(ChangeType.DELETE, TEST_INVITE_TOKEN_URN), 200,
+            Pair.of(ChangeType.CREATE_ENTITY, TEST_INVITE_TOKEN_URN), 200),
+        "MANAGE_USER_CREDENTIALS should authorize inviteToken mutations");
+  }
+
+  @Test
   public void testDocumentCreateAllowsEntityCreateEditOrManageDocuments() {
     Authentication createOnly =
         new Authentication(new Actor(ActorType.USER, "documentCreateOnly"), "");
@@ -431,7 +566,7 @@ public class AuthUtilTest {
   }
 
   @Test
-  public void testPatchAlwaysRequiresEditEntity() {
+  public void testPatchOnMissingEntityIsCreate() {
     Authentication createOnly =
         new Authentication(new Actor(ActorType.USER, "createOnlyPatch"), "");
     Authentication editOnly = new Authentication(new Actor(ActorType.USER, "editOnlyPatch"), "");
@@ -447,18 +582,111 @@ public class AuthUtilTest {
     assertEquals(
         AuthUtil.isAPIAuthorizedUrns(
             TestAuthSession.from(createOnly, mockAuthorizer), ENTITY, List.of(patch), missing),
+        Map.of(patch, 200),
+        "PATCH on a missing entity creates it, like UPSERT");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(createOnly, mockAuthorizer), ENTITY, List.of(patch), exists),
         Map.of(patch, 403),
-        "PATCH never uses CREATE_ENTITY even when entity is missing");
+        "PATCH on an existing entity requires EDIT_ENTITY, not CREATE_ENTITY alone");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(createOnly, mockAuthorizer), ENTITY, List.of(patch), null),
+        Map.of(patch, 403),
+        "Without existence information PATCH requires EDIT_ENTITY");
     assertEquals(
         AuthUtil.isAPIAuthorizedUrns(
             TestAuthSession.from(editOnly, mockAuthorizer), ENTITY, List.of(patch), missing),
         Map.of(patch, 200),
-        "PATCH on missing entity still requires EDIT_ENTITY");
+        "EDIT_ENTITY is inside the create privilege group");
     assertEquals(
         AuthUtil.isAPIAuthorizedUrns(
             TestAuthSession.from(editOnly, mockAuthorizer), ENTITY, List.of(patch), exists),
         Map.of(patch, 200),
-        "PATCH on existing entity requires EDIT_ENTITY");
+        "PATCH on an existing entity requires EDIT_ENTITY");
+  }
+
+  /**
+   * Where an entity type's create privileges do not include its edit privileges, a PATCH that
+   * creates the entity needs the create privilege, as an UPSERT does. An existing entity still
+   * accepts the edit privilege.
+   */
+  @Test
+  public void testPatchOnMissingEntityUsesTheTypeCreatePrivileges() {
+    Authentication editOnly =
+        new Authentication(new Actor(ActorType.USER, "editOnlyTypedPatch"), "");
+    Authentication userEditor =
+        new Authentication(new Actor(ActorType.USER, "userEditorPatch"), "");
+    Urn ingestionSource = UrnUtils.getUrn("urn:li:dataHubIngestionSource:patched");
+    Urn structuredProperty = UrnUtils.getUrn("urn:li:structuredProperty:patched");
+    Urn user = UrnUtils.getUrn("urn:li:corpuser:patched");
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                editOnly.getActor().toUrnStr(),
+                Map.of("EDIT_ENTITY", Set.of(ingestionSource, structuredProperty)),
+                userEditor.getActor().toUrnStr(),
+                Map.of("UPDATE_USERS_AND_GROUPS", Set.of(user))));
+
+    for (Urn urn : List.of(ingestionSource, structuredProperty)) {
+      Pair<ChangeType, Urn> patch = Pair.of(ChangeType.PATCH, urn);
+      assertEquals(
+          AuthUtil.isAPIAuthorizedUrns(
+              TestAuthSession.from(editOnly, mockAuthorizer),
+              ENTITY,
+              List.of(patch),
+              Map.of(urn, false)),
+          Map.of(patch, 403),
+          "Edit Entity does not create " + urn.getEntityType());
+      assertEquals(
+          AuthUtil.isAPIAuthorizedUrns(
+              TestAuthSession.from(editOnly, mockAuthorizer),
+              ENTITY,
+              List.of(patch),
+              Map.of(urn, true)),
+          Map.of(patch, 200),
+          "Edit Entity still edits an existing " + urn.getEntityType());
+    }
+
+    Pair<ChangeType, Urn> userPatch = Pair.of(ChangeType.PATCH, user);
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(userEditor, mockAuthorizer),
+            ENTITY,
+            List.of(userPatch),
+            Map.of(user, false)),
+        Map.of(userPatch, 403),
+        "Update Users & Groups does not create a user");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(userEditor, mockAuthorizer),
+            ENTITY,
+            List.of(userPatch),
+            Map.of(user, true)),
+        Map.of(userPatch, 200),
+        "Update Users & Groups still edits an existing user");
+  }
+
+  /** A schema field that is not stored as an entity is still a column of an existing dataset. */
+  @Test
+  public void testPatchOnSchemaFieldIsAlwaysAnEdit() {
+    Authentication createOnly =
+        new Authentication(new Actor(ActorType.USER, "createOnlyFieldPatch"), "");
+    Urn field =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD),col_a)");
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(createOnly.getActor().toUrnStr(), Map.of("CREATE_ENTITY", Set.of(field))));
+    Pair<ChangeType, Urn> patch = Pair.of(ChangeType.PATCH, field);
+
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(createOnly, mockAuthorizer),
+            ENTITY,
+            List.of(patch),
+            Map.of(field, false)),
+        Map.of(patch, 403));
   }
 
   @Test
@@ -658,7 +886,8 @@ public class AuthUtilTest {
             TestAuthSession.from(TEST_AUTH_A, mockAuthorizer),
             TEST_ENTITY_1,
             List.of(TEST_TAG),
-            PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE),
+            PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE,
+            UPDATE),
         "Expected EDIT_ENTITY_TAGS to authorize tag modifications without EDIT_ENTITY");
 
     assertFalse(
@@ -666,15 +895,17 @@ public class AuthUtilTest {
             TestAuthSession.from(TEST_AUTH_B, mockAuthorizer),
             TEST_ENTITY_1,
             List.of(TEST_TAG),
-            PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE),
-        "Expected user without EDIT_ENTITY_TAGS to be denied");
+            PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE,
+            UPDATE),
+        "Expected user without tag privileges to be denied");
 
     assertTrue(
         AuthUtil.isAPIAuthorizedForTagModification(
             TestAuthSession.from(TEST_AUTH_B, mockAuthorizer),
             TEST_ENTITY_1,
             Collections.emptyList(),
-            PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE),
+            PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE,
+            UPDATE),
         "Expected empty tag list to skip authorization");
 
     Authorizer datasetColTagsAuthorizer =
@@ -688,7 +919,8 @@ public class AuthUtilTest {
             TestAuthSession.from(TEST_AUTH_A, datasetColTagsAuthorizer),
             TEST_ENTITY_1,
             List.of(TEST_TAG),
-            PoliciesConfig.EDIT_DATASET_COL_TAGS_PRIVILEGE),
+            PoliciesConfig.EDIT_DATASET_COL_TAGS_PRIVILEGE,
+            UPDATE),
         "Expected EDIT_DATASET_COL_TAGS to authorize dataset column tag modifications");
   }
 
@@ -759,18 +991,144 @@ public class AuthUtilTest {
   @Test
   public void testTagModificationPrivilegeGroup() {
     assertEquals(
-        AuthUtil.tagModificationPrivilegeGroup(PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE),
+        AuthUtil.tagModificationPrivilegeGroup(
+            TEST_ENTITY_1, UPDATE, PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE),
         new DisjunctivePrivilegeGroup(
             List.of(
                 new ConjunctivePrivilegeGroup(List.of("EDIT_ENTITY")),
                 new ConjunctivePrivilegeGroup(List.of("EDIT_ENTITY_TAGS")))));
 
     assertEquals(
-        AuthUtil.tagModificationPrivilegeGroup(PoliciesConfig.EDIT_DATASET_COL_TAGS_PRIVILEGE),
+        AuthUtil.tagModificationPrivilegeGroup(
+            TEST_ENTITY_1, UPDATE, PoliciesConfig.EDIT_DATASET_COL_TAGS_PRIVILEGE),
         new DisjunctivePrivilegeGroup(
             List.of(
                 new ConjunctivePrivilegeGroup(List.of("EDIT_ENTITY")),
                 new ConjunctivePrivilegeGroup(List.of("EDIT_DATASET_COL_TAGS")))));
+  }
+
+  @Test
+  public void testIsAPIAuthorizedForStructuredPropertyModification() {
+    final Urn TEST_PROPERTY = UrnUtils.getUrn("urn:li:structuredProperty:test1");
+
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                TEST_AUTH_A.getActor().toUrnStr(),
+                Map.of("EDIT_ENTITY_PROPERTIES", Set.of(TEST_ENTITY_1))));
+
+    assertTrue(
+        AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+            TestAuthSession.from(TEST_AUTH_A, mockAuthorizer),
+            TEST_ENTITY_1,
+            List.of(TEST_PROPERTY),
+            UPDATE),
+        "Expected EDIT_ENTITY_PROPERTIES to authorize structured property modifications without EDIT_ENTITY");
+
+    assertFalse(
+        AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+            TestAuthSession.from(TEST_AUTH_B, mockAuthorizer),
+            TEST_ENTITY_1,
+            List.of(TEST_PROPERTY),
+            UPDATE),
+        "Expected user without property privileges to be denied");
+
+    assertTrue(
+        AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+            TestAuthSession.from(TEST_AUTH_B, mockAuthorizer),
+            TEST_ENTITY_1,
+            Collections.emptyList(),
+            UPDATE),
+        "Expected empty property list to skip authorization");
+  }
+
+  @Test
+  public void testSchemaFieldWriteAcceptsDatasetOrSchemaFieldPolicy() {
+    final Urn dataset = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    final Urn field =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD),col_a)");
+    final Urn otherField =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD),col_b)");
+    final Urn property = UrnUtils.getUrn("urn:li:structuredProperty:certifier");
+    final Urn tag = UrnUtils.getUrn("urn:li:tag:Legacy");
+    String actor = TEST_AUTH_A.getActor().toUrnStr();
+
+    Authorizer datasetProperties =
+        mockAuthorizer(Map.of(actor, Map.of("EDIT_DATASET_COL_PROPERTIES", Set.of(dataset))));
+    assertTrue(
+        AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+            TestAuthSession.from(TEST_AUTH_A, datasetProperties), field, List.of(property), UPDATE),
+        "Expected a column-properties grant on the parent dataset to allow the schema field write");
+
+    Authorizer fieldEntity = mockAuthorizer(Map.of(actor, Map.of("EDIT_ENTITY", Set.of(field))));
+    assertTrue(
+        AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+            TestAuthSession.from(TEST_AUTH_A, fieldEntity), field, List.of(property), UPDATE),
+        "Expected Edit Entity on the schema field to allow the property write");
+    assertTrue(
+        AuthUtil.isAuthorizedForStructuredPropertyModification(
+            TestAuthSession.from(TEST_AUTH_A, fieldEntity), field, List.of(property), UPDATE),
+        "Expected the GraphQL check to accept the schema field policy");
+    assertTrue(
+        AuthUtil.isCoarseSubResourceWriteAuthorized(
+            TestAuthSession.from(TEST_AUTH_A, fieldEntity),
+            ChangeType.UPSERT,
+            field,
+            Constants.STRUCTURED_PROPERTIES_ASPECT_NAME,
+            true),
+        "Expected the ingest gate to accept the schema field policy");
+
+    Authorizer otherFieldEntity =
+        mockAuthorizer(Map.of(actor, Map.of("EDIT_ENTITY", Set.of(otherField))));
+    assertFalse(
+        AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+            TestAuthSession.from(TEST_AUTH_A, otherFieldEntity), field, List.of(property), UPDATE),
+        "Expected a policy on a different schema field to deny the write");
+    assertFalse(
+        AuthUtil.isCoarseSubResourceWriteAuthorized(
+            TestAuthSession.from(TEST_AUTH_A, otherFieldEntity),
+            ChangeType.UPSERT,
+            field,
+            Constants.STRUCTURED_PROPERTIES_ASPECT_NAME,
+            true),
+        "Expected the ingest gate to deny a policy on a different schema field");
+
+    Authorizer fieldTags = mockAuthorizer(Map.of(actor, Map.of("EDIT_ENTITY_TAGS", Set.of(field))));
+    assertTrue(
+        AuthUtil.isAPIAuthorizedForTagModification(
+            TestAuthSession.from(TEST_AUTH_A, fieldTags),
+            field,
+            List.of(tag),
+            PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE,
+            UPDATE),
+        "Expected Edit Entity Tags on the schema field to allow the tag write");
+    assertTrue(
+        AuthUtil.isCoarseSubResourceWriteAuthorized(
+            TestAuthSession.from(TEST_AUTH_A, fieldTags),
+            ChangeType.UPSERT,
+            field,
+            Constants.GLOBAL_TAGS_ASPECT_NAME,
+            true),
+        "Expected the ingest gate to accept a schema field tag policy");
+  }
+
+  @Test
+  public void testStructuredPropertyModificationPrivilegeGroup() {
+    assertEquals(
+        AuthUtil.structuredPropertyModificationPrivilegeGroup(TEST_ENTITY_1, UPDATE),
+        new DisjunctivePrivilegeGroup(
+            List.of(
+                new ConjunctivePrivilegeGroup(List.of("EDIT_ENTITY")),
+                new ConjunctivePrivilegeGroup(List.of("EDIT_ENTITY_PROPERTIES")))));
+    assertEquals(
+        AuthUtil.structuredPropertyModificationPrivilegeGroup(TEST_ENTITY_1, CREATE),
+        new DisjunctivePrivilegeGroup(
+            List.of(
+                new ConjunctivePrivilegeGroup(List.of("CREATE_ENTITY")),
+                new ConjunctivePrivilegeGroup(List.of("EDIT_ENTITY")))),
+        "A create does not add Edit Entity Properties");
   }
 
   @Test
@@ -784,7 +1142,8 @@ public class AuthUtilTest {
               TestAuthSession.from(TEST_AUTH_B, mock(Authorizer.class)),
               TEST_ENTITY_1,
               List.of(TEST_TAG),
-              PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE),
+              PoliciesConfig.EDIT_ENTITY_TAGS_PRIVILEGE,
+              UPDATE),
           "Expected REST API authorization disabled to bypass tag checks");
     } finally {
       setRestApiAuthorizationEnabled(previous);

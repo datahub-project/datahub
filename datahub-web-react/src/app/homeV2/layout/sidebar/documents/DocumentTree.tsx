@@ -1,3 +1,4 @@
+import { Button, Text } from '@components';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -14,10 +15,17 @@ import {
     NO_FILTER_SELECTION,
     filterDocumentNodes,
 } from '@app/document/utils/documentTreeFilters';
-import { DocumentSourceGroup, partitionRootNodesByLayer } from '@app/document/utils/documentTreeGrouping';
+import {
+    DocumentSourceGroup,
+    partitionRootNodesByLayer,
+    resolveDocumentSourceSection,
+} from '@app/document/utils/documentTreeGrouping';
 import { ChildLoadMoreTrigger } from '@app/homeV2/layout/sidebar/documents/ChildLoadMoreTrigger';
+import { RootDropZone } from '@app/homeV2/layout/sidebar/documents/DocumentTree.components';
+import DocumentTreeDragDropProvider from '@app/homeV2/layout/sidebar/documents/DocumentTreeDragDropProvider';
 import { DocumentTreeItem } from '@app/homeV2/layout/sidebar/documents/DocumentTreeItem';
-import Loading from '@app/shared/Loading';
+import useSelectedView from '@app/searchV2/searchBarV2/hooks/useSelectedView';
+import Loading from '@app/sharedV2/Loading';
 import { TreeSectionHeader } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/TreeSectionHeader';
 
 // Section id for the built-in "DataHub" (native docs) group. Platform groups use
@@ -36,10 +44,24 @@ const RootObserver = styled.div`
     margin-top: 1px;
 `;
 
+// Matches SidebarFilteredResults' empty-state layout so the view-aware empty
+// tree reads the same as the search-mode empty state.
+const EmptyStateWrap = styled.div`
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 24px 16px;
+
+    p {
+        text-align: center;
+    }
+`;
+
 interface DocumentTreeProps {
     onCreateChild: (parentUrn: string | null) => void;
     selectedUrn?: string; // For selection mode (e.g., in move dialog)
-    onSelectDocument?: (urn: string) => void; // Callback when document is selected
+    onSelectDocument?: (urn: string, title?: string) => void; // Callback when document is selected
     hideActions?: boolean; // Hide action buttons (e.g., in move dialog)
     hideActionsMenu?: boolean; // Hide move/delete menu actions
     hideCreate?: boolean; // Hide create/add button
@@ -118,11 +140,16 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
         loadMoreChildren,
     });
     const { getCurrentDocumentUrn, handleDocumentClick } = useDocumentNavigation(onSelectDocument);
+    // The document tree query is always View-scoped, so a restrictive View can
+    // filter out every root — surface that instead of rendering a blank sidebar.
+    const { hasSelectedView, clearSelectedView } = useSelectedView();
 
     // Deep-link / URL navigation: expand + load the ancestor path so the selected
     // row mounts. Skip in picker/selection mode (move dialog, etc.).
     // Does not page the root list — sorted roots always start at the top.
     const isNavigationMode = !onSelectDocument && !multiSelect;
+    // Drag-to-move mirrors the ⋮ Move action, so it is off wherever that action is hidden.
+    const isDragEnabled = isNavigationMode && !hideActions && !hideActionsMenu;
     useRevealDocumentInTree({
         loadChildren,
         loadMoreChildren,
@@ -191,8 +218,9 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
         const rootNode = getNode(rootUrn);
         if (!rootNode) return;
 
-        if (rootNode.isExternal && rootNode.platform?.urn) {
-            const platformUrn = rootNode.platform.urn;
+        const section = resolveDocumentSourceSection(rootNode);
+        if (section.kind === 'platform') {
+            const { platformUrn } = section;
             setCollapsedPlatformUrns((prev) => {
                 if (!prev.has(platformUrn)) return prev;
                 const next = new Set(prev);
@@ -233,7 +261,7 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
                         isExternal={node.isExternal}
                         platform={node.platform}
                         onToggleExpand={() => handleToggleExpand(node.urn)}
-                        onClick={() => handleDocumentClick(node.urn)}
+                        onClick={() => handleDocumentClick(node.urn, node.title)}
                         onCreateChild={onCreateChild}
                         hideActions={hideActions}
                         hideActionsMenu={hideActionsMenu}
@@ -241,6 +269,7 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
                         parentUrn={node.parentUrn}
                         multiSelect={multiSelect}
                         suppressSelectionScroll={suppressSelectionScroll}
+                        isDraggable={isDragEnabled}
                     />
                     {isExpanded && visibleChildren.length > 0 && (
                         <>
@@ -277,6 +306,7 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
             multiSelect,
             checkedUrns,
             suppressSelectionScroll,
+            isDragEnabled,
         ],
     );
 
@@ -327,34 +357,56 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
     );
 
     if (loading) {
-        return <Loading height={16} />;
+        // marginTop defaults to 25% of the container's *width* (a CSS percentage-margin quirk),
+        // which reads as an oddly low-positioned spinner in a narrow, short popover. Pin it near
+        // the top instead, matching how other compact/inline Loading usages in the app do this.
+        return <Loading height={16} marginTop={0} />;
     }
 
-    return (
+    const isTreeEmpty =
+        nativeRootNodes.length === 0 && sourcesByPlatform.length === 0 && !hasMoreRoots && !loadingMoreRoots;
+    if (isTreeEmpty && hasSelectedView) {
+        return (
+            <EmptyStateWrap data-testid="document-tree-view-empty">
+                <Text size="sm" color="gray">
+                    {t('context.viewHidingAllDocuments')}
+                </Text>
+                <Button variant="text" size="sm" onClick={clearSelectedView} data-testid="document-tree-clear-view">
+                    {t('context.clearSelectedView')}
+                </Button>
+            </EmptyStateWrap>
+        );
+    }
+
+    const tree = (
         <TreeContainer>
             {nativeRootNodes.length > 0 && (
                 <>
-                    <TreeSectionHeader
-                        level={0}
-                        label={t('context.tree.dataHubSection')}
-                        isExpanded={isNativeExpanded}
-                        onToggle={() => setIsNativeExpanded((v) => !v)}
-                        testId="document-tree-datahub-section"
-                        onToggleExpandAll={() => {
-                            if (!isSectionExpanded(nativeRootNodes)) setIsNativeExpanded(true);
-                            toggleSectionExpandAll(NATIVE_SECTION_ID, nativeRootNodes);
-                        }}
-                        isAllExpanded={isSectionExpanded(nativeRootNodes)}
-                        expandAllLoading={isSectionExpanding(NATIVE_SECTION_ID)}
-                        expandAllLabel={expandAllLabel}
-                        collapseAllLabel={collapseAllLabel}
-                    />
+                    <RootDropZone enabled={isDragEnabled}>
+                        <TreeSectionHeader
+                            level={0}
+                            label={t('context.tree.dataHubSection')}
+                            isExpanded={isNativeExpanded}
+                            onToggle={() => setIsNativeExpanded((v) => !v)}
+                            testId="document-tree-datahub-section"
+                            onToggleExpandAll={() => {
+                                if (!isSectionExpanded(nativeRootNodes)) setIsNativeExpanded(true);
+                                toggleSectionExpandAll(NATIVE_SECTION_ID, nativeRootNodes);
+                            }}
+                            isAllExpanded={isSectionExpanded(nativeRootNodes)}
+                            expandAllLoading={isSectionExpanding(NATIVE_SECTION_ID)}
+                            expandAllLabel={expandAllLabel}
+                            collapseAllLabel={collapseAllLabel}
+                        />
+                    </RootDropZone>
                     {isNativeExpanded && nativeRootNodes.map((node) => renderTreeNode(node.urn, 0))}
                 </>
             )}
             {sourcesByPlatform.map(renderPlatformGroup)}
             {hasMoreRoots && <RootObserver ref={rootObserverRef} />}
-            {loadingMoreRoots && <Loading height={12} />}
+            {loadingMoreRoots && <Loading height={12} marginTop={0} />}
         </TreeContainer>
     );
+
+    return isDragEnabled ? <DocumentTreeDragDropProvider>{tree}</DocumentTreeDragDropProvider> : tree;
 };

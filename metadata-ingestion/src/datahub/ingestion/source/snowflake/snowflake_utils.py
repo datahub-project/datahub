@@ -11,6 +11,7 @@ from datahub.emitter.mcp_builder import DatabaseKey, DataProductKey, SchemaKey
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.snowflake.constants import (
     DEFAULT_SNOWFLAKE_DOMAIN,
+    SNOWFLAKE_DEFAULT_SCHEMAS,
     SNOWFLAKE_REGION_CLOUD_REGION_MAPPING,
     SnowflakeCloudProvider,
     SnowflakeObjectDomain,
@@ -256,6 +257,7 @@ class SnowflakeFilter:
             SnowflakeObjectDomain.ICEBERG_TABLE,
             SnowflakeObjectDomain.STREAM,
             SnowflakeObjectDomain.DYNAMIC_TABLE,
+            SnowflakeObjectDomain.INTERACTIVE_TABLE,
         ):
             return False
         if _is_sys_table(dataset_name):
@@ -339,6 +341,11 @@ def _combine_identifier_parts(
 def _is_sys_table(table_name: str) -> bool:
     # Often will look like `SYS$_UNPIVOT_VIEW1737` or `sys$_pivot_view19`.
     return table_name.lower().startswith("sys$")
+
+
+def is_snowflake_default_schema(schema_name: str) -> bool:
+    """A schema Snowflake creates automatically and ingestion never emits."""
+    return schema_name.upper() in SNOWFLAKE_DEFAULT_SCHEMAS
 
 
 def split_qualified_name(qualified_name: str) -> List[str]:
@@ -569,6 +576,28 @@ class SnowflakeIdentifierBuilder:
     def _escape_identifier(name: str) -> str:
         """Escape embedded double-quotes in a Snowflake identifier by doubling them."""
         return name.replace('"', '""')
+
+    @staticmethod
+    def get_quoted_identifier_for_role(
+        role_name: str, *, already_rendered: bool = False
+    ) -> str:
+        """Quote a role name for use in SQL.
+
+        Set `already_rendered` for values that Snowflake itself rendered as SQL
+        identifiers, such as `show grants` output, which wraps a name in double
+        quotes only where the name requires it. Raw names - as reported by
+        current_role() and current_secondary_roles() - must always be quoted and
+        escaped: deciding from the string alone would misread a raw name whose own
+        first and last characters happen to be double quotes.
+        """
+        if (
+            already_rendered
+            and len(role_name) > 1
+            and role_name.startswith('"')
+            and role_name.endswith('"')
+        ):
+            return role_name
+        return f'"{SnowflakeIdentifierBuilder._escape_identifier(role_name)}"'
 
     @staticmethod
     def get_quoted_identifier_for_database(db_name: str) -> str:

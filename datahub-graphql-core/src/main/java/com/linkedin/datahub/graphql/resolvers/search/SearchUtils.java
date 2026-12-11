@@ -2,11 +2,11 @@ package com.linkedin.datahub.graphql.resolvers.search;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
+import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.FacetFilterInput;
 import com.linkedin.datahub.graphql.generated.ScrollResults;
@@ -14,28 +14,27 @@ import com.linkedin.datahub.graphql.generated.SearchResults;
 import com.linkedin.datahub.graphql.generated.SearchSortInput;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.datahub.graphql.types.common.mappers.SearchFlagsInputMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
 import com.linkedin.datahub.graphql.types.mappers.UrnScrollResultsMapper;
 import com.linkedin.datahub.graphql.types.mappers.UrnSearchResultsMapper;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.query.SearchFlags;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
-import com.linkedin.metadata.query.filter.Criterion;
-import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.service.ViewService;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.view.DataHubViewInfo;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -59,26 +58,6 @@ public class SearchUtils {
   private static final String DEFAULT_SCROLL_KEEP_ALIVE = "5m";
 
   /**
-   * Combines two {@link Filter} instances in a conjunction and returns a new instance of {@link
-   * Filter} in disjunctive normal form.
-   *
-   * @param baseFilter the filter to apply the view to
-   * @param viewFilter the view filter, null if it doesn't exist
-   * @return a new instance of {@link Filter} representing the applied view.
-   */
-  @Nonnull
-  public static Filter combineFilters(
-      @Nullable final Filter baseFilter, @Nonnull final Filter viewFilter) {
-    final Filter finalBaseFilter =
-        baseFilter == null
-            ? new Filter().setOr(new ConjunctiveCriterionArray(Collections.emptyList()))
-            : baseFilter;
-
-    // Join the filter conditions in Disjunctive Normal Form.
-    return combineFiltersInConjunction(finalBaseFilter, viewFilter);
-  }
-
-  /**
    * Returns the intersection of two sets of entity types. (Really just string lists). If either is
    * empty, consider the entity types list to mean "all" (take the other set).
    *
@@ -97,61 +76,6 @@ public class SearchUtils {
     }
     // Join the entity types in intersection.
     return new ArrayList<>(CollectionUtils.intersection(baseEntityTypes, viewEntityTypes));
-  }
-
-  /**
-   * Joins two filters in conjunction by reducing to Disjunctive Normal Form.
-   *
-   * @param filter1 the first filter in the pair
-   * @param filter2 the second filter in the pair
-   * @return the result of joining the 2 filters in a conjunction (AND)
-   */
-  @Nonnull
-  private static Filter combineFiltersInConjunction(
-      @Nonnull final Filter filter1, @Nonnull final Filter filter2) {
-
-    final Filter finalFilter1 = convertToV2Filter(filter1);
-    final Filter finalFilter2 = convertToV2Filter(filter2);
-
-    // If either filter is empty, simply return the other filter.
-    if (!finalFilter1.hasOr() || finalFilter1.getOr().size() == 0) {
-      return finalFilter2;
-    }
-    if (!finalFilter2.hasOr() || finalFilter2.getOr().size() == 0) {
-      return finalFilter1;
-    }
-
-    // Iterate through the base filter, then cross-product with filter 2 conditions.
-    final Filter result = new Filter();
-    final List<ConjunctiveCriterion> newDisjunction = new ArrayList<>();
-    for (ConjunctiveCriterion conjunction1 : finalFilter1.getOr()) {
-      for (ConjunctiveCriterion conjunction2 : finalFilter2.getOr()) {
-        final List<Criterion> joinedCriterion = new ArrayList<>(conjunction1.getAnd());
-        joinedCriterion.addAll(conjunction2.getAnd());
-        ConjunctiveCriterion newConjunction =
-            new ConjunctiveCriterion().setAnd(new CriterionArray(joinedCriterion));
-        newDisjunction.add(newConjunction);
-      }
-    }
-    result.setOr(new ConjunctiveCriterionArray(newDisjunction));
-    return result;
-  }
-
-  @Nonnull
-  private static Filter convertToV2Filter(@Nonnull Filter filter) {
-    if (filter.hasOr()) {
-      return filter;
-    } else if (filter.hasCriteria()) {
-      // Convert criteria to an OR
-      return new Filter()
-          .setOr(
-              new ConjunctiveCriterionArray(
-                  ImmutableList.of(new ConjunctiveCriterion().setAnd(filter.getCriteria()))));
-    }
-    throw new IllegalArgumentException(
-        String.format(
-            "Illegal filter provided! Neither 'or' nor 'criteria' fields were populated for filter %s",
-            filter));
   }
 
   /**
@@ -216,25 +140,71 @@ public class SearchUtils {
    * Maps GraphQL entity types to registry names. When {@code inputTypes} is null/empty, returns the
    * configured default search entity types from the operation context (resolved from {@code
    * elasticsearch.search.defaultEntityTypes}). Explicit non-empty {@code inputTypes} always win.
+   * {@code entityTypeNames} adds registry entity names to them; when either is given, the defaults
+   * are not used.
    *
    * <p>An empty returned list means <em>search no entity types</em>. Callers must short-circuit to
    * empty results and must not pass an empty list into SearchService APIs that treat empty as "all
    * non-empty indices" (Rest.li omit-entities semantics).
    */
   public static List<String> getSearchEntityNames(@Nonnull OperationContext opContext) {
-    return getSearchEntityNames(opContext, null);
+    return getSearchEntityNames(opContext, null, null);
   }
 
   public static List<String> getSearchEntityNames(@Nullable List<EntityType> inputTypes) {
-    return getSearchEntityNames(null, inputTypes);
+    return getSearchEntityNames(null, inputTypes, null);
   }
 
   public static List<String> getSearchEntityNames(
-      @Nullable OperationContext opContext, @Nullable List<EntityType> inputTypes) {
-    if (inputTypes != null && !inputTypes.isEmpty()) {
-      return inputTypes.stream().map(EntityTypeMapper::getName).collect(Collectors.toList());
+      @Nullable OperationContext opContext,
+      @Nullable List<EntityType> inputTypes,
+      @Nullable List<String> entityTypeNames) {
+    final List<String> names = new ArrayList<>();
+    if (inputTypes != null) {
+      inputTypes.stream().map(EntityTypeMapper::getName).forEach(names::add);
+    }
+    // entityTypeNames reaches registry types that have no GraphQL enum value, such as ones a model
+    // plugin defines.
+    for (final String registered : graphQLEntityNames(opContext, entityTypeNames)) {
+      if (!names.contains(registered)) {
+        names.add(registered);
+      }
+    }
+    if (!names.isEmpty()) {
+      return names;
     }
     return cachedEntityTypeList(opContext, resolvedCachedList(opContext, CachedList.SEARCH));
+  }
+
+  /**
+   * The registry names of {@code entityTypeNames}, without duplicates. Throws {@link
+   * ValidationException} for a name GraphQL can't return; see {@link
+   * UrnToEntityMapper#graphQLEntityName}.
+   */
+  @Nonnull
+  public static List<String> graphQLEntityNames(
+      @Nullable final OperationContext opContext, @Nullable final List<String> entityTypeNames) {
+    if (entityTypeNames == null || entityTypeNames.isEmpty()) {
+      return List.of();
+    }
+    return entityTypeNames.stream()
+        .map(
+            name ->
+                UrnToEntityMapper.graphQLEntityName(
+                    Objects.requireNonNull(opContext).getEntityRegistry(), name))
+        .distinct()
+        .collect(Collectors.toList());
+  }
+
+  /**
+   * For fields that share a search input but search a fixed set of entity types: {@code
+   * entityTypeNames} is not honoured there, so a request that sets it is rejected rather than
+   * silently ignored.
+   */
+  public static void rejectEntityTypeNames(@Nullable final List<String> entityTypeNames) {
+    if (entityTypeNames != null && !entityTypeNames.isEmpty()) {
+      throw new ValidationException("entityTypeNames is not supported by this field");
+    }
   }
 
   /**
@@ -364,12 +334,10 @@ public class SearchUtils {
       Integer inputCount,
       String scrollId,
       String inputKeepAlive,
-      List<SortCriterion> sortCriteria,
-      List<String> facets,
       String className) {
 
     final List<String> entityNames =
-        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes);
+        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes, null);
 
     // escape forward slash since it is a reserved character in Elasticsearch, default to * if
     // blank/empty
@@ -408,7 +376,9 @@ public class SearchUtils {
 
           final Filter finalFilters =
               maybeResolvedView
-                  .map((view) -> combineFilters(baseFilter, view.getDefinition().getFilter()))
+                  .map(
+                      (view) ->
+                          FilterUtils.combineFilters(baseFilter, view.getDefinition().getFilter()))
                   .orElse(baseFilter);
 
           log.debug(
@@ -428,9 +398,8 @@ public class SearchUtils {
                     finalFilters,
                     scrollId,
                     keepAlive,
-                    sortCriteria,
-                    count,
-                    facets);
+                    null,
+                    count);
             return UrnScrollResultsMapper.map(inputContext, scrollResult);
           } catch (Exception e) {
             log.warn(
@@ -457,6 +426,7 @@ public class SearchUtils {
       final EntityClient _entityClient,
       final ViewService _viewService,
       List<EntityType> inputEntityTypes,
+      @Nullable List<String> entityTypeNames,
       String inputQuery,
       Filter baseFilter,
       String viewUrn,
@@ -467,7 +437,7 @@ public class SearchUtils {
       String className) {
 
     final List<String> entityNames =
-        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes);
+        getSearchEntityNames(inputContext.getOperationContext(), inputEntityTypes, entityTypeNames);
 
     // escape forward slash since it is a reserved character in Elasticsearch, default to * if
     // blank/empty
@@ -506,7 +476,9 @@ public class SearchUtils {
 
           final Filter finalFilters =
               maybeResolvedView
-                  .map((view) -> combineFilters(baseFilter, view.getDefinition().getFilter()))
+                  .map(
+                      (view) ->
+                          FilterUtils.combineFilters(baseFilter, view.getDefinition().getFilter()))
                   .orElse(baseFilter);
 
           log.debug(

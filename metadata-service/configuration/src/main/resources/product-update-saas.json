@@ -1,14 +1,82 @@
 {
-  "enabled": true,
-  "id": "v2.2",
+  "enabled": false,
+  "id": "v2.5",
+  "releaseMonth": "2026-12",
   "requiredVersion": null,
   "header": null,
-  "title": "DataHub Cloud September Updates",
-  "description": "Business meaning meets your agents",
-  "image": "https://raw.githubusercontent.com/datahub-project/datahub/master/datahub-web-react/src/images/in-product-release-jul2026.png",
-  "ctaText": "Explore DataHub Cloud 2.2",
-  "ctaLink": "https://datahub.com/blog/datahub-cloud-2-2",
+  "title": "DataHub Cloud December Updates",
+  "description": "DataHub Cloud Release V2.5",
+  "image": "https://raw.githubusercontent.com/datahub-project/datahub/master/datahub-web-react/src/images/in-product-release-dec2026.png",
+  "ctaText": "Explore DataHub Cloud 2.5",
+  "ctaLink": "https://datahub.com/blog/datahub-cloud-v2-5",
   "secondaryCtaText": null,
   "secondaryCtaLink": null,
-  "features": []
+  "features": [],
+  "i18n": {
+    "de": {
+      "title": "DataHub Cloud Dezember-Updates",
+      "description": "DataHub Cloud Release V2.5",
+      "ctaText": "DataHub Cloud 2.5 entdecken"
+    },
+    "es": {
+      "title": "Actualizaciones de diciembre de DataHub Cloud",
+      "description": "DataHub Cloud versión V2.5",
+      "ctaText": "Explorar DataHub Cloud 2.5"
+    },
+    "fi": {
+      "title": "DataHub Cloudin joulukuun päivitykset",
+      "description": "DataHub Cloud -julkaisu V2.5",
+      "ctaText": "Tutustu DataHub Cloud 2.5:een"
+    },
+    "fr": {
+      "title": "Mises à jour DataHub Cloud de décembre",
+      "description": "DataHub Cloud version V2.5",
+      "ctaText": "Découvrir DataHub Cloud 2.5"
+    },
+    "hu": {
+      "title": "DataHub Cloud decemberi frissítések",
+      "description": "DataHub Cloud V2.5 kiadás",
+      "ctaText": "A DataHub Cloud 2.5 felfedezése"
+    },
+    "it": {
+      "title": "Aggiornamenti di dicembre di DataHub Cloud",
+      "description": "DataHub Cloud versione V2.5",
+      "ctaText": "Scopri DataHub Cloud 2.5"
+    },
+    "ja": {
+      "title": "DataHub Cloud 12月のアップデート",
+      "description": "DataHub Cloud リリース V2.5",
+      "ctaText": "DataHub Cloud 2.5 を見る"
+    },
+    "nb": {
+      "title": "DataHub Cloud desember-oppdateringer",
+      "description": "DataHub Cloud-versjon V2.5",
+      "ctaText": "Utforsk DataHub Cloud 2.5"
+    },
+    "pt-BR": {
+      "title": "Atualizações de dezembro do DataHub Cloud",
+      "description": "DataHub Cloud versão V2.5",
+      "ctaText": "Conheça o DataHub Cloud 2.5"
+    },
+    "ru": {
+      "title": "Декабрьские обновления DataHub Cloud",
+      "description": "Релиз DataHub Cloud V2.5",
+      "ctaText": "Изучите DataHub Cloud 2.5"
+    },
+    "sv": {
+      "title": "DataHub Cloud decemberuppdateringar",
+      "description": "DataHub Cloud-version V2.5",
+      "ctaText": "Utforska DataHub Cloud 2.5"
+    },
+    "zh-CN": {
+      "title": "DataHub Cloud 十二月更新",
+      "description": "DataHub Cloud V2.5 版本发布",
+      "ctaText": "探索 DataHub Cloud 2.5"
+    },
+    "zh-TW": {
+      "title": "DataHub Cloud 十二月更新",
+      "description": "DataHub Cloud V2.5 版本發布",
+      "ctaText": "探索 DataHub Cloud 2.5"
+    }
+  }
 }

@@ -1,4 +1,4 @@
-from typing import Dict, Iterable, List, Optional, Type, TypeVar
+from typing import Dict, Iterable, List, Mapping, Optional, Type, TypeVar, Union
 
 from pydantic.fields import Field
 from pydantic.main import BaseModel
@@ -13,7 +13,10 @@ from datahub.emitter.mce_builder import (
     make_dataplatform_instance_urn,
     make_dataset_urn_with_platform_instance,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import (
+    MetadataChangeProposalWrapper,
+    mcps_from_mce as mcps_from_mce,
+)
 from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
@@ -30,7 +33,6 @@ from datahub.metadata.schema_classes import (
     DomainsClass,
     EmbedClass,
     GlobalTagsClass,
-    MetadataChangeEventClass,
     OwnerClass,
     OwnershipClass,
     OwnershipTypeClass,
@@ -169,6 +171,14 @@ class UnitySchemaKey(CatalogKey):
     unity_schema: str
 
 
+class UnityVolumeKey(UnitySchemaKey):
+    volume: str
+
+
+class UnityVolumeKeyWithMetastore(UnitySchemaKeyWithMetastore):
+    volume: str
+
+
 class BigQueryDatasetKey(ProjectIdKey):
     dataset_id: str
 
@@ -179,6 +189,10 @@ class FolderKey(ContainerKey):
 
 class BucketKey(ContainerKey):
     bucket_name: str
+
+
+class AwsAccountKey(ContainerKey):
+    account_id: str
 
 
 class NotebookKey(DatahubKey):
@@ -273,13 +287,17 @@ class StructuredPropertyWriteMode(StrEnum):
     PATCH = "patch"
 
 
+# One value, or the list of values of a multi-valued property.
+StructuredPropertyValues = Union[str, float, List[Union[str, float]]]
+
+
 class _StructuredPropertiesPatcher(HasStructuredPropertiesPatch, MetadataPatchProposal):
     pass
 
 
 def add_structured_properties_to_entity_wu(
     entity_urn: str,
-    structured_properties: Dict[StructuredPropertyUrn, str],
+    structured_properties: Mapping[StructuredPropertyUrn, StructuredPropertyValues],
     write_mode: StructuredPropertyWriteMode = StructuredPropertyWriteMode.UPSERT,
 ) -> Iterable[MetadataWorkUnit]:
     if write_mode == StructuredPropertyWriteMode.PATCH:
@@ -296,7 +314,7 @@ def add_structured_properties_to_entity_wu(
         properties=[
             StructuredPropertyValueAssignmentClass(
                 propertyUrn=urn.urn(),
-                values=[value],
+                values=value if isinstance(value, list) else [value],
             )
             for urn, value in structured_properties.items()
         ]
@@ -313,7 +331,9 @@ def gen_containers(
     sub_types: List[str],
     parent_container_key: Optional[ContainerKey] = None,
     extra_properties: Optional[Dict[str, str]] = None,
-    structured_properties: Optional[Dict[StructuredPropertyUrn, str]] = None,
+    structured_properties: Optional[
+        Mapping[StructuredPropertyUrn, StructuredPropertyValues]
+    ] = None,
     domain_urn: Optional[str] = None,
     description: Optional[str] = None,
     owner_urn: Optional[str] = None,
@@ -527,18 +547,6 @@ def gen_data_product(
     if structured_properties:
         yield from add_structured_properties_to_entity_wu(
             entity_urn=data_product_urn, structured_properties=structured_properties
-        )
-
-
-def mcps_from_mce(
-    mce: MetadataChangeEventClass,
-) -> Iterable[MetadataChangeProposalWrapper]:
-    for aspect in mce.proposedSnapshot.aspects:
-        yield MetadataChangeProposalWrapper(
-            entityUrn=mce.proposedSnapshot.urn,
-            auditHeader=mce.auditHeader,
-            aspect=aspect,
-            systemMetadata=mce.systemMetadata,
         )
 
 

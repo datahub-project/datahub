@@ -1,12 +1,15 @@
 import logging
 import re
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, List, Optional, Tuple, Type
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, Type
+from urllib.parse import unquote
 
 import sqlglot
 from sqlglot import ParseError, expressions as exp
 from sqlparse.exceptions import SQLParseError
+from typing_extensions import LiteralString
 
 from datahub.configuration.source_common import PlatformDetail
 from datahub.emitter import mce_builder as builder
@@ -33,6 +36,7 @@ from datahub.ingestion.source.powerbi.m_query.ast_utils import (
     resolve_parameter_value,
 )
 from datahub.ingestion.source.powerbi.m_query.data_classes import (
+    ColumnRenameStep,
     DataAccessFunctionDetail,
     DataPlatformTable,
     FunctionName,
@@ -41,9 +45,13 @@ from datahub.ingestion.source.powerbi.m_query.data_classes import (
     ReferencedTable,
 )
 from datahub.ingestion.source.powerbi.m_query.odbc import (
+    DB2_PLATFORM,
+    INFORMIX_PLATFORM,
+    TERADATA_PLATFORM,
     extract_dsn,
     extract_platform,
     extract_server,
+    normalize_dsn_key,
     normalize_platform_name,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
@@ -59,8 +67,75 @@ from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingResult,
 )
 from datahub.sql_parsing.sqlglot_utils import get_dialect
+from datahub.utilities.urns.error import InvalidUrnError
 
 logger = logging.getLogger(__name__)
+
+_BIGQUERY_PLATFORM_NAME = (
+    SupportedDataPlatform.GOOGLE_BIGQUERY.value.datahub_data_platform_name
+)
+
+# First enum entry wins when multiple PowerBI names share a DataHub platform
+# (e.g. Databricks / DatabricksMultiCloud both map to "databricks").
+_DATAHUB_PLATFORM_TO_PAIR: Dict[str, DataPlatformPair] = {}
+for _item in SupportedDataPlatform:
+    _DATAHUB_PLATFORM_TO_PAIR.setdefault(
+        _item.value.datahub_data_platform_name, _item.value
+    )
+
+
+@dataclass
+class _ExternalQueryResolution:
+    """Result of resolving BigQuery EXTERNAL_QUERY federations in a native query."""
+
+    upstreams: List[DataPlatformTable]
+    rewritten_query: str
+    # Already reported; caller must not re-parse the outer query.
+    outer_parse_failed: bool = False
+
+
+@dataclass(frozen=True)
+class _DsnDatabaseSchema:
+    """Levels a dsn_to_database_schema value supplies for a DSN."""
+
+    database: Optional[str] = None
+    schema: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _InstanceSplitName:
+    """A dataset URN name with its leading platform_instance segment split off."""
+
+    instance_prefix: Optional[str]
+    table_name: str
+
+
+def _lookup_dsn(mapping: Dict[str, str], dsn: str) -> Optional[str]:
+    # Windows ODBC DSN names are case-insensitive, but recipe keys are
+    # case-sensitive strings; an exact key still wins over a case-only match.
+    if dsn in mapping:
+        return mapping[dsn]
+    dsn_key = normalize_dsn_key(dsn)
+    for key, value in mapping.items():
+        if normalize_dsn_key(key) == dsn_key:
+            return value
+    return None
+
+
+def _data_platform_pair_for(platform: str) -> DataPlatformPair:
+    """Resolve a DataPlatformPair for a DataHub platform name.
+
+    Config validation already restricts external-query platforms to
+    SupportedDataPlatform, so a miss here is a programming error — raise rather
+    than return a silently wrong pair (powerbi name == datahub name).
+    """
+    try:
+        return _DATAHUB_PLATFORM_TO_PAIR[platform]
+    except KeyError:
+        raise ValueError(
+            f"platform '{platform}' is not a recognized DataHub platform. "
+            f"Known platforms: {sorted(_DATAHUB_PLATFORM_TO_PAIR)}."
+        ) from None
 
 
 def _unwrap_csv(elem: dict) -> dict:
@@ -264,6 +339,123 @@ def _remap_column_lineage_to_pbi_fields(
     return remapped
 
 
+def _name_before_renames(name: str, column_rename_steps: List[ColumnRenameStep]) -> str:
+    """Walk outermost-first. Each step is applied as a set, so a swap holds."""
+    for step in column_rename_steps:
+        new_to_old = {
+            rename.renamed_name: rename.source_name for rename in step.renames
+        }
+        name = new_to_old.get(name, name)
+    return name
+
+
+def _name_after_renames(name: str, column_rename_steps: List[ColumnRenameStep]) -> str:
+    """Walk innermost-first. sqlglot output names can differ in case from the
+    names the warehouse returned to Power BI (e.g. Snowflake folds unquoted
+    identifiers), so a rename key matches case-insensitively when no key matches
+    exactly."""
+    for step in reversed(column_rename_steps):
+        old_to_new = {
+            rename.source_name: rename.renamed_name for rename in step.renames
+        }
+        old_to_new_folded = {
+            source.lower(): renamed for source, renamed in old_to_new.items()
+        }
+        if name in old_to_new:
+            name = old_to_new[name]
+        else:
+            name = old_to_new_folded.get(name.lower(), name)
+    return name
+
+
+def _rename_sql_output_columns(
+    column_lineage: List[ColumnLineageInfo],
+    column_rename_steps: List[ColumnRenameStep],
+    pbi_columns: Optional[List[Column]],
+) -> List[ColumnLineageInfo]:
+    """Map native SQL output names forward through Table.RenameColumns.
+
+    Runs before _remap_column_lineage_to_pbi_fields: otherwise an output name can
+    be snapped onto a Power BI field that is really the target of a different
+    rename. A rename whose result is not a Power BI field is left alone.
+    """
+    if not column_rename_steps or not column_lineage:
+        return column_lineage
+
+    pbi_names = {col.name.lower() for col in pbi_columns} if pbi_columns else set()
+    renamed_lineage: List[ColumnLineageInfo] = []
+    for info in column_lineage:
+        output_name = info.downstream.column if info.downstream else ""
+        renamed = (
+            _name_after_renames(output_name, column_rename_steps)
+            if output_name
+            else output_name
+        )
+        if renamed == output_name or (pbi_names and renamed.lower() not in pbi_names):
+            renamed_lineage.append(info)
+            continue
+        renamed_lineage.append(
+            ColumnLineageInfo(
+                downstream=DownstreamColumnRef(
+                    table=info.downstream.table,
+                    column=renamed,
+                    column_type=info.downstream.column_type,
+                    native_column_type=info.downstream.native_column_type,
+                ),
+                upstreams=info.upstreams,
+                logic=info.logic,
+            )
+        )
+    return renamed_lineage
+
+
+def apply_table_rename_columns(
+    lineage: Lineage,
+    column_rename_steps: List[ColumnRenameStep],
+) -> Lineage:
+    """Point table-navigation column lineage at Table.RenameColumns names.
+
+    Navigation lineage copies each Power BI field name onto the upstream side, so
+    the upstream column is mapped back to its pre-rename name. Native SQL lineage
+    already applied the renames in parse_custom_sql and is returned unchanged.
+    """
+    if (
+        not column_rename_steps
+        or not lineage.column_lineage
+        or not lineage.downstream_names_are_powerbi_fields
+    ):
+        return lineage
+
+    updated: List[ColumnLineageInfo] = []
+    for info in lineage.column_lineage:
+        downstream_name = info.downstream.column if info.downstream else ""
+        source_name = (
+            _name_before_renames(downstream_name, column_rename_steps)
+            if downstream_name
+            else downstream_name
+        )
+        if source_name == downstream_name:
+            updated.append(info)
+            continue
+        updated.append(
+            ColumnLineageInfo(
+                downstream=info.downstream,
+                upstreams=[
+                    ColumnRef(table=ref.table, column=source_name)
+                    if ref.column == downstream_name
+                    else ref
+                    for ref in info.upstreams
+                ],
+                logic=info.logic,
+            )
+        )
+    return Lineage(
+        upstreams=lineage.upstreams,
+        column_lineage=updated,
+        downstream_names_are_powerbi_fields=lineage.downstream_names_are_powerbi_fields,
+    )
+
+
 def make_urn(
     config: PowerBiDashboardSourceConfig,
     platform_instance_resolver: AbstractDataPlatformInstanceResolver,
@@ -336,6 +528,7 @@ class AbstractLineage(ABC):
         config: PowerBiDashboardSourceConfig,
         reporter: PowerBiDashboardSourceReport,
         platform_instance_resolver: AbstractDataPlatformInstanceResolver,
+        column_rename_steps: Optional[List[ColumnRenameStep]] = None,
     ) -> None:
         super().__init__()
         self.ctx = ctx
@@ -343,6 +536,7 @@ class AbstractLineage(ABC):
         self.config = config
         self.reporter = reporter
         self.platform_instance_resolver = platform_instance_resolver
+        self.column_rename_steps = column_rename_steps or []
 
     @abstractmethod
     def create_lineage(
@@ -353,6 +547,45 @@ class AbstractLineage(ABC):
     @abstractmethod
     def get_platform_pair(self) -> DataPlatformPair:
         pass
+
+    def _resolve_platform_detail(
+        self, server: str, platform_pair: Optional[DataPlatformPair] = None
+    ) -> PlatformDetail:
+        # platform_pair is only needed where it is decided at runtime (ODBC picks
+        # it from the connect string); fixed-platform handlers use their own.
+        return self.platform_instance_resolver.get_platform_instance(
+            PowerBIPlatformDetail(
+                data_platform_pair=platform_pair or self.get_platform_pair(),
+                data_platform_server=server,
+            )
+        )
+
+    def _oracle_sql_has_unqualified_tables(self, query: str) -> bool:
+        """True if Oracle SQL references any table without a schema/owner prefix.
+        Parsed with the Oracle dialect; shared by OracleLineage and Oracle Odbc.Query."""
+        try:
+            cleaned = native_sql_parser.remove_special_characters(query)
+            cleaned = native_sql_parser.remove_drop_statement(cleaned)
+            for statement in sqlglot.parse(cleaned, dialect="oracle"):
+                if statement is None:
+                    continue
+                for table in statement.find_all(exp.Table):
+                    if not table.db:
+                        return True
+        except (sqlglot.errors.SqlglotError, ValueError, AttributeError) as e:
+            # Conservative: parse failure is reported as "unqualified" so the user
+            # gets the missing-default_schema warning instead of silent zero-lineage.
+            # Logged at WARNING so a dialect regression is visible, not hidden by
+            # a perpetual default_schema warning.
+            logger.warning(
+                "Could not parse Oracle inline SQL for table %s to detect unqualified "
+                "tables; assuming unqualified. Error type=%s: %s",
+                self.table.full_name,
+                type(e).__name__,
+                e,
+            )
+            return True
+        return False
 
     @staticmethod
     def get_db_detail_from_argument(
@@ -439,6 +672,178 @@ class AbstractLineage(ABC):
             logger.debug(f"Failed to parse query as SQL: {query}")
             return False
 
+    def _report_external_query_failure(
+        self,
+        message: LiteralString,
+        context: str,
+        exc: Optional[BaseException] = None,
+    ) -> None:
+        self.reporter.m_query_external_query_failures += 1
+        self.reporter.warning(
+            title=Constant.SQL_PARSING_FAILURE,
+            message=message,
+            context=context,
+            exc=exc,
+        )
+
+    def _return_partial_external_lineage(
+        self, external_upstreams: List[DataPlatformTable], context: str
+    ) -> Lineage:
+        # The outer (native) query failed to parse but federated EXTERNAL_QUERY upstreams
+        # were resolved, so any remaining native BigQuery tables are dropped and the
+        # lineage is only partial. Count it as an EXTERNAL_QUERY parse error so the run
+        # summary reflects the partial loss, then return whatever federation we resolved.
+        self._report_external_query_failure(
+            message="Fail to parse native sql present in PowerBI M-Query; "
+            "only federated EXTERNAL_QUERY upstreams were resolved.",
+            context=context,
+        )
+        return Lineage(upstreams=external_upstreams, column_lineage=[])
+
+    def _resolve_external_query_upstreams(self, query: str) -> _ExternalQueryResolution:
+        """Resolve upstreams for BigQuery EXTERNAL_QUERY federations in a native query.
+
+        Each EXTERNAL_QUERY exposes a connection id and the SQL run on the external engine.
+        The connection is mapped to its external platform via
+        ``bigquery_external_query_connection_to_platform``, and the inner SQL is parsed in
+        that platform's dialect — parsing in the correct dialect is what lets
+        engine-specific syntax resolve to the real upstream table rather than failing.
+        """
+        assert native_sql_parser.contains_external_query_call(
+            query, _BIGQUERY_PLATFORM_NAME
+        ), "_resolve_external_query_upstreams requires EXTERNAL_QUERY in the query"
+        extraction = native_sql_parser.extract_external_queries(
+            query, _BIGQUERY_PLATFORM_NAME
+        )
+
+        if extraction.parse_failed or not (
+            extraction.references or extraction.unresolvable
+        ):
+            # A cleanup-recoverable T-SQL preamble (USE/GO/SET/DROP ahead of the SELECT)
+            # either fails the raw parse or collapses the batch into a single opaque
+            # Command, and in both cases would otherwise discard the whole table's lineage,
+            # native tables included. remove_drop_statement strips those statements, so
+            # retry extraction on the cleaned query. The retry is reached only when the
+            # first pass extracted no federation at all (references and unresolvable both
+            # empty — either the parse failed or nothing federation-like was found), so —
+            # unlike running cleanup up front — the regex cleanup has no preserved
+            # federation string literal it could corrupt. The rewritten_query from this
+            # retry is already cleaned, so the caller's later remove_drop_statement pass is
+            # a no-op.
+            cleaned_query = native_sql_parser.remove_drop_statement(query)
+            if (
+                cleaned_query != query
+                and native_sql_parser.contains_external_query_call(
+                    cleaned_query, _BIGQUERY_PLATFORM_NAME
+                )
+            ):
+                extraction = native_sql_parser.extract_external_queries(
+                    cleaned_query, _BIGQUERY_PLATFORM_NAME
+                )
+
+        upstreams: List[DataPlatformTable] = []
+
+        if extraction.parse_failed:
+            self._report_external_query_failure(
+                message="Fail to parse PowerBI M-Query containing EXTERNAL_QUERY; "
+                "federated lineage will be skipped.",
+                context=f"table-name={self.table.full_name}, sql={query}",
+            )
+            return _ExternalQueryResolution(
+                upstreams=upstreams,
+                rewritten_query=extraction.rewritten_query,
+                outer_parse_failed=True,
+            )
+
+        for unresolvable_sql in extraction.unresolvable:
+            self._report_external_query_failure(
+                message="BigQuery EXTERNAL_QUERY could not be extracted (non-literal "
+                "arguments or unsupported placement); federated lineage will be skipped.",
+                context=f"table-name={self.table.full_name}, external-query={unresolvable_sql}",
+            )
+
+        mapping = self.config.bigquery_external_query_connection_to_platform
+        for reference in extraction.references:
+            connection_detail = mapping.get(reference.connection)
+            if connection_detail is None:
+                self.reporter.m_query_external_query_connections_unmapped += 1
+                self.reporter.info(
+                    title=Constant.EXTERNAL_QUERY_NOT_MAPPED,
+                    message="BigQuery EXTERNAL_QUERY connection is not mapped to a "
+                    "platform; skipping federated lineage. Add the connection to "
+                    "bigquery_external_query_connection_to_platform to resolve it.",
+                    context=f"table-name={self.table.full_name}, connection={reference.connection}",
+                )
+                continue
+
+            # T-SQL cleanup on inner SQL only after extraction — regexes ignore string
+            # boundaries and would corrupt USE/GO/SET/DROP inside the EXTERNAL_QUERY literal.
+            inner_sql = reference.inner_sql
+            if (
+                connection_detail.platform
+                == SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
+            ):
+                inner_sql = native_sql_parser.remove_drop_statement(inner_sql)
+
+            parsed_result = native_sql_parser.parse_custom_sql(
+                ctx=self.ctx,
+                query=inner_sql,
+                platform=connection_detail.platform,
+                platform_instance=connection_detail.platform_instance,
+                env=connection_detail.env,
+                database=connection_detail.default_database,
+                schema=connection_detail.default_schema,
+            )
+
+            table_error = (
+                parsed_result.debug_info.table_error
+                if parsed_result is not None and parsed_result.debug_info is not None
+                else None
+            )
+            if parsed_result is None or table_error is not None:
+                self._report_external_query_failure(
+                    message="Fail to parse federated EXTERNAL_QUERY SQL in PowerBI M-Query",
+                    context=(
+                        f"table-name={self.table.full_name}, connection={reference.connection}, "
+                        f"platform={connection_detail.platform}, error={table_error}, "
+                        f"sql={reference.inner_sql}"
+                    ),
+                )
+                continue
+
+            if not parsed_result.in_tables:
+                self._report_external_query_failure(
+                    message="EXTERNAL_QUERY inner SQL parsed but resolved no upstream "
+                    "table; federated lineage will be skipped.",
+                    context=(
+                        f"table-name={self.table.full_name}, connection={reference.connection}, "
+                        f"platform={connection_detail.platform}, sql={reference.inner_sql}"
+                    ),
+                )
+                continue
+
+            platform_pair = _data_platform_pair_for(connection_detail.platform)
+            for urn in parsed_result.in_tables:
+                upstreams.append(
+                    DataPlatformTable(data_platform_pair=platform_pair, urn=urn)
+                )
+            self.reporter.m_query_external_query_connections_resolved += 1
+
+        # Two federations (or a self-join within one) can resolve to the same table;
+        # dedup by URN so identical upstream edges are not emitted twice. Order is
+        # preserved so lineage output stays deterministic.
+        seen_urns: Set[str] = set()
+        deduped_upstreams: List[DataPlatformTable] = []
+        for upstream in upstreams:
+            if upstream.urn not in seen_urns:
+                seen_urns.add(upstream.urn)
+                deduped_upstreams.append(upstream)
+
+        return _ExternalQueryResolution(
+            upstreams=deduped_upstreams,
+            rewritten_query=extraction.rewritten_query,
+        )
+
     def get_tables_using_old_parser(self, query: str) -> List[str]:
         # sqlparse raises SQLParseError once its DoS-protection limits
         # (MAX_GROUPING_DEPTH / MAX_GROUPING_TOKENS) are hit. Without this, the
@@ -467,6 +872,7 @@ class AbstractLineage(ABC):
         schema: Optional[str],
         platform_pair: Optional[DataPlatformPair] = None,
         platform_detail: Optional[PlatformDetail] = None,
+        report_empty_result: bool = False,
     ) -> Lineage:
         dataplatform_tables: List[DataPlatformTable] = []
         if not platform_pair:
@@ -483,6 +889,45 @@ class AbstractLineage(ABC):
         # remove_special_characters must run first to expand #(lf) → \n before
         # remove_drop_statement applies line-anchored patterns (USE, GO, SET, etc.)
         query = native_sql_parser.remove_special_characters(query)
+
+        # Extract EXTERNAL_QUERY before T-SQL cleanup so regexes do not rewrite
+        # USE/GO/SET/DROP inside federation string literals.
+        external_upstreams: List[DataPlatformTable] = []
+        if platform_pair.datahub_data_platform_name == _BIGQUERY_PLATFORM_NAME:
+            try:
+                has_external_query = native_sql_parser.contains_external_query_call(
+                    query, platform_pair.datahub_data_platform_name
+                )
+            except sqlglot.errors.SqlglotError as exc:
+                # The query could not even be tokenized (e.g. an unterminated comment or
+                # string literal). We cannot tell whether a real EXTERNAL_QUERY federation
+                # is present, and the native parser below silently resolves no tables for
+                # the same unparseable SQL, so the table would otherwise lose lineage with
+                # no signal. Report it as a federation failure and skip, rather than
+                # dropping it silently. Pass the parser diagnostic through so the structured
+                # report keeps the exact tokenizer error.
+                self._report_external_query_failure(
+                    message="Fail to tokenize PowerBI M-Query while detecting "
+                    "EXTERNAL_QUERY federation; lineage for this query is skipped.",
+                    context=f"table-name={self.table.full_name}, sql={query}",
+                    exc=exc,
+                )
+                return Lineage.empty()
+
+            if has_external_query:
+                resolution = self._resolve_external_query_upstreams(query)
+                if resolution.outer_parse_failed:
+                    # Extraction could not parse the query even after retrying on the
+                    # T-SQL-cleaned form (see _resolve_external_query_upstreams), so the
+                    # EXTERNAL_QUERY calls were left in place (not rewritten to placeholders).
+                    # Feeding that raw federation syntax to the native parser cannot isolate
+                    # the BigQuery tables and only re-triggers the empty-URN failure this
+                    # handling exists to avoid. The failure was already reported in
+                    # _resolve_external_query_upstreams, so skip lineage here.
+                    return Lineage.empty()
+                external_upstreams = resolution.upstreams
+                query = resolution.rewritten_query
+
         query = native_sql_parser.remove_drop_statement(query)
 
         parsed_result: Optional["SqlParsingResult"] = (
@@ -497,7 +942,15 @@ class AbstractLineage(ABC):
             )
         )
 
+        # A parse failure of the outer (native) query must still be reported even when
+        # federated upstreams were resolved: any remaining native tables are lost, so the
+        # lineage is only partial. Report first, then return whatever we did resolve.
         if parsed_result is None:
+            if external_upstreams:
+                return self._return_partial_external_lineage(
+                    external_upstreams,
+                    context=f"table-name={self.table.full_name}, sql={query}",
+                )
             self.reporter.info(
                 title=Constant.SQL_PARSING_FAILURE,
                 message="Fail to parse native sql present in PowerBI M-Query",
@@ -506,12 +959,40 @@ class AbstractLineage(ABC):
             return Lineage.empty()
 
         if parsed_result.debug_info and parsed_result.debug_info.table_error:
+            context = f"table-name={self.table.full_name}, error={parsed_result.debug_info.table_error},sql={query}"
+            if external_upstreams:
+                # Same partial-lineage case as above but signalled via table_error rather
+                # than a None result.
+                return self._return_partial_external_lineage(
+                    external_upstreams, context=context
+                )
             self.reporter.warning(
                 title=Constant.SQL_PARSING_FAILURE,
                 message="Fail to parse native sql present in PowerBI M-Query",
-                context=f"table-name={self.table.full_name}, error={parsed_result.debug_info.table_error},sql={query}",
+                context=context,
             )
             return Lineage.empty()
+
+        # SQL sqlglot cannot parse as one statement (e.g. ODBC {call ...}
+        # escapes or dialect-only clauses) falls back to a parse that returns no
+        # tables and no table_error, so neither branch above reports it.
+        if (
+            report_empty_result
+            and not parsed_result.in_tables
+            and not external_upstreams
+        ):
+            self.reporter.warning(
+                title="No upstream tables found in native SQL",
+                message=(
+                    "The SQL in this PowerBI M-Query resolved to no upstream "
+                    "tables, so lineage is skipped. The SQL may use syntax the "
+                    "parser does not support."
+                ),
+                context=f"table-name={self.table.full_name}, sql={query}",
+            )
+            return Lineage.empty()
+
+        dataplatform_tables.extend(external_upstreams)
 
         for urn in parsed_result.in_tables:
             dataplatform_tables.append(
@@ -524,20 +1005,34 @@ class AbstractLineage(ABC):
         logger.debug(f"Native Query parsed result={parsed_result}")
         logger.debug(f"Generated dataplatform_tables={dataplatform_tables}")
 
-        return Lineage(
-            upstreams=dataplatform_tables,
-            # sqlglot returns downstream columns in the SQL's alias casing, which
-            # rarely matches the casing PowerBI stores its fields in. Remap in this
-            # shared SQL-parsing path so the downstream column resolves to the real
-            # PowerBI field regardless of the platform driving the parse.
-            column_lineage=_remap_column_lineage_to_pbi_fields(
-                (
-                    parsed_result.column_lineage
-                    if parsed_result.column_lineage is not None
-                    else []
-                ),
+        # sqlglot returns downstream columns in the SQL's alias casing, which
+        # rarely matches the casing PowerBI stores its fields in. Remap in this
+        # shared SQL-parsing path so the downstream column resolves to the real
+        # PowerBI field regardless of the platform driving the parse.
+        column_lineage = _remap_column_lineage_to_pbi_fields(
+            _rename_sql_output_columns(
+                parsed_result.column_lineage
+                if parsed_result.column_lineage is not None
+                else [],
+                self.column_rename_steps,
                 self.table.columns,
             ),
+            self.table.columns,
+        )
+
+        # Drop entries that resolved no upstream column. A resolved EXTERNAL_QUERY
+        # federation is rewritten to an inert placeholder subquery
+        # (SELECT 1 AS pbi_federation_placeholder), so its outer columns have nothing
+        # real to trace into and sqlglot returns them with an empty upstreams list.
+        # (Columns that simply fail to resolve upstreams, e.g. when the source schema
+        # is unknown, land here too.) Emitting such a downstream as a FineGrainedLineage
+        # with no upstreams is a meaningless edge, so skip it rather than propagate it.
+        column_lineage = [cll for cll in column_lineage if cll.upstreams]
+
+        return Lineage(
+            upstreams=dataplatform_tables,
+            column_lineage=column_lineage,
+            downstream_names_are_powerbi_fields=False,
         )
 
     def create_table_column_lineage(self, urn: str) -> List[ColumnLineageInfo]:
@@ -752,8 +1247,20 @@ class AmazonRedshiftLineage(AbstractLineage):
             )
             return Lineage.empty()
 
-        schema_name: str = accessor.items["Name"]
-        table_name: str = accessor.next.items["Name"]
+        schema_name = accessor.items.get("Name")
+        table_name = accessor.next.items.get("Name")
+        if not schema_name or not table_name:
+            # A navigation step without a Name key is not the schema/table
+            # shape this handler understands; report it rather than letting a
+            # KeyError surface as a misleading "Unknown M-Query Pattern".
+            self.reporter.warning(
+                title=Constant.M_QUERY_NAVIGATION_UNRESOLVED,
+                message="Redshift navigation steps lack a Name key, so the "
+                "table's lineage was skipped.",
+                context=f"table-name={self.table.full_name}, "
+                f"schema={schema_name!r}, table={table_name!r}",
+            )
+            return Lineage.empty()
 
         qualified_table_name: str = f"{db_name}.{schema_name}.{table_name}"
 
@@ -812,14 +1319,6 @@ class OracleLineage(AbstractLineage):
             value,
         )
         return None, None
-
-    def _resolve_platform_detail(self, server: str) -> PlatformDetail:
-        return self.platform_instance_resolver.get_platform_instance(
-            PowerBIPlatformDetail(
-                data_platform_pair=self.get_platform_pair(),
-                data_platform_server=server,
-            )
-        )
 
     def create_lineage(
         self, data_access_func_detail: DataAccessFunctionDetail
@@ -954,7 +1453,7 @@ class OracleLineage(AbstractLineage):
             default_schema = platform_detail.default_schema
             default_database = platform_detail.default_database
 
-        if default_schema is None and self._sql_has_unqualified_tables(query):
+        if default_schema is None and self._oracle_sql_has_unqualified_tables(query):
             self.reporter.warning(
                 title="Oracle native-query lineage missing default_schema",
                 message=(
@@ -975,32 +1474,6 @@ class OracleLineage(AbstractLineage):
             schema=default_schema,
             platform_detail=platform_detail,
         )
-
-    def _sql_has_unqualified_tables(self, query: str) -> bool:
-        """True if the SQL contains any table reference without a schema/owner prefix."""
-        try:
-            cleaned = native_sql_parser.remove_special_characters(query)
-            cleaned = native_sql_parser.remove_drop_statement(cleaned)
-            for statement in sqlglot.parse(cleaned, dialect="oracle"):
-                if statement is None:
-                    continue
-                for table in statement.find_all(exp.Table):
-                    if not table.db:
-                        return True
-        except (sqlglot.errors.SqlglotError, ValueError, AttributeError) as e:
-            # Conservative: parse failure is reported as "unqualified" so the user
-            # gets the missing-default_schema warning instead of silent zero-lineage.
-            # Logged at WARNING so a dialect regression is visible, not hidden by
-            # a perpetual default_schema warning.
-            logger.warning(
-                "Could not parse Oracle inline SQL for table %s to detect unqualified "
-                "tables; assuming unqualified. Error type=%s: %s",
-                self.table.full_name,
-                type(e).__name__,
-                e,
-            )
-            return True
-        return False
 
 
 # Databricks navigation chains are ordered catalog -> schema -> table, so a step
@@ -1415,10 +1888,21 @@ class MSSqlMultiDatabaseLineage(AbstractLineage):
             return Lineage.empty()
 
         # Second is database name
-        db_name: str = accessor.items["Name"]
+        db_name = accessor.items.get("Name")
         # Third is schema name and table name
-        schema_name: str = accessor.next.items["Schema"]
-        table_name: str = accessor.next.items["Item"]
+        schema_name = accessor.next.items.get("Schema")
+        table_name = accessor.next.items.get("Item")
+        if not db_name or not schema_name or not table_name:
+            # Sql.Databases navigation is {[Name=db]} then {[Schema=..,Item=..]};
+            # anything else is not a table reference this handler can resolve.
+            self.reporter.warning(
+                title=Constant.M_QUERY_NAVIGATION_UNRESOLVED,
+                message="MSSQL Sql.Databases navigation steps lack the expected "
+                "Name/Schema/Item keys, so the table's lineage was skipped.",
+                context=f"table-name={self.table.full_name}, db={db_name!r}, "
+                f"schema={schema_name!r}, table={table_name!r}",
+            )
+            return Lineage.empty()
 
         qualified_table_name: str = f"{db_name}.{schema_name}.{table_name}"
 
@@ -1506,6 +1990,11 @@ class ThreeStepDataAccessPattern(AbstractLineage, ABC):
 class SnowflakeLineage(ThreeStepDataAccessPattern):
     def get_platform_pair(self) -> DataPlatformPair:
         return SupportedDataPlatform.SNOWFLAKE.value
+
+
+class StarburstTrinoLineage(ThreeStepDataAccessPattern):
+    def get_platform_pair(self) -> DataPlatformPair:
+        return SupportedDataPlatform.STARBURST_TRINO.value
 
 
 class GoogleBigQueryLineage(ThreeStepDataAccessPattern):
@@ -1713,11 +2202,63 @@ class NativeQueryLineage(AbstractLineage):
         )
 
 
-# Two-tier platforms whose connector URNs are schema.table. Their ODBC
-# navigation exposes a pseudo-catalog (e.g. Hive's constant "HIVE") that must be
-# dropped so URNs match (HiveSource is a TwoTierSQLAlchemySource). Derived from
-# the enum so a platform-name rename can't silently disable the catalog drop.
-ODBC_TWO_TIER_PLATFORMS = {SupportedDataPlatform.HIVE.value.datahub_data_platform_name}
+_ODBC_NAVIGATION_KINDS: FrozenSet[str] = frozenset(
+    {"Database", "Schema", "Table", "View"}
+)
+
+# Platforms whose standalone connectors emit schema.table URNs by default.
+# ODBC nav for these must not prepend Kind=Database or a dsn_to_database_schema
+# database onto Schema+Table (that would force three-part URNs that mismatch
+# the connector). Hive also drops its constant "HIVE" pseudo-catalog.
+ODBC_TWO_TIER_PLATFORMS: FrozenSet[str] = frozenset(
+    {
+        SupportedDataPlatform.HIVE.value.datahub_data_platform_name,
+        SupportedDataPlatform.ORACLE.value.datahub_data_platform_name,
+    }
+)
+
+# Platforms whose standalone connectors emit database.schema.table (or the
+# BigQuery equivalent project.dataset.table). When ODBC navigation (+ optional
+# dsn_to_database_schema backfill) yields database + table but no schema, these
+# must warn-and-skip rather than emit a truncated database.table URN. Db2Source
+# emits database.schema.object and InformixSource database.owner.table.
+
+ODBC_THREE_TIER_PLATFORMS: FrozenSet[str] = frozenset(
+    {
+        SupportedDataPlatform.GOOGLE_BIGQUERY.value.datahub_data_platform_name,
+        SupportedDataPlatform.SNOWFLAKE.value.datahub_data_platform_name,
+        SupportedDataPlatform.POSTGRES_SQL.value.datahub_data_platform_name,
+        SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name,
+        SupportedDataPlatform.AMAZON_REDSHIFT.value.datahub_data_platform_name,
+        SupportedDataPlatform.DATABRICKS_SQL.value.datahub_data_platform_name,
+        DB2_PLATFORM,
+        INFORMIX_PLATFORM,
+    }
+)
+
+# Platforms whose standalone connectors (TwoTierSQLAlchemySource) emit
+# database.table. Other platforms keep every level navigation exposes.
+ODBC_DATABASE_TABLE_PLATFORMS: FrozenSet[str] = frozenset(
+    {
+        SupportedDataPlatform.MYSQL.value.datahub_data_platform_name,
+        TERADATA_PLATFORM,
+    }
+)
+
+ATHENA_PLATFORM: str = (
+    SupportedDataPlatform.AMAZON_ATHENA.value.datahub_data_platform_name
+)
+ORACLE_PLATFORM: str = SupportedDataPlatform.ORACLE.value.datahub_data_platform_name
+HIVE_PLATFORM: str = SupportedDataPlatform.HIVE.value.datahub_data_platform_name
+DATABRICKS_PLATFORM: str = (
+    SupportedDataPlatform.DATABRICKS_SQL.value.datahub_data_platform_name
+)
+# odbc.py maps the Simba Spark driver to databricks, whose navigation can expose a
+# constant "SPARK" catalog like Hive's "HIVE". spark.<schema>.<table> never joins
+# the Databricks connector's <catalog>.<schema>.<table> (e.g. hive_metastore), so
+# SPARK is treated as a missing catalog that dsn_to_database_schema must supply.
+# Exact case only: a Unity Catalog catalog really named "spark" is lowercase.
+SIMBA_SPARK_PSEUDO_CATALOG: str = "SPARK"
 
 
 class OdbcLineage(AbstractLineage):
@@ -1760,7 +2301,7 @@ class OdbcLineage(AbstractLineage):
             server_name = dsn
             if self.config.dsn_to_platform_name:
                 logger.debug(f"Attempting to map DSN {dsn} to platform")
-                name = self.config.dsn_to_platform_name.get(dsn)
+                name = _lookup_dsn(self.config.dsn_to_platform_name, dsn)
                 if name:
                     logger.debug(f"Found DSN {dsn} mapped to platform {name}")
                     data_platform, powerbi_platform = normalize_platform_name(name)
@@ -1787,12 +2328,43 @@ class OdbcLineage(AbstractLineage):
         elif not server_name:
             server_name = "unknown"
 
-        if self.is_sql_query(query, platform_pair.datahub_data_platform_name):
-            return self.query_lineage(query, platform_pair, server_name, dsn)
+        platform_detail = self._resolve_platform_detail(server_name, platform_pair)
+
+        # Odbc.Query always carries SQL, so it must not fall into navigation when
+        # the SQL is not a bare SELECT (e.g. UNION, CALL, or unparseable SQL).
+        if data_access_func_detail.data_access_function_name == (
+            FunctionName.ODBC_QUERY.value
+        ) or self.is_sql_query(query, platform_pair.datahub_data_platform_name):
+            return self.query_lineage(
+                query, platform_pair, server_name, dsn, platform_detail
+            )
         else:
             return self.expression_lineage(
-                data_access_func_detail, data_platform, platform_pair, server_name
+                data_access_func_detail,
+                data_platform,
+                platform_pair,
+                server_name,
+                dsn,
+                platform_detail,
             )
+
+    def _resolve_dsn_database_schema(self, dsn: str) -> _DsnDatabaseSchema:
+        """Resolve the configured database (and optional schema) for a DSN.
+
+        ODBC inline SQL and hierarchical navigation do not always expose every
+        level of a table's qualified name (e.g. a driver that reports no catalog,
+        so navigation starts at the schema). dsn_to_database_schema
+        supplies those missing high-order levels so a fully-qualified upstream
+        URN can still be built.
+        """
+        value = _lookup_dsn(self.config.dsn_to_database_schema, dsn)
+        if not value:
+            return _DsnDatabaseSchema()
+        # Config validation already stripped segments and rejected blanks.
+        parts = value.split(".")
+        if len(parts) == 1:
+            return _DsnDatabaseSchema(database=parts[0])
+        return _DsnDatabaseSchema(database=parts[0], schema=parts[1])
 
     def query_lineage(
         self,
@@ -1800,54 +2372,180 @@ class OdbcLineage(AbstractLineage):
         platform_pair: DataPlatformPair,
         server_name: str,
         dsn: str,
+        platform_detail: Optional[PlatformDetail] = None,
     ) -> Lineage:
-        database = None
-        schema = None
-
         if not query:
-            # query should never be None as it is checked before calling this function.
-            # however, we need to check just in case.
+            # Odbc.Query always routes here, so its SQL argument is None when it
+            # is a parameter or an expression get_db_detail_from_argument cannot
+            # resolve to a literal.
             self.reporter.warning(
-                title="ODBC Query is null",
-                message="No SQL to parse. Skipping Lineage creation.",
-                context=f"table-name={self.table.full_name}",
+                title="ODBC Query SQL not resolved",
+                message=(
+                    "The Odbc.Query SQL argument could not be resolved to a literal "
+                    "(for example a parameter or an expression); skipping lineage."
+                ),
+                context=f"table-name={self.table.full_name}, dsn={dsn}",
             )
             return Lineage.empty()
 
-        if self.config.dsn_to_database_schema:
-            value = self.config.dsn_to_database_schema.get(dsn)
-            if value:
-                parts = value.split(".")
-                if len(parts) == 1:
-                    database = parts[0]
-                elif len(parts) == 2:
-                    database = parts[0]
-                    schema = parts[1]
+        if platform_detail is None:
+            platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
-        logger.debug(
-            f"ODBC query processing: dsn={dsn} mapped to database={database}, schema={schema}"
-        )
+        dsn_levels = self._resolve_dsn_database_schema(dsn)
+        database = dsn_levels.database
+        schema = dsn_levels.schema
+        if platform_pair.datahub_data_platform_name == ORACLE_PLATFORM:
+            # Same rule as navigation: Oracle URNs carry a database only when
+            # default_database opts into database.schema.table, and then the
+            # per-DSN mapping wins over default_database. The schema falls back
+            # to default_schema, as native Oracle SQL does.
+            oracle_detail = (
+                platform_detail
+                if isinstance(platform_detail, OraclePlatformDetail)
+                else None
+            )
+            oracle_default_database = (
+                oracle_detail.default_database if oracle_detail else None
+            )
+            database = (
+                (database or oracle_default_database)
+                if oracle_default_database
+                else None
+            )
+            schema = schema or (oracle_detail.default_schema if oracle_detail else None)
+            if schema is None and self._oracle_sql_has_unqualified_tables(query):
+                self.reporter.warning(
+                    title="Oracle ODBC query lineage missing schema",
+                    message=(
+                        "Odbc.Query references unqualified tables but no schema is "
+                        "configured for this DSN. Add 'dsn_to_database_schema: "
+                        "{<dsn>: <database>.<schema>}' or 'default_schema' under "
+                        "server_to_platform_instance in your PowerBI recipe."
+                    ),
+                    context=f"table-name={self.table.full_name}, dsn={dsn}",
+                )
+        elif platform_pair.datahub_data_platform_name in (
+            ODBC_DATABASE_TABLE_PLATFORMS | {HIVE_PLATFORM}
+        ):
+            # These platforms name tables database.table, which sqlglot reads as
+            # schema.table, so the level navigation uses becomes the default
+            # schema: the database part for MySQL/Teradata, the schema (or a
+            # one-part value) for Hive. As the default database it would also
+            # prefix database-qualified SQL or add a third level.
+            if platform_pair.datahub_data_platform_name == HIVE_PLATFORM:
+                schema = schema or database
+            else:
+                schema = database
+            database = None
+
+        logger.debug(f"ODBC query processing: dsn={dsn} mapped to {dsn_levels}")
         result = self.parse_custom_sql(
             query=query,
             server=server_name,
             database=database,
             schema=schema,
             platform_pair=platform_pair,
+            platform_detail=platform_detail,
+            report_empty_result=True,
         )
         logger.debug(f"ODBC query lineage generated {len(result.upstreams)} upstreams")
 
-        # Athena-specific processing: catalog stripping and federated table platform override
-        if (
-            platform_pair.datahub_data_platform_name
-            == SupportedDataPlatform.AMAZON_ATHENA.value.datahub_data_platform_name
-        ):
-            # Strip Athena catalog prefix (e.g., "awsdatacatalog.") from URNs
-            # This ensures URN consistency with the standalone Athena connector
-            result = self._strip_athena_catalog_from_lineage(result)
-            # Apply table-specific platform overrides (e.g., athena -> mysql for federated tables)
-            result = self._apply_table_platform_override(result, dsn)
+        result = self._prefix_databricks_metastore(
+            result, platform_pair, platform_detail
+        )
+        return self._post_process_athena(result, platform_pair, platform_detail, dsn)
 
-        return result
+    def _prefix_databricks_metastore(
+        self,
+        lineage: Lineage,
+        platform_pair: DataPlatformPair,
+        platform_detail: PlatformDetail,
+    ) -> Lineage:
+        """Prefix a configured metastore to catalog.schema.table names, as ODBC
+        navigation and Databricks.Catalogs do, so SQL and navigation emit the same
+        URN. Names without a catalog are left alone."""
+        if platform_pair.datahub_data_platform_name != DATABRICKS_PLATFORM or (
+            not isinstance(platform_detail, DataBricksPlatformDetail)
+        ):
+            return lineage
+        # Lowercased like the rest of the name, as make_urn does for navigation.
+        metastore = urn_to_lowercase(
+            platform_detail.metastore, self.config.convert_lineage_urns_to_lowercase
+        )
+        platform_instance = platform_detail.platform_instance
+
+        def prefix_metastore(urn: str) -> str:
+            try:
+                parsed = DatasetUrn.from_string(urn)
+            except InvalidUrnError as e:
+                self.reporter.warning(
+                    title="Failed to apply Databricks metastore prefix",
+                    message=(
+                        "Could not parse a Databricks upstream URN to prefix the "
+                        "configured metastore; the emitted URN may not match the "
+                        "Databricks connector."
+                    ),
+                    context=f"table-name={self.table.full_name}, urn={urn}",
+                    exc=e,
+                )
+                return urn
+            split_name = self._split_platform_instance_prefix(
+                parsed.name, platform_instance
+            )
+            if len(split_name.table_name.split(".")) != 3:
+                return urn
+            name = f"{metastore}.{split_name.table_name}"
+            if split_name.instance_prefix:
+                name = f"{split_name.instance_prefix}.{name}"
+            return str(DatasetUrn(platform=parsed.platform, name=name, env=parsed.env))
+
+        return self._transform_lineage_urns(lineage, prefix_metastore)
+
+    def _post_process_athena(
+        self,
+        result: Lineage,
+        platform_pair: DataPlatformPair,
+        platform_detail: PlatformDetail,
+        dsn: str,
+    ) -> Lineage:
+        """Athena-specific post-processing for the Odbc.Query path. Strips the
+        catalog prefix so URNs match the standalone Athena connector's
+        database.table shape, then applies federated table platform overrides
+        (e.g. athena -> mysql). No-op for other platforms."""
+        if platform_pair.datahub_data_platform_name != ATHENA_PLATFORM:
+            return result
+        # URNs embed the configured platform_instance as the leading segment of
+        # the dataset name; catalog stripping and override matching must operate
+        # on the real table portion instead of dropping the instance.
+        platform_instance = platform_detail.platform_instance
+        result = self._strip_athena_catalog_from_lineage(result, platform_instance)
+        return self._apply_table_platform_override(result, dsn, platform_instance)
+
+    @staticmethod
+    def _split_platform_instance_prefix(
+        name: str, platform_instance: Optional[str]
+    ) -> _InstanceSplitName:
+        """Separate a leading platform_instance prefix from a dataset URN name.
+
+        make_dataset_urn_with_platform_instance embeds the instance as the first
+        dot-segment of the name (``instance.database.table``). Splitting it off
+        lets the Athena catalog-strip / override logic manipulate the real
+        qualified table name without clobbering the instance.
+
+        The match is case-insensitive: sqlglot's schema resolver lowercases the
+        whole URN (instance included) for case-insensitive platforms like Athena
+        on a resolution miss, so the embedded segment may not match the
+        config-cased platform_instance. The returned prefix is the configured
+        platform_instance, so a rebuilt URN matches navigation and the standalone
+        Athena source even when convert_lineage_urns_to_lowercase is off."""
+        if platform_instance:
+            prefix = f"{platform_instance}."
+            if name[: len(prefix)].lower() == prefix.lower():
+                return _InstanceSplitName(
+                    instance_prefix=platform_instance,
+                    table_name=name[len(prefix) :],
+                )
+        return _InstanceSplitName(instance_prefix=None, table_name=name)
 
     @staticmethod
     def _transform_lineage_urns(
@@ -1866,13 +2564,39 @@ class OdbcLineage(AbstractLineage):
         Returns:
             New Lineage object with transformed URNs
         """
-        # Transform upstream table URNs
+        # Column refs repeat their table's URN; transform each URN once so its
+        # warnings and override matches are reported once.
+        transformed: Dict[str, str] = {}
+
+        def transform_once(urn: str) -> str:
+            if urn not in transformed:
+                transformed[urn] = transform_fn(urn)
+            return transformed[urn]
+
+        # Distinct references can collapse to one URN (e.g. awsdatacatalog.db1.t
+        # and db1.t once the Athena catalog is stripped); keep the first.
         updated_upstreams: List[DataPlatformTable] = []
+        seen_upstream_urns: Set[str] = set()
         for upstream in lineage.upstreams:
-            transformed_urn = transform_fn(upstream.urn)
+            transformed_urn = transform_once(upstream.urn)
+            if transformed_urn in seen_upstream_urns:
+                continue
+            seen_upstream_urns.add(transformed_urn)
+            platform_pair = upstream.data_platform_pair
+            if transformed_urn != upstream.urn:
+                # A platform override hands the upstream to another platform; the
+                # dataset_type_mapping filter and instance resolution must judge it
+                # by that platform, not by Athena.
+                platform = (
+                    DatasetUrn.from_string(transformed_urn)
+                    .get_data_platform_urn()
+                    .platform_name
+                )
+                if platform != platform_pair.datahub_data_platform_name:
+                    platform_pair = _data_platform_pair_for(platform)
             updated_upstreams.append(
                 DataPlatformTable(
-                    data_platform_pair=upstream.data_platform_pair,
+                    data_platform_pair=platform_pair,
                     urn=transformed_urn,
                 )
             )
@@ -1882,10 +2606,11 @@ class OdbcLineage(AbstractLineage):
         for col_info in lineage.column_lineage:
             updated_col_upstreams: List[ColumnRef] = []
             for col_ref in col_info.upstreams:
-                transformed_table_urn = transform_fn(col_ref.table)
-                updated_col_upstreams.append(
-                    ColumnRef(table=transformed_table_urn, column=col_ref.column)
+                transformed_ref = ColumnRef(
+                    table=transform_once(col_ref.table), column=col_ref.column
                 )
+                if transformed_ref not in updated_col_upstreams:
+                    updated_col_upstreams.append(transformed_ref)
 
             updated_column_lineage.append(
                 ColumnLineageInfo(
@@ -1898,9 +2623,12 @@ class OdbcLineage(AbstractLineage):
         return Lineage(
             upstreams=updated_upstreams,
             column_lineage=updated_column_lineage,
+            downstream_names_are_powerbi_fields=lineage.downstream_names_are_powerbi_fields,
         )
 
-    def _strip_athena_catalog_from_lineage(self, lineage: Lineage) -> Lineage:
+    def _strip_athena_catalog_from_lineage(
+        self, lineage: Lineage, platform_instance: Optional[str]
+    ) -> Lineage:
         """
         Strip catalog/database prefix from Athena URNs to normalize to database.table format.
 
@@ -1921,16 +2649,34 @@ class OdbcLineage(AbstractLineage):
             """Strip first part from 3-part table names in URN."""
             try:
                 parsed = DatasetUrn.from_string(urn)
-            except Exception as e:
-                logger.warning(f"Failed to parse URN for catalog stripping: {urn}: {e}")
+            except InvalidUrnError as e:
+                self.reporter.warning(
+                    title="Failed to normalize Athena URN",
+                    message=(
+                        "Could not parse an Athena upstream URN to strip its catalog "
+                        "prefix; the emitted URN may not match the standalone Athena "
+                        "connector."
+                    ),
+                    context=f"table-name={self.table.full_name}, urn={urn}",
+                    exc=e,
+                )
                 return urn
 
-            parts = parsed.name.split(".")
-            if len(parts) < 3:
+            split_name = self._split_platform_instance_prefix(
+                parsed.name, platform_instance
+            )
+            instance_prefix = split_name.instance_prefix
+            parts = split_name.table_name.split(".")
+            # Strip the catalog from catalog.database.table. A name without a
+            # catalog is still rebuilt so the instance gets its configured casing.
+            # Known limitation (as on master): only the URN name is visible here,
+            # so a catalog-less federated "database"."dotted.table" also has 3+
+            # parts and loses its database. Fully qualified SQL is unaffected.
+            stripped_name = ".".join(parts[1:] if len(parts) >= 3 else parts)
+            if instance_prefix:
+                stripped_name = f"{instance_prefix}.{stripped_name}"
+            if stripped_name == parsed.name:
                 return urn
-
-            # Strip first part, keep remaining parts (database.table)
-            stripped_name = ".".join(parts[1:])
             stripped_urn = str(
                 DatasetUrn(platform=parsed.platform, name=stripped_name, env=parsed.env)
             )
@@ -1939,12 +2685,18 @@ class OdbcLineage(AbstractLineage):
 
         return self._transform_lineage_urns(lineage, strip_catalog_from_urn)
 
-    def _apply_table_platform_override(self, lineage: Lineage, dsn: str) -> Lineage:
+    def _apply_table_platform_override(
+        self, lineage: Lineage, dsn: str, platform_instance: Optional[str]
+    ) -> Lineage:
         """
         Override the platform in URNs for specific tables based on config.
 
         This is used when Athena queries federated data sources (e.g., MySQL)
         and the lineage should point to the actual source platform entity.
+
+        The rewritten URN carries the matched override's own platform_instance (or
+        none), never Athena's — the resolved Athena instance names an Athena
+        deployment, not the federated source, so re-using it would dangle.
 
         Matching priority:
         1. DSN-scoped overrides (where override.dsn matches the current DSN)
@@ -1957,45 +2709,285 @@ class OdbcLineage(AbstractLineage):
             """Check if table matches override config and replace platform."""
             try:
                 parsed = DatasetUrn.from_string(urn)
-            except Exception as e:
-                logger.warning(f"Failed to parse URN for platform override: {urn}: {e}")
+            except InvalidUrnError as e:
+                self.reporter.warning(
+                    title="Failed to apply Athena table platform override",
+                    message=(
+                        "Could not parse an Athena upstream URN to apply the "
+                        "configured platform override; leaving the original platform."
+                    ),
+                    context=f"table-name={self.table.full_name}, dsn={dsn}, urn={urn}",
+                    exc=e,
+                )
                 return urn
 
-            urn_name = parsed.name  # format: "database.table"
             current_platform = str(parsed.platform)
 
-            # Parse database and table from URN name
-            # Athena has no schema level, so expect exactly 2 parts (database.table)
-            # Skip override if format is unexpected (e.g., unstripped catalog prefix)
-            name_parts = urn_name.split(".")
+            # Parse database and table from URN name, ignoring any embedded
+            # platform_instance prefix. Athena has no schema level, so the name is
+            # database.table. Split on the first dot only: Glue database names
+            # cannot contain dots, but federated table names can (e.g. orders.v2).
+            table_name = self._split_platform_instance_prefix(
+                parsed.name, platform_instance
+            ).table_name
+            name_parts = table_name.split(".", 1)
             if len(name_parts) != 2:
                 return urn
             urn_database, urn_table = name_parts
 
-            # Find matching override: DSN-scoped first, then global
-            target_platform = None
-            for override in self.config.athena_table_platform_override:
-                if override.database == urn_database and override.table == urn_table:
-                    if override.dsn == dsn:
-                        # DSN-scoped match takes priority
-                        target_platform = override.platform
-                        break
-                    elif override.dsn is None and target_platform is None:
-                        # Global match (only if no DSN-scoped match found yet)
-                        target_platform = override.platform
+            # Find matching override: DSN-scoped first, then global. Compare
+            # case-insensitively: make_urn lowercases names by default
+            # (convert_lineage_urns_to_lowercase), while users copy mixed-case
+            # names straight from the Power Query navigator. URN names are
+            # percent-encoded (orders(v2) is orders%28v2%29) and config names are
+            # not, so decode first.
+            urn_database_key = unquote(urn_database).casefold()
+            urn_table_key = unquote(urn_table).casefold()
+            dsn_key = normalize_dsn_key(dsn)
+            scoped_indexes: List[int] = []
+            global_indexes: List[int] = []
+            for index, override in enumerate(
+                self.config.athena_table_platform_override
+            ):
+                if (
+                    override.database.casefold() != urn_database_key
+                    or override.table.casefold() != urn_table_key
+                ):
+                    continue
+                if override.dsn is None:
+                    global_indexes.append(index)
+                elif normalize_dsn_key(override.dsn) == dsn_key:
+                    scoped_indexes.append(index)
 
-            if not target_platform:
+            candidates = scoped_indexes + global_indexes
+            if not candidates:
                 return urn
+            # Every candidate matched this upstream, including a global entry that
+            # a DSN-scoped one outranks, so none of them is a typo to warn about.
+            self.reporter.report_athena_overrides_matched(candidates)
+            matched_override = self.config.athena_table_platform_override[candidates[0]]
+            target_platform = matched_override.platform
+            target_platform_instance = matched_override.platform_instance
 
-            overridden_urn = str(
-                DatasetUrn(platform=target_platform, name=urn_name, env=parsed.env)
+            # The overridden upstream is filtered by its target platform's
+            # dataset_type_mapping key, not Athena's. With an explicit mapping
+            # that lacks that key the upstream is dropped later at debug level,
+            # and since the override counts as matched, no other warning fires.
+            target_pair = _data_platform_pair_for(target_platform)
+            if not self.config.is_upstream_platform_in_dataset_type_mapping(
+                target_pair
+            ):
+                self.reporter.warning(
+                    title="Athena platform override target not in dataset_type_mapping",
+                    message=(
+                        "An athena_table_platform_override entry matched, but its "
+                        "target platform has no dataset_type_mapping entry, so the "
+                        "upstream will be dropped. Add the target platform to "
+                        "dataset_type_mapping."
+                    ),
+                    context=(
+                        f"table-name={self.table.full_name}, dsn={dsn}, "
+                        f"override={matched_override.database}."
+                        f"{matched_override.table}, platform={target_platform}, "
+                        "missing-dataset-type-mapping-key="
+                        f"{target_pair.powerbi_data_platform_name}"
+                    ),
+                )
+
+            # A platform change hands the entity to the source connector (e.g.
+            # mysql), so Athena's platform_instance must never carry over — it
+            # names an Athena deployment, not the source, and would point at a URN
+            # that connector never emits. The Athena prefix was only split off so
+            # the override could match the real database.table. Rebuild the URN
+            # with the target connector's own platform_instance when the operator
+            # supplies one, otherwise emit an instance-less URN (the common case).
+            # (Catalog stripping keeps its prefix because it stays on athena.)
+            overridden_urn = builder.make_dataset_urn_with_platform_instance(
+                platform=target_platform,
+                name=table_name,
+                platform_instance=target_platform_instance,
+                env=matched_override.env or parsed.env,
             )
             logger.debug(
-                f"Overriding platform for table {urn_name}: {current_platform} -> {target_platform}"
+                f"Overriding platform for table {table_name}: {current_platform} -> {target_platform}"
             )
             return overridden_urn
 
         return self._transform_lineage_urns(lineage, override_platform_in_urn)
+
+    def _qualify_odbc_navigation_table(
+        self,
+        data_platform: str,
+        dsn: str,
+        database_name: Optional[str],
+        schema_name: Optional[str],
+        table_name: Optional[str],
+        config_database: Optional[str],
+        config_schema: Optional[str],
+        oracle_default_database: Optional[str] = None,
+        navigation_items: Optional[List[Dict[str, Any]]] = None,
+    ) -> Optional[str]:
+        """Build the fully-qualified upstream name from an ODBC hierarchical
+        navigation, backfilling levels navigation did not supply from
+        dsn_to_database_schema (navigation always wins). URN shapes mirror each
+        platform's standalone connector. Returns None, after reporting why, when a
+        required level cannot be resolved."""
+        context = (
+            f"table-name={self.table.full_name}, data-platform={data_platform}, "
+            f"dsn={dsn}, database={database_name}, schema={schema_name}, "
+            f"table={table_name}"
+        )
+
+        def skip_missing_level() -> None:
+            self.reporter.warning(
+                title="Can not determine qualified table name",
+                message=(
+                    "ODBC hierarchical navigation did not expose every level of "
+                    "the qualified table name, and no mapping supplied the rest. "
+                    "Skipping lineage. Add the missing level(s) via "
+                    "'dsn_to_database_schema: {<dsn>: <database>[.<schema>]}' "
+                    "in your PowerBI recipe."
+                ),
+                context=context,
+            )
+
+        if table_name is None:
+            # dsn_to_database_schema can only supply database/schema levels, so
+            # pointing users at it here would be wrong advice.
+            self.reporter.warning(
+                title="ODBC navigation has no table",
+                message=(
+                    "ODBC hierarchical navigation did not reach a Table or View "
+                    "step (with a Kind of Table or View), so there is no upstream "
+                    "table to link. Skipping lineage."
+                ),
+                context=f"{context}, navigation={navigation_items}",
+            )
+            return None
+
+        if data_platform in ODBC_TWO_TIER_PLATFORMS:
+            # schema.table (Oracle/Hive). A Kind=Database node is a pseudo-catalog
+            # (e.g. Hive's "HIVE"), never the schema. Hive has no separate schema
+            # tier, so a one-part mapping value (a database) doubles as the schema;
+            # Oracle has real schemas, so it does not.
+            schema = schema_name or config_schema
+            if schema is None and data_platform == HIVE_PLATFORM:
+                schema = config_database
+            if schema is None:
+                if data_platform == ORACLE_PLATFORM:
+                    message: LiteralString = (
+                        "ODBC navigation exposed no schema level, and no mapping "
+                        "supplied one; skipping lineage. Add "
+                        "'dsn_to_database_schema: {<dsn>: <database>.<schema>}' "
+                        "to your PowerBI recipe."
+                    )
+                else:
+                    message = (
+                        "ODBC navigation exposed no schema level, and no mapping "
+                        "supplied one; skipping lineage. Add "
+                        "'dsn_to_database_schema: {<dsn>: <schema>}' "
+                        "to your PowerBI recipe."
+                    )
+                self.reporter.warning(
+                    title="Cannot build two-tier ODBC table name",
+                    message=message,
+                    context=context,
+                )
+                return None
+            if data_platform == ORACLE_PLATFORM and oracle_default_database:
+                # default_database opts into database.schema.table, mirroring
+                # standalone Oracle's add_database_name_to_urn=true. Precedence
+                # matches OracleLineage's effective_db: navigation, then the per-DSN
+                # mapping, then the per-server default_database.
+                oracle_database = (
+                    database_name or config_database or oracle_default_database
+                )
+                return f"{oracle_database}.{schema}.{table_name}"
+            return f"{schema}.{table_name}"
+
+        if data_platform in ODBC_THREE_TIER_PLATFORMS:
+            if (
+                data_platform == DATABRICKS_PLATFORM
+                and database_name == SIMBA_SPARK_PSEUDO_CATALOG
+            ):
+                # Like Hive's HIVE, the constant SPARK catalog names no real
+                # catalog, so treat it as missing and let the mapping supply one.
+                if config_database is None:
+                    self.reporter.warning(
+                        title="Cannot map Spark ODBC catalog to Databricks",
+                        message=(
+                            "ODBC navigation exposed the constant SPARK catalog, "
+                            "which does not match any Databricks catalog; skipping "
+                            "lineage rather than emitting a URN that never joins. "
+                            "Add 'dsn_to_database_schema: {<dsn>: <catalog>}' (for "
+                            "example hive_metastore) to your PowerBI recipe."
+                        ),
+                        context=context,
+                    )
+                    return None
+                database_name = None
+            # database.schema.table; never fall back to a truncated database.table.
+            database = database_name or config_database
+            schema = schema_name or config_schema
+            if database is None or schema is None:
+                skip_missing_level()
+                return None
+            return f"{database}.{schema}.{table_name}"
+
+        if data_platform == ATHENA_PLATFORM:
+            # database.table, where Athena's database sits in navigation's schema
+            # slot below the strippable Kind=Database catalog, so the catalog can
+            # never stand in for it.
+            athena_database = schema_name or config_schema or config_database
+            if athena_database is None:
+                skip_missing_level()
+                return None
+            return f"{athena_database}.{table_name}"
+
+        if data_platform in ODBC_DATABASE_TABLE_PLATFORMS:
+            # database.table; a schema tier is never spliced in. A navigation
+            # Schema with no Database above it is the database (e.g. Teradata's
+            # Schema -> Table) and must win over the mapping, or a DSN serving
+            # several databases collapses onto one.
+            if database_name is None and schema_name is not None:
+                return f"{schema_name}.{table_name}"
+            database = database_name or config_database
+            if database is None:
+                skip_missing_level()
+                return None
+            if (
+                schema_name is not None
+                and schema_name.casefold() != database.casefold()
+            ):
+                # database.table cannot hold a second level, and dropping it
+                # would merge db.s1.t and db.s2.t into one upstream.
+                self.reporter.warning(
+                    title="Cannot map ODBC navigation schema level",
+                    message=(
+                        "ODBC navigation exposed both a database and a different "
+                        "schema level, but this platform's URNs are database.table; "
+                        "skipping lineage rather than merging tables from different "
+                        "schemas."
+                    ),
+                    context=context,
+                )
+                return None
+            return f"{database}.{table_name}"
+
+        # No standalone connector pins the URN shape (Sybase, Firebird, Hadoop,
+        # ...), so navigation decides the tier count: keep every level it exposed
+        # rather than drop one and risk merging distinct tables. The mapping only
+        # backfills the database; it never splices in a schema navigation lacked.
+        # The default dataset_type_mapping filters these platforms out; they are
+        # emitted only when a recipe maps their PowerBI name (e.g. "SAP Sybase")
+        # explicitly, which keeps master's database.schema.table for them.
+        database = database_name or config_database
+        if database is None:
+            skip_missing_level()
+            return None
+        if schema_name is not None:
+            return f"{database}.{schema_name}.{table_name}"
+        return f"{database}.{table_name}"
 
     def expression_lineage(
         self,
@@ -2003,11 +2995,16 @@ class OdbcLineage(AbstractLineage):
         data_platform: str,
         platform_pair: DataPlatformPair,
         server_name: str,
+        dsn: str,
+        platform_detail: Optional[PlatformDetail] = None,
     ) -> Lineage:
+        if platform_detail is None:
+            platform_detail = self._resolve_platform_detail(server_name, platform_pair)
+
         database_name = None
         schema_name = None
         table_name = None
-        qualified_table_name = None
+        navigation_items: List[Dict[str, Any]] = []
 
         temp_accessor: Optional[IdentifierAccessor] = (
             data_access_func_detail.identifier_accessor
@@ -2017,55 +3014,89 @@ class OdbcLineage(AbstractLineage):
             logger.debug(
                 f"identifier = {temp_accessor.identifier} items = {temp_accessor.items}"
             )
-            if temp_accessor.items.get("Kind") == "Database":
-                database_name = temp_accessor.items["Name"]
+            items = temp_accessor.items
+            navigation_items.append(items)
+            kind = items.get("Kind")
+            if items and kind not in _ODBC_NAVIGATION_KINDS:
+                # A step without a recognised Kind (M allows Source{[Name="x"]})
+                # still names a level; we cannot tell which, and backfilling
+                # that level from dsn_to_database_schema could point lineage at
+                # another database on the same DSN.
+                self.reporter.warning(
+                    title="ODBC navigation level not recognised",
+                    message=(
+                        "An ODBC navigation step has no Kind of Database, Schema, "
+                        "Table or View, so its level is unknown; skipping lineage. "
+                        "Add the Kind to the navigation step in Power BI."
+                    ),
+                    context=f"table-name={self.table.full_name}, navigation-step={items}",
+                )
+                return Lineage.empty()
+            if kind in _ODBC_NAVIGATION_KINDS and not isinstance(
+                items.get("Name"), str
+            ):
+                # get_record_field_values leaves out a Name it cannot resolve (a
+                # parameter or an expression); guessing that level could point
+                # lineage at the wrong table.
+                self.reporter.warning(
+                    title="ODBC navigation name not resolved",
+                    message=(
+                        "An ODBC navigation step's Name could not be resolved to a "
+                        "literal; skipping lineage."
+                    ),
+                    context=f"table-name={self.table.full_name}, navigation-step={items}",
+                )
+                return Lineage.empty()
+            name = items.get("Name")
+            if isinstance(name, str) and not name.strip():
+                # A blank name is a missing level, never an empty URN segment.
+                name = None
+            if kind == "Database":
+                database_name = name
 
-            if temp_accessor.items.get("Kind") == "Schema":
-                schema_name = temp_accessor.items["Name"]
+            if kind == "Schema":
+                schema_name = name
 
             # A view leaf uses Kind="View"; treat it as a table leaf
             # (cf. create_reference_table).
-            if temp_accessor.items.get("Kind") in ("Table", "View"):
-                table_name = temp_accessor.items["Name"]
+            if kind in ("Table", "View"):
+                table_name = name
 
             if temp_accessor.next is not None:
                 temp_accessor = temp_accessor.next
             else:
                 break
 
-        if data_platform in ODBC_TWO_TIER_PLATFORMS and table_name is not None:
-            if schema_name is not None:
-                # Drop the pseudo-catalog database_name for two-tier platforms.
-                qualified_table_name = f"{schema_name}.{table_name}"
-            else:
-                # database_name here is the pseudo-catalog (e.g. "HIVE"), not a real
-                # schema; emitting it would produce a dangling URN. Surface instead.
-                self.reporter.warning(
-                    title="Cannot build two-tier ODBC table name",
-                    message="Two-tier ODBC navigation had no schema level; skipping lineage.",
-                    context=f"table-name={self.table.full_name}, data-platform={data_platform}, database={database_name}, table={table_name}",
-                )
-                return Lineage.empty()
-        elif (
-            database_name is not None
-            and schema_name is not None
-            and table_name is not None
-        ):
-            qualified_table_name = f"{database_name}.{schema_name}.{table_name}"
-        elif database_name is not None and table_name is not None:
-            qualified_table_name = f"{database_name}.{table_name}"
+        dsn_levels = self._resolve_dsn_database_schema(dsn)
+        # default_database opts Oracle into database.schema.table URNs (the
+        # standalone connector's add_database_name_to_urn=true).
+        oracle_default_database = (
+            platform_detail.default_database
+            if isinstance(platform_detail, OraclePlatformDetail)
+            else None
+        )
 
-        if not qualified_table_name:
-            self.reporter.warning(
-                title="Can not determine qualified table name",
-                message="Can not determine qualified table name for ODBC data source. Skipping Lineage creation.",
-                context=f"table-name={self.table.full_name}, data-platform={data_platform}",
-            )
-            logger.warning(
-                f"Can not determine qualified table name for ODBC data source {data_platform} "
-                f"table {self.table.full_name}."
-            )
+        qualified_table_name = self._qualify_odbc_navigation_table(
+            data_platform=data_platform,
+            dsn=dsn,
+            database_name=database_name,
+            schema_name=schema_name,
+            table_name=table_name,
+            config_database=dsn_levels.database,
+            config_schema=dsn_levels.schema,
+            oracle_default_database=oracle_default_database,
+            navigation_items=navigation_items,
+        )
+
+        if qualified_table_name is None:
             return Lineage.empty()
+
+        if data_platform == DATABRICKS_PLATFORM and isinstance(
+            platform_detail, DataBricksPlatformDetail
+        ):
+            # Same as DatabricksLineage: a configured metastore prefixes the
+            # catalog (legacy include_metastore=true Unity Catalog URNs).
+            qualified_table_name = f"{platform_detail.metastore}.{qualified_table_name}"
 
         logger.debug(
             f"ODBC Platform {data_platform} found qualified table name {qualified_table_name}"
@@ -2077,11 +3108,12 @@ class OdbcLineage(AbstractLineage):
             data_platform_pair=platform_pair,
             server=server_name,
             qualified_table_name=qualified_table_name,
+            platform_detail=platform_detail,
         )
 
         column_lineage = self.create_table_column_lineage(urn)
 
-        return Lineage(
+        result = Lineage(
             upstreams=[
                 DataPlatformTable(
                     data_platform_pair=platform_pair,
@@ -2089,6 +3121,14 @@ class OdbcLineage(AbstractLineage):
                 )
             ],
             column_lineage=column_lineage,
+        )
+
+        if platform_pair.datahub_data_platform_name != ATHENA_PLATFORM:
+            return result
+        # Navigation names are built without the catalog already, so the
+        # catalog strip would only ever delete a real level here.
+        return self._apply_table_platform_override(
+            result, dsn, platform_detail.platform_instance
         )
 
     @staticmethod
@@ -2170,6 +3210,16 @@ class SupportedPattern(Enum):
     ODBC_QUERY = (
         OdbcLineage,
         FunctionName.ODBC_QUERY,
+    )
+
+    STARBURST_AAD = (
+        StarburstTrinoLineage,
+        FunctionName.STARBURST_AAD_DATA_ACCESS,
+    )
+
+    STARBURST_PRESTO = (
+        StarburstTrinoLineage,
+        FunctionName.STARBURST_PRESTO_DATA_ACCESS,
     )
 
     def handler(self) -> Type[AbstractLineage]:

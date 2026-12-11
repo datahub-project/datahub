@@ -15,23 +15,38 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.linkedin.agentskill.AgentSkillInfo;
+import com.linkedin.assertion.AssertionRunEvent;
+import com.linkedin.assertion.AssertionRunStatus;
+import com.linkedin.assertion.BatchSpec;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataMap;
 import com.linkedin.data.DataMapBuilder;
+import com.linkedin.data.template.StringMap;
+import com.linkedin.dataprocess.DataProcessInstanceRunEvent;
+import com.linkedin.dataprocess.DataProcessRunStatus;
 import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.EditableDatasetProperties;
 import com.linkedin.entity.Aspect;
+import com.linkedin.entity.client.SystemEntityClient;
+import com.linkedin.identity.CorpUserInfo;
 import com.linkedin.metadata.TestEntitySpecBuilder;
 import com.linkedin.metadata.TestEntityUtil;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.client.EntityClientAspectRetriever;
 import com.linkedin.metadata.entity.SearchRetriever;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.SearchableFieldSpec;
 import com.linkedin.metadata.models.SearchableRefFieldSpec;
 import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.query.request.TestSearchFieldConfig;
+import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.structured.PrimitivePropertyValue;
@@ -44,11 +59,15 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
 public class SearchDocumentTransformerTest {
+  private static final String DATASET_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
+  private static final String ASSERTION_URN = "urn:li:assertion:test-assertion";
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
   private static final EntityRegistry ENTITY_REGISTRY =
       TestOperationContexts.defaultEntityRegistry();
@@ -75,7 +94,7 @@ public class SearchDocumentTransformerTest {
   @Test
   public void testTransform() throws IOException {
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 1000);
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
     TestEntitySnapshot snapshot = TestEntityUtil.getSnapshot();
     EntitySpec testEntitySpec = TestEntitySpecBuilder.getSpec();
     Optional<String> result =
@@ -158,7 +177,7 @@ public class SearchDocumentTransformerTest {
   @Test
   public void testTransformForDelete() throws IOException {
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 1000);
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
     TestEntitySnapshot snapshot = TestEntityUtil.getSnapshot();
     EntitySpec testEntitySpec = TestEntitySpecBuilder.getSpec();
     Optional<String> result =
@@ -182,7 +201,7 @@ public class SearchDocumentTransformerTest {
   @Test
   public void testTransformMaxFieldValue() throws IOException {
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 5);
+        new SearchDocumentTransformer(1000, 1000, 5, false, ESUtils.KEYWORD_MAXLENGTH);
     TestEntitySnapshot snapshot = TestEntityUtil.getSnapshot();
     EntitySpec testEntitySpec = TestEntitySpecBuilder.getSpec();
     Optional<String> result =
@@ -196,7 +215,8 @@ public class SearchDocumentTransformerTest {
     assertEquals(
         parsedJson.get("esObjectField"), JsonNodeFactory.instance.arrayNode().add("123").add(""));
 
-    searchDocumentTransformer = new SearchDocumentTransformer(1000, 1000, 20);
+    searchDocumentTransformer =
+        new SearchDocumentTransformer(1000, 1000, 20, false, ESUtils.KEYWORD_MAXLENGTH);
     snapshot = TestEntityUtil.getSnapshot();
     testEntitySpec = TestEntitySpecBuilder.getSpec();
     result = searchDocumentTransformer.transformSnapshot(snapshot, testEntitySpec, false);
@@ -234,7 +254,7 @@ public class SearchDocumentTransformerTest {
   public void testSetSearchableRefValue() throws URISyntaxException, RemoteInvocationException {
     AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 1000);
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     List<Object> urnList = List.of(Urn.createFromString("urn:li:refEntity:1"));
 
@@ -286,9 +306,299 @@ public class SearchDocumentTransformerTest {
   }
 
   @Test
+  public void testV3LeavesBusinessAttributeRefAsUrn() throws Exception {
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(ENTITY_REGISTRY);
+    when(aspectRetriever.getLatestAspectObject(any(), any(), anyString()))
+        .thenReturn(new Aspect(new DataMap()));
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    ObjectNode searchDocument = JsonNodeFactory.instance.objectNode();
+    Urn attributeUrn = UrnUtils.getUrn("urn:li:businessAttribute:revenue");
+
+    SearchDocumentTransformer.beginV3Projection();
+    try {
+      transformer.setSearchableRefValue(
+          businessAttributeOperationContext(aspectRetriever),
+          businessAttributeRefSpec(),
+          List.of(attributeUrn),
+          searchDocument,
+          false,
+          AuditStampUtils.createDefaultAuditStamp());
+    } finally {
+      SearchDocumentTransformer.endV3Projection();
+    }
+
+    assertEquals(searchDocument.get("businessAttributeRef").asText(), attributeUrn.toString());
+    verify(aspectRetriever, never()).getLatestAspectObject(any(), any(), anyString());
+  }
+
+  @Test
+  public void testV3ExpandsBusinessAttributeRefWhenEnabled() throws Exception {
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(ENTITY_REGISTRY);
+    when(aspectRetriever.getLatestAspectObject(any(), any(), anyString()))
+        .thenReturn(new Aspect(new DataMap()));
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    transformer.setV3BusinessAttributeExpansionEnabled(true);
+    ObjectNode searchDocument = JsonNodeFactory.instance.objectNode();
+    Urn attributeUrn = UrnUtils.getUrn("urn:li:businessAttribute:revenue");
+
+    SearchDocumentTransformer.beginV3Projection();
+    try {
+      transformer.setSearchableRefValue(
+          businessAttributeOperationContext(aspectRetriever),
+          businessAttributeRefSpec(),
+          List.of(attributeUrn),
+          searchDocument,
+          false,
+          AuditStampUtils.createDefaultAuditStamp());
+    } finally {
+      SearchDocumentTransformer.endV3Projection();
+    }
+
+    assertEquals(
+        searchDocument.get("businessAttributeRef").get("urn").asText(), attributeUrn.toString());
+    verify(aspectRetriever, atLeastOnce()).getLatestAspectObject(any(), any(), anyString());
+  }
+
+  @Test
+  public void testV2StillExpandsBusinessAttributeRef() throws Exception {
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(ENTITY_REGISTRY);
+    when(aspectRetriever.getLatestAspectObject(any(), any(), anyString()))
+        .thenReturn(new Aspect(new DataMap()));
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    ObjectNode searchDocument = JsonNodeFactory.instance.objectNode();
+    Urn attributeUrn = UrnUtils.getUrn("urn:li:businessAttribute:revenue");
+
+    transformer.setSearchableRefValue(
+        businessAttributeOperationContext(aspectRetriever),
+        businessAttributeRefSpec(),
+        List.of(attributeUrn),
+        searchDocument,
+        false,
+        AuditStampUtils.createDefaultAuditStamp());
+
+    assertEquals(
+        searchDocument.get("businessAttributeRef").get("urn").asText(), attributeUrn.toString());
+    verify(aspectRetriever, atLeastOnce()).getLatestAspectObject(any(), any(), anyString());
+  }
+
+  @Test
+  public void testV3ProjectionReadsStructuredPropertiesThroughEntityClientCache() throws Exception {
+    String entityUrn = "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:test_property");
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+
+    StructuredProperties structuredProperties = new StructuredProperties();
+    StructuredPropertyValueAssignmentArray valueAssignments =
+        new StructuredPropertyValueAssignmentArray();
+    StructuredPropertyValueAssignment valueAssignment = new StructuredPropertyValueAssignment();
+    PrimitivePropertyValueArray primitivePropertyValues = new PrimitivePropertyValueArray();
+    PrimitivePropertyValue value = new PrimitivePropertyValue();
+    value.setString("testing123");
+    primitivePropertyValues.add(value);
+    valueAssignment.setPropertyUrn(propertyUrn);
+    valueAssignment.setValues(primitivePropertyValues);
+    valueAssignments.add(valueAssignment);
+    structuredProperties.setProperties(valueAssignments);
+
+    DataMapBuilder propertyDefinitionBuilder = new DataMapBuilder();
+    propertyDefinitionBuilder.addKVPair("qualifiedName", "test_property");
+    propertyDefinitionBuilder.addKVPair("valueType", "urn:li:dataType:datahub.string");
+    Map<Urn, Map<String, Aspect>> definitions =
+        Map.of(
+            propertyUrn,
+            Map.of(
+                STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+                new Aspect(propertyDefinitionBuilder.convertToDataMap())));
+
+    AspectRetriever primary = mock(AspectRetriever.class);
+    when(primary.getEntityRegistry()).thenReturn(ENTITY_REGISTRY);
+    SystemEntityClient entityClient = mock(SystemEntityClient.class);
+    when(entityClient.getLatestAspects(any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Set<Urn> urns = invocation.getArgument(1);
+              if (urns.contains(propertyUrn)) {
+                return definitions;
+              }
+              return urns.stream()
+                  .filter(urn -> urn.toString().startsWith("urn:li:corpuser:"))
+                  .collect(
+                      java.util.stream.Collectors.toMap(
+                          urn -> urn,
+                          urn ->
+                              Map.of(
+                                  CORP_USER_KEY_ASPECT_NAME,
+                                  new Aspect(
+                                      new CorpUserInfo()
+                                          .setActive(true)
+                                          .setEmail(urn.getId())
+                                          .setDisplayName(urn.getId())
+                                          .data()))));
+            });
+    EntityClientAspectRetriever caching =
+        EntityClientAspectRetriever.builder().entityClient(entityClient).build();
+
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(
+            RetrieverContext.builder()
+                .aspectRetriever(primary)
+                .cachingAspectRetriever(caching)
+                .graphRetriever(mock(GraphRetriever.class))
+                .searchRetriever(mock(SearchRetriever.class))
+                .build());
+    caching.setSystemOperationContext(opContext);
+
+    SearchDocumentTransformer.beginV3Projection();
+    final Optional<ObjectNode> transformed;
+    try {
+      transformed =
+          transformer.transformAspect(
+              opContext,
+              UrnUtils.getUrn(entityUrn),
+              structuredProperties,
+              ENTITY_REGISTRY
+                  .getEntitySpec(DATASET_ENTITY_NAME)
+                  .getAspectSpec(STRUCTURED_PROPERTIES_ASPECT_NAME),
+              false,
+              AuditStampUtils.createDefaultAuditStamp());
+    } finally {
+      SearchDocumentTransformer.endV3Projection();
+    }
+
+    assertTrue(transformed.isPresent());
+    assertEquals(
+        transformed.get().get("structuredProperties.test_property").get(0).asText(), "testing123");
+    verify(primary, never()).getLatestAspectObjects(any(), any(), any());
+    verify(entityClient, atLeastOnce())
+        .getLatestAspects(
+            any(),
+            eq(Set.of(propertyUrn)),
+            eq(Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)),
+            any());
+  }
+
+  @Test
+  public void testStructuredPropertiesDeleteWithNullAspectReturnsDocument() throws Exception {
+    String entityUrn = "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    Optional<ObjectNode> transformed =
+        transformer.transformAspect(
+            opContext,
+            UrnUtils.getUrn(entityUrn),
+            null,
+            ENTITY_REGISTRY
+                .getEntitySpec(DATASET_ENTITY_NAME)
+                .getAspectSpec(STRUCTURED_PROPERTIES_ASPECT_NAME),
+            true,
+            AuditStampUtils.createDefaultAuditStamp());
+
+    assertTrue(transformed.isPresent());
+    assertEquals(transformed.get().get("urn").asText(), entityUrn);
+  }
+
+  /**
+   * BatchSpec includes CustomProperties, so without a guard every run event writes the root
+   * customProperties field that assertionInfo owns, and a filter on the assertion's own custom
+   * properties stops matching after the next run.
+   */
+  @Test
+  public void testTimeseriesAspectDoesNotWriteFieldOwnedByVersionedAspect() throws Exception {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Urn assertionUrn = UrnUtils.getUrn("urn:li:assertion:my_assertion");
+    AspectSpec runEventSpec =
+        ENTITY_REGISTRY
+            .getEntitySpec(ASSERTION_ENTITY_NAME)
+            .getAspectSpec(ASSERTION_RUN_EVENT_ASPECT_NAME);
+    AssertionRunEvent withoutBatch = assertionRunEvent(assertionUrn);
+    AssertionRunEvent withBatch =
+        assertionRunEvent(assertionUrn)
+            .setBatchSpec(
+                new BatchSpec().setCustomProperties(new StringMap(Map.of("batch_key", "a"))));
+
+    for (AssertionRunEvent runEvent : List.of(withoutBatch, withBatch)) {
+      for (boolean forDelete : List.of(false, true)) {
+        ObjectNode document =
+            transformer
+                .transformAspect(
+                    opContext,
+                    assertionUrn,
+                    runEvent,
+                    runEventSpec,
+                    forDelete,
+                    AuditStampUtils.createDefaultAuditStamp())
+                .orElseThrow();
+        assertFalse(document.has("customProperties"), document.toString());
+        assertTrue(document.has("lastCompletedTime"), document.toString());
+      }
+    }
+
+    // Same collision on another entity: the run event's externalUrl vs the properties' one.
+    Urn instanceUrn = UrnUtils.getUrn("urn:li:dataProcessInstance:my_instance");
+    ObjectNode instanceDocument =
+        transformer
+            .transformAspect(
+                opContext,
+                instanceUrn,
+                new DataProcessInstanceRunEvent()
+                    .setTimestampMillis(1700000000000L)
+                    .setStatus(DataProcessRunStatus.COMPLETE)
+                    .setExternalUrl(new Url("https://example.com/run")),
+                ENTITY_REGISTRY
+                    .getEntitySpec(DATA_PROCESS_INSTANCE_ENTITY_NAME)
+                    .getAspectSpec(DATA_PROCESS_INSTANCE_RUN_EVENT_ASPECT_NAME),
+                false,
+                AuditStampUtils.createDefaultAuditStamp())
+            .orElseThrow();
+    assertFalse(instanceDocument.has("externalUrl"), instanceDocument.toString());
+    assertTrue(instanceDocument.has("hasRunEvents"), instanceDocument.toString());
+  }
+
+  private static AssertionRunEvent assertionRunEvent(Urn assertionUrn) {
+    return new AssertionRunEvent()
+        .setTimestampMillis(1700000000000L)
+        .setRunId("run_1")
+        .setAsserteeUrn(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,PROD)"))
+        .setAssertionUrn(assertionUrn)
+        .setStatus(AssertionRunStatus.COMPLETE);
+  }
+
+  private static SearchableRefFieldSpec businessAttributeRefSpec() {
+    return ENTITY_REGISTRY
+        .getEntitySpec("schemaField")
+        .getAspectSpec("businessAttributes")
+        .getSearchableRefFieldSpecs()
+        .get(0);
+  }
+
+  private static OperationContext businessAttributeOperationContext(
+      AspectRetriever aspectRetriever) {
+    return TestOperationContexts.systemContextNoSearchAuthorization(
+        RetrieverContext.builder()
+            .aspectRetriever(aspectRetriever)
+            .cachingAspectRetriever(
+                TestOperationContexts.emptyActiveUsersAspectRetriever(() -> ENTITY_REGISTRY))
+            .graphRetriever(mock(GraphRetriever.class))
+            .searchRetriever(mock(SearchRetriever.class))
+            .build());
+  }
+
+  @Test
   public void testSetSearchableRefValue_WithNonURNField() throws URISyntaxException {
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 1000);
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     OperationContext opContext =
         TestOperationContexts.systemContextNoSearchAuthorization(TEST_ENTITY_REGISTRY);
@@ -312,7 +622,7 @@ public class SearchDocumentTransformerTest {
       throws URISyntaxException, RemoteInvocationException {
     AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 1000);
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     List<Object> urnList = List.of(Urn.createFromString("urn:li:refEntity:1"));
 
@@ -352,7 +662,7 @@ public class SearchDocumentTransformerTest {
       throws URISyntaxException, RemoteInvocationException {
     AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 1000);
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     List<Object> urnList = List.of(Urn.createFromString("urn:li:refEntity:1"));
     DataMapBuilder dataMapBuilder = new DataMapBuilder();
@@ -401,7 +711,7 @@ public class SearchDocumentTransformerTest {
       throws URISyntaxException, RemoteInvocationException {
     AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
     SearchDocumentTransformer searchDocumentTransformer =
-        new SearchDocumentTransformer(1000, 1000, 1000);
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     List<Object> urnList = List.of(Urn.createFromString("urn:li:refEntity:1"));
 
@@ -438,7 +748,8 @@ public class SearchDocumentTransformerTest {
   @Test
   public void testEmptyDescription() throws RemoteInvocationException, URISyntaxException {
     String entityUrn = "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
-    SearchDocumentTransformer test = new SearchDocumentTransformer(1000, 1000, 1000);
+    SearchDocumentTransformer test =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     OperationContext opContext =
         TestOperationContexts.systemContextNoSearchAuthorization(
@@ -491,7 +802,8 @@ public class SearchDocumentTransformerTest {
       throws RemoteInvocationException, URISyntaxException {
     String entityUrn = "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)";
     String structuredPropertyUrn = "urn:li:structuredProperty:test_property";
-    SearchDocumentTransformer test = new SearchDocumentTransformer(1000, 1000, 1000);
+    SearchDocumentTransformer test =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     StructuredProperties structuredProperties = new StructuredProperties();
     StructuredPropertyValueAssignmentArray valueAssignments =
@@ -554,6 +866,145 @@ public class SearchDocumentTransformerTest {
     assertTrue(transformed.get().has("structuredProperties.test_property"));
     assertEquals(
         transformed.get().get("structuredProperties.test_property").get(0).asText(), "testing123");
+  }
+
+  @Test
+  public void testStructuredPropertiesOmitsOversizedWhenDropFromIndexEnabled()
+      throws RemoteInvocationException, URISyntaxException {
+    Optional<ObjectNode> transformed =
+        transformStructuredPropertyValues(
+            DATASET_URN, true, 16, List.of("a".repeat(17), "short", "b".repeat(20)));
+
+    assertTrue(transformed.isPresent());
+    JsonNode field = transformed.get().get("structuredProperties.test_property");
+    assertTrue(field.isArray());
+    assertEquals(field.size(), 1);
+    assertEquals(field.get(0).asText(), "short");
+  }
+
+  @Test
+  public void testStructuredPropertiesNullsFieldWhenAllValuesOversized()
+      throws RemoteInvocationException, URISyntaxException {
+    Optional<ObjectNode> transformed =
+        transformStructuredPropertyValues(DATASET_URN, true, 16, List.of("a".repeat(17)));
+
+    assertTrue(transformed.isPresent());
+    JsonNode field = transformed.get().get("structuredProperties.test_property");
+    assertTrue(field.isNull());
+  }
+
+  @Test
+  public void testStructuredPropertiesEmitsOversizedWhenDropFromIndexDisabled()
+      throws RemoteInvocationException, URISyntaxException {
+    String oversized = "a".repeat(17);
+    Optional<ObjectNode> transformed =
+        transformStructuredPropertyValues(DATASET_URN, false, 16, List.of(oversized));
+
+    assertTrue(transformed.isPresent());
+    JsonNode field = transformed.get().get("structuredProperties.test_property");
+    assertTrue(field.isArray());
+    assertEquals(field.get(0).asText(), oversized);
+  }
+
+  private Optional<ObjectNode> transformStructuredPropertyValues(
+      String entityUrn, boolean dropOversizedFromIndex, int keywordMaxLength, List<String> values)
+      throws RemoteInvocationException, URISyntaxException {
+    String structuredPropertyUrn = "urn:li:structuredProperty:test_property";
+    SearchDocumentTransformer test =
+        new SearchDocumentTransformer(1000, 1000, 1000, dropOversizedFromIndex, keywordMaxLength);
+
+    StructuredProperties structuredProperties = new StructuredProperties();
+    PrimitivePropertyValueArray primitivePropertyValues = new PrimitivePropertyValueArray();
+    for (String value : values) {
+      PrimitivePropertyValue propertyValue = new PrimitivePropertyValue();
+      propertyValue.setString(value);
+      primitivePropertyValues.add(propertyValue);
+    }
+    StructuredPropertyValueAssignment valueAssignment = new StructuredPropertyValueAssignment();
+    valueAssignment.setPropertyUrn(UrnUtils.getUrn(structuredPropertyUrn));
+    valueAssignment.setValues(primitivePropertyValues);
+    structuredProperties.setProperties(new StructuredPropertyValueAssignmentArray(valueAssignment));
+
+    AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
+    Map<Urn, Map<String, Aspect>> mockDefinitions = new HashMap<>();
+    Map<String, Aspect> aspectMap = new HashMap<>();
+    DataMapBuilder propertyDefinitionBuilder = new DataMapBuilder();
+    propertyDefinitionBuilder.addKVPair("qualifiedName", "test_property");
+    propertyDefinitionBuilder.addKVPair("valueType", "urn:li:dataType:datahub.string");
+    aspectMap.put(
+        STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        new Aspect(propertyDefinitionBuilder.convertToDataMap()));
+    mockDefinitions.put(UrnUtils.getUrn(structuredPropertyUrn), aspectMap);
+    Mockito.when(
+            aspectRetriever.getLatestAspectObjects(
+                any(OperationFingerprint.class), any(Set.class), any(Set.class)))
+        .thenReturn(mockDefinitions);
+
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(
+            RetrieverContext.builder()
+                .aspectRetriever(aspectRetriever)
+                .cachingAspectRetriever(
+                    TestOperationContexts.emptyActiveUsersAspectRetriever(() -> ENTITY_REGISTRY))
+                .graphRetriever(mock(GraphRetriever.class))
+                .searchRetriever(mock(SearchRetriever.class))
+                .build());
+
+    return test.transformAspect(
+        opContext,
+        UrnUtils.getUrn(entityUrn),
+        structuredProperties,
+        ENTITY_REGISTRY
+            .getEntitySpec(UrnUtils.getUrn(entityUrn).getEntityType())
+            .getAspectSpec(STRUCTURED_PROPERTIES_ASPECT_NAME),
+        false,
+        AuditStampUtils.createDefaultAuditStamp());
+  }
+
+  @Test
+  public void testAssertionStructuredPropertiesTransform()
+      throws RemoteInvocationException, URISyntaxException {
+    Optional<ObjectNode> transformed =
+        transformStructuredPropertyValues(ASSERTION_URN, false, 16, List.of("gold"));
+
+    assertTrue(transformed.isPresent());
+    assertEquals(
+        transformed.get().get("structuredProperties.test_property").get(0).asText(), "gold");
+  }
+
+  @Test
+  public void testAssertionRunEventDocumentLeavesStructuredPropertiesUntouched()
+      throws RemoteInvocationException, URISyntaxException {
+    // Run events are timeseries, but their searchable fields are also upserted into the
+    // assertion's entity document. That partial update must not carry structured property fields,
+    // or every run would overwrite the values assigned to the assertion.
+    AssertionRunEvent runEvent =
+        new AssertionRunEvent()
+            .setTimestampMillis(1L)
+            .setRunId("run-1")
+            .setAsserteeUrn(UrnUtils.getUrn(DATASET_URN))
+            .setAssertionUrn(UrnUtils.getUrn(ASSERTION_URN))
+            .setStatus(AssertionRunStatus.COMPLETE)
+            .setBatchSpec(new BatchSpec().setCustomProperties(new StringMap(Map.of("k", "v"))));
+
+    Optional<ObjectNode> transformed =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH)
+            .transformAspect(
+                TestOperationContexts.systemContextNoSearchAuthorization(),
+                UrnUtils.getUrn(ASSERTION_URN),
+                runEvent,
+                ENTITY_REGISTRY
+                    .getEntitySpec(ASSERTION_ENTITY_NAME)
+                    .getAspectSpec(ASSERTION_RUN_EVENT_ASPECT_NAME),
+                false,
+                AuditStampUtils.createDefaultAuditStamp());
+
+    assertTrue(transformed.isPresent());
+    transformed
+        .get()
+        .fieldNames()
+        .forEachRemaining(
+            field -> assertFalse(field.startsWith(STRUCTURED_PROPERTY_MAPPING_FIELD), field));
   }
 
   @Test
@@ -1046,7 +1497,8 @@ public class SearchDocumentTransformerTest {
 
   @Test
   public void testSanitizeRichTextWithAnnotation() throws Exception {
-    SearchDocumentTransformer transformer = new SearchDocumentTransformer(1000, 1000, 1000);
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     // Create a dataset with description containing base64 image
     // Note: Description must be > 1000 chars for sanitization to trigger
@@ -1100,7 +1552,8 @@ public class SearchDocumentTransformerTest {
 
   @Test
   public void testNoSanitizationWithoutAnnotation() throws Exception {
-    SearchDocumentTransformer transformer = new SearchDocumentTransformer(1000, 1000, 1000);
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
 
     // Create editable properties with name field containing base64 image
     // name field is TEXT_PARTIAL but does NOT have sanitizeRichText annotation
@@ -1137,8 +1590,42 @@ public class SearchDocumentTransformerTest {
   }
 
   @Test
+  public void testRichTextBodyOverTheKeywordLimitIsNotTruncated() throws Exception {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+
+    // Two-byte characters put the value well over the 32,766-byte keyword term limit, so the
+    // final word is only searchable if the value reaches the index whole.
+    String body = "é".repeat(20_000) + " tailword";
+    assertTrue(body.getBytes(StandardCharsets.UTF_8).length > ESUtils.KEYWORD_MAXLENGTH);
+
+    AgentSkillInfo skill =
+        new AgentSkillInfo().setName("skill").setDescription(body).setInstructions(body);
+    Urn urn = UrnUtils.getUrn("urn:li:agentSkill:skill1");
+    EntitySpec entitySpec = ENTITY_REGISTRY.getEntitySpec("agentSkill");
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    Optional<ObjectNode> result =
+        transformer.transformAspect(
+            opContext,
+            urn,
+            skill,
+            entitySpec.getAspectSpec("agentSkillInfo"),
+            false,
+            AuditStampUtils.createDefaultAuditStamp());
+
+    assertTrue(result.isPresent());
+    ObjectNode searchDoc = result.get();
+    assertEquals(searchDoc.get("instructions").asText(), body, "RICH_TEXT keeps the whole value");
+    assertFalse(
+        searchDoc.get("description").asText().endsWith("tailword"),
+        "TEXT is still cut to the keyword limit");
+  }
+
+  @Test
   public void testSetSemanticContentSearchValue_EmptyEmbeddingsProjectsExplicitNull() {
-    SearchDocumentTransformer transformer = new SearchDocumentTransformer(1000, 1000, 1000);
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
     com.linkedin.common.SemanticContent aspect =
         new com.linkedin.common.SemanticContent()
             .setEmbeddings(new com.linkedin.common.EmbeddingModelDataMap())
@@ -1158,7 +1645,8 @@ public class SearchDocumentTransformerTest {
 
   @Test
   public void testSetSemanticContentSearchValue_EmbedClearsSkipMarkerFields() {
-    SearchDocumentTransformer transformer = new SearchDocumentTransformer(1000, 1000, 1000);
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
     com.linkedin.common.EmbeddingModelDataMap embeddings =
         new com.linkedin.common.EmbeddingModelDataMap();
     embeddings.put(
@@ -1180,5 +1668,164 @@ public class SearchDocumentTransformerTest {
     // previous skip marker under doc_as_upsert merging.
     assertTrue(doc.get("skipReason").isNull(), "Embed must clear skipReason");
     assertTrue(doc.get("skippedAt").isNull(), "Embed must clear skippedAt");
+  }
+
+  @Test
+  public void testSetSemanticContentSearchValue_StripsProfileControlFields() {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    com.linkedin.common.EmbeddingModelDataMap embeddings =
+        new com.linkedin.common.EmbeddingModelDataMap();
+    embeddings.put(
+        "cohere_embed_v3",
+        new com.linkedin.common.EmbeddingModelData()
+            .setModelVersion("bedrock/cohere.embed-english-v3")
+            .setGeneratedAt(456L)
+            .setTotalChunks(0)
+            .setChunks(new com.linkedin.common.EmbeddingChunkArray())
+            .setSourceTextSha256("abc")
+            .setVectorState(com.linkedin.common.SemanticVectorState.READY)
+            .setCurrent(true)
+            .setContentHash("hash")
+            .setTextVersion("1.0"));
+    com.linkedin.common.SemanticContent aspect =
+        new com.linkedin.common.SemanticContent()
+            .setEmbeddings(embeddings)
+            .setRefreshMarker(new com.linkedin.common.SemanticRefreshMarker());
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+
+    transformer.setSemanticContentSearchValue(aspect, doc, false);
+
+    ObjectNode profile = (ObjectNode) doc.get("embeddings").get("cohere_embed_v3");
+    assertEquals(profile.get("modelVersion").asText(), "bedrock/cohere.embed-english-v3");
+    assertEquals(profile.get("sourceTextSha256").asText(), "abc");
+    assertFalse(profile.has("vectorState"));
+    assertFalse(profile.has("current"));
+    assertFalse(profile.has("contentHash"));
+    assertFalse(profile.has("textVersion"));
+    assertFalse(doc.has("refreshMarker"));
+  }
+
+  @Test
+  public void testSetSemanticContentSearchValue_KeepsProfileStateOnV3() {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    com.linkedin.common.EmbeddingModelDataMap embeddings =
+        new com.linkedin.common.EmbeddingModelDataMap();
+    embeddings.put(
+        "cohere_embed_v3",
+        new com.linkedin.common.EmbeddingModelData()
+            .setModelVersion("bedrock/cohere.embed-english-v3")
+            .setGeneratedAt(456L)
+            .setTotalChunks(0)
+            .setChunks(new com.linkedin.common.EmbeddingChunkArray())
+            .setSourceTextSha256("abc")
+            .setVectorState(com.linkedin.common.SemanticVectorState.READY)
+            .setCurrent(true)
+            .setContentHash("hash")
+            .setTextVersion("1.0"));
+    com.linkedin.common.SemanticSourceTokenMap sources =
+        new com.linkedin.common.SemanticSourceTokenMap();
+    sources.put(
+        "documentInfo",
+        new com.linkedin.common.SemanticSourceToken().setCreatedTime(80L).setVersion(3L));
+    com.linkedin.common.SemanticContent aspect =
+        new com.linkedin.common.SemanticContent()
+            .setEmbeddings(embeddings)
+            .setRefreshMarker(new com.linkedin.common.SemanticRefreshMarker().setSources(sources));
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+
+    SearchDocumentTransformer.beginV3Projection();
+    try {
+      transformer.setSemanticContentSearchValue(aspect, doc, false);
+
+      ObjectNode profile = (ObjectNode) doc.get("embeddings").get("cohere_embed_v3");
+      assertEquals(profile.get("vectorState").asText(), "READY");
+      assertTrue(profile.get("current").asBoolean());
+      assertEquals(profile.get("contentHash").asText(), "hash");
+      assertEquals(profile.get("textVersion").asText(), "1.0");
+      JsonNode token = doc.get("refreshMarker").get("sources").get("documentInfo");
+      assertEquals(token.get("createdTime").asLong(), 80L);
+      assertEquals(token.get("version").asLong(), 3L);
+
+      ObjectNode cleared = JsonNodeFactory.instance.objectNode();
+      transformer.setSemanticContentSearchValue(aspect, cleared, true);
+      assertTrue(cleared.get("embeddings").isNull());
+      assertTrue(cleared.get("refreshMarker").isNull());
+
+      ObjectNode unmarked = JsonNodeFactory.instance.objectNode();
+      transformer.setSemanticContentSearchValue(
+          new com.linkedin.common.SemanticContent().setEmbeddings(embeddings), unmarked, false);
+      assertTrue(unmarked.get("refreshMarker").isNull());
+      assertTrue(unmarked.get("embeddings").get("cohere_embed_v3").has("current"));
+    } finally {
+      SearchDocumentTransformer.endV3Projection();
+    }
+  }
+
+  @Test
+  public void testEmptySiblingDoesNotClearSharedHasValues() {
+    AspectSpec relatedTerms =
+        ENTITY_REGISTRY
+            .getEntitySpec(GLOSSARY_TERM_ENTITY_NAME)
+            .getAspectSpec(GLOSSARY_RELATED_TERM_ASPECT_NAME);
+    SearchableFieldSpec isRelated = searchableField(relatedTerms, "isRelatedTerms");
+    SearchableFieldSpec hasRelated = searchableField(relatedTerms, "hasRelatedTerms");
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    AuditStamp stamp = AuditStampUtils.createDefaultAuditStamp();
+
+    transformer.setSearchableValue(
+        isRelated, List.of("urn:li:glossaryTerm:color"), doc, false, stamp);
+    transformer.setSearchableValue(hasRelated, List.of(), doc, false, stamp);
+
+    assertEquals(doc.get("isRelatedTerms").get(0).asText(), "urn:li:glossaryTerm:color");
+    assertTrue(doc.get("hasRelatedTerms").isEmpty());
+    assertTrue(doc.get("hasGlossaryTerms").asBoolean());
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentDropsSemanticOnlyFieldsAndKeepsTheRest() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.put("name", "one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+    doc.putNull("skippedAt");
+
+    ObjectNode base = SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow();
+
+    assertEquals(base.get("name").asText(), "one");
+    assertFalse(base.has("embeddings"));
+    assertFalse(base.has("skipReason"));
+    assertFalse(base.has("skippedAt"));
+    // The input is the sidecar's document and must stay whole.
+    assertTrue(doc.has("embeddings"));
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentIsEmptyWhenOnlyTheUrnWouldRemain() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+    doc.putObject("embeddings").putObject("model_a");
+    doc.putNull("skipReason");
+
+    assertTrue(SearchDocumentTransformer.toV2BaseIndexDocument(doc).isEmpty());
+  }
+
+  @Test
+  public void testV2BaseIndexDocumentKeepsAUrnOnlyDocumentThatHadNoSemanticFields() {
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("urn", "urn:li:dataset:one");
+
+    assertEquals(SearchDocumentTransformer.toV2BaseIndexDocument(doc).orElseThrow(), doc);
+  }
+
+  private static SearchableFieldSpec searchableField(AspectSpec aspect, String fieldName) {
+    return aspect.getSearchableFieldSpecs().stream()
+        .filter(spec -> fieldName.equals(spec.getSearchableAnnotation().getFieldName()))
+        .findFirst()
+        .orElseThrow();
   }
 }

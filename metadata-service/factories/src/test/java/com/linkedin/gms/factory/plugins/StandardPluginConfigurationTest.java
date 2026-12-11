@@ -21,9 +21,13 @@ import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
+import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
 import com.linkedin.metadata.ingestion.validation.ExecuteIngestionAuthValidator;
+import com.linkedin.metadata.ingestion.validation.IngestionSourceRunEventValidator;
 import com.linkedin.metadata.ingestion.validation.ModifyIngestionSourceAuthValidator;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.schemafields.sideeffects.SchemaFieldSideEffect;
+import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.structuredproperties.hooks.PropertyDefinitionDeleteSideEffect;
 import com.linkedin.metadata.structuredproperties.hooks.StructuredPropertiesAssignmentMutator;
 import com.linkedin.metadata.structuredproperties.validation.HidePropertyValidator;
@@ -31,20 +35,27 @@ import com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionV
 import com.linkedin.metadata.structuredproperties.validation.ShowPropertyAsBadgeValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertyMappingLookup;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
-import org.mockito.Answers;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Bean;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
-@SpringBootTest(classes = SpringStandardPluginConfiguration.class)
+@SpringBootTest(
+    classes = {
+      SpringStandardPluginConfiguration.class,
+      StandardPluginConfigurationTest.PluginTestBeans.class
+    })
 @TestPropertySource(
     properties = {
       "metadataChangeProposal.validation.ignoreUnknown=true",
@@ -55,10 +66,22 @@ import org.testng.annotations.Test;
     })
 public class StandardPluginConfigurationTest extends AbstractTestNGSpringContextTests {
 
+  @TestConfiguration
+  static class PluginTestBeans {
+    @Bean(name = "entityRegistry")
+    EntityRegistry entityRegistry() {
+      return TestOperationContexts.constructNewEntityRegistry();
+    }
+
+    @Bean
+    ConfigurationProvider configurationProvider() {
+      return PluginTestConfiguration.configurationProvider();
+    }
+  }
+
   @Autowired private ApplicationContext context;
 
-  @MockitoBean(answers = Answers.RETURNS_MOCKS)
-  private ConfigurationProvider configurationProvider;
+  @Autowired private ConfigurationProvider configurationProvider;
 
   @MockitoBean private StructuredPropertyMappingLookup structuredPropertyMappingLookup;
 
@@ -73,7 +96,8 @@ public class StandardPluginConfigurationTest extends AbstractTestNGSpringContext
         .thenReturn(
             StructuredPropertiesConfiguration.builder()
                 .dropMissingPropertyValuesWithWarning(true)
-                .keywordMaxLength(32766)
+                .dropOversizedKeywordValuesFromIndex(false)
+                .keywordMaxLength(ESUtils.KEYWORD_MAXLENGTH)
                 .build());
   }
 
@@ -275,6 +299,34 @@ public class StandardPluginConfigurationTest extends AbstractTestNGSpringContext
   }
 
   @Test
+  public void testIngestionSourceRunEventValidatorBeanCreation() {
+    AspectPayloadValidator validator =
+        context.getBean("ingestionSourceRunEventValidator", AspectPayloadValidator.class);
+    assertTrue(validator instanceof IngestionSourceRunEventValidator);
+    assertEquals(
+        validator.getConfig().getSupportedEntityAspectNames().stream()
+            .map(name -> name.getEntityName() + "/" + name.getAspectName())
+            .toList(),
+        List.of(
+            "dataHubIngestionSource/dataHubIngestionSourceRunEvent",
+            "dataHubIngestionSource/dataHubIngestionSourceRunSummary"));
+    assertEquals(
+        validator.getConfig().getSupportedOperations(),
+        IngestionSourceRunSummaryMutator.pluginConfig().getSupportedOperations());
+  }
+
+  @Test
+  public void testIngestionSourceRunSummaryMutatorBeanCreation() {
+    MutationHook mutator = context.getBean("ingestionSourceRunSummaryMutator", MutationHook.class);
+    assertTrue(mutator instanceof IngestionSourceRunSummaryMutator);
+    assertEquals(
+        mutator.getConfig().getSupportedEntityAspectNames().stream()
+            .map(name -> name.getEntityName() + "/" + name.getAspectName())
+            .toList(),
+        List.of("dataHubIngestionSource/dataHubIngestionSourceRunSummary"));
+  }
+
+  @Test
   public void testCreateIfNotExistsValidatorBeanCreation() {
     assertTrue(context.containsBean("createIfNotExistsValidator"));
     AspectPayloadValidator validator =
@@ -406,5 +458,33 @@ public class StandardPluginConfigurationTest extends AbstractTestNGSpringContext
     assertEquals(
         sideEffect.getConfig().getClassName(), PropertyDefinitionDeleteSideEffect.class.getName());
     assertEquals(sideEffect.getConfig().getSupportedOperations(), List.of("DELETE"));
+  }
+
+  @Test
+  public void testDataPlatformInstanceWriteAuthorizationValidatorRegisteredByDefault() {
+    AspectPayloadValidator validator =
+        context.getBean(
+            "dataPlatformInstanceWriteAuthorizationValidator", AspectPayloadValidator.class);
+    assertTrue(validator instanceof DataPlatformInstanceWriteAuthorizationValidator);
+    assertTrue(validator.getConfig().isEnabled());
+    assertEquals(
+        validator.getConfig().getSupportedOperations(),
+        List.of("UPSERT", "UPDATE", "CREATE", "CREATE_ENTITY", "RESTATE", "PATCH"));
+  }
+
+  @Test
+  public void testDataPlatformInstanceWriteAuthorizationValidatorToggleOff() {
+    new ApplicationContextRunner()
+        .withUserConfiguration(SpringStandardPluginConfiguration.class, PluginTestBeans.class)
+        .withBean(StructuredPropertyMappingLookup.class, () -> structuredPropertyMappingLookup)
+        .withBean(MeterRegistry.class, () -> meterRegistry)
+        .withBean(ObjectMapper.class, () -> objectMapper)
+        .withPropertyValues(
+            "metadataChangeProposal.validation.ignoreUnknown=true",
+            "metadataChangeProposal.validation.extensions.enabled=false",
+            "metadataChangeProposal.validation.aspectAuthorization.dataPlatformInstance.enabled=false")
+        .run(
+            ctx ->
+                assertFalse(ctx.containsBean("dataPlatformInstanceWriteAuthorizationValidator")));
   }
 }

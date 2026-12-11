@@ -16,6 +16,8 @@ import { test, expect } from '../../fixtures/login-test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { users } from '../../data/users';
 import { DATAHUB_GRAPHQL_PATH } from '../../utils/constants';
+import { GLOBAL_FEATURE_FLAGS } from '../../utils/test-feature-flags';
+import { DomainTag, Requires } from '../../utils/test-tags';
 
 const FRONTEND_URL = process.env.BASE_URL || 'http://localhost:9002';
 
@@ -61,7 +63,8 @@ async function ensureUser(adminCtx: APIRequestContext, userCtx: APIRequestContex
     `query getInviteToken($input: GetInviteTokenInput!) { getInviteToken(input: $input) { inviteToken } }`,
     { input: {} },
   );
-  const signUp = await adminCtx.post('/signUp', {
+  // /signUp starts a session for the new user; post on userCtx so adminCtx keeps the admin cookie.
+  const signUp = await userCtx.post('/signUp', {
     data: {
       fullName: COLLECTION_USER.fullName,
       email: COLLECTION_USER.email,
@@ -112,7 +115,11 @@ async function loginUi(
 // each re-run beforeAll, creating duplicate modules for the suite user.
 test.describe.configure({ mode: 'serial' });
 
-test.describe('Homepage Collection View All', () => {
+test.describe('Homepage Collection View All', { tag: [Requires.DockerFreeInvestigation] }, () => {
+  test.beforeEach(async ({ apiMock }) => {
+    await apiMock.setFeatureFlags(GLOBAL_FEATURE_FLAGS);
+  });
+
   test.beforeAll(async ({ playwright }) => {
     const adminCtx = await playwright.request.newContext({ baseURL: FRONTEND_URL });
     const userCtx = await playwright.request.newContext({ baseURL: FRONTEND_URL });
@@ -145,30 +152,38 @@ test.describe('Homepage Collection View All', () => {
     }
   });
 
-  test('view all appears only on dynamic-filter collections', async ({ page, loginPage }) => {
-    await loginUi(page, loginPage);
+  test(
+    'view all appears only on dynamic-filter collections',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, loginPage }) => {
+      await loginUi(page, loginPage);
 
-    const dynamicTile = page.getByTestId('asset-collection-module').filter({ hasText: DYNAMIC_MODULE_NAME });
-    const manualTile = page.getByTestId('asset-collection-module').filter({ hasText: MANUAL_MODULE_NAME });
+      const dynamicTile = page.getByTestId('asset-collection-module').filter({ hasText: DYNAMIC_MODULE_NAME });
+      const manualTile = page.getByTestId('asset-collection-module').filter({ hasText: MANUAL_MODULE_NAME });
 
-    await expect(dynamicTile).toBeVisible();
-    await expect(manualTile).toBeVisible();
-    await expect(dynamicTile.getByTestId('view-all')).toBeVisible();
-    await expect(manualTile.getByTestId('view-all')).toHaveCount(0);
-  });
+      await expect(dynamicTile).toBeVisible();
+      await expect(manualTile).toBeVisible();
+      await expect(dynamicTile.getByTestId('view-all')).toBeVisible();
+      await expect(manualTile.getByTestId('view-all')).toHaveCount(0);
+    },
+  );
 
-  test('view all navigates to search with the collection filter applied', async ({ page, loginPage }) => {
-    await loginUi(page, loginPage);
+  test(
+    'view all navigates to search with the collection filter applied',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, loginPage }) => {
+      await loginUi(page, loginPage);
 
-    const dynamicTile = page.getByTestId('asset-collection-module').filter({ hasText: DYNAMIC_MODULE_NAME });
-    await dynamicTile.getByTestId('view-all').click();
+      const dynamicTile = page.getByTestId('asset-collection-module').filter({ hasText: DYNAMIC_MODULE_NAME });
+      await dynamicTile.getByTestId('view-all').click();
 
-    await expect(page).toHaveURL(/\/search\?/);
-    // The predicate `Type equals Data Product` must land as the native combined
-    // type filter (field `_entityType␞typeNames`, %E2%90%9E-encoded) under AND.
-    expect(page.url()).toContain('filter__entityType%E2%90%9EtypeNames___false___EQUAL___0=DATA_PRODUCT');
-    expect(page.url()).toContain('unionType=0');
-    // And the search page must parse it back into its active Type filter chip.
-    await expect(page.getByTestId('active-filter-_entityType␞typeNames')).toBeVisible();
-  });
+      await expect(page).toHaveURL(/\/search\?/);
+      // The predicate `Type equals Data Product` must land as the native combined
+      // type filter (field `_entityType␞typeNames`, %E2%90%9E-encoded) under AND.
+      expect(page.url()).toContain('filter__entityType%E2%90%9EtypeNames___false___EQUAL___0=DATA_PRODUCT');
+      expect(page.url()).toContain('unionType=0');
+      // And the search page must parse it back into its active Type filter chip.
+      await expect(page.getByTestId('active-filter-_entityType␞typeNames')).toBeVisible();
+    },
+  );
 });

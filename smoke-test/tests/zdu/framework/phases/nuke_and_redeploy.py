@@ -28,7 +28,6 @@ token still verifies after the stack comes back up.
 from __future__ import annotations
 
 import logging
-import os
 import pathlib
 import time
 import urllib.error
@@ -37,7 +36,7 @@ from datetime import datetime
 
 from .base import ConfiguredPhase, PhaseResult
 from ..config import ZDUTestConfig
-from ..constants import REPO_ROOT, TOKEN_SERVICE_KEYS
+from ..constants import PER_SERVICE_VERSION_KEY, REPO_ROOT, TOKEN_SERVICE_KEYS
 from ..context import TestContext
 from ..docker_compose import DEFAULT_UP_TIMEOUT_S, DockerComposeClient
 from ..host_mounts import worktree_mount_env
@@ -177,7 +176,7 @@ class NukeAndRedeployPhase(ConfiguredPhase):
         #      MCL emission → ES never gets populated by seed → reindex sees
         #      empty source index → TC-315 etc. fail with "document missing".
         # The stale ~/.datahubenv token gets ignored anyway because
-        # METADATA_SERVICE_AUTH_ENABLED=false (set in compose_env below), so
+        # METADATA_SERVICE_AUTH_ENABLED=false (ZDU job layer), so
         # we don't need MySQL's stateful token records to be valid.
         # Pass SHORT volume names; DockerComposeClient prefixes with the live
         # compose project name. Hardcoding ``datahub_*`` here was broken on
@@ -187,7 +186,8 @@ class NukeAndRedeployPhase(ConfiguredPhase):
         log.info("[nuke] wiping containers + MySQL + OpenSearch volumes")
         self._docker.down_and_wipe(
             timeout_s=self._down_timeout_s,
-            wipe_volumes=["osdata", "mysqldata"],
+            # os3data backs the unversioned profiles; osdata the *-opensearch2 pins.
+            wipe_volumes=["os3data", "osdata", "mysqldata"],
         )
 
         # G20c — point the dev host mounts at the OLD worktree's build outputs
@@ -205,37 +205,43 @@ class NukeAndRedeployPhase(ConfiguredPhase):
                 "[nuke] pinning host mounts to OLD worktree: %s",
                 sorted(mount_env.keys()),
             )
+        # Per-service vars, not DATAHUB_VERSION — that cascades to
+        # frontend/actions, whose images don't exist at the OLD tag.
+        #
+        # Must cover the consumers, not just GMS: on a split topology they carry
+        # the write path, and unpinned they fall through to ${DATAHUB_VERSION},
+        # which in CI is `head` — a Docker Hub image that is neither side of the
+        # upgrade. Services absent from the profile just add an unread env var.
+        old_version_pins = {
+            key: config.old_image_tag
+            for svc in config.services_in_restart_order
+            if (key := PER_SERVICE_VERSION_KEY.get(svc)) is not None
+        }
+        # system-update runs the OLD worktree's jar, so it needs the OLD image
+        # too. `head` on Docker Hub can lag master and miss env the jar needs
+        # (e.g. SPRING_PROFILES_ACTIVE=upgrade).
+        old_version_pins["DATAHUB_UPDATE_VERSION"] = config.old_image_tag
+        log.info(
+            "[nuke] pinning to OLD (%s): %s",
+            config.old_image_tag,
+            sorted(old_version_pins),
+        )
         compose_env = {
-            # Pin GMS specifically to OLD via the per-service var (NOT
-            # DATAHUB_VERSION — that one cascades to all services including
-            # frontend/actions whose images don't exist at the OLD tag).
-            "DATAHUB_GMS_VERSION": config.old_image_tag,
-            # Carry DATAHUB_LOCAL_COMMON_ENV through so the redeployed GMS
-            # honors the same authz-bypass file (zdu-test.env) that
-            # preflight already validated.
-            **(
-                {"DATAHUB_LOCAL_COMMON_ENV": v}
-                if (v := os.environ.get("DATAHUB_LOCAL_COMMON_ENV"))
-                else {}
-            ),
+            **old_version_pins,
+            # The authz bypass reaches the redeployed services through the
+            # ZDU job layer (DATAHUB_ENV_JOB_DIR, inherited from os.environ),
+            # so it needs nothing here. compose_env feeds YAML ${...}
+            # interpolation, not container env.
             **(mount_env or {}),
-            # METADATA_SERVICE_AUTH_ENABLED must be set as a SHELL env var
-            # (not just in zdu-test.env), because the compose YAML reads it
-            # via ${METADATA_SERVICE_AUTH_ENABLED:-true} at parse time —
-            # that substitution comes from the parent process env, not
-            # from env_file injections. zdu-test.env's value (loaded as
-            # container env) loses to the YAML's `environment:` declaration.
-            "METADATA_SERVICE_AUTH_ENABLED": "false",
-            # G20a's reindex flags (ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED
-            # and ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX) reach GMS via
-            # zdu-test.env (loaded as env_file by the compose YAML's
-            # ${DATAHUB_LOCAL_COMMON_ENV} substitution), so they don't need to
-            # be in compose_env here. Compose_env feeds YAML ${...} interpolation,
-            # not container env — the JVM reads from env_file at boot.
             **preserved,
         }
         log.info(
-            "[nuke] redeploying stack — GMS on OLD (%s), other services on default debug tag",
+            "[nuke] redeploying stack — %s on OLD (%s), other services on default debug tag",
+            ", ".join(
+                svc
+                for svc in config.services_in_restart_order
+                if svc in PER_SERVICE_VERSION_KEY
+            ),
             config.old_image_tag,
         )
         # Bring up the FULL profile (no `services=` arg). Reason: GMS's

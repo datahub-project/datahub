@@ -87,6 +87,8 @@ public class TestUtils {
   public static QueryContext getMockAllowContext(String actorUrn, AuthorizationRequest request) {
     QueryContext mockContext = mock(QueryContext.class);
     when(mockContext.getActorUrn()).thenReturn(actorUrn);
+    when(mockContext.getDirectChildDefaultCount()).thenReturn(100);
+    when(mockContext.getDirectChildMaxCount()).thenReturn(1000);
 
     Authorizer mockAuthorizer = mock(Authorizer.class);
 
@@ -116,6 +118,7 @@ public class TestUtils {
     when(mockContext.getAuthorizer()).thenReturn(mockAuthorizer);
     when(mockContext.getAuthentication()).thenReturn(authentication);
     when(mockContext.getMaxParentDepth()).thenReturn(50);
+    when(mockContext.getMaxSiblingGroupUrns()).thenReturn(30);
 
     OperationContext operationContext =
         withDefaultSearchEntityTypes(
@@ -193,6 +196,44 @@ public class TestUtils {
     return mockContext;
   }
 
+  /**
+   * Returns a context that allows a privilege unless the request's sub-resources include {@code
+   * deniedSubResourceUrn}, e.g. a per-structured-property privilege constraint. Denying the same
+   * way regardless of which privilege is being checked mirrors how such a constraint applies across
+   * every authorization path that names the resource, not just one.
+   */
+  public static QueryContext getMockContextDenyingSubResource(
+      @Nonnull final String actorUrn, @Nonnull final Urn deniedSubResourceUrn) {
+    Authorizer mockAuthorizer = mock(Authorizer.class);
+    when(mockAuthorizer.authorize(any(AuthorizationRequest.class)))
+        .thenAnswer(
+            args -> {
+              AuthorizationRequest request = args.getArgument(0);
+              boolean deniedBySubResource =
+                  request.getSubResources().stream()
+                      .anyMatch(spec -> deniedSubResourceUrn.toString().equals(spec.getEntity()));
+              return new AuthorizationResult(
+                  request,
+                  deniedBySubResource
+                      ? AuthorizationResult.Type.DENY
+                      : AuthorizationResult.Type.ALLOW,
+                  "");
+            });
+
+    Authentication authentication =
+        new Authentication(new Actor(ActorType.USER, UrnUtils.getUrn(actorUrn).getId()), "creds");
+
+    QueryContext mockContext = mock(QueryContext.class);
+    when(mockContext.getActorUrn()).thenReturn(actorUrn);
+    when(mockContext.getAuthorizer()).thenReturn(mockAuthorizer);
+    when(mockContext.getAuthentication()).thenReturn(authentication);
+    OperationContext operationContext =
+        withDefaultSearchEntityTypes(
+            TestOperationContexts.userContextNoSearchAuthorization(mockAuthorizer, authentication));
+    when(mockContext.getOperationContext()).thenReturn(operationContext);
+    return mockContext;
+  }
+
   public static QueryContext getMockDenyContext() {
     return getMockDenyContext("urn:li:corpuser:test");
   }
@@ -223,6 +264,7 @@ public class TestUtils {
     when(mockContext.getAuthorizer()).thenReturn(mockAuthorizer);
     when(mockContext.getAuthentication()).thenReturn(authentication);
     when(mockContext.getMaxParentDepth()).thenReturn(50);
+    when(mockContext.getMaxSiblingGroupUrns()).thenReturn(30);
 
     OperationContext operationContext =
         withDefaultSearchEntityTypes(
@@ -346,21 +388,24 @@ public class TestUtils {
       EntityService<?> mockService,
       int numberOfInvocations,
       MetadataChangeProposal expectedProposal) {
-    ArgumentCaptor<MetadataChangeProposal> proposalCaptor =
-        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    ArgumentCaptor<AspectsBatchImpl> batchCaptor = ArgumentCaptor.forClass(AspectsBatchImpl.class);
 
     Mockito.verify(mockService, Mockito.times(numberOfInvocations))
-        .ingestProposal(any(), proposalCaptor.capture(), any(AuditStamp.class), Mockito.eq(false));
+        .ingestProposal(any(), batchCaptor.capture(), Mockito.eq(false));
+    MetadataChangeProposal proposal =
+        batchCaptor.getValue().getMCPItems().get(0).getMetadataChangeProposal();
 
-    // check has time
-    Assert.assertTrue(proposalCaptor.getValue().getSystemMetadata().getLastObserved() > 0L);
+    // check has time, and the write time the batch build stamps from the audit stamp
+    Assert.assertTrue(proposal.getSystemMetadata().getLastObserved() > 0L);
+    Assert.assertTrue(proposal.getSystemMetadata().getAspectModified().getTime() > 0L);
 
     // check without time
-    proposalCaptor.getValue().getSystemMetadata().setLastObserved(0L);
-    proposalCaptor.getValue().getSystemMetadata().removeSchemaVersion();
+    proposal.getSystemMetadata().setLastObserved(0L);
+    proposal.getSystemMetadata().removeAspectModified();
+    proposal.getSystemMetadata().removeSchemaVersion();
     expectedProposal.getSystemMetadata().setLastObserved(0L);
     expectedProposal.getSystemMetadata().removeSchemaVersion();
-    Assert.assertEquals(proposalCaptor.getValue(), expectedProposal);
+    Assert.assertEquals(proposal, expectedProposal);
   }
 
   public static void verifyIngestProposal(EntityService<?> mockService, int numberOfInvocations) {
@@ -372,12 +417,17 @@ public class TestUtils {
       EntityService<?> mockService, int numberOfInvocations) {
     Mockito.verify(mockService, Mockito.times(numberOfInvocations))
         .ingestProposal(
-            any(), any(MetadataChangeProposal.class), any(AuditStamp.class), Mockito.eq(false));
+            any(),
+            Mockito.<AspectsBatchImpl>argThat(batch -> batch.getMCPItems().size() == 1),
+            Mockito.eq(false));
   }
 
   public static void verifyNoIngestProposal(EntityService<?> mockService) {
     Mockito.verify(mockService, Mockito.times(0))
         .ingestProposal(any(), any(AspectsBatchImpl.class), Mockito.anyBoolean());
+    Mockito.verify(mockService, Mockito.times(0))
+        .ingestProposal(
+            any(), any(MetadataChangeProposal.class), any(AuditStamp.class), Mockito.anyBoolean());
   }
 
   public static void verifyIngestProposal(

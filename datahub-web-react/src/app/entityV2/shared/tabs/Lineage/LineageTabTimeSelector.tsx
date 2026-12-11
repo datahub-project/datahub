@@ -2,17 +2,17 @@ import React, { useCallback } from 'react';
 import { useHistory, useLocation } from 'react-router';
 
 import analytics, { EventType } from '@app/analytics';
-import { useGetLineageTimeParams } from '@app/lineage/utils/useGetLineageTimeParams';
 import LineageTimeSelector, { Datetime } from '@app/lineageV3/LineageTimeSelector';
-import { getTimeFromNow } from '@app/shared/time/timeUtils';
-import updateQueryParams from '@app/shared/updateQueryParams';
+import { useGetLineageTimeParams } from '@app/lineageV3/utils/useGetLineageTimeParams';
+import { getTimeFromNow } from '@app/sharedV2/time/timeUtils';
+import updateQueryParams from '@app/sharedV2/updateQueryParams';
 
-export default function LineageTabTimeSelector() {
+/** Writes a lineage time range to the url, where the graph reads it, and logs the change. */
+export function useSetLineageTimeRange() {
     const history = useHistory();
     const location = useLocation();
-    const { startTimeMillis, endTimeMillis } = useGetLineageTimeParams();
 
-    const lineageTimeSelectorOnChange = useCallback(
+    return useCallback(
         (start: Datetime, end: Datetime) => {
             const startTimeMillisValue = start?.valueOf();
             const endTimeMillisValue = end?.valueOf();
@@ -38,6 +38,11 @@ export default function LineageTabTimeSelector() {
         },
         [history, location],
     );
+}
+
+export default function LineageTabTimeSelector() {
+    const { startTimeMillis, endTimeMillis } = useGetLineageTimeParams();
+    const lineageTimeSelectorOnChange = useSetLineageTimeRange();
 
     return (
         <LineageTimeSelector

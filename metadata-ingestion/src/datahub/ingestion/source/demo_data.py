@@ -72,6 +72,30 @@ class DemoDataConfig(ConfigModel):
         default=False,
         description="Force re-download even if the pack is cached.",
     )
+    server: Optional[str] = Field(
+        default=None,
+        description=(
+            "GMS URL for datapack ingest. When omitted, uses DATAHUB_GMS_URL, "
+            "~/.datahubenv, or http://localhost:8080."
+        ),
+    )
+    token: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional GMS token. Combined with server when set; otherwise applied "
+            "on top of env/~/.datahubenv or the localhost quickstart default."
+        ),
+    )
+    rename_colliding_properties: bool = Field(
+        default=True,
+        description=(
+            "If true, a structured property of the pack whose search field is "
+            "still in the index after an earlier delete (for example by an "
+            "unload) is created under a new URN, `<id>_reload<N>`, and the pack's "
+            "references are rewritten to it. If false, the load fails instead "
+            "until the indices are rebuilt."
+        ),
+    )
 
 
 @platform_name("Demo Data")
@@ -130,9 +154,12 @@ class DemoDataSource(Source):
             pack,
             file_entries,
             run_id,
+            server=config.server,
+            token=config.token,
             no_time_shift=config.no_time_shift,
             as_of=as_of_dt,
             log_progress=False,
+            rename_colliding_properties=config.rename_colliding_properties,
         )
 
         # Outer pipeline sink is unused; datapack ingest already completed above.

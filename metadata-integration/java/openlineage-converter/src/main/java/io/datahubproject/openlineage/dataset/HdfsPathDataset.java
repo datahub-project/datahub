@@ -31,6 +31,15 @@ public class HdfsPathDataset extends SparkDataset {
     this.datasetPath = datasetPath;
   }
 
+  /**
+   * @param env a FabricType value or the id of a registered customFabricType
+   */
+  public HdfsPathDataset(
+      String platform, String name, String platformInstance, String env, String datasetPath) {
+    super(platform, platformInstance, name, env);
+    this.datasetPath = datasetPath;
+  }
+
   public HdfsPathDataset(String pathUri, String platformInstance, FabricType fabricType) {
     super("hdfs", platformInstance, pathUri, fabricType);
     this.datasetPath = pathUri;
@@ -65,14 +74,13 @@ public class HdfsPathDataset extends SparkDataset {
 
         // Filter out path specs that don't match the platform
         for (PathSpec pathSpec : datahubConf.getPathSpecsForPlatform(platform)) {
-          log.debug("Checking match for path_alias: " + pathSpec.getAlias());
+          log.debug("Checking match for path_alias: {}", pathSpec.getAlias());
 
           String rawName = getRawNameFromUri(pathUri, pathSpec.getPathSpecList());
           if (rawName != null) {
             String platformInstance = pathSpec.platformInstance.orElse(null);
-            FabricType fabricType = datahubConf.getFabricType();
             return new HdfsPathDataset(
-                platform, getDatasetName(rawName), platformInstance, fabricType, rawName);
+                platform, getDatasetName(rawName), platformInstance, datahubConf.getEnv(), rawName);
           }
         }
       }
@@ -168,14 +176,14 @@ public class HdfsPathDataset extends SparkDataset {
             uri.append(pathFolderList[i]).append("/");
           } else if (specFolderList[i].equals(TABLE)) {
             uri.append(pathFolderList[i]);
-            log.debug("Actual path [" + pathUri + "] matched with path_spec [" + pathSpec + "]");
+            log.debug("Actual path [{}] matched with path_spec [{}]", pathUri, pathSpec);
             return uri.toString();
           } else {
             break;
           }
         }
       }
-      log.debug("No path spec matched with actual path [" + pathUri + "]");
+      log.debug("No path spec matched with actual path [{}]", pathUri);
     } else {
       log.warn("Invalid path spec [" + pathSpec + "]. Path spec should contain {table}");
     }

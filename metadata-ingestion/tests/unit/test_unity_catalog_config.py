@@ -1,10 +1,13 @@
 import warnings
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 import time_machine
 from pydantic import ValidationError
 
+from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
 from datahub.ingestion.source.unity.config import (
     LineageDataSource,
     UnityCatalogSourceConfig,
@@ -182,6 +185,29 @@ def test_warehouse_id_auto_disables_tags_when_missing():
     # Should automatically disable tags when warehouse_id is missing
     assert config.include_tags is False
     assert config.warehouse_id is None
+
+
+def test_data_quality_auto_disabled_without_warehouse():
+    """data_quality requires a SQL warehouse, so it is auto-disabled when missing."""
+    config = UnityCatalogSourceConfig.model_validate(
+        {
+            "token": "token",
+            "workspace_url": "https://test.databricks.com",
+            "include_hive_metastore": False,
+            "include_tags": False,
+            "data_quality": {"enabled": True},
+            # warehouse_id is missing
+        }
+    )
+    assert config.data_quality.enabled is False
+    assert config.warehouse_id is None
+    # The skip is surfaced in the structured report, not just the logs.
+    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+        source = UnityCatalogSource(ctx=PipelineContext(run_id="test"), config=config)
+    assert any(
+        "Data Quality" in str(w.message) and "configuration-conflicts" in str(w.context)
+        for w in source.report.warnings
+    )
 
 
 def test_warehouse_id_not_required_when_tags_disabled():
@@ -571,7 +597,7 @@ def test_profiling_ge_method_rejected():
     ],
 )
 def test_profiling_method_no_spurious_removed_warning(profiling):
-    # UnityCatalogSQLAlchemyProfilerConfig inherits GEProfilingConfig, which carries
+    # UnityCatalogSQLAlchemyProfilerConfig inherits ProfilingConfig, which carries
     # the shared `method`-removed validator for SQL sources. Unity keeps `method` as
     # a real discriminator, so a no-op override must cancel that validator — otherwise
     # every Unity profiling config would emit a bogus "method was removed" warning.
@@ -741,3 +767,12 @@ def test_column_usage_stats_warns_when_combined_with_pushdown_skip(monkeypatch):
     assert "include_column_usage_stats" in warnings[0]
     assert "push_down_database_pattern_access_history" in warnings[0]
     assert "skip_sqlglot_when_system_table_lineage_missing" in warnings[0]
+
+
+def test_probe_qualifies_tables_through_its_own_filter_target():
+    # Its own override, not a Qualifier: with no single catalog pinned it
+    # returns None and warns, a degrade a Qualifier field cannot express.
+    assert (
+        UnityCatalogSourceConfig.probe_filter_target
+        is not SQLCommonConfig.probe_filter_target
+    )

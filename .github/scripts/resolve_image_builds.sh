@@ -28,6 +28,9 @@ set -euo pipefail
 
 : "${DOCKER_REGISTRY:=acryldata}"
 : "${QUICKSTART_TAG:=quickstart}"
+: "${SMOKE_BUILD_TASK:=}"
+: "${SMOKE_MODULES:=}"
+: "${PR_PUBLISH:=false}"
 
 # Gradle module | docker repo | compose version override | tag suffix.
 # Mirrors the module list of :docker:buildImagesQuickstart.
@@ -38,16 +41,19 @@ IMAGES=(
   ":metadata-jobs:mce-consumer-job|datahub-mce-consumer|DATAHUB_MCE_VERSION|"
   ":datahub-frontend|datahub-frontend-react|DATAHUB_FRONTEND_VERSION|"
   ":datahub-actions|datahub-actions|DATAHUB_ACTIONS_VERSION|-slim"
+  ":packages:datahub-ai-service|datahub-ai-service|DATAHUB_AI_VERSION|"
 )
 
 ACTIONS=":datahub-actions"
-EVERYTHING=":metadata-service:war :datahub-upgrade :metadata-jobs:mae-consumer-job :metadata-jobs:mce-consumer-job :datahub-frontend ${ACTIONS}"
+AI_SERVICE=":packages:datahub-ai-service"
+EVERYTHING=":metadata-service:war :datahub-upgrade :metadata-jobs:mae-consumer-job :metadata-jobs:mce-consumer-job :datahub-frontend ${ACTIONS} ${AI_SERVICE}"
 
 # Which images a changed path can affect: "<prefix>|<space separated modules>".
 # First matching prefix wins, so specific prefixes precede general ones. An
 # empty module list means the path cannot change any image.
 #
-# There are deliberately only three outcomes: nothing, actions-only, or all six.
+# There are deliberately few outcomes: nothing, the Python images alone
+# (actions and/or datahub-ai-service), or the whole set.
 # An earlier revision distinguished server / frontend / shared-library changes
 # with a per-image map derived from the Gradle graph (see git history). Measured
 # on CI, those distinctions saved nothing: any JVM image build spends ~90% of
@@ -56,7 +62,7 @@ EVERYTHING=":metadata-service:war :datahub-upgrade :metadata-jobs:mae-consumer-j
 # requested targets in parallel, so a smaller set costs the same as the full
 # set. server-only measured 3.8m vs full 3.9m; frontend-only 4.2m. The two
 # outcomes that do pay, measured: nothing (0.7m, saves ~3.2m) and actions-only
-# (2.4m, saves ~1.5m) -- the Python image is the one build that skips the shared
+# (2.4m, saves ~1.5m) -- the Python images are the builds that skip the shared
 # JVM chain entirely.
 PATH_RULES=(
   # Cannot end up inside any image.
@@ -78,16 +84,24 @@ PATH_RULES=(
   #
   # Two snippets feed JVM service images and map to the full set:
   # setup_java_runtime.sh (gms, frontend, mae, mce, upgrade, actions) and
-  # wait_for_deps.sh (gms, mae, mce, upgrade, ingestion-base). The rest of
-  # docker/snippets/ feeds only the ingestion/actions images.
+  # wait_for_deps.sh (gms, mae, mce, upgrade, ingestion-base). datahub-ai-service
+  # uses openssl4_ssl_compat.py and uv/; the rest of docker/snippets/ feeds only
+  # the ingestion/actions images.
   "docker/snippets/setup_java_runtime.sh|${EVERYTHING}"
   "docker/snippets/wait_for_deps.sh|${EVERYTHING}"
+  "docker/snippets/openssl4_ssl_compat.py|${ACTIONS} ${AI_SERVICE}"
+  "docker/snippets/uv/|${ACTIONS} ${AI_SERVICE}"
   "docker/snippets/|${ACTIONS}"
   "datahub-actions/|${ACTIONS}"
   "docker/datahub-actions/|${ACTIONS}"
   "docker/datahub-ingestion/|${ACTIONS}"
   "docker/datahub-ingestion-base/|${ACTIONS}"
-  "metadata-ingestion/|${ACTIONS}"
+  # datahub-ai-service is Python too: it installs ../metadata-ingestion and both
+  # packages from source.
+  "docker/datahub-ai-service/|${AI_SERVICE}"
+  "packages/datahub-ai-service/|${AI_SERVICE}"
+  "packages/datahub-core-mcp-tools/|${AI_SERVICE}"
+  "metadata-ingestion/|${ACTIONS} ${AI_SERVICE}"
   "metadata-ingestion-modules/|${ACTIONS}"
 
   # Everything below can alter a JVM image, and per the note above there is no
@@ -98,6 +112,11 @@ PATH_RULES=(
   "datahub-frontend/|${EVERYTHING}"
   "metadata-models/|${EVERYTHING}"
   "datahub-graphql-core/|${EVERYTHING}"
+  # Toast copy and its lint-only cigate are not baked into images on PRs; master
+  # still full-builds because EVENT_NAME != pull_request.
+  "metadata-service/configuration/src/main/resources/product-update.json|"
+  "metadata-service/configuration/src/main/resources/product-update-saas.json|"
+  "metadata-service/configuration/src/productUpdateCiGate/|"
   "metadata-service/|${EVERYTHING}"
   "entity-registry/|${EVERYTHING}"
   "li-utils/|${EVERYTHING}"
@@ -180,8 +199,27 @@ resolve_manifest_digest() {
   printf '%s\n' "${digest}"
 }
 
+# A smoke: label bakes one quickstart config's modules, not the whole six-image
+# set. SMOKE_MODULES is that list (from resolveQuickstartProfile). Images in it
+# are built even when the diff would not touch them, because the task bakes its
+# whole list and does not take -PbuildModules. Images outside it are reused
+# from quickstart when that tag resolves, and left unpinned when it does not:
+# marking them built would point compose at a PR tag this bake never publishes.
+# A publish label is the exception: that path runs buildImagesAll.
+if [[ -n "${SMOKE_BUILD_TASK}" && -z "${SMOKE_MODULES// }" ]]; then
+  echo "error: ${SMOKE_BUILD_TASK} has no module list; refusing to mark every image as built" >&2
+  exit 1
+fi
+
+smoke_constrained=false
+if [[ -n "${SMOKE_MODULES// }" && "${PR_PUBLISH}" != "true" ]]; then
+  smoke_constrained=true
+fi
+
 # Reasons to bake the whole set, checked before any per-image reasoning so the
 # log names the override rather than whichever rule also happened to match.
+# Ignored for images outside SMOKE_MODULES when a smoke task is selected: the
+# bake will not publish them.
 full_build_reason=""
 if [[ "${FULL_BUILD_LABEL}" == "true" ]]; then
   full_build_reason="the build-images label is set"
@@ -195,12 +233,6 @@ elif [[ "${PR_PUBLISH}" == "true" ]]; then
   # A publish label pushes this PR's images to the registry for people to pull,
   # so the set has to be complete and built from this PR's source.
   full_build_reason="a publish label is pushing this PR's images"
-elif [[ -n "${SMOKE_BUILD_TASK}" ]]; then
-  # A smoke: label picks a different compose profile. Everything is built, and
-  # the resolved-tag assertion in run-quickstart.sh skips repositories the
-  # selected profile does not run (e.g. quickstartPg has no MAE/MCE) while
-  # still checking the ones it does.
-  full_build_reason="a smoke: label selected the ${SMOKE_BUILD_TASK} build"
 elif ((${#changed_files[@]} == 0)); then
   # A pull request always changes something, so an empty list means the file
   # list never arrived. Reusing every image off the back of that would be the
@@ -225,7 +257,20 @@ for entry in "${IMAGES[@]}"; do
 
   decision="build"
   digest=""
-  if [[ -n "${full_build_reason}" ]]; then
+  if [[ "${smoke_constrained}" == "true" && " ${SMOKE_MODULES} " != *" ${module} "* ]]; then
+    if digest=$(resolve_manifest_digest "${DOCKER_REGISTRY}/${repo}" "${reuse_tag}"); then
+      decision="reuse"
+      why="not included in ${SMOKE_BUILD_TASK:-the smoke profile}"
+    else
+      # The selected profile does not run this image, and there is no quickstart
+      # digest to pin. Leaving it unpinned avoids pointing compose at a PR tag
+      # this bake never publishes.
+      decision="unpinned"
+      why="not included in ${SMOKE_BUILD_TASK:-the smoke profile}; ${reuse_tag} did not resolve, left unpinned"
+    fi
+  elif [[ "${smoke_constrained}" == "true" ]]; then
+    why="included in ${SMOKE_BUILD_TASK:-the smoke profile}"
+  elif [[ -n "${full_build_reason}" ]]; then
     why="${full_build_reason}"
   elif module_is_affected "${module}"; then
     why="affected by this diff"
@@ -243,6 +288,9 @@ for entry in "${IMAGES[@]}"; do
     build_repos+=("${repo}")
     summary+=("| \`${repo}\` | build | ${why} |")
     echo "build ${repo}: ${why}"
+  elif [[ "${decision}" == "unpinned" ]]; then
+    summary+=("| \`${repo}\` | unpinned | ${why} |")
+    echo "unpinned ${repo}: ${why}"
   else
     # Pin to the digest resolved above, not the bare floating tag: a run's
     # jobs pull images at different wall-clock times over a window that can

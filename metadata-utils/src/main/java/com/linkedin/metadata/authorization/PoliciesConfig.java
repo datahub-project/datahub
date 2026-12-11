@@ -84,7 +84,7 @@ public class PoliciesConfig {
   private static final Privilege VIEW_ANALYTICS_PRIVILEGE =
       Privilege.of("VIEW_ANALYTICS", "View Analytics", "View the DataHub analytics dashboard.");
 
-  private static final Privilege GET_ANALYTICS_PRIVILEGE =
+  public static final Privilege GET_ANALYTICS_PRIVILEGE =
       Privilege.of(
           "GET_ANALYTICS_PRIVILEGE",
           "Analytics API access",
@@ -105,6 +105,12 @@ public class PoliciesConfig {
 
   public static final Privilege MANAGE_DOMAINS_PRIVILEGE =
       Privilege.of("MANAGE_DOMAINS", "Manage Domains", "Create and remove Asset Domains.");
+
+  public static final Privilege MANAGE_ALL_DATA_PRODUCTS_PRIVILEGE =
+      Privilege.of(
+          "MANAGE_ALL_DATA_PRODUCTS",
+          "Manage All Data Products",
+          "Create, edit, and remove Data Products in any Domain.");
 
   public static final Privilege MANAGE_GLOBAL_ANNOUNCEMENTS_PRIVILEGE =
       Privilege.of(
@@ -197,6 +203,12 @@ public class PoliciesConfig {
           "Manage Structured Properties",
           "Manage structured properties in your instance.");
 
+  public static final Privilege MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE =
+      Privilege.of(
+          "MANAGE_CUSTOM_FABRIC_TYPES",
+          "Manage Environments",
+          "Create, edit, deprecate and delete custom environments.");
+
   public static final Privilege MANAGE_DOCUMENTS_PRIVILEGE =
       Privilege.of("MANAGE_DOCUMENTS", "Manage Documents", "Manage documents in DataHub");
 
@@ -252,6 +264,28 @@ public class PoliciesConfig {
           "Get Topic Events",
           "The ability to use the Events API to read events from custom Kafka topics.");
 
+  /**
+   * A distinct, platform-level privilege, not a resource-scoped one: it is not checked against any
+   * particular query's subject datasets, so an actor who holds it can view every Query entity's SQL
+   * text unconditionally, with no per-dataset restriction — see {@code
+   * EntityAspectAuthorizationUtils#filterViewableQueryEntities}, which checks this privilege first
+   * and short-circuits the ordinary {@code VIEW_ENTITY_QUERIES} subject-dataset logic entirely when
+   * it is held. This is what makes it useful for the one case {@code VIEW_ENTITY_QUERIES} can never
+   * cover on its own: a query with no recorded {@code querySubjects} has no dataset for a
+   * resource-scoped policy to grant against and is otherwise fail-closed to every actor, including
+   * root/admin — but the privilege is not limited to that case; holding it means seeing every
+   * query, subjects or not. It is READ-only by construction and is never consulted by any
+   * CREATE/EDIT/DELETE check, so granting it (e.g. to a read-only "Reader" role) cannot confer any
+   * write capability — unlike {@code MANAGE_} privileges, which this deliberately is not one of.
+   */
+  public static final Privilege VIEW_ALL_QUERIES_PRIVILEGE =
+      Privilege.of(
+          "VIEW_ALL_QUERIES",
+          "View All Queries",
+          "The ability to view every Query's SQL text unconditionally, with no per-dataset "
+              + "restriction — including queries with no recorded subject dataset (orphan "
+              + "queries), which VIEW_ENTITY_QUERIES alone can never grant access to.");
+
   public static final List<Privilege> PLATFORM_PRIVILEGES =
       ImmutableList.of(
           MANAGE_POLICIES_PRIVILEGE,
@@ -265,6 +299,7 @@ public class PoliciesConfig {
           VIEW_ANALYTICS_PRIVILEGE,
           GET_ANALYTICS_PRIVILEGE,
           MANAGE_DOMAINS_PRIVILEGE,
+          MANAGE_ALL_DATA_PRODUCTS_PRIVILEGE,
           MANAGE_GLOBAL_ANNOUNCEMENTS_PRIVILEGE,
           MANAGE_INGESTION_PRIVILEGE,
           MANAGE_SECRETS_PRIVILEGE,
@@ -288,6 +323,7 @@ public class PoliciesConfig {
           MANAGE_BUSINESS_ATTRIBUTE_PRIVILEGE,
           MANAGE_CONNECTIONS_PRIVILEGE,
           MANAGE_STRUCTURED_PROPERTIES_PRIVILEGE,
+          MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE,
           MANAGE_DOCUMENTS_PRIVILEGE,
           VIEW_STRUCTURED_PROPERTIES_PAGE_PRIVILEGE,
           MANAGE_DOCUMENTATION_FORMS_PRIVILEGE,
@@ -297,7 +333,8 @@ public class PoliciesConfig {
           GET_PLATFORM_EVENTS_PRIVILEGE,
           GET_METADATA_CHANGE_LOG_EVENTS,
           MANAGE_HOME_PAGE_TEMPLATES_PRIVILEGE,
-          GET_TOPIC_EVENTS_PRIVILEGE);
+          GET_TOPIC_EVENTS_PRIVILEGE,
+          VIEW_ALL_QUERIES_PRIVILEGE);
 
   // Resource Privileges //
 
@@ -347,6 +384,12 @@ public class PoliciesConfig {
           "EDIT_ENTITY_STATUS",
           "Edit Status",
           "The ability to edit the status of an entity (soft deleted or not).");
+
+  public static final Privilege EDIT_ENTITY_LIFECYCLE_STAGE_PRIVILEGE =
+      Privilege.of(
+          "EDIT_ENTITY_LIFECYCLE_STAGE",
+          "Edit Lifecycle Stage",
+          "The ability to edit the lifecycle stage of an entity.");
 
   public static final Privilege EDIT_ENTITY_DOMAINS_PRIVILEGE =
       Privilege.of(
@@ -437,6 +480,7 @@ public class PoliciesConfig {
           EDIT_ENTITY_DOCS_PRIVILEGE,
           EDIT_ENTITY_DOC_LINKS_PRIVILEGE,
           EDIT_ENTITY_STATUS_PRIVILEGE,
+          EDIT_ENTITY_LIFECYCLE_STAGE_PRIVILEGE,
           EDIT_ENTITY_DOMAINS_PRIVILEGE,
           EDIT_ENTITY_APPLICATIONS_PRIVILEGE,
           EDIT_ENTITY_DATA_PRODUCTS_PRIVILEGE,
@@ -462,6 +506,12 @@ public class PoliciesConfig {
           "Edit Dataset Column Glossary Terms",
           "The ability to edit the column (field) glossary terms associated with a dataset schema.");
 
+  public static final Privilege EDIT_DATASET_COL_PROPERTIES_PRIVILEGE =
+      Privilege.of(
+          "EDIT_DATASET_COL_PROPERTIES",
+          "Edit Dataset Column Properties",
+          "The ability to edit the column (field) structured properties associated with a dataset schema.");
+
   public static final Privilege EDIT_DATASET_COL_DESCRIPTION_PRIVILEGE =
       Privilege.of(
           "EDIT_DATASET_COL_DESCRIPTION",
@@ -472,7 +522,9 @@ public class PoliciesConfig {
       Privilege.of(
           "VIEW_DATASET_USAGE",
           "View Dataset Usage",
-          "The ability to access dataset usage information (includes usage statistics and queries).");
+          "The ability to access dataset usage information (numeric usage statistics only —"
+              + " viewing the SQL text of the dataset's top queries additionally requires View"
+              + " Entity Queries or View All Queries).");
 
   public static final Privilege VIEW_DATASET_PROFILE_PRIVILEGE =
       Privilege.of(
@@ -491,6 +543,12 @@ public class PoliciesConfig {
           "EDIT_ENTITY_QUERIES",
           "Edit Dataset Queries",
           "The ability to edit the Queries for a Dataset.");
+
+  public static final Privilege VIEW_ENTITY_QUERIES_PRIVILEGE =
+      Privilege.of(
+          "VIEW_ENTITY_QUERIES",
+          "View Entity Queries",
+          "The ability to view Queries for a Dataset, Chart, or Data Job.");
 
   public static final Privilege EDIT_ENTITY_DATA_CONTRACT_PRIVILEGE =
       Privilege.of(
@@ -668,12 +726,14 @@ public class PoliciesConfig {
                       VIEW_DATASET_PROFILE_PRIVILEGE,
                       VIEW_DATASET_OPERATIONS_PRIVILEGE,
                       EDIT_DATASET_COL_DESCRIPTION_PRIVILEGE,
+                      EDIT_DATASET_COL_PROPERTIES_PRIVILEGE,
                       EDIT_DATASET_COL_TAGS_PRIVILEGE,
                       EDIT_DATASET_COL_GLOSSARY_TERMS_PRIVILEGE,
                       EDIT_ENTITY_ASSERTIONS_PRIVILEGE,
                       EDIT_LINEAGE_PRIVILEGE,
                       EDIT_ENTITY_EMBED_PRIVILEGE,
                       EDIT_QUERIES_PRIVILEGE,
+                      VIEW_ENTITY_QUERIES_PRIVILEGE,
                       // CREATE_ER_MODEL_RELATIONSHIP_PRIVILEGE, TODO: Remove this once confirmed
                       // safe.
                       DATA_READ_ONLY_PRIVILEGE,
@@ -690,7 +750,11 @@ public class PoliciesConfig {
           "Charts indexed by DataHub",
           Stream.concat(
                   COMMON_ENTITY_PRIVILEGES.stream(),
-                  ImmutableList.of(EDIT_LINEAGE_PRIVILEGE, EDIT_ENTITY_EMBED_PRIVILEGE).stream())
+                  ImmutableList.of(
+                      EDIT_LINEAGE_PRIVILEGE,
+                      EDIT_ENTITY_EMBED_PRIVILEGE,
+                      VIEW_ENTITY_QUERIES_PRIVILEGE)
+                      .stream())
               .collect(Collectors.toList()));
 
   // Dashboard Privileges
@@ -725,7 +789,7 @@ public class PoliciesConfig {
           "Data Tasks indexed by DataHub",
           Stream.concat(
                   COMMON_ENTITY_PRIVILEGES.stream(),
-                  ImmutableList.of(EDIT_LINEAGE_PRIVILEGE).stream())
+                  ImmutableList.of(EDIT_LINEAGE_PRIVILEGE, VIEW_ENTITY_QUERIES_PRIVILEGE).stream())
               .collect(Collectors.toList()));
 
   // Data Process Instance Privileges
@@ -844,6 +908,7 @@ public class PoliciesConfig {
               EDIT_ENTITY_DOCS_PRIVILEGE,
               EDIT_ENTITY_DOC_LINKS_PRIVILEGE,
               EDIT_ENTITY_DEPRECATION_PRIVILEGE,
+              EDIT_ENTITY_LIFECYCLE_STAGE_PRIVILEGE,
               EDIT_ENTITY_PRIVILEGE,
               EDIT_ENTITY_PROPERTIES_PRIVILEGE,
               EDIT_ENTITY_TAGS_PRIVILEGE,
@@ -862,6 +927,7 @@ public class PoliciesConfig {
               EDIT_ENTITY_DOCS_PRIVILEGE,
               EDIT_ENTITY_DOC_LINKS_PRIVILEGE,
               EDIT_ENTITY_DEPRECATION_PRIVILEGE,
+              EDIT_ENTITY_LIFECYCLE_STAGE_PRIVILEGE,
               EDIT_ENTITY_PRIVILEGE,
               MANAGE_GLOSSARY_CHILDREN_PRIVILEGE,
               MANAGE_ALL_GLOSSARY_CHILDREN_PRIVILEGE,
@@ -881,6 +947,7 @@ public class PoliciesConfig {
               EDIT_ENTITY_OWNERS_PRIVILEGE,
               EDIT_ENTITY_DOCS_PRIVILEGE,
               EDIT_ENTITY_DOC_LINKS_PRIVILEGE,
+              EDIT_ENTITY_LIFECYCLE_STAGE_PRIVILEGE,
               EDIT_ENTITY_PRIVILEGE,
               CREATE_ENTITY_PRIVILEGE,
               EXISTS_ENTITY_PRIVILEGE,
@@ -936,12 +1003,26 @@ public class PoliciesConfig {
               EDIT_ENTITY_PRIVILEGE,
               DELETE_ENTITY_PRIVILEGE));
 
+  public static final ResourcePrivileges CUSTOM_FABRIC_TYPE_PRIVILEGES =
+      ResourcePrivileges.of(
+          "customFabricType",
+          "Environments",
+          "Custom environments, beyond the built-in ones",
+          ImmutableList.of(
+              CREATE_ENTITY_PRIVILEGE,
+              VIEW_ENTITY_PAGE_PRIVILEGE,
+              EXISTS_ENTITY_PRIVILEGE,
+              EDIT_ENTITY_PRIVILEGE,
+              EDIT_ENTITY_OWNERS_PRIVILEGE,
+              EDIT_ENTITY_DEPRECATION_PRIVILEGE,
+              DELETE_ENTITY_PRIVILEGE));
+
   // ERModelRelationship Privileges
   public static final ResourcePrivileges ER_MODEL_RELATIONSHIP_PRIVILEGES =
       ResourcePrivileges.of(
           "erModelRelationship",
-          "ERModelRelationship",
-          "update privileges for ermodelrelations",
+          "ER Model Relationships",
+          "Privileges for ER Model Relationships",
           COMMON_ENTITY_PRIVILEGES);
   public static final ResourcePrivileges BUSINESS_ATTRIBUTE_PRIVILEGES =
       ResourcePrivileges.of(
@@ -1010,6 +1091,24 @@ public class PoliciesConfig {
           "ML Feature Tables indexed by DataHub",
           COMMON_ENTITY_PRIVILEGES);
 
+  // Assertion Privileges. Assertions are usually managed through EDIT_ENTITY_ASSERTIONS on the
+  // asserted entity (e.g. the dataset); these entries cover policies scoped to the assertion
+  // itself.
+  public static final ResourcePrivileges ASSERTION_PRIVILEGES =
+      ResourcePrivileges.of(
+          Constants.ASSERTION_ENTITY_NAME,
+          "Assertions",
+          "Data quality assertions on DataHub",
+          ImmutableList.of(
+              VIEW_ENTITY_PAGE_PRIVILEGE,
+              EXISTS_ENTITY_PRIVILEGE,
+              EDIT_ENTITY_TAGS_PRIVILEGE,
+              EDIT_ENTITY_OWNERS_PRIVILEGE,
+              EDIT_ENTITY_PROPERTIES_PRIVILEGE,
+              EDIT_ENTITY_PRIVILEGE,
+              CREATE_ENTITY_PRIVILEGE,
+              DELETE_ENTITY_PRIVILEGE));
+
   public static final List<ResourcePrivileges> ENTITY_RESOURCE_PRIVILEGES =
       ImmutableList.of(
           DATASET_PRIVILEGES,
@@ -1031,6 +1130,7 @@ public class PoliciesConfig {
           ER_MODEL_RELATIONSHIP_PRIVILEGES,
           BUSINESS_ATTRIBUTE_PRIVILEGES,
           STRUCTURED_PROPERTIES_PRIVILEGES,
+          CUSTOM_FABRIC_TYPE_PRIVILEGES,
           INGESTION_SOURCE_PRIVILEGES,
           VERSION_SET_PRIVILEGES,
           PLATFORM_INSTANCE_PRIVILEGES,
@@ -1038,7 +1138,8 @@ public class PoliciesConfig {
           DATAHUB_VIEW_PRIVILEGES,
           ML_MODEL_PRIVILEGES,
           ML_FEATURE_PRIVILEGES,
-          ML_FEATURE_TABLE_PRIVILEGES);
+          ML_FEATURE_TABLE_PRIVILEGES,
+          ASSERTION_PRIVILEGES);
 
   // Merge all entity specific resource privileges to create a superset of all resource privileges
   public static final ResourcePrivileges ALL_RESOURCE_PRIVILEGES =
@@ -1341,6 +1442,25 @@ public class PoliciesConfig {
                           API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
                       .build())
               .put(
+                  Constants.INVITE_TOKEN_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(MANAGE_USER_CREDENTIALS_PRIVILEGE))
+                      .put(
+                          ApiOperation.READ,
+                          Disjunctive.disjoint(MANAGE_USER_CREDENTIALS_PRIVILEGE))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(MANAGE_USER_CREDENTIALS_PRIVILEGE))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(MANAGE_USER_CREDENTIALS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
                   Constants.GLOBAL_SETTINGS_ENTITY_NAME,
                   ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
                       .put(ApiOperation.CREATE, Disjunctive.disjoint(MANAGE_GLOBAL_SETTINGS))
@@ -1425,6 +1545,45 @@ public class PoliciesConfig {
                           ApiOperation.EXISTS,
                           Disjunctive.disjoint(
                               MANAGE_STRUCTURED_PROPERTIES_PRIVILEGE,
+                              EXISTS_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              DELETE_ENTITY_PRIVILEGE,
+                              VIEW_ENTITY_PAGE_PRIVILEGE,
+                              SEARCH_PRIVILEGE))
+                      .build())
+              // Each operation is allowed by Manage Environments, or by the matching entity
+              // privilege, which a policy can scope to individual environments.
+              .put(
+                  Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(
+                              CREATE_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.READ,
+                          Disjunctive.disjoint(
+                              VIEW_ENTITY_PAGE_PRIVILEGE,
+                              GET_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              DELETE_ENTITY_PRIVILEGE,
+                              MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(
+                              EDIT_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(
+                              DELETE_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXECUTE,
+                          Disjunctive.disjoint(
+                              EXECUTE_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          Disjunctive.disjoint(
+                              MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE,
                               EXISTS_ENTITY_PRIVILEGE,
                               EDIT_ENTITY_PRIVILEGE,
                               DELETE_ENTITY_PRIVILEGE,

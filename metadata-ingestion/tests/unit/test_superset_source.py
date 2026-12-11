@@ -7,15 +7,23 @@ import requests_mock as rm
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.emitter.mce_builder import make_chart_urn
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.superset import (
     SupersetConfig,
     SupersetSource,
     _extract_chart_id_with_status,
     get_filter_name,
 )
-from datahub.metadata.com.linkedin.pegasus2avro.mxe import MetadataChangeEvent
-from datahub.metadata.schema_classes import DashboardInfoClass, OwnershipClass
+from datahub.metadata.schema_classes import (
+    ChartInfoClass,
+    DashboardInfoClass,
+    DataPlatformInstanceClass,
+    InputFieldsClass,
+    OwnershipClass,
+    UpstreamLineageClass,
+)
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_sql_parsed_result
 
 
@@ -191,13 +199,11 @@ def test_superset_dashboard_omits_ownership_when_no_owners_resolve(requests_mock
         "dashboard_title": "Sales",
         "owners": [{"id": 99}],
     }
-    dashboard_snapshot = source.construct_dashboard_from_api_data(
+    dashboard_aspects = source.construct_dashboard_from_api_data(
         dashboard_data, position_data={}
     )
 
-    assert not any(
-        isinstance(aspect, OwnershipClass) for aspect in dashboard_snapshot.aspects
-    )
+    assert not any(isinstance(aspect, OwnershipClass) for aspect in dashboard_aspects)
 
 
 def test_superset_chart_omits_ownership_when_no_owners_resolve(requests_mock):
@@ -215,14 +221,8 @@ def test_superset_chart_omits_ownership_when_no_owners_resolve(requests_mock):
     }
     workunits = list(source.construct_chart_from_chart_data(chart_data))
 
-    chart_snapshot = next(
-        wu.metadata.proposedSnapshot
-        for wu in workunits
-        if hasattr(wu.metadata, "proposedSnapshot")
-    )
-    assert not any(
-        isinstance(aspect, OwnershipClass) for aspect in chart_snapshot.aspects
-    )
+    assert any(wu.get_aspect_of_type(ChartInfoClass) for wu in workunits)
+    assert not any(wu.get_aspect_of_type(OwnershipClass) for wu in workunits)
 
 
 def test_superset_dataset_omits_ownership_when_no_owners_resolve(requests_mock):
@@ -247,13 +247,11 @@ def test_superset_dataset_omits_ownership_when_no_owners_resolve(requests_mock):
         status_code=200,
     )
 
-    dataset_snapshot = source.construct_dataset_from_dataset_data(
+    _, dataset_aspects = source.construct_dataset_from_dataset_data(
         {"id": 77, "owners": [{"id": 99}]}
     )
 
-    assert not any(
-        isinstance(aspect, OwnershipClass) for aspect in dataset_snapshot.aspects
-    )
+    assert not any(isinstance(aspect, OwnershipClass) for aspect in dataset_aspects)
 
 
 _RESOLVABLE_OWNER = [
@@ -273,14 +271,12 @@ def test_superset_dashboard_includes_ownership_when_owner_resolves(requests_mock
         "dashboard_title": "Sales",
         "owners": [{"id": 1}],
     }
-    dashboard_snapshot = source.construct_dashboard_from_api_data(
+    dashboard_aspects = source.construct_dashboard_from_api_data(
         dashboard_data, position_data={}
     )
 
     ownership_aspects = [
-        aspect
-        for aspect in dashboard_snapshot.aspects
-        if isinstance(aspect, OwnershipClass)
+        aspect for aspect in dashboard_aspects if isinstance(aspect, OwnershipClass)
     ]
     assert len(ownership_aspects) == 1
     assert (
@@ -304,15 +300,8 @@ def test_superset_chart_includes_ownership_when_owner_resolves(requests_mock):
     }
     workunits = list(source.construct_chart_from_chart_data(chart_data))
 
-    chart_snapshot = next(
-        wu.metadata.proposedSnapshot
-        for wu in workunits
-        if hasattr(wu.metadata, "proposedSnapshot")
-    )
     ownership_aspects = [
-        aspect
-        for aspect in chart_snapshot.aspects
-        if isinstance(aspect, OwnershipClass)
+        aspect for wu in workunits if (aspect := wu.get_aspect_of_type(OwnershipClass))
     ]
     assert len(ownership_aspects) == 1
     assert (
@@ -343,14 +332,12 @@ def test_superset_dataset_includes_ownership_when_owner_resolves(requests_mock):
         status_code=200,
     )
 
-    dataset_snapshot = source.construct_dataset_from_dataset_data(
+    _, dataset_aspects = source.construct_dataset_from_dataset_data(
         {"id": 77, "owners": [{"id": 1}]}
     )
 
     ownership_aspects = [
-        aspect
-        for aspect in dataset_snapshot.aspects
-        if isinstance(aspect, OwnershipClass)
+        aspect for aspect in dataset_aspects if isinstance(aspect, OwnershipClass)
     ]
     assert len(ownership_aspects) == 1
     assert (
@@ -719,6 +706,12 @@ class TestDatabaseAlias:
         assert "analytics.metrics" in urn
 
 
+def _dashboard_info_count(work_units: List[MetadataWorkUnit]) -> int:
+    return sum(
+        wu.get_aspect_of_type(DashboardInfoClass) is not None for wu in work_units
+    )
+
+
 def _build_source(
     requests_mock: rm.Mocker,
     *,
@@ -944,7 +937,7 @@ class TestDashboardLineageDefensive:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1, (
+        assert _dashboard_info_count(work_units) == 1, (
             "Dashboard must be ingested even when detail API fails"
         )
         assert source.report.num_dashboards_detail_api_failures == 1
@@ -1000,7 +993,7 @@ class TestDashboardLineageDefensive:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_missing_position_json == 1
         assert source.report.num_dashboards_detail_api_failures == 0
         assert source.report.num_dashboards_invalid_position_json == 0
@@ -1026,7 +1019,7 @@ class TestDashboardLineageDefensive:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_invalid_position_json == 1
         assert source.report.num_dashboards_with_no_charts == 1
         titles = {w.title for w in source.report.warnings}
@@ -1051,7 +1044,7 @@ class TestDashboardLineageDefensive:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_missing_position_json == 1
         assert source.report.num_dashboards_invalid_position_json == 0
         assert source.report.num_dashboards_with_no_charts == 1
@@ -1079,7 +1072,7 @@ class TestDashboardLineageDefensive:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_with_no_charts == 1
         assert source.report.num_dashboards_missing_position_json == 0
         assert source.report.num_dashboards_invalid_position_json == 0
@@ -1106,14 +1099,12 @@ class TestDashboardLineageDefensive:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_missing_position_json == 0
         assert source.report.num_dashboards_with_no_charts == 0
 
-        mce = work_units[0].metadata
-        assert isinstance(mce, MetadataChangeEvent)
         dashboard_info = next(
-            a for a in mce.proposedSnapshot.aspects if isinstance(a, DashboardInfoClass)
+            a for wu in work_units if (a := wu.get_aspect_of_type(DashboardInfoClass))
         )
         expected = {
             make_chart_urn(platform="superset", name=str(cid)) for cid in ("100", "101")
@@ -1151,7 +1142,7 @@ class TestDashboardLineageDefensive:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         titles = {w.title for w in source.report.warnings}
         assert "Incomplete Ingestion" in titles
 
@@ -1200,10 +1191,8 @@ class TestChartsFallback:
     def _assert_chart_urns(
         self, work_units: list, expected_chart_ids: Set[str]
     ) -> None:
-        mce = work_units[0].metadata
-        assert isinstance(mce, MetadataChangeEvent)
         dashboard_info = next(
-            a for a in mce.proposedSnapshot.aspects if isinstance(a, DashboardInfoClass)
+            a for wu in work_units if (a := wu.get_aspect_of_type(DashboardInfoClass))
         )
         expected = {
             make_chart_urn(platform="superset", name=cid) for cid in expected_chart_ids
@@ -1227,7 +1216,7 @@ class TestChartsFallback:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_recovered_via_charts_endpoint == 1
         assert source.report.num_dashboards_with_no_charts == 0
         assert source.report.num_dashboards_charts_api_failures == 0
@@ -1409,7 +1398,7 @@ class TestChartsFallback:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_charts_api_failures == 1
         assert source.report.num_dashboards_recovered_via_charts_endpoint == 0
         assert source.report.num_dashboards_with_no_charts == 1
@@ -1486,10 +1475,8 @@ class TestChartsFallbackEdgeCases:
         return make_chart_urn(platform="superset", name=chart_id)
 
     def _dashboard_info(self, work_units: list) -> DashboardInfoClass:
-        mce = work_units[0].metadata
-        assert isinstance(mce, MetadataChangeEvent)
         return next(
-            a for a in mce.proposedSnapshot.aspects if isinstance(a, DashboardInfoClass)
+            a for wu in work_units if (a := wu.get_aspect_of_type(DashboardInfoClass))
         )
 
     def test_fallback_does_not_call_charts_endpoint_when_position_json_has_charts(
@@ -1548,7 +1535,7 @@ class TestChartsFallbackEdgeCases:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         # Chart 300 is unknown → unknown counter ticks AND warning emitted.
         assert source.report.num_dashboards_charts_unknown == 1
         titles = {w.title for w in source.report.warnings}
@@ -1609,7 +1596,7 @@ class TestChartsFallbackEdgeCases:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_detail_api_failures == 1
         assert source.report.num_dashboards_charts_api_failures == 1
         assert source.report.num_dashboards_with_no_charts == 1
@@ -1658,7 +1645,7 @@ class TestChartsFallbackEdgeCases:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_recovered_via_charts_endpoint == 0
         assert source.report.num_dashboards_with_no_charts == 1
         assert source.report.num_dashboards_charts_api_failures == 1
@@ -1685,7 +1672,7 @@ class TestChartsFallbackEdgeCases:
 
         work_units = list(source._process_dashboard(_list_api_dashboard(42)))
 
-        assert len(work_units) == 1
+        assert _dashboard_info_count(work_units) == 1
         assert source.report.num_dashboards_with_no_charts == 1
         assert source.report.num_dashboards_charts_api_failures == 1
 
@@ -3022,3 +3009,158 @@ class TestTagsDefensiveShape:
         assert result is not None
         tag_names = [tag.tag.split(":")[-1] for tag in result.tags]
         assert tag_names == ["good"]
+
+
+def _mock_dataset_detail(requests_mock: rm.Mocker, dataset_id: int) -> None:
+    requests_mock.get(
+        f"http://localhost:8088/api/v1/dataset/{dataset_id}",
+        json={
+            "result": {
+                "id": dataset_id,
+                "table_name": "my_table",
+                "schema": "public",
+                "database": {
+                    "id": 1,
+                    "database_name": "my_database",
+                    "backend": "postgresql",
+                },
+                "columns": [{"column_name": "id", "type": "INT"}],
+                "metrics": [],
+            }
+        },
+        status_code=200,
+    )
+
+
+def _platform_instance_aspects(aspects: List[Any]) -> List[DataPlatformInstanceClass]:
+    return [
+        aspect for aspect in aspects if isinstance(aspect, DataPlatformInstanceClass)
+    ]
+
+
+def _chart_aspects(source: SupersetSource, chart_data: Dict[str, Any]) -> List[Any]:
+    return [
+        wu.metadata.aspect
+        for wu in source.construct_chart_from_chart_data(chart_data)
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and wu.metadata.entityType == "chart"
+    ]
+
+
+_CHART_DATA: Dict[str, Any] = {
+    "id": 42,
+    "slice_name": "Markdown",
+    "url": "/chart/42",
+    "viz_type": "markdown",
+    "datasource_id": None,
+    "params": "{}",
+    "owners": [],
+    "tags": [],
+}
+
+
+class TestDataPlatformInstanceAspect:
+    """Like Tableau, every dashboard, chart and dataset carries
+    dataPlatformInstance; the instance is None when platform_instance is unset."""
+
+    @pytest.mark.parametrize(
+        "platform_instance, expected_instance",
+        [
+            pytest.param(
+                "my_instance",
+                "urn:li:dataPlatformInstance:(urn:li:dataPlatform:superset,my_instance)",
+                id="set",
+            ),
+            pytest.param(None, None, id="unset"),
+            # An empty string passes config validation but names no instance.
+            pytest.param("", None, id="empty"),
+        ],
+    )
+    def test_aspect_on_dashboards_charts_and_datasets(
+        self,
+        requests_mock: rm.Mocker,
+        platform_instance: Optional[str],
+        expected_instance: Optional[str],
+    ) -> None:
+        source = _build_source(
+            requests_mock, config=SupersetConfig(platform_instance=platform_instance)
+        )
+        _mock_dataset_detail(requests_mock, 77)
+
+        aspect_lists: List[List[Any]] = [
+            source.construct_dashboard_from_api_data(
+                {"id": 7, "dashboard_title": "Sales"}, position_data={}
+            ),
+            _chart_aspects(source, dict(_CHART_DATA)),
+            source.construct_dataset_from_dataset_data({"id": 77})[1],
+        ]
+
+        for aspects in aspect_lists:
+            instance_aspects = _platform_instance_aspects(aspects)
+            assert len(instance_aspects) == 1
+            assert instance_aspects[0].platform == "urn:li:dataPlatform:superset"
+            assert instance_aspects[0].instance == expected_instance
+
+    @pytest.mark.parametrize(
+        "platform_instance, dataset_name",
+        [
+            pytest.param(
+                "my_instance", "my_instance.my_database.public.my_table", id="set"
+            ),
+            pytest.param(None, "my_database.public.my_table", id="unset"),
+            pytest.param("", "my_database.public.my_table", id="empty"),
+        ],
+    )
+    def test_instance_reaches_superset_dataset_urns_only(
+        self,
+        requests_mock: rm.Mocker,
+        platform_instance: Optional[str],
+        dataset_name: str,
+    ) -> None:
+        # Chart inputs and inputFields point at the Superset dataset, so they
+        # follow its URN. The upstream warehouse table never takes the instance.
+        source = _build_source(
+            requests_mock, config=SupersetConfig(platform_instance=platform_instance)
+        )
+        _mock_dataset_detail(requests_mock, 77)
+        dataset_urn = (
+            f"urn:li:dataset:(urn:li:dataPlatform:superset,{dataset_name},PROD)"
+        )
+        warehouse_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,my_database.public.my_table,PROD)"
+
+        urn, dataset_aspects = source.construct_dataset_from_dataset_data({"id": 77})
+        lineage = next(
+            aspect
+            for aspect in dataset_aspects
+            if isinstance(aspect, UpstreamLineageClass)
+        )
+        assert urn == dataset_urn
+        assert [upstream.dataset for upstream in lineage.upstreams] == [warehouse_urn]
+        assert lineage.fineGrainedLineages is not None
+        assert lineage.fineGrainedLineages[0].downstreams == [
+            f"urn:li:schemaField:({dataset_urn},id)"
+        ]
+        assert lineage.fineGrainedLineages[0].upstreams == [
+            f"urn:li:schemaField:({warehouse_urn},id)"
+        ]
+
+        chart_data = {
+            **_CHART_DATA,
+            "datasource_id": 77,
+            "form_data": {"all_columns": ["id"]},
+        }
+        chart_info = next(
+            aspect
+            for aspect in _chart_aspects(source, chart_data)
+            if isinstance(aspect, ChartInfoClass)
+        )
+        input_fields = next(
+            wu.metadata.aspect
+            for wu in source.construct_chart_from_chart_data(chart_data)
+            if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+            and isinstance(wu.metadata.aspect, InputFieldsClass)
+        )
+        assert chart_info.inputs == [dataset_urn]
+        assert [field.schemaFieldUrn for field in input_fields.fields] == [
+            f"urn:li:schemaField:({dataset_urn},id)"
+        ]

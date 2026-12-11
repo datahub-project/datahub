@@ -5,6 +5,7 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -14,12 +15,14 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -46,6 +49,58 @@ public class AspectsBatchImpl implements AspectsBatch {
   @Nonnull private final Collection<? extends BatchItem> items;
   @Nonnull private final Collection<? extends BatchItem> nonRepeatedItems;
   @Getter @Nonnull private final RetrieverContext retrieverContext;
+
+  private static final int MAX_DESCRIBED_REJECTIONS = 10;
+
+  /**
+   * Proposals left out of the batch, each with its error. Filled by the {@code mcps} builders and
+   * {@link AspectsBatchImplBuilder#buildSkippingRejected}.
+   */
+  @Nullable private final List<Pair<MetadataChangeProposal, Exception>> rejectedProposals;
+
+  private final boolean failsOnRejection;
+
+  @Override
+  public boolean failsOnRejection() {
+    return failsOnRejection;
+  }
+
+  @Nonnull
+  public List<Pair<MetadataChangeProposal, Exception>> getRejectedProposals() {
+    return rejectedProposals == null ? List.of() : rejectedProposals;
+  }
+
+  /** The rejected proposals and their errors, for an API response. */
+  @Nonnull
+  public String describeRejectedProposals() {
+    List<Pair<MetadataChangeProposal, Exception>> rejected = getRejectedProposals();
+    String described =
+        rejected.stream()
+            .limit(MAX_DESCRIBED_REJECTIONS)
+            .map(
+                r ->
+                    String.format(
+                        "%s %s: %s",
+                        r.getFirst().getEntityUrn(),
+                        r.getFirst().getAspectName(),
+                        r.getSecond().getMessage()))
+            .collect(Collectors.joining("; "));
+    return rejected.size() > MAX_DESCRIBED_REJECTIONS
+        ? String.format("%s; and %d more", described, rejected.size() - MAX_DESCRIBED_REJECTIONS)
+        : described;
+  }
+
+  /**
+   * For an API: fails the request when every proposal was rejected, instead of reporting a write
+   * that did not happen. A batch that keeps some proposals is written without the rejected ones.
+   */
+  public AspectsBatchImpl throwIfAllRejected() {
+    if (nonRepeatedItems.isEmpty() && !getRejectedProposals().isEmpty()) {
+      throw new IllegalArgumentException(
+          Constants.ALL_PROPOSALS_REJECTED_MESSAGE + ": " + describeRejectedProposals());
+    }
+    return this;
+  }
 
   @Override
   @Nonnull
@@ -107,6 +162,16 @@ public class AspectsBatchImpl implements AspectsBatch {
                   final SystemAspect latest =
                       latestAspects.getOrDefault(urnStr, Map.of()).get(item.getAspectName());
 
+                  if (latest == null
+                      && item instanceof MCPItem
+                      && ((MCPItem) item).requiresExistingAspect()) {
+                    log.info(
+                        "Skipped {} for {}: If-Match * and the aspect does not exist",
+                        item.getAspectName(),
+                        urnStr);
+                    return null;
+                  }
+
                   final ChangeItemImpl upsertItem;
                   if (item instanceof ChangeItemImpl) {
                     upsertItem = (ChangeItemImpl) item;
@@ -123,6 +188,7 @@ public class AspectsBatchImpl implements AspectsBatch {
                   return AspectsBatch.incrementBatchVersion(
                       upsertItem, latestAspects, nextVersions, databaseUpsert);
                 })
+            .filter(Objects::nonNull)
             .collect(Collectors.toCollection(LinkedList::new));
 
     // Apply write hooks before side effects
@@ -229,6 +295,20 @@ public class AspectsBatchImpl implements AspectsBatch {
         AuditStamp auditStamp,
         RetrieverContext retrieverContext,
         boolean alternateMCPValidation) {
+      return mcps(mcps, auditStamp, retrieverContext, alternateMCPValidation, false);
+    }
+
+    /**
+     * @param trustAttributedActor true only for system-authenticated writers (the MCE consumer),
+     *     whose queued MCPs carry the original caller in {@link
+     *     AttributedActorHeaders#ATTRIBUTED_ACTOR}
+     */
+    public AspectsBatchImplBuilder mcps(
+        Collection<MetadataChangeProposal> mcps,
+        AuditStamp callerAuditStamp,
+        RetrieverContext retrieverContext,
+        boolean alternateMCPValidation,
+        boolean trustAttributedActor) {
 
       retrieverContext(retrieverContext);
       items(
@@ -236,31 +316,119 @@ public class AspectsBatchImpl implements AspectsBatch {
               .map(
                   mcp -> {
                     try {
-                      if (alternateMCPValidation) {
-                        return ProposedItem.builder()
-                            .build(
-                                mcp,
-                                auditStamp,
-                                retrieverContext.getAspectRetriever().getEntityRegistry());
-                      }
-                      if (mcp.getChangeType().equals(ChangeType.PATCH)) {
-                        return PatchItemImpl.builder()
-                            .build(
-                                mcp,
-                                auditStamp,
-                                retrieverContext.getAspectRetriever().getEntityRegistry());
-                      } else {
-                        return ChangeItemImpl.builder()
-                            .build(mcp, auditStamp, retrieverContext.getAspectRetriever());
-                      }
+                      return toItem(
+                          mcp,
+                          callerAuditStamp,
+                          retrieverContext,
+                          alternateMCPValidation,
+                          trustAttributedActor);
                     } catch (IllegalArgumentException e) {
                       log.error("Invalid proposal, skipping and proceeding with batch: {}", mcp, e);
+                      reject(mcp, e);
                       return null;
                     }
                   })
               .filter(Objects::nonNull)
               .collect(Collectors.toList()));
       return this;
+    }
+
+    /**
+     * Like {@link #mcps(Collection, AuditStamp, RetrieverContext, boolean)}, for a queue consumer
+     * whose batch holds unrelated proposals: a proposal that cannot be turned into an item is
+     * recorded in {@link AspectsBatchImpl#getRejectedProposals()}, instead of being dropped or
+     * failing every proposal of the batch.
+     *
+     * @param trustAttributedActor as in {@link #mcps(Collection, AuditStamp, RetrieverContext,
+     *     boolean, boolean)}
+     */
+    public AspectsBatchImplBuilder mcpsRecordingRejected(
+        Collection<MetadataChangeProposal> mcps,
+        AuditStamp callerAuditStamp,
+        RetrieverContext retrieverContext,
+        boolean alternateMCPValidation,
+        boolean trustAttributedActor) {
+      retrieverContext(retrieverContext);
+      List<BatchItem> built = new ArrayList<>();
+      for (MetadataChangeProposal mcp : mcps) {
+        try {
+          built.add(
+              toItem(
+                  mcp,
+                  callerAuditStamp,
+                  retrieverContext,
+                  alternateMCPValidation,
+                  trustAttributedActor));
+        } catch (IllegalArgumentException | ValidationException e) {
+          reject(mcp, e);
+        }
+      }
+      items(built);
+      return this;
+    }
+
+    /** Every proposal becomes an item here, so each path applies the attributed actor alike. */
+    private static BatchItem toItem(
+        MetadataChangeProposal mcp,
+        AuditStamp callerAuditStamp,
+        RetrieverContext retrieverContext,
+        boolean alternateMCPValidation,
+        boolean trustAttributedActor) {
+      AuditStamp auditStamp =
+          AttributedActorHeaders.resolve(mcp, callerAuditStamp, trustAttributedActor);
+      if (alternateMCPValidation) {
+        return ProposedItem.builder()
+            .build(mcp, auditStamp, retrieverContext.getAspectRetriever().getEntityRegistry());
+      }
+      if (mcp.getChangeType().equals(ChangeType.PATCH)) {
+        return PatchItemImpl.builder()
+            .build(mcp, auditStamp, retrieverContext.getAspectRetriever().getEntityRegistry());
+      }
+      return ChangeItemImpl.builder().build(mcp, auditStamp, retrieverContext.getAspectRetriever());
+    }
+
+    private void reject(MetadataChangeProposal mcp, Exception e) {
+      if (this.rejectedProposals == null) {
+        this.rejectedProposals = new ArrayList<>();
+      }
+      this.rejectedProposals.add(Pair.of(mcp, e));
+    }
+
+    /**
+     * Like {@link #build(OperationContext)}, for a queue consumer whose batch holds unrelated
+     * proposals: a proposal that fails proposal validation is moved to {@link
+     * AspectsBatchImpl#getRejectedProposals()} instead of failing the batch, and one a validator
+     * filters out ({@link ValidationSubType#FILTER}) is dropped without being rejected. The rest
+     * are validated again, since a validator can depend on the other proposals of the batch.
+     */
+    public AspectsBatchImpl buildSkippingRejected(@Nullable OperationContext operationContext) {
+      while (true) {
+        try {
+          return build(operationContext);
+        } catch (ValidationException e) {
+          ValidationExceptionCollection exceptions = e.getValidationExceptionCollection();
+          if (exceptions == null) {
+            throw e;
+          }
+          List<BatchItem> kept = new ArrayList<>(exceptions.successful(this.items));
+          for (BatchItem item : exceptions.exceptions(this.items)) {
+            if (!(item instanceof MCPItem mcpItem)) {
+              throw e;
+            }
+            ValidationExceptionCollection itemExceptions =
+                ValidationExceptionCollection.newCollection();
+            exceptions
+                .getOrDefault(Pair.of(item.getUrn(), item.getAspectName()), Set.of())
+                .forEach(itemExceptions::addException);
+            reject(mcpItem.getMetadataChangeProposal(), new ValidationException(itemExceptions));
+          }
+          if (kept.size() == this.items.size()) {
+            // Nothing could be attributed to a proposal of this batch.
+            throw e;
+          }
+          this.items = kept;
+        }
+      }
     }
 
     private static <T extends BatchItem> List<T> filterRepeats(Collection<T> items) {
@@ -284,14 +452,17 @@ public class AspectsBatchImpl implements AspectsBatch {
         this.items = Collections.emptyList();
       }
 
-      // Defense in depth: non-system writers must not retain reserved appSource=systemUpdate.
-      // Auth validators no longer trust that stamp; stripping prevents other consumers from
-      // treating client-supplied provenance as a system-upgrade signal.
+      // A non-system writer must not keep appSource=systemUpdate, semanticApply, or
+      // aspectCreated. Auth validators no longer trust the app-source stamp, the refresh hook
+      // treats semanticApply as a system apply that already set current, and aspectCreated is
+      // server-owned.
       if (operationContext == null || !operationContext.isSystemAuth()) {
         for (BatchItem item : this.items) {
           SystemMetadata systemMetadata = item.getSystemMetadata();
-          if (SystemMetadataUtils.stripReservedAppSource(systemMetadata)
-              && item instanceof MCPItem) {
+          boolean strippedAppSource = SystemMetadataUtils.stripReservedAppSource(systemMetadata);
+          boolean strippedApply = SystemMetadataUtils.stripSemanticApply(systemMetadata);
+          boolean strippedCreated = SystemMetadataUtils.stripAspectCreated(systemMetadata);
+          if ((strippedAppSource || strippedApply || strippedCreated) && item instanceof MCPItem) {
             ((MCPItem) item).setSystemMetadata(systemMetadata);
           }
         }
@@ -300,20 +471,48 @@ public class AspectsBatchImpl implements AspectsBatch {
       this.nonRepeatedItems = filterRepeats(this.items);
 
       // operationContext serves dual roles here: OperationFingerprint for routing (1st arg)
-      // and AuthorizationSession for per-user auth checks (4th arg). OperationContext
-      // implements both interfaces; this matches pre-refactor behaviour.
+      // and AuthorizationSession for per-user auth checks (4th arg). Validation reads are pinned
+      // to primary so a lagging replica cannot reject a write for an entity that was just created.
+      // The auth session stays on the caller context.
+      OperationFingerprint validationContext =
+          operationContext == null
+              ? null
+              : operationContext.withReadPreference(ReadPreference.PRIMARY);
       ValidationExceptionCollection exceptions =
           AspectsBatch.validateProposed(
-              operationContext, this.nonRepeatedItems, this.retrieverContext, operationContext);
+              validationContext, this.nonRepeatedItems, this.retrieverContext, operationContext);
       if (!exceptions.isEmpty()) {
         throw new ValidationException(exceptions);
       }
 
-      return new AspectsBatchImpl(this.items, this.nonRepeatedItems, this.retrieverContext);
+      return new AspectsBatchImpl(
+          this.items,
+          this.nonRepeatedItems,
+          this.retrieverContext,
+          this.rejectedProposals,
+          this.failsOnRejection);
     }
 
     private AspectsBatchImpl build() {
       return null;
+    }
+
+    /**
+     * Constructor to be used in lieu of {@link #build()} to skip build-time validations. Used to
+     * avoid redundant validations on items that are known to have been already validated or if
+     * caller handles validations.
+     */
+    public AspectsBatchImpl buildWithoutValidation() {
+      if (this.items == null) {
+        this.items = Collections.emptyList();
+      }
+      this.nonRepeatedItems = filterRepeats(this.items);
+      return new AspectsBatchImpl(
+          this.items,
+          this.nonRepeatedItems,
+          this.retrieverContext,
+          this.rejectedProposals,
+          this.failsOnRejection);
     }
   }
 

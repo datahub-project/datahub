@@ -12,7 +12,6 @@ Key principles:
 """
 
 import logging
-import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
@@ -22,33 +21,9 @@ from datahub.ingestion.source.kafka_connect.config_constants import (
     ConnectorConfigKeys,
     parse_comma_separated_list,
 )
+from datahub.ingestion.source.kafka_connect.java_regex import load_java_pattern_class
 
 logger = logging.getLogger(__name__)
-
-# If no system Java is installed, use jdk4py (pip-installable JVM) as a fallback.
-# This makes the kafka-connect plugin self-contained without requiring a system JDK.
-try:
-    from jdk4py import JAVA_HOME as _JDK4PY_JAVA_HOME
-
-    os.environ.setdefault("JAVA_HOME", str(_JDK4PY_JAVA_HOME))
-except ImportError:
-    pass
-
-# Initialize JVM for Java regex support at module level
-try:
-    import jpype
-
-    if not jpype.isJVMStarted():
-        jpype.startJVM(jpype.getDefaultJVMPath())
-    from java.util.regex import Pattern as JavaPattern
-
-    JAVA_REGEX_AVAILABLE = True
-except (ImportError, RuntimeError) as e:
-    logger.warning(
-        f"Java regex not available: {e}. RegexRouter transforms will be skipped."
-    )
-    JAVA_REGEX_AVAILABLE = False
-    JavaPattern = None  # type: ignore
 
 
 @dataclass
@@ -112,7 +87,8 @@ class RegexRouterPlugin(TransformPlugin):
 
     def apply_forward(self, topics: List[str], config: TransformConfig) -> List[str]:
         """Apply RegexRouter transform forward."""
-        if not JAVA_REGEX_AVAILABLE:
+        java_pattern = load_java_pattern_class()
+        if java_pattern is None:
             raise ValueError(
                 "RegexRouter transform requires JPype and JVM. "
                 "Install with: pip install 'acryl-datahub[kafka-connect]'"
@@ -135,7 +111,7 @@ class RegexRouterPlugin(TransformPlugin):
         transformed_topics = []
         for topic in topics:
             try:
-                pattern = JavaPattern.compile(regex_pattern)
+                pattern = java_pattern.compile(regex_pattern)
                 matcher = pattern.matcher(topic)
                 transformed_topic = str(matcher.replaceFirst(replacement))
 
@@ -181,6 +157,54 @@ class RegexRouterPlugin(TransformPlugin):
     @classmethod
     def should_apply_automatically(cls) -> bool:
         return True  # RegexRouter transforms are predictable and safe to apply
+
+
+class ByLogicalTableRouterPlugin(TransformPlugin):
+    """
+    Plugin for Debezium's ByLogicalTableRouter, which routes topics using
+    topic.regex/topic.replacement. Its key.field.* options only rewrite the
+    record key, so they don't affect topic lineage.
+    """
+
+    SUPPORTED_TYPES = {"io.debezium.transforms.ByLogicalTableRouter"}
+
+    @classmethod
+    def supports_transform_type(cls, transform_type: str) -> bool:
+        return transform_type in cls.SUPPORTED_TYPES
+
+    def apply_forward(self, topics: List[str], config: TransformConfig) -> List[str]:
+        java_pattern = load_java_pattern_class()
+        if java_pattern is None:
+            raise ValueError(
+                "ByLogicalTableRouter transform requires JPype and JVM. "
+                "Install with: pip install 'acryl-datahub[kafka-connect]'"
+            )
+
+        regex_pattern = config.config.get("topic.regex", "")
+        replacement = config.config.get("topic.replacement")
+
+        if not regex_pattern or replacement is None:
+            logger.warning(
+                f"ByLogicalTableRouter {config.name} missing topic.regex or topic.replacement"
+            )
+            return topics
+
+        pattern = java_pattern.compile(regex_pattern)
+        transformed_topics = []
+        for topic in topics:
+            # Mirrors Debezium: the regex must match the whole topic, and an empty
+            # result keeps the original topic.
+            matcher = pattern.matcher(topic)
+            new_topic = (
+                str(matcher.replaceFirst(replacement)) if matcher.matches() else ""
+            )
+            transformed_topics.append(new_topic or topic)
+
+        return transformed_topics
+
+    @classmethod
+    def should_apply_automatically(cls) -> bool:
+        return True
 
 
 class ComplexTransformPlugin(TransformPlugin):
@@ -250,6 +274,7 @@ class TransformPluginRegistry:
     def _register_default_plugins(self):
         """Register default transform plugins."""
         self.register(RegexRouterPlugin())
+        self.register(ByLogicalTableRouterPlugin())
         self.register(ComplexTransformPlugin())
         self.register(ReplaceFieldPlugin())
 

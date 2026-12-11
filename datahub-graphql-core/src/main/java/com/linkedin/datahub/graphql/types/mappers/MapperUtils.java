@@ -1,23 +1,29 @@
 package com.linkedin.datahub.graphql.types.mappers;
 
 import static com.linkedin.datahub.graphql.util.SearchInsightsUtil.*;
+import static com.linkedin.metadata.Constants.CORP_USER_ENTITY_NAME;
 import static com.linkedin.metadata.utils.SearchUtil.*;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.AggregationMetadata;
 import com.linkedin.datahub.graphql.generated.CorpUser;
+import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityPath;
+import com.linkedin.datahub.graphql.generated.ExplainMatch;
 import com.linkedin.datahub.graphql.generated.ExtraProperty;
 import com.linkedin.datahub.graphql.generated.FacetMetadata;
 import com.linkedin.datahub.graphql.generated.MatchedField;
 import com.linkedin.datahub.graphql.generated.ResolvedAuditStamp;
 import com.linkedin.datahub.graphql.generated.SearchResult;
 import com.linkedin.datahub.graphql.generated.SearchSuggestion;
+import com.linkedin.datahub.graphql.types.common.mappers.FabricTypeMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
+import com.linkedin.datahub.graphql.types.customfabrictype.CustomFabricTypeMapper;
 import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.search.SearchEntity;
@@ -26,6 +32,7 @@ import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.annotation.Nullable;
@@ -38,11 +45,36 @@ public class MapperUtils {
 
   public static SearchResult mapResult(
       @Nullable final QueryContext context, SearchEntity searchEntity) {
-    return new SearchResult(
-        UrnToEntityMapper.map(context, searchEntity.getEntity()),
-        getInsightsFromFeatures(searchEntity.getFeatures()),
-        getMatchedFieldEntry(context, searchEntity.getMatchedFields()),
-        getExtraProperties(searchEntity.getExtraFields()));
+    return SearchResult.builder()
+        .setEntity(UrnToEntityMapper.map(context, searchEntity.getEntity()))
+        .setInsights(getInsightsFromFeatures(searchEntity.getFeatures()))
+        .setMatchedFields(getMatchedFieldEntry(context, searchEntity.getMatchedFields()))
+        .setExtraProperties(getExtraProperties(searchEntity.getExtraFields()))
+        .setExplainMatches(
+            searchEntity.hasExplainMatches()
+                ? getExplainMatches(searchEntity.getExplainMatches())
+                : null)
+        .build();
+  }
+
+  @Nullable
+  public static List<ExplainMatch> getExplainMatches(
+      @Nullable com.linkedin.metadata.search.ExplainMatchArray matches) {
+    if (matches == null) {
+      return null;
+    }
+    return matches.stream()
+        .map(
+            match -> {
+              ExplainMatch evidence = new ExplainMatch();
+              evidence.setField(match.getField());
+              evidence.setValue(match.getValue());
+              evidence.setSubfield(match.getSubfield());
+              evidence.setMode(match.getMode());
+              evidence.setQuery(match.getQuery());
+              return evidence;
+            })
+        .collect(Collectors.toList());
   }
 
   private static List<ExtraProperty> getExtraProperties(@Nullable StringMap extraFields) {
@@ -59,6 +91,19 @@ public class MapperUtils {
               })
           .collect(Collectors.toList());
     }
+  }
+
+  /** Facets whose values are environments (dataset key origin, aspect env). */
+  private static final Set<String> ENV_FACETS = Set.of("origin", "env");
+
+  /**
+   * The customFabricType behind a custom environment value, so the facet can show its display name;
+   * null for a built-in or malformed value.
+   */
+  @Nullable
+  private static Entity customFabricType(@Nullable String env) {
+    String urn = FabricTypeMapper.customFabricTypeUrn(env);
+    return urn == null ? null : CustomFabricTypeMapper.fromUrn(UrnUtils.getUrn(urn));
   }
 
   public static FacetMetadata mapFacet(
@@ -78,6 +123,7 @@ public class MapperUtils {
     facetMetadata.setDisplayName(
         Optional.ofNullable(aggregationMetadata.getDisplayName())
             .orElse(aggregationMetadata.getName()));
+    final boolean isEnvFacet = ENV_FACETS.contains(aggregationMetadata.getName());
     facetMetadata.setAggregations(
         aggregationMetadata.getFilterValues().stream()
             .map(
@@ -85,9 +131,9 @@ public class MapperUtils {
                     new AggregationMetadata(
                         convertFilterValue(filterValue.getValue(), isEntityTypeFilter),
                         filterValue.getFacetCount(),
-                        filterValue.getEntity() == null
-                            ? null
-                            : UrnToEntityMapper.map(context, filterValue.getEntity()),
+                        filterValue.getEntity() != null
+                            ? UrnToEntityMapper.map(context, filterValue.getEntity())
+                            : isEnvFacet ? customFabricType(filterValue.getValue()) : null,
                         null))
             .collect(Collectors.toList()));
     return facetMetadata;
@@ -143,9 +189,11 @@ public class MapperUtils {
 
   public static ResolvedAuditStamp createResolvedAuditStamp(AuditStamp auditStamp) {
     final ResolvedAuditStamp resolvedAuditStamp = new ResolvedAuditStamp();
-    final CorpUser emptyCreatedUser = new CorpUser();
-    emptyCreatedUser.setUrn(auditStamp.getActor().toString());
-    resolvedAuditStamp.setActor(emptyCreatedUser);
+    if (CORP_USER_ENTITY_NAME.equals(auditStamp.getActor().getEntityType())) {
+      final CorpUser emptyCreatedUser = new CorpUser();
+      emptyCreatedUser.setUrn(auditStamp.getActor().toString());
+      resolvedAuditStamp.setActor(emptyCreatedUser);
+    }
     resolvedAuditStamp.setTime(auditStamp.getTime());
     return resolvedAuditStamp;
   }

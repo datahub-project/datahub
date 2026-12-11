@@ -13,9 +13,6 @@ from datahub.ingestion.source.sqlmesh.compat import (
     SqlmeshContextType,
     SqlmeshModel,
 )
-from datahub.ingestion.source.sqlmesh.constants import (
-    MODEL_KIND_EXTERNAL,
-)
 from datahub.ingestion.source.sqlmesh.models import (
     _EffectiveProjectConfig,
 )
@@ -39,6 +36,7 @@ class LineageMixin(SqlmeshSourceBase):
         dep_name: str,
         effective: _EffectiveProjectConfig,
         sqlmesh_ctx: "SqlmeshContextType",
+        referrer: Optional["SqlmeshModel"] = None,
     ) -> _EffectiveProjectConfig:
         """Gateway-effective config that owns a dependency.
 
@@ -47,18 +45,20 @@ class LineageMixin(SqlmeshSourceBase):
         building a dep's FQN, so the name they filter on is the same name the
         emitted URN is built from.
         """
-        dep_model = sqlmesh_ctx.get_model(dep_name)
+        dep_model = self._get_model(sqlmesh_ctx, dep_name, referrer)
         return (
             self._effective_for_model(dep_model) if dep_model is not None else effective
         )
 
     def _resolve_dep_urn(
         self,
+        model_name: str,
         dep_name: str,
         effective: _EffectiveProjectConfig,
         sqlmesh_ctx: "SqlmeshContextType",
-        count_undeclared: bool = True,
-    ) -> str:
+        record: bool = True,
+        referrer: Optional["SqlmeshModel"] = None,
+    ) -> Optional[str]:
         """
         Map a dependency name to the correct DataHub URN using 3-category logic.
 
@@ -67,41 +67,67 @@ class LineageMixin(SqlmeshSourceBase):
                       warehouse URN when skip_external_models_in_lineage=True
         Category 3 — undeclared implicit (get_model returns None): warehouse URN
 
+        When the dep's warehouse platform can't be resolved, a warehouse URN would
+        name a dataset no connector emits: a skipped external model keeps its
+        sqlmesh URN instead, and undeclared or kind-filtered deps return None so
+        callers drop the edge.
+
         For multi-gateway projects: the dep's OWN gateway determines its
         warehouse URN, not the caller's gateway. If the dep is in our model
         map we resolve via _effective_for_model(dep_model); otherwise we
         fall back to the caller's effective (the dep is undeclared and we
         have no better signal).
 
-        ``count_undeclared`` gates the category-3 report counter. Table lineage
-        visits each dep exactly once, so it counts; column lineage revisits the
-        same deps once per column and must not inflate the number.
+        ``record`` gates the report counters (category-3 refs and drops for an
+        unresolved platform). Table lineage visits each dep exactly once, so it
+        records; column lineage revisits the same deps once per column and must
+        not inflate the numbers.
         """
-        dep_model = sqlmesh_ctx.get_model(dep_name)
-        dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
-        dep_fqn = self._build_logical_fqn(dep_name, dep_effective)
+        dep_model = self._get_model(sqlmesh_ctx, dep_name, referrer)
+        dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx, referrer)
+        dep_fqn = self._build_logical_fqn(dep_name, dep_effective, referrer)
+        platform_resolved = self._has_resolved_platform(dep_effective)
 
         if dep_model is None:
             logger.debug(
                 "Dep %r not in SQLMesh context; routing lineage to warehouse URN",
                 dep_name,
             )
-            if count_undeclared:
+            if not platform_resolved:
+                self._record_unresolved_drop(model_name, dep_name, record)
+                return None
+            if record:
                 self.report.num_undeclared_upstream_refs += 1
-            return self._make_warehouse_urn(dep_fqn, dep_effective)
+            return self._make_warehouse_urn(dep_fqn, dep_effective, managed=False)
 
-        kind = getattr(dep_model, "kind", None)
-        is_external = (
-            str(getattr(kind, "model_kind_name", "")).upper() == MODEL_KIND_EXTERNAL
-        )
-        if is_external and self.config.skip_external_models_in_lineage:
-            return self._make_warehouse_urn(dep_fqn, dep_effective)
+        is_external = self._is_external(dep_model)
+        if (
+            is_external
+            and self.config.skip_external_models_in_lineage
+            and platform_resolved
+        ):
+            return self._make_warehouse_urn(dep_fqn, dep_effective, managed=False)
         if self._is_filtered_by_kind(dep_model):
             # Excluded from ingestion by model_kind_filter, so no sqlmesh entity
             # was emitted for it. Point at the warehouse table instead of a
             # sqlmesh URN that would dangle.
-            return self._make_warehouse_urn(dep_fqn, dep_effective)
+            if not platform_resolved:
+                self._record_unresolved_drop(model_name, dep_name, record)
+                return None
+            return self._make_warehouse_urn(
+                dep_fqn, dep_effective, managed=not is_external
+            )
         return self._make_sqlmesh_urn(dep_fqn, dep_effective)
+
+    def _record_unresolved_drop(
+        self, model_name: str, dep_name: str, record: bool
+    ) -> None:
+        # The platform warning says why; this records which edges it cost.
+        if record:
+            self.report.num_upstreams_dropped_unresolved_platform += 1
+            self.report.upstreams_dropped_unresolved_platform.append(
+                f"{model_name} -> {dep_name}"
+            )
 
     def _build_upstreams(
         self,
@@ -120,20 +146,23 @@ class LineageMixin(SqlmeshSourceBase):
             )
             return None
 
+        model_name = str(getattr(model, "name", ""))
         upstreams = []
         # raw_deps is a set; sort so upstream ordering (and the emitted MCP) is
         # stable run-to-run rather than dependent on set iteration order.
         for dep in sorted(raw_deps, key=str):
             dep_name = str(dep)
-            dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
-            dep_fqn = self._build_logical_fqn(dep_name, dep_effective)
+            dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx, model)
+            dep_fqn = self._build_logical_fqn(dep_name, dep_effective, model)
             if not self.config.model_name_pattern.allowed(dep_fqn):
                 continue
+            dep_urn = self._resolve_dep_urn(
+                model_name, dep_name, effective, sqlmesh_ctx, referrer=model
+            )
+            if dep_urn is None:
+                continue
             upstreams.append(
-                UpstreamClass(
-                    dataset=self._resolve_dep_urn(dep_name, effective, sqlmesh_ctx),
-                    type=DatasetLineageTypeClass.TRANSFORMED,
-                )
+                UpstreamClass(dataset=dep_urn, type=DatasetLineageTypeClass.TRANSFORMED)
             )
 
         return UpstreamLineageClass(upstreams=upstreams) if upstreams else None
@@ -176,11 +205,6 @@ class LineageMixin(SqlmeshSourceBase):
             return []
 
         model_name = str(getattr(model, "name", ""))
-        convert_lower = (
-            self.config.convert_column_urns_to_lowercase
-            if self.config.convert_column_urns_to_lowercase is not None
-            else effective.convert_urns_to_lowercase
-        )
 
         fine_grained: List[FineGrainedLineageClass] = []
         for col_name in columns_to_types:
@@ -205,7 +229,7 @@ class LineageMixin(SqlmeshSourceBase):
             if not deps:
                 continue
 
-            downstream_col = col_name.lower() if convert_lower else col_name
+            downstream_col = self._normalize_column_name(col_name, effective)
             downstream_field_urn = make_schema_field_urn(
                 model_sqlmesh_urn, downstream_col
             )
@@ -215,23 +239,29 @@ class LineageMixin(SqlmeshSourceBase):
                 dep_name = str(upstream_model_name)
                 # Honour model_name_pattern here too; otherwise a model denied
                 # at the table-lineage level reappears as a column-lineage edge.
-                dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
+                dep_effective = self._dep_effective(
+                    dep_name, effective, sqlmesh_ctx, model
+                )
                 if not self.config.model_name_pattern.allowed(
-                    self._build_logical_fqn(dep_name, dep_effective)
+                    self._build_logical_fqn(dep_name, dep_effective, model)
                 ):
                     continue
                 upstream_dataset_urn = self._resolve_dep_urn(
+                    model_name,
                     dep_name,
                     effective,
                     sqlmesh_ctx,
-                    # Table lineage already counted this dep once; counting again
-                    # per column would multiply the reported number by the column
-                    # count.
-                    count_undeclared=False,
+                    # Table lineage already recorded this dep once; recording
+                    # again per column would multiply the reported numbers by
+                    # the column count.
+                    record=False,
+                    referrer=model,
                 )
+                if upstream_dataset_urn is None:
+                    continue
                 # upstream_cols is a set; sort for deterministic URN ordering.
                 for upstream_col in sorted(upstream_cols):
-                    up_col = upstream_col.lower() if convert_lower else upstream_col
+                    up_col = self._normalize_column_name(upstream_col, dep_effective)
                     upstream_field_urns.append(
                         make_schema_field_urn(upstream_dataset_urn, up_col)
                     )

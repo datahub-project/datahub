@@ -6,15 +6,20 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.CreateDataHubFileInput;
 import com.linkedin.datahub.graphql.generated.CreateDataHubFileResponse;
 import com.linkedin.datahub.graphql.generated.DataHubFile;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.file.DataHubFileMapper;
-import com.linkedin.entity.EntityResponse;
+import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.config.ObjectStorageConfiguration;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.DataHubFileService;
 import com.linkedin.metadata.utils.objectstorage.ObjectStorageClient;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
@@ -25,8 +30,12 @@ import lombok.extern.slf4j.Slf4j;
 public class CreateDataHubFileResolver
     implements DataFetcher<CompletableFuture<CreateDataHubFileResponse>> {
 
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.DATAHUB_FILE_INFO_ASPECT_NAME);
+
   private final DataHubFileService _dataHubFileService;
   @Nullable private final ObjectStorageClient _objectStorageClient;
+  private final ObjectStorageConfiguration _objectStorageConfiguration;
 
   @Override
   public CompletableFuture<CreateDataHubFileResponse> get(DataFetchingEnvironment environment)
@@ -44,7 +53,15 @@ public class CreateDataHubFileResolver
     }
 
     String id = input.getId();
-    String storageKey = input.getStorageKey();
+    // Rebuild the key GetPresignedUploadUrlResolver uploaded to rather than trusting the client's
+    // storageKey: it ignores a custom asset path prefix, and entity deletion deletes this key.
+    String storageKey =
+        String.format(
+            "%s/%s%s%s",
+            _objectStorageConfiguration.getAssetPathPrefix(),
+            id,
+            Constants.S3_FILE_ID_NAME_SEPARATOR,
+            input.getOriginalFileName());
 
     com.linkedin.file.BucketStorageLocation bucketStorageLocation =
         new com.linkedin.file.BucketStorageLocation();
@@ -86,15 +103,21 @@ public class CreateDataHubFileResolver
                     finalSchemaField,
                     contentHash);
 
-            EntityResponse response =
-                _dataHubFileService.getDataHubFileEntityResponse(
-                    context.getOperationContext(), fileUrn);
-
-            DataHubFile file = DataHubFileMapper.map(context, response);
+            DataHubFile file =
+                DataHubFileMapper.map(
+                    context,
+                    ReadAfterWriteUtils.resolveAfterWrite(
+                        context,
+                        WrittenEntity.withoutAspects(fileUrn),
+                        REQUIRED_ASPECTS,
+                        REQUIRED_ASPECTS,
+                        _dataHubFileService::getDataHubFileEntityResponse));
 
             CreateDataHubFileResponse result = new CreateDataHubFileResponse();
             result.setFile(file);
             return result;
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to create DataHub file with id %s", id), e);

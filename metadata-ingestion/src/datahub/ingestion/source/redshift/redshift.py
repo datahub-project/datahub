@@ -7,7 +7,6 @@ import humanfriendly
 # These imports verify that the dependencies are available.
 import redshift_connector
 
-from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.pattern_utils import is_schema_allowed
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.emitter.mce_builder import (
@@ -47,7 +46,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
     SourceCapabilityModifier,
 )
-from datahub.ingestion.source.redshift.config import RedshiftConfig
+from datahub.ingestion.source.redshift.config import RedshiftConfig, dataset_name
 from datahub.ingestion.source.redshift.datashares import RedshiftDatasharesHelper
 from datahub.ingestion.source.redshift.exception import handle_redshift_exceptions_yield
 from datahub.ingestion.source.redshift.lineage import RedshiftSqlLineage
@@ -60,10 +59,10 @@ from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftSchema,
     RedshiftTable,
     RedshiftView,
+    is_shared_database,
 )
 from datahub.ingestion.source.redshift.report import RedshiftReport
 from datahub.ingestion.source.redshift.usage import RedshiftUsageExtractor
-from datahub.ingestion.source.sql.sql_common import SqlWorkUnit
 from datahub.ingestion.source.sql.sql_types import resolve_postgres_modified_type
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
@@ -158,6 +157,10 @@ logger: logging.Logger = logging.getLogger(__name__)
 @capability(
     SourceCapability.OWNERSHIP,
     "Optionally enabled via `extract_ownership`",
+)
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
 class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
     """
@@ -359,7 +362,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             self.config.match_fully_qualified_names is not None
             and not self.config.match_fully_qualified_names
             and self.config.schema_pattern is not None
-            and self.config.schema_pattern != AllowDenyPattern.allow_all()
+            and not self.config.schema_pattern.is_allow_all()
         ):
             self.report.warning(
                 message="Please update `schema_pattern` to match against fully qualified schema name `<database_name>.<schema_name>` and set config `match_fully_qualified_names : True`."
@@ -413,7 +416,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                 log=False,
             )
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         self._warn_deprecated_configs()
         connection = self._try_get_redshift_connection(self.config)
 
@@ -425,9 +428,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         logger.info(f"Processing db {database}")
 
         self.db = self.data_dictionary.get_database_details(connection, database)
-        self.report.is_shared_database = (
-            self.db is not None and self.db.is_shared_database()
-        )
+        self.report.is_shared_database = is_shared_database(self.db)
         with self.report.new_stage(METADATA_EXTRACTION):
             self.db_tables[database] = defaultdict()
             self.db_views[database] = defaultdict()
@@ -441,7 +442,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
     def _extract_metadata(
         self, connection: redshift_connector.Connection, database: str
-    ) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         yield from self.gen_database_container(
             database=database,
         )
@@ -681,7 +682,11 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         table: RedshiftTable,
         database: str,
     ) -> Iterable[MetadataWorkUnit]:
-        datahub_dataset_name = f"{database}.{table.schema}.{table.name}"
+        # str() preserves the prior f-string's behavior verbatim if schema is
+        # ever unset (renders the literal "None"), while satisfying
+        # dataset_name's str parameter -- table.schema is Optional[str] here
+        # only for dataclass-default reasons; every real table has one.
+        datahub_dataset_name = dataset_name(database, str(table.schema), table.name)
 
         self.report.report_entity_scanned(datahub_dataset_name)
 
@@ -696,11 +701,13 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
     def _process_view(
         self, table: RedshiftView, database: str, schema: RedshiftSchema
     ) -> Iterable[MetadataWorkUnit]:
-        datahub_dataset_name = f"{database}.{schema.name}.{table.name}"
+        datahub_dataset_name = dataset_name(database, schema.name, table.name)
 
         self.report.report_entity_scanned(datahub_dataset_name)
 
-        if not self.config.table_pattern.allowed(datahub_dataset_name):
+        # cache_tables_and_views kept only views view_pattern allows, so this
+        # drops the ones table_pattern refuses.
+        if not self.config.view_allowed(datahub_dataset_name):
             self.report.report_dropped(datahub_dataset_name)
             return
 
@@ -965,7 +972,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             self.db_tables[database][schema] = []
             for table in tables[schema]:
                 if self.config.table_pattern.allowed(
-                    f"{database}.{schema}.{table.name}"
+                    dataset_name(database, schema, table.name)
                 ):
                     self.db_tables[database][schema].append(table)
                     self.report.table_cached[f"{database}.{schema}"] = (
@@ -993,7 +1000,9 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
             self.db_views[database][schema] = []
             for view in views[schema]:
-                if self.config.view_pattern.allowed(f"{database}.{schema}.{view.name}"):
+                if self.config.view_pattern.allowed(
+                    dataset_name(database, schema, view.name)
+                ):
                     self.db_views[database][schema].append(view)
                     self.report.view_cached[f"{database}.{schema}"] = (
                         self.report.view_cached.get(f"{database}.{schema}", 0) + 1

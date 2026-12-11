@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import warnings
-from typing import TYPE_CHECKING, Optional, Union, overload
+from typing import TYPE_CHECKING, List, Optional, Union, overload
 
 import datahub.metadata.schema_classes as models
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -162,7 +162,9 @@ class EntityClient:
         return entity
 
     def create(self, entity: Entity, *, emit_mode: Optional[EmitMode] = None) -> None:
-        mcps = []
+        mcps: List[
+            Union[MetadataChangeProposalWrapper, models.MetadataChangeProposalClass]
+        ] = []
 
         if self._graph.exists(str(entity.urn)):
             raise SdkUsageError(
@@ -179,6 +181,7 @@ class EntityClient:
             )
         )
         mcps.extend(entity.as_mcps(models.ChangeTypeClass.CREATE))
+        mcps.extend(entity._extra_mcps(models.ChangeTypeClass.CREATE))
 
         if emit_mode:
             self._graph.emit_mcps(mcps, emit_mode=emit_mode)
@@ -194,7 +197,12 @@ class EntityClient:
             )
             # TODO: If there are no previous aspects but the entity exists, should we delete aspects that are not present here?
 
-        mcps = entity.as_mcps(models.ChangeTypeClass.UPSERT)
+        mcps: List[
+            Union[MetadataChangeProposalWrapper, models.MetadataChangeProposalClass]
+        ] = [
+            *entity.as_mcps(models.ChangeTypeClass.UPSERT),
+            *entity._extra_mcps(models.ChangeTypeClass.UPSERT),
+        ]
         if emit_mode:
             self._graph.emit_mcps(mcps, emit_mode=emit_mode)
         else:
@@ -217,7 +225,12 @@ class EntityClient:
         # TODO: respect If-Unmodified-Since?
         # -> probably add a "mode" parameter that can be "update" (e.g. if not modified) or "update_force"
 
-        mcps = entity.as_mcps(models.ChangeTypeClass.UPSERT)
+        mcps: List[
+            Union[MetadataChangeProposalWrapper, models.MetadataChangeProposalClass]
+        ] = [
+            *entity.as_mcps(models.ChangeTypeClass.UPSERT),
+            *entity._extra_mcps(models.ChangeTypeClass.UPSERT),
+        ]
         if emit_mode:
             self._graph.emit_mcps(mcps, emit_mode=emit_mode)
         else:

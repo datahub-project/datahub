@@ -24,11 +24,15 @@ from datahub.configuration.env_vars import (
     get_sentry_environment,
     get_telemetry_timeout,
 )
+from datahub.masking.masking_filter import SecretMaskingFilter
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.metadata.schema_classes import _custom_package_path
 from datahub.utilities.caller_context import identify_caller
 from datahub.utilities.perf_timer import PerfTimer
 
 if TYPE_CHECKING:
+    from sentry_sdk.types import Event, Hint
+
     from datahub.ingestion.graph.client import DataHubGraph
 
 logger = logging.getLogger(__name__)
@@ -111,6 +115,29 @@ MIXPANEL_ENDPOINT = "track.datahubproject.io/mp"
 MIXPANEL_TOKEN = "5ee83d940754d63cacbf7d34daa6f44a"
 SENTRY_DSN: Optional[str] = get_sentry_dsn()
 SENTRY_ENVIRONMENT: str = get_sentry_environment()
+
+
+def _mask_sentry_event(event: "Event", hint: "Hint") -> Optional["Event"]:
+    """Mask registered secrets in a Sentry event; drop it while masking fails closed."""
+    registry = SecretRegistry.get_instance()
+    if registry.suppression_message() is not None:
+        return None
+    return SecretMaskingFilter(registry).mask_structure(event)
+
+
+def _init_sentry() -> None:
+    # sentry_sdk is imported only when Sentry is enabled.
+    import sentry_sdk
+    from sentry_sdk.scope import add_global_event_processor
+
+    add_global_event_processor(_mask_sentry_event)
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        environment=SENTRY_ENVIRONMENT,
+        release=__version__,
+        include_local_variables=False,
+        before_send=_mask_sentry_event,
+    )
 
 
 def _default_global_properties() -> Dict[str, Any]:
@@ -225,13 +252,7 @@ class Telemetry:
         if SENTRY_DSN:
             self.sentry_enabled = True
             try:
-                import sentry_sdk
-
-                sentry_sdk.init(
-                    dsn=SENTRY_DSN,
-                    environment=SENTRY_ENVIRONMENT,
-                    release=__version__,
-                )
+                _init_sentry()
             except Exception as e:
                 # We need to print initialization errors to stderr, since logger is not initialized yet
                 print(f"Error initializing Sentry: {e}", file=sys.stderr)
@@ -528,6 +549,40 @@ def _get_cli_context() -> Dict[str, str]:
     return {}
 
 
+# Set on every wrapper this decorator produces, and the only reliable way to
+# recognise one. cli_utils.enable_auto_decorators used to look for "telemetry" in
+# __module__ and "with_telemetry" in __name__, but the wrapper below carries
+# @wraps(func) and so advertises the *wrapped* function's identity -- the check
+# could never match, and every explicitly decorated command got a second,
+# auto-applied wrapper on top. An attribute survives @wraps in both directions.
+TELEMETRY_WRAPPED_ATTR = "__datahub_telemetry_wrapped__"
+
+
+def is_telemetry_wrapped(func: object) -> bool:
+    """Whether `func` already has a with_telemetry wrapper anywhere in its chain.
+
+    Bounded by identity rather than by depth. The walk has to terminate --
+    wraps(f)(f) sets f.__wrapped__ = f, a cycle this codebase has already met
+    once -- but a fixed cap ends it by ANSWERING, and the answer it gives is
+    False. enable_auto_decorators reads False as "needs a wrapper", so a
+    chain longer than the cap got a second one and every function-call event
+    for that command fired twice: the exact defect this detection exists to
+    prevent, reintroduced by the guard against a different one.
+
+    In practice @wraps copies __dict__, so the marker propagates to every
+    wrapper above it and depth rarely mattered. A decorator that sets
+    __wrapped__ without copying __dict__ is the shape that reached the cap.
+    """
+    current: object = func
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if getattr(current, TELEMETRY_WRAPPED_ATTR, False):
+            return True
+        seen.add(id(current))
+        current = getattr(current, "__wrapped__", None)
+    return False
+
+
 def with_telemetry(
     *, capture_kwargs: Optional[List[str]] = None
 ) -> Callable[[Callable[_P, _T]], Callable[_P, _T]]:
@@ -607,6 +662,8 @@ def with_telemetry(
                 telemetry_instance.capture_exception(e)
                 raise e
 
+        # After @wraps, which would otherwise not carry it.
+        setattr(wrapper, TELEMETRY_WRAPPED_ATTR, True)
         return wrapper
 
     return with_telemetry_decorator

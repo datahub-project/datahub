@@ -6,6 +6,7 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBIPlatformDetail,
 )
+from datahub.ingestion.source.powerbi.m_query.odbc import normalize_dsn_key
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,9 @@ class ResolvePlatformInstanceFromDatasetTypeMapping(
             data_platform_detail.data_platform_pair.powerbi_data_platform_name
         )
 
-        platform = self.config.get_from_dataset_type_mapping(powerbi_platform_name)
+        platform = self.config.get_upstream_from_dataset_type_mapping(
+            data_platform_detail.data_platform_pair
+        )
 
         if platform is None:
             logger.debug(
@@ -68,9 +71,12 @@ class ResolvePlatformInstanceFromServerToPlatformInstance(
 
         # Oracle TNS aliases are case-insensitive in the source system but recipe
         # keys are case-sensitive strings; fall back to case-insensitive match.
-        server_lower = server.lower()
+        # The same fold drops one pair of surrounding braces: for a DSN-only ODBC
+        # connect string the server is the DSN, which extract_dsn now returns
+        # unbraced, while recipes written earlier may key it as "{My DSN}".
+        server_key = normalize_dsn_key(server)
         for key, value in mapping.items():
-            if key.lower() == server_lower:
+            if normalize_dsn_key(key) == server_key:
                 return value
 
         return PlatformDetail.model_validate({})

@@ -1,6 +1,6 @@
-import { renderHook } from '@testing-library/react-hooks';
-
 import useNestedOption from '@components/components/Select/Nested/useSelectOption';
+
+import { renderHook } from '@utils/test-utils/renderHook';
 
 const option = { value: '1', label: '1', isParent: true };
 const children = [
@@ -229,6 +229,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
 
     it('should clear previous selections when selecting a new option', () => {
         const mockSetSelectedOptions = vi.fn();
+        const mockHandleOptionChange = vi.fn((opt) => mockSetSelectedOptions([opt]));
         const previouslySelected = { value: '5', label: '5' };
 
         const { result } = renderHook(() =>
@@ -236,6 +237,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
                 ...singleSelectProps,
                 selectedOptions: [previouslySelected],
                 setSelectedOptions: mockSetSelectedOptions,
+                handleOptionChange: mockHandleOptionChange,
             }),
         );
 
@@ -243,7 +245,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
         selectOption();
 
         // Should replace all previous selections with just the current option
-        expect(mockSetSelectedOptions).toHaveBeenCalledWith([option]);
+        expect(mockHandleOptionChange).toHaveBeenCalledWith(option);
     });
 
     it('should not show partial selection state when areParentsSelectable is true', () => {
@@ -263,6 +265,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
 
     it('should replace selection when selecting a child option', () => {
         const mockSetSelectedOptions = vi.fn();
+        const mockHandleOptionChange = vi.fn((opt) => mockSetSelectedOptions([opt]));
         const childOption = children[0];
         const previouslySelected = { value: '5', label: '5' };
 
@@ -272,13 +275,14 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
                 option: childOption,
                 selectedOptions: [previouslySelected],
                 setSelectedOptions: mockSetSelectedOptions,
+                handleOptionChange: mockHandleOptionChange,
             }),
         );
 
         const { selectOption } = result.current;
         selectOption();
 
-        expect(mockSetSelectedOptions).toHaveBeenCalledWith([childOption]);
+        expect(mockHandleOptionChange).toHaveBeenCalledWith(childOption);
     });
 
     it('should show implicit selection correctly even in single select mode', () => {
@@ -302,12 +306,14 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
 
     it('should handle parent selection with areParentsSelectable=false in single select mode', () => {
         const mockSetSelectedOptions = vi.fn();
+        const mockHandleOptionChange = vi.fn((opt) => mockSetSelectedOptions([opt]));
 
         const { result } = renderHook(() =>
             useNestedOption({
                 ...singleSelectProps,
                 areParentsSelectable: false,
                 setSelectedOptions: mockSetSelectedOptions,
+                handleOptionChange: mockHandleOptionChange,
             }),
         );
 
@@ -317,7 +323,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
         selectOption();
 
         // Should still replace selections, but only with the parent option
-        expect(mockSetSelectedOptions).toHaveBeenCalledWith([option]);
+        expect(mockHandleOptionChange).toHaveBeenCalledWith(option);
     });
 
     it('should handle implicit selection in single select mode', () => {
@@ -338,6 +344,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
         selectOption();
 
         // In single select mode with implicit selection, should set only the parent
+        // The selectChildrenImplicitly path uses setSelectedOptions directly
         expect(mockSetSelectedOptions).toHaveBeenCalledWith([option]);
     });
 
@@ -406,6 +413,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
 
     it('should properly handle child option selection in single select mode', () => {
         const mockSetSelectedOptions = vi.fn();
+        const mockHandleOptionChange = vi.fn((opt) => mockSetSelectedOptions([opt]));
         const childOption = children[0];
 
         const { result } = renderHook(() =>
@@ -415,6 +423,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
                 children: [],
                 selectableChildren: [],
                 setSelectedOptions: mockSetSelectedOptions,
+                handleOptionChange: mockHandleOptionChange,
             }),
         );
 
@@ -424,7 +433,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
         expect(isPartialSelected).toBe(false);
 
         selectOption();
-        expect(mockSetSelectedOptions).toHaveBeenCalledWith([childOption]);
+        expect(mockHandleOptionChange).toHaveBeenCalledWith(childOption);
     });
 
     it('should prevent showing implicitly selected state for parents in single select mode', () => {
@@ -452,6 +461,7 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
 
     it('should ensure only one selection at a time with various option types', () => {
         const mockSetSelectedOptions = vi.fn();
+        const mockHandleOptionChange = vi.fn((opt) => mockSetSelectedOptions([opt]));
         const existingOption = { value: 'existing', label: 'Existing' };
 
         // Test selecting parent when another option is already selected
@@ -460,11 +470,15 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
                 ...singleSelectProps,
                 selectedOptions: [existingOption],
                 setSelectedOptions: mockSetSelectedOptions,
+                handleOptionChange: mockHandleOptionChange,
             }),
         );
 
         parentResult.current.selectOption();
-        expect(mockSetSelectedOptions).toHaveBeenCalledWith([option]);
+        expect(mockHandleOptionChange).toHaveBeenCalledWith(option);
+
+        // Reset mock for child test
+        mockHandleOptionChange.mockClear();
 
         // Test selecting child when another option is already selected
         const childOption = children[0];
@@ -476,11 +490,12 @@ describe('useSelectChildren - isMultiSelect is false (single select mode)', () =
                 selectableChildren: [],
                 selectedOptions: [existingOption],
                 setSelectedOptions: mockSetSelectedOptions,
+                handleOptionChange: mockHandleOptionChange,
             }),
         );
 
         childResult.current.selectOption();
-        expect(mockSetSelectedOptions).toHaveBeenCalledWith([childOption]);
+        expect(mockHandleOptionChange).toHaveBeenCalledWith(childOption);
     });
 });
 
@@ -555,5 +570,68 @@ describe('useSelectChildren - selectChildrenWithParent is false (granular select
         selectOption();
         // Should remove only the parent, children stay selected
         expect(mockRemoveOptions).toHaveBeenCalledWith([option]);
+    });
+});
+
+describe('useSelectChildren - isOptionImplicitlySelected', () => {
+    it('uses the predicate instead of implicitlySelectChildren', () => {
+        const isOptionImplicitlySelected = vi.fn(() => true);
+        const { result } = renderHook(() =>
+            useNestedOption({ ...defaultProps, implicitlySelectChildren: false, isOptionImplicitlySelected }),
+        );
+
+        expect(result.current.isImplicitlySelected).toBe(true);
+        expect(isOptionImplicitlySelected).toHaveBeenCalledWith(option, defaultProps.selectedOptions);
+    });
+
+    it('does not fall back to implicitlySelectChildren when the predicate returns false', () => {
+        const { result } = renderHook(() =>
+            useNestedOption({
+                ...defaultProps,
+                option: children[0],
+                selectedOptions: [option],
+                implicitlySelectChildren: true,
+                isOptionImplicitlySelected: () => false,
+            }),
+        );
+
+        expect(result.current.isImplicitlySelected).toBe(false);
+    });
+});
+
+describe('useSelectChildren - parents selected independently of their children', () => {
+    const independentProps = { ...defaultProps, selectChildrenWithParent: false };
+
+    it('does not show an unselected parent as partial when some of its children are selected', () => {
+        const mockAddOptions = vi.fn();
+        const { result } = renderHook(() =>
+            useNestedOption({ ...independentProps, selectedOptions: [children[0]], addOptions: mockAddOptions }),
+        );
+
+        expect(result.current.isSelected).toBe(false);
+        expect(result.current.isPartialSelected).toBe(false);
+        result.current.selectOption();
+        expect(mockAddOptions).toHaveBeenCalledWith([option]);
+    });
+
+    it('shows a selected parent as fully checked when none of its children are selected', () => {
+        const { result } = renderHook(() => useNestedOption({ ...independentProps, selectedOptions: [option] }));
+
+        expect(result.current.isSelected).toBe(true);
+        expect(result.current.isPartialSelected).toBe(false);
+    });
+
+    it('shows a selected parent as fully checked before its children have loaded', () => {
+        const { result } = renderHook(() =>
+            useNestedOption({
+                ...independentProps,
+                children: [],
+                selectableChildren: [],
+                selectedOptions: [option],
+            }),
+        );
+
+        expect(result.current.isParentMissingChildren).toBe(true);
+        expect(result.current.isPartialSelected).toBe(false);
     });
 });

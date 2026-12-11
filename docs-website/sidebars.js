@@ -13,7 +13,10 @@ module.exports = {
       label: "What Is DataHub?",
       type: "category",
       collapsed: true,
-      link: { type: "doc", id: "docs/features" },
+      link: {
+        type: "doc",
+        id: "docs/features",
+      },
       items: [
         // By the end of this section, readers should understand the core use cases that DataHub addresses,
         // target end-users, high-level architecture, & hosting options
@@ -26,6 +29,11 @@ module.exports = {
           type: "link",
           label: "Demo",
           href: "https://demo.datahub.com/",
+        },
+        {
+          type: "link",
+          label: "Product Tours",
+          href: "https://tours.datahub.com/?utm_source=oss-docs&utm_medium=oss-referral&utm_campaign=oss-product-tours&utm_content=docs-sidebar",
         },
         {
           type: "link",
@@ -44,6 +52,22 @@ module.exports = {
       },
       items: [
         // "docs/how/ui-tabs-guide",
+        {
+          label: "Ingestion",
+          type: "category",
+          collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/ui-ingestion",
+          },
+          items: [
+            {
+              label: "Security",
+              type: "doc",
+              id: "docs/metadata-ingestion-security",
+            },
+          ],
+        },
         {
           label: "Ask DataHub",
           type: "category",
@@ -96,6 +120,422 @@ module.exports = {
           ],
         },
         {
+          label: "Asset Profiles",
+          type: "category",
+          collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/features/feature-guides/asset-profiles",
+          },
+          items: [
+            {
+              label: "Asset Summaries",
+              type: "doc",
+              id: "docs/features/feature-guides/custom-asset-summaries",
+            },
+            {
+              label: "Dataset Usage and Query History",
+              type: "doc",
+              id: "docs/features/dataset-usage-and-query-history",
+            },
+            {
+              label: "Sync Status",
+              type: "doc",
+              id: "docs/sync-status",
+            },
+          ],
+        },
+        {
+          label: "Lineage",
+          type: "category",
+          link: {
+            type: "doc",
+            id: "docs/features/feature-guides/lineage",
+          },
+          items: [
+            {
+              label: "Automatic Lineage Extraction",
+              type: "doc",
+              id: "docs/generated/lineage/automatic-lineage-extraction",
+            },
+            {
+              label: "Lineage Impact Analysis",
+              type: "doc",
+              id: "docs/act-on-metadata/impact-analysis",
+            },
+            {
+              label: "Managing Lineage via UI",
+              type: "doc",
+              id: "docs/features/feature-guides/ui-lineage",
+            },
+            {
+              type: "doc",
+              id: "docs/lineage/openlineage",
+              label: "OpenLineage",
+            },
+          ],
+        },
+        {
+          label: "Search",
+          type: "category",
+          collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/how/search",
+          },
+          items: [
+            {
+              label: "Access Controls",
+              type: "doc",
+              id: "docs/features/feature-guides/search-access-controls",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
+          label: "Domains",
+          type: "category",
+          collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/domains",
+          },
+          items: [
+            {
+              label: "Data Products",
+              type: "doc",
+              id: "docs/dataproducts",
+            },
+          ],
+        },
+        {
+          label: "Ownership",
+          type: "doc",
+          id: "docs/ownership/ownership-types",
+        },
+        {
+          label: "Business Glossary",
+          type: "doc",
+          id: "docs/glossary/business-glossary",
+        },
+        {
+          label: "Context",
+          type: "category",
+          collapsed: true,
+          items: [
+            {
+              label: "Build a Data Agent",
+              type: "category",
+              className: "saasOnly",
+              link: {
+                type: "doc",
+                id: "docs/managed-datahub/build-a-data-agent/overview",
+              },
+              items: [
+                {
+                  label: "Key Concepts",
+                  type: "doc",
+                  id: "docs/managed-datahub/build-a-data-agent/key-concepts",
+                },
+                {
+                  label: "1. Define Evals",
+                  type: "doc",
+                  id: "docs/managed-datahub/build-a-data-agent/define-evals",
+                },
+                {
+                  label: "2. Ingest Context",
+                  type: "doc",
+                  id: "docs/managed-datahub/build-a-data-agent/ingest-context",
+                },
+                {
+                  label: "3. Generate Context",
+                  type: "doc",
+                  id: "docs/managed-datahub/build-a-data-agent/generate-context",
+                },
+                {
+                  label: "4. Activate Context",
+                  type: "category",
+                  link: {
+                    type: "doc",
+                    id: "docs/managed-datahub/build-a-data-agent/activate-context",
+                  },
+                  items: [
+                    {
+                      label: "a. Use Ask DataHub Directly",
+                      type: "doc",
+                      id: "docs/managed-datahub/build-a-data-agent/use-ask-datahub",
+                    },
+                    {
+                      label: "b. Connect Your Agent to a DataHub Agent",
+                      type: "doc",
+                      id: "docs/managed-datahub/build-a-data-agent/connect-to-datahub-agent",
+                    },
+                    {
+                      label: "c. Connect Your Agent to DataHub Tools",
+                      type: "doc",
+                      id: "docs/managed-datahub/build-a-data-agent/connect-to-datahub-tools",
+                    },
+                  ],
+                },
+                {
+                  label: "5. Context Feedback & Improvement",
+                  type: "doc",
+                  id: "docs/managed-datahub/build-a-data-agent/improve-with-feedback",
+                },
+                {
+                  label: "FAQ",
+                  type: "doc",
+                  id: "docs/managed-datahub/build-a-data-agent/faq",
+                },
+              ],
+            },
+            {
+              label: "Context Documents",
+              type: "category",
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/context/context-documents",
+              },
+              items: [
+                {
+                  label: "Import from Notion",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/import-notion",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Import from Confluence",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/import-confluence",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Import from GitHub",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/import-github",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Import from GitLab",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/import-gitlab",
+                  className: "saasOnly",
+                },
+              ],
+            },
+            {
+              label: "Context Evals",
+              type: "doc",
+              id: "docs/features/feature-guides/context/context-evals",
+              className: "saasOnly",
+            },
+            {
+              label: "Context Generation",
+              type: "doc",
+              id: "docs/features/feature-guides/context/context-generation",
+              className: "saasOnly",
+            },
+            {
+              label: "Reviewing Context Changes",
+              type: "doc",
+              id: "docs/features/feature-guides/context/context-review",
+              className: "saasOnly",
+            },
+            {
+              label: "Certification",
+              type: "doc",
+              id: "docs/features/feature-guides/context/certification",
+              className: "saasOnly",
+            },
+            {
+              label: "Context Feedback",
+              type: "doc",
+              id: "docs/features/feature-guides/context/context-feedback",
+              className: "saasOnly",
+            },
+            {
+              label: "Custom Agents",
+              type: "doc",
+              id: "docs/features/feature-guides/agents",
+              className: "saasOnly",
+            },
+            {
+              label: "Scoped MCP Servers",
+              type: "doc",
+              id: "docs/features/feature-guides/scoped-mcp-servers",
+              className: "saasOnly",
+            },
+            {
+              label: "Open Standards",
+              type: "category",
+              collapsed: true,
+              link: { type: "doc", id: "docs/standards/overview" },
+              items: [
+                "docs/standards/apache-ossie",
+                "docs/standards/okf",
+                "docs/standards/agent-skills",
+                "docs/standards/rdf",
+                "docs/standards/odcs",
+                "docs/standards/okf-vs-apache-ossie",
+                "docs/standards/agent-skills-vs-agents-md-vs-mcp",
+                "docs/standards/apache-ossie-vs-metricflow-lookml-cube",
+              ],
+            },
+            {
+              label: "Ontology",
+              type: "category",
+              collapsed: true,
+              items: [
+                {
+                  label: "What is an Ontology?",
+                  type: "doc",
+                  id: "docs/features/feature-guides/ontology/overview",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/ontology/relating-glossary-terms",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/ontology/visualizing-your-ontology",
+                  className: "saasOnly",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/ontology/querying-your-ontology",
+                  className: "saasOnly",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/ontology/custom-relationships",
+                  className: "saasOnly",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/ontology/sparql-api",
+                  className: "saasOnly",
+                },
+              ],
+            },
+          ],
+        },
+        {
+          label: "Observe",
+          type: "category",
+          collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/managed-datahub/observe/overview",
+          },
+          items: [
+            {
+              label: "Assertions",
+              type: "category",
+              link: {
+                type: "doc",
+                id: "docs/managed-datahub/observe/assertions",
+              },
+              items: [
+                {
+                  label: "Overview",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/assertions",
+                },
+                {
+                  label: "Column Assertions",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/column-assertions",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Custom SQL Assertions",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/custom-sql-assertions",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Freshness Assertions",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/freshness-assertions",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Schema Assertions",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/schema-assertions",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Volume Assertions",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/volume-assertions",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Anomaly Detection ⚡",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/anomaly-detection",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Backfill Assertion History",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/assertion-backfill",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Adding Notes to Assertions",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/assertion-notes",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Assertion Query Attribution",
+                  type: "doc",
+                  id: "docs/managed-datahub/observe/assertion-query-attribution",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Open Assertions Specification",
+                  type: "category",
+                  link: {
+                    type: "doc",
+                    id: "docs/assertions/open-assertions-spec",
+                  },
+                  items: [
+                    {
+                      label: "Snowflake",
+                      type: "doc",
+                      id: "docs/assertions/snowflake/snowflake_dmfs",
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              label: "Incidents",
+              type: "doc",
+              id: "docs/incidents/incidents",
+            },
+            {
+              label: "Data Health Dashboard",
+              type: "doc",
+              id: "docs/managed-datahub/observe/data-health-dashboard",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
+          label: "Views",
+          type: "doc",
+          id: "docs/features/feature-guides/views/overview",
+        },
+        {
+          label: "MCP Server",
+          type: "doc",
+          id: "docs/features/feature-guides/mcp",
+        },
+        {
           label: "Agent Context Kit",
           type: "category",
           link: {
@@ -107,6 +547,11 @@ module.exports = {
               label: "DataHub Skills",
               type: "doc",
               id: "docs/dev-guides/agent-context/skills",
+            },
+            {
+              label: "DataHub Cloud Plugins",
+              type: "doc",
+              id: "docs/dev-guides/agent-context/plugins",
             },
             {
               label: "Snowflake",
@@ -178,6 +623,11 @@ module.exports = {
               id: "docs/dev-guides/agent-context/cursor",
             },
             {
+              label: "GitHub Copilot",
+              type: "doc",
+              id: "docs/dev-guides/agent-context/github-copilot",
+            },
+            {
               label: "Claude",
               type: "doc",
               id: "docs/dev-guides/agent-context/claude",
@@ -190,482 +640,7 @@ module.exports = {
           ],
         },
         {
-          label: "Agents",
-          type: "doc",
-          id: "docs/features/feature-guides/agents",
-          className: "saasOnly",
-        },
-        {
-          label: "Analytics Agent",
-          type: "doc",
-          id: "docs/features/feature-guides/analytics-agent",
-        },
-        {
-          label: "Agent Registry",
-          type: "doc",
-          id: "docs/features/feature-guides/agent-registry",
-          className: "saasOnly",
-        },
-        {
-          label: "Assertions (Data Quality)",
-          type: "category",
-          link: { type: "doc", id: "docs/managed-datahub/observe/assertions" },
-          items: [
-            {
-              label: "Overview",
-              type: "doc",
-              id: "docs/managed-datahub/observe/assertions",
-            },
-            {
-              label: "Column Assertions",
-              type: "doc",
-              id: "docs/managed-datahub/observe/column-assertions",
-              className: "saasOnly",
-            },
-            {
-              label: "Custom SQL Assertions",
-              type: "doc",
-              id: "docs/managed-datahub/observe/custom-sql-assertions",
-              className: "saasOnly",
-            },
-            {
-              label: "Freshness Assertions",
-              type: "doc",
-              id: "docs/managed-datahub/observe/freshness-assertions",
-              className: "saasOnly",
-            },
-            {
-              label: "Schema Assertions",
-              type: "doc",
-              id: "docs/managed-datahub/observe/schema-assertions",
-              className: "saasOnly",
-            },
-            {
-              label: "Volume Assertions",
-              type: "doc",
-              id: "docs/managed-datahub/observe/volume-assertions",
-              className: "saasOnly",
-            },
-            {
-              label: "Anomaly Detection ⚡",
-              type: "doc",
-              id: "docs/managed-datahub/observe/anomaly-detection",
-              className: "saasOnly",
-            },
-            {
-              label: "Backfill Assertion History",
-              type: "doc",
-              id: "docs/managed-datahub/observe/assertion-backfill",
-              className: "saasOnly",
-            },
-            {
-              label: "Adding Notes to Assertions",
-              type: "doc",
-              id: "docs/managed-datahub/observe/assertion-notes",
-              className: "saasOnly",
-            },
-            {
-              label: "Assertion Query Attribution",
-              type: "doc",
-              id: "docs/managed-datahub/observe/assertion-query-attribution",
-              className: "saasOnly",
-            },
-            {
-              label: "Open Assertions Specification",
-              type: "category",
-              link: { type: "doc", id: "docs/assertions/open-assertions-spec" },
-              items: [
-                {
-                  label: "Snowflake",
-                  type: "doc",
-                  id: "docs/assertions/snowflake/snowflake_dmfs",
-                },
-              ],
-            },
-          ],
-        },
-        {
-          label: "Workflows",
-          type: "category",
-          collapsed: true,
-          items: [
-            {
-              label: "Data Access Workflows",
-              type: "doc",
-              id: "docs/managed-datahub/workflows/access-workflows",
-            },
-            {
-              label: "Action Workflows",
-              type: "doc",
-              id: "docs/managed-datahub/workflows/action-workflows",
-            },
-            {
-              label: "Workflow Tutorial",
-              type: "doc",
-              id: "docs/managed-datahub/workflows/action-workflows-tutorial",
-            },
-            {
-              label: "Workflow Reference",
-              type: "doc",
-              id: "docs/managed-datahub/workflows/action-workflows-reference",
-            },
-          ],
-        },
-        {
-          label: "Data Access Roles",
-          type: "doc",
-          id: "docs/features/feature-guides/access-roles",
-        },
-        {
-          label: "Applications",
-          type: "doc",
-          id: "docs/features/feature-guides/applications",
-        },
-        {
-          label: "Service Catalog",
-          type: "doc",
-          id: "docs/features/feature-guides/service-catalog",
-          className: "saasOnly",
-        },
-        {
-          label: "Automations",
-          type: "category",
-          collapsed: true,
-          items: [
-            {
-              label: "Documentation Propagation",
-              type: "doc",
-              id: "docs/automations/docs-propagation",
-            },
-            {
-              label: "Glossary Term Propagation",
-              type: "doc",
-              id: "docs/automations/glossary-term-propagation",
-            },
-            {
-              label: "BigQuery Metadata Sync",
-              type: "doc",
-              id: "docs/automations/bigquery-metadata-sync",
-              className: "saasOnly",
-            },
-            {
-              label: "Knowledge Catalog Metadata Sync",
-              type: "doc",
-              id: "docs/automations/knowledge-catalog-metadata-sync",
-              className: "saasOnly",
-            },
-            {
-              label: "Databricks Metadata Sync",
-              type: "doc",
-              id: "docs/automations/databricks-metadata-sync",
-              className: "saasOnly",
-            },
-            {
-              label: "Snowflake Metadata Sync",
-              type: "doc",
-              id: "docs/automations/snowflake-metadata-sync",
-              className: "saasOnly",
-            },
-            {
-              label: "AI Documentation",
-              type: "doc",
-              id: "docs/automations/ai-docs",
-              className: "saasOnly",
-            },
-          ],
-        },
-        {
-          label: "Business Attributes",
-          type: "doc",
-          id: "docs/businessattributes",
-        },
-        {
-          label: "Business Glossary",
-          type: "doc",
-          id: "docs/glossary/business-glossary",
-        },
-        {
-          label: "Ontology",
-          type: "category",
-          collapsed: true,
-          items: [
-            {
-              label: "What is an Ontology?",
-              type: "doc",
-              id: "docs/features/feature-guides/ontology/overview",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/ontology/relating-glossary-terms",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/ontology/visualizing-your-ontology",
-              className: "saasOnly",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/ontology/querying-your-ontology",
-              className: "saasOnly",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/ontology/custom-relationships",
-              className: "saasOnly",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/ontology/sparql-api",
-              className: "saasOnly",
-            },
-          ],
-        },
-        {
-          label: "Compliance Forms",
-          type: "category",
-          collapsed: true,
-          items: [
-            {
-              label: "Overview",
-              type: "doc",
-              id: "docs/features/feature-guides/compliance-forms/overview",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/compliance-forms/create-a-form",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/compliance-forms/complete-a-form",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/compliance-forms/analytics",
-              className: "saasOnly",
-            },
-          ],
-        },
-        {
-          label: "Context Documents",
-          type: "category",
-          link: {
-            type: "doc",
-            id: "docs/features/feature-guides/context/context-documents",
-          },
-          items: [
-            {
-              label: "Import from Notion",
-              type: "doc",
-              id: "docs/features/feature-guides/context/import-notion",
-              className: "saasOnly",
-            },
-            {
-              label: "Import from Confluence",
-              type: "doc",
-              id: "docs/features/feature-guides/context/import-confluence",
-              className: "saasOnly",
-            },
-            {
-              label: "Import from GitHub",
-              type: "doc",
-              id: "docs/features/feature-guides/context/import-github",
-              className: "saasOnly",
-            },
-          ],
-        },
-        {
-          label: "Asset Summaries",
-          type: "doc",
-          id: "docs/features/feature-guides/custom-asset-summaries",
-        },
-        {
-          label: "Home Page",
-          type: "doc",
-          id: "docs/features/feature-guides/custom-home-page",
-        },
-        {
-          label: "Data Contract",
-          type: "doc",
-          id: "docs/managed-datahub/observe/data-contract",
-        },
-        {
-          label: "Data Health Dashboard",
-          type: "doc",
-          id: "docs/managed-datahub/observe/data-health-dashboard",
-          className: "saasOnly",
-        },
-        {
-          label: "Data Products",
-          type: "doc",
-          id: "docs/dataproducts",
-        },
-        {
-          label: "Dataset Usage and Query History",
-          type: "doc",
-          id: "docs/features/dataset-usage-and-query-history",
-        },
-        {
-          label: "Domains",
-          type: "doc",
-          id: "docs/domains",
-        },
-        {
-          label: "File Upload and Download in Documentation",
-          type: "doc",
-          id: "docs/features/feature-guides/file-upload-download",
-        },
-        {
-          label: "Incidents",
-          type: "doc",
-          id: "docs/incidents/incidents",
-        },
-        {
-          label: "Ingestion",
-          type: "doc",
-          id: "docs/ui-ingestion",
-        },
-        {
-          label: "Ingestion Security",
-          type: "doc",
-          id: "docs/metadata-ingestion-security",
-        },
-        {
-          label: "Lineage",
-          type: "category",
-          link: {
-            type: "doc",
-            id: "docs/features/feature-guides/lineage",
-          },
-          items: [
-            {
-              label: "Automatic Lineage Extraction",
-              type: "doc",
-              id: "docs/generated/lineage/automatic-lineage-extraction",
-            },
-            {
-              label: "Lineage Impact Analysis",
-              type: "doc",
-              id: "docs/act-on-metadata/impact-analysis",
-            },
-            {
-              label: "Managing Lineage via UI",
-              type: "doc",
-              id: "docs/features/feature-guides/ui-lineage",
-            },
-            {
-              type: "doc",
-              id: "docs/lineage/openlineage",
-              label: "OpenLineage",
-            },
-          ],
-        },
-        {
-          label: "Logical Models",
-          type: "category",
-          link: {
-            type: "doc",
-            id: "docs/features/feature-guides/logical-models/overview",
-          },
-          items: [
-            {
-              label: "Overview",
-              type: "doc",
-              id: "docs/features/feature-guides/logical-models/overview",
-            },
-            {
-              label: "Centralized Management",
-              type: "doc",
-              id: "docs/features/feature-guides/logical-models/centralized-management",
-              className: "saasOnly",
-            },
-          ],
-        },
-        {
-          label: "Metadata Tests",
-          type: "doc",
-          id: "docs/tests/metadata-tests",
-          className: "saasOnly",
-        },
-        {
-          label: "Metrics & Semantic Models",
-          type: "doc",
-          id: "docs/features/feature-guides/metrics-and-semantic-models",
-        },
-        {
-          label: "MCP Server",
-          type: "category",
-          link: {
-            type: "doc",
-            id: "docs/features/feature-guides/mcp",
-          },
-          items: [
-            {
-              label: "Scoped MCP Servers",
-              type: "doc",
-              id: "docs/features/feature-guides/scoped-mcp-servers",
-              className: "saasOnly",
-            },
-          ],
-        },
-        {
-          label: "Multi-Language Support",
-          type: "doc",
-          id: "docs/features/feature-guides/multi-language-support",
-        },
-        {
-          label: "Ownership",
-          type: "doc",
-          id: "docs/ownership/ownership-types",
-        },
-        {
-          label: "Policies",
-          type: "doc",
-          id: "docs/authorization/access-policies-guide",
-        },
-        {
-          label: "Posts",
-          type: "doc",
-          id: "docs/posts",
-        },
-        {
-          label: "Properties",
-          type: "category",
-          collapsed: true,
-          items: [
-            {
-              label: "Overview",
-              type: "doc",
-              id: "docs/features/feature-guides/properties/overview",
-            },
-            {
-              type: "doc",
-              id: "docs/features/feature-guides/properties/create-a-property",
-            },
-          ],
-        },
-        {
-          label: "Schema history",
-          type: "doc",
-          id: "docs/schema-history",
-        },
-        {
-          label: "Search",
-          type: "doc",
-          id: "docs/how/search",
-        },
-        {
-          label: "Search Access Controls",
-          type: "doc",
-          id: "docs/features/feature-guides/search-access-controls",
-          className: "saasOnly",
-        },
-        {
-          label: "Service Accounts",
-          type: "doc",
-          id: "docs/features/feature-guides/service-accounts",
-        },
-        {
-          label: "Subscriptions & Notifications",
+          label: "Notifications",
           type: "category",
           className: "saasOnly",
           link: {
@@ -682,9 +657,43 @@ module.exports = {
           ],
         },
         {
-          label: "Sync Status",
-          type: "doc",
-          id: "docs/sync-status",
+          label: "Slack",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-setup",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
+          label: "Teams",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-setup",
+              className: "saasOnly",
+            },
+          ],
         },
         {
           label: "Tags",
@@ -692,16 +701,271 @@ module.exports = {
           id: "docs/tags",
         },
         {
-          label: "Views",
-          type: "doc",
-          id: "docs/features/feature-guides/views/overview",
+          label: "Advanced",
+          type: "category",
+          collapsed: true,
+          items: [
+            {
+              label: "Service Accounts",
+              type: "doc",
+              id: "docs/features/feature-guides/service-accounts",
+            },
+            {
+              label: "Structured Properties",
+              type: "category",
+              collapsed: true,
+              items: [
+                {
+                  label: "Overview",
+                  type: "doc",
+                  id: "docs/features/feature-guides/properties/overview",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/properties/create-a-property",
+                },
+              ],
+            },
+            {
+              label: "Metadata Tests",
+              type: "doc",
+              id: "docs/tests/metadata-tests",
+              className: "saasOnly",
+            },
+            {
+              label: "Compliance Forms",
+              type: "category",
+              collapsed: true,
+              items: [
+                {
+                  label: "Overview",
+                  type: "doc",
+                  id: "docs/features/feature-guides/compliance-forms/overview",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/compliance-forms/create-a-form",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/compliance-forms/complete-a-form",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/compliance-forms/analytics",
+                  className: "saasOnly",
+                },
+              ],
+            },
+            {
+              label: "Schema history",
+              type: "doc",
+              id: "docs/schema-history",
+            },
+            {
+              label: "Workflows",
+              type: "category",
+              collapsed: true,
+              items: [
+                {
+                  label: "Data Access Workflows",
+                  type: "doc",
+                  id: "docs/managed-datahub/workflows/access-workflows",
+                },
+                {
+                  label: "Action Workflows",
+                  type: "doc",
+                  id: "docs/managed-datahub/workflows/action-workflows",
+                },
+                {
+                  label: "Workflow Tutorial",
+                  type: "doc",
+                  id: "docs/managed-datahub/workflows/action-workflows-tutorial",
+                },
+                {
+                  label: "Workflow Reference",
+                  type: "doc",
+                  id: "docs/managed-datahub/workflows/action-workflows-reference",
+                },
+              ],
+            },
+            {
+              label: "Automations",
+              type: "category",
+              collapsed: true,
+              items: [
+                {
+                  label: "Documentation Propagation",
+                  type: "doc",
+                  id: "docs/automations/docs-propagation",
+                },
+                {
+                  label: "Glossary Term Propagation",
+                  type: "doc",
+                  id: "docs/automations/glossary-term-propagation",
+                },
+                {
+                  label: "BigQuery Metadata Sync",
+                  type: "doc",
+                  id: "docs/automations/bigquery-metadata-sync",
+                  className: "saasOnly",
+                },
+                {
+                  label:
+                    "Google Cloud Knowledge Catalog (Dataplex) Metadata Sync",
+                  type: "doc",
+                  id: "docs/automations/knowledge-catalog-metadata-sync",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Databricks Metadata Sync",
+                  type: "doc",
+                  id: "docs/automations/databricks-metadata-sync",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Snowflake Metadata Sync",
+                  type: "doc",
+                  id: "docs/automations/snowflake-metadata-sync",
+                  className: "saasOnly",
+                },
+                {
+                  label: "AI Documentation",
+                  type: "doc",
+                  id: "docs/automations/ai-docs",
+                  className: "saasOnly",
+                },
+              ],
+            },
+            {
+              label: "Data Access Roles",
+              type: "doc",
+              id: "docs/features/feature-guides/access-roles",
+            },
+            {
+              label: "Policies",
+              type: "doc",
+              id: "docs/authorization/access-policies-guide",
+            },
+            {
+              label: "Home Page",
+              type: "doc",
+              id: "docs/features/feature-guides/custom-home-page",
+            },
+            {
+              label: "Grouping Lineage by Lens",
+              type: "category",
+              className: "saasOnly",
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/lineage-group-by/overview",
+              },
+              items: [
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/lineage-group-by/using-group-by",
+                  className: "saasOnly",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/lineage-group-by/filtering-grouped-lineage",
+                  className: "saasOnly",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/lineage-group-by/custom-lenses",
+                  className: "saasOnly",
+                },
+              ],
+            },
+            {
+              label: "Service Catalog",
+              type: "doc",
+              id: "docs/features/feature-guides/service-catalog",
+              className: "saasOnly",
+            },
+            {
+              label: "Agent Registry",
+              type: "doc",
+              id: "docs/features/feature-guides/agent-registry",
+              className: "saasOnly",
+            },
+            {
+              label: "Logical Models",
+              type: "category",
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/logical-models/overview",
+              },
+              items: [
+                {
+                  label: "Overview",
+                  type: "doc",
+                  id: "docs/features/feature-guides/logical-models/overview",
+                },
+                {
+                  label: "Centralized Management",
+                  type: "doc",
+                  id: "docs/features/feature-guides/logical-models/centralized-management",
+                  className: "saasOnly",
+                },
+              ],
+            },
+            {
+              label: "Analytics",
+              type: "doc",
+              id: "docs/features/feature-guides/analytics-dashboards",
+            },
+            {
+              label: "Metrics & Semantic Models",
+              type: "category",
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/metrics-and-semantic-models",
+              },
+              items: [
+                {
+                  label: "Best Practices",
+                  type: "doc",
+                  id: "docs/features/feature-guides/metrics-and-semantic-models-best-practices",
+                },
+                {
+                  label: "Ossie Compatibility",
+                  type: "doc",
+                  id: "docs/features/feature-guides/ossie-compatibility",
+                },
+              ],
+            },
+            {
+              label: "Internationalization",
+              type: "doc",
+              id: "docs/features/feature-guides/multi-language-support",
+            },
+          ],
+        },
+        {
+          label: "Legacy & Deprecated",
+          type: "category",
+          collapsed: true,
+          items: [
+            {
+              label: "Business Attributes",
+              type: "doc",
+              id: "docs/businessattributes",
+            },
+            {
+              label: "Applications",
+              type: "doc",
+              id: "docs/features/feature-guides/applications",
+            },
+            {
+              label: "Iceberg REST Catalog",
+              type: "doc",
+              id: "docs/iceberg-catalog",
+            },
+          ],
         },
       ],
-    },
-    {
-      type: "doc",
-      label: "Use Docs with AI Tools",
-      id: "docs/use-docs-with-ai",
     },
     // DataHub Cloud.
     {
@@ -777,6 +1041,11 @@ module.exports = {
           id: "docs/managed-datahub/remote-executor/bundling-additional-connectors",
           className: "saasOnly",
         },
+        {
+          type: "doc",
+          id: "docs/managed-datahub/remote-executor/private-package-index",
+          className: "saasOnly",
+        },
       ],
     },
     {
@@ -790,39 +1059,6 @@ module.exports = {
           "GraphQL API": [
             "docs/managed-datahub/datahub-api/graphql-api/getting-started",
           ],
-        },
-      ],
-    },
-    {
-      Slack: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-setup",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
-          className: "saasOnly",
-        },
-      ],
-    },
-    {
-      Teams: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-setup",
-          className: "saasOnly",
         },
       ],
     },
@@ -851,6 +1087,9 @@ module.exports = {
     },
     {
       "DataHub Cloud Release History": [
+        "docs/managed-datahub/release-notes/v_2_5_0",
+        "docs/managed-datahub/release-notes/v_2_4_0",
+        "docs/managed-datahub/release-notes/v_2_3_0",
         "docs/managed-datahub/release-notes/v_2_2_0",
         "docs/managed-datahub/release-notes/v_2_1_0",
         "docs/managed-datahub/release-notes/v_2_0_0",
@@ -918,7 +1157,10 @@ module.exports = {
         {
           type: "category",
           label: "Sinks",
-          link: { type: "doc", id: "metadata-ingestion/sink_overview" },
+          link: {
+            type: "doc",
+            id: "metadata-ingestion/sink_overview",
+          },
           items: [
             {
               type: "autogenerated",
@@ -936,6 +1178,7 @@ module.exports = {
           items: [
             "metadata-ingestion/docs/transformer/dataset_transformer",
             "metadata-ingestion/docs/transformer/universal_transformers",
+            "metadata-ingestion/docs/transformer/set_attribution",
           ],
         },
       ],
@@ -962,6 +1205,7 @@ module.exports = {
             "docs/quick-ingestion-guides/snowflake/overview",
             "docs/quick-ingestion-guides/snowflake/setup",
             "docs/quick-ingestion-guides/snowflake/configuration",
+            "docs/quick-ingestion-guides/snowflake/migrate-to-key-pair-auth",
           ],
         },
         {
@@ -990,7 +1234,10 @@ module.exports = {
     {
       type: "category",
       label: "Sources",
-      link: { type: "doc", id: "metadata-ingestion/source_overview" },
+      link: {
+        type: "doc",
+        id: "metadata-ingestion/source_overview",
+      },
       items: [
         // collapse these; add push-based at top
         {
@@ -1052,7 +1299,7 @@ module.exports = {
         "metadata-ingestion/docs/dev_guides/sql_profiles",
         "metadata-ingestion/docs/dev_guides/profiling_ingestions",
         "metadata-ingestion/docs/dev_guides/lineage_urn_casing",
-        "docs/iceberg-catalog",
+        "metadata-ingestion/docs/dev_guides/probe_interface",
       ],
     },
     // APIs & SDKs.
@@ -1064,7 +1311,10 @@ module.exports = {
     {
       type: "category",
       label: "Open Source DataHub Metadata Standard",
-      link: { type: "doc", id: "docs/metadata-standards" },
+      link: {
+        type: "doc",
+        id: "docs/metadata-standards",
+      },
       collapsed: false,
       items: [
         {
@@ -1301,7 +1551,10 @@ module.exports = {
     {
       type: "category",
       label: "DataHub CLI",
-      link: { type: "doc", id: "docs/cli" },
+      link: {
+        type: "doc",
+        id: "docs/cli",
+      },
       items: [
         { type: "doc", id: "docs/cli-commands/search", label: "search" },
         { type: "doc", id: "docs/cli-commands/graphql", label: "graphql" },
@@ -1319,7 +1572,10 @@ module.exports = {
     {
       type: "category",
       label: "DataHub Actions",
-      link: { type: "doc", id: "docs/act-on-metadata" },
+      link: {
+        type: "doc",
+        id: "docs/act-on-metadata",
+      },
       items: [
         "docs/actions/README",
         "docs/actions/quickstart",
@@ -1362,6 +1618,12 @@ module.exports = {
       Guides: [
         "docs/api/tutorials/datasets",
         "docs/api/tutorials/documents",
+        {
+          type: "doc",
+          id: "docs/api/tutorials/ai-chat",
+          label: "Ask DataHub Chat API",
+          className: "saasOnly",
+        },
         "docs/api/tutorials/deprecation",
         "docs/api/tutorials/descriptions",
         "docs/api/tutorials/custom-properties",
@@ -1370,7 +1632,6 @@ module.exports = {
         "docs/api/tutorials/sdk/bulk-assertions-sdk",
         "docs/api/tutorials/incidents",
         "docs/api/tutorials/operations",
-        "docs/api/tutorials/data-contracts",
         "docs/api/tutorials/domains",
         "docs/api/tutorials/forms",
         "docs/api/tutorials/lineage",
@@ -1404,6 +1665,11 @@ module.exports = {
         },
         "docs/api/tutorials/sdk/search_client",
       ],
+    },
+    {
+      label: "Analytics Agent",
+      type: "doc",
+      id: "docs/features/feature-guides/analytics-agent",
     },
     // Admin.
     {
@@ -1481,6 +1747,8 @@ module.exports = {
         "docs/deploy/azure",
         "docker/README",
         "docs/deploy/kubernetes",
+        "docs/how/upgrading-datahub",
+        "docs/deploy/rendered-manifest-upgrade",
       ],
     },
     {
@@ -1514,6 +1782,8 @@ module.exports = {
       "Developing on DataHub": [
         "docs/developers",
         "docs/developers/java-sdk-v2-design",
+        "docs/developers/search-v3-design",
+        "gradle/wiring/README",
         "docs/docker/development",
         "metadata-ingestion/developing",
         "docs/api/graphql/graphql-endpoint-development",
@@ -1544,6 +1814,7 @@ module.exports = {
           "Semantic Search": [
             "docs/dev-guides/semantic-search/README",
             "docs/dev-guides/semantic-search/ARCHITECTURE",
+            "docs/dev-guides/semantic-search/SEMANTIC_CONTENT_MODEL",
             "docs/dev-guides/semantic-search/CONFIGURATION",
             "docs/dev-guides/semantic-search/SWITCHING_PROVIDERS",
           ],
@@ -1585,25 +1856,41 @@ module.exports = {
         description: "Learn about DataHub community.",
       },
       items: [
+        "docs/community",
         "docs/slack",
         { type: "doc", label: "Otto (Community Assistant)", id: "docs/otto" },
+        {
+          type: "doc",
+          label: "Use Docs with AI Tools",
+          id: "docs/use-docs-with-ai",
+        },
         "docs/townhalls",
         //        "docs/townhall-history",
         "docs/CODE_OF_CONDUCT",
         "docs/CONTRIBUTING",
         "docs/links",
+        "docs/ecosystem",
+        "ADOPTERS",
         "docs/rfc",
         {
           type: "category",
           label: "RFCs",
-          link: { type: "doc", id: "docs/rfcs/README" },
-          items: [],
+          link: {
+            type: "doc",
+            id: "docs/rfcs/README",
+          },
+          items: ["docs/rfcs/active/15918-cli-profile-management"],
         },
         "SECURITY",
       ],
     },
     {
-      "Release History": ["releases", "docs/how/updating-datahub"],
+      "Release History": ["releases", "docs/how/breaking-changes"],
+    },
+    {
+      type: "doc",
+      label: "FAQ",
+      id: "docs/faq",
     },
 
     // "Candidates for Deprecation": [

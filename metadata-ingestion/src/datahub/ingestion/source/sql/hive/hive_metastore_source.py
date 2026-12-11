@@ -85,6 +85,7 @@ logger = logging.getLogger(__name__)
         SourceCapabilityModifier.SCHEMA,
     ],
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class HiveMetastoreSource(StatefulIngestionSourceBase, TestableSource):
     """
     Source that extracts metadata from Hive Metastore via SQL or Thrift connection.
@@ -217,8 +218,7 @@ class HiveMetastoreSource(StatefulIngestionSourceBase, TestableSource):
                     SQLAlchemyDataFetcher,
                 )
 
-                fetcher = SQLAlchemyDataFetcher(config)
-                try:
+                with SQLAlchemyDataFetcher(config) as fetcher:
                     schemas = list(fetcher.fetch_schema_rows())
                     test_report.basic_connectivity = CapabilityReport(
                         capable=True,
@@ -230,8 +230,6 @@ class HiveMetastoreSource(StatefulIngestionSourceBase, TestableSource):
                             mitigation_message=f"Found {len(schemas)} schemas",
                         )
                     }
-                finally:
-                    fetcher.close()
 
         except Exception as e:
             error_msg = str(e)

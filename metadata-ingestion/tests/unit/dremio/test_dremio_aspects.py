@@ -1,17 +1,26 @@
+import json
+from typing import List, Union
 from unittest.mock import Mock
 
 import pytest
 
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.dremio.dremio_aspects import (
     DremioAspects,
     SchemaFieldTypeMapper,
 )
-from datahub.ingestion.source.dremio.dremio_models import DremioDatasetType
+from datahub.ingestion.source.dremio.dremio_entities import DremioGlossaryTerm
+from datahub.ingestion.source.dremio.dremio_models import (
+    DremioDatasetColumn,
+    DremioDatasetType,
+)
 from datahub.metadata.schema_classes import (
     ArrayTypeClass,
     BooleanTypeClass,
     BytesTypeClass,
+    ChangeTypeClass,
     DateTypeClass,
+    MetadataChangeProposalClass,
     NullTypeClass,
     NumberTypeClass,
     RecordTypeClass,
@@ -67,34 +76,34 @@ class TestSchemaFieldTypeMapper:
         ],
     )
     def test_known_type_mapping(self, data_type, expected_class):
-        field_type, native = SchemaFieldTypeMapper.get_field_type(data_type)
-        assert isinstance(field_type.type, expected_class)
-        assert native == data_type
+        field_type = SchemaFieldTypeMapper.get_field_type(data_type)
+        assert isinstance(field_type.schema_field_type.type, expected_class)
+        assert field_type.native_data_type == data_type
 
     def test_unknown_type_falls_back_to_null(self):
-        field_type, native = SchemaFieldTypeMapper.get_field_type("jsonb")
-        assert isinstance(field_type.type, NullTypeClass)
-        assert native == "jsonb"
+        field_type = SchemaFieldTypeMapper.get_field_type("jsonb")
+        assert isinstance(field_type.schema_field_type.type, NullTypeClass)
+        assert field_type.native_data_type == "jsonb"
 
     def test_empty_type_falls_back_to_null(self):
-        field_type, native = SchemaFieldTypeMapper.get_field_type("")
-        assert isinstance(field_type.type, NullTypeClass)
-        assert native == "NULL"
+        field_type = SchemaFieldTypeMapper.get_field_type("")
+        assert isinstance(field_type.schema_field_type.type, NullTypeClass)
+        assert field_type.native_data_type == "NULL"
 
     def test_data_size_appended_to_native_type(self):
-        _, native = SchemaFieldTypeMapper.get_field_type(
+        field_type = SchemaFieldTypeMapper.get_field_type(
             "character varying", data_size=255
         )
-        assert native == "character varying(255)"
+        assert field_type.native_data_type == "character varying(255)"
 
     def test_data_size_none_omitted(self):
-        _, native = SchemaFieldTypeMapper.get_field_type("integer", data_size=None)
-        assert native == "integer"
+        field_type = SchemaFieldTypeMapper.get_field_type("integer", data_size=None)
+        assert field_type.native_data_type == "integer"
 
     def test_type_lookup_is_case_insensitive(self):
         """The mapper lowercases input before lookup, so uppercase types resolve correctly."""
-        field_type, _ = SchemaFieldTypeMapper.get_field_type("INTEGER")
-        assert isinstance(field_type.type, NumberTypeClass)
+        field_type = SchemaFieldTypeMapper.get_field_type("INTEGER")
+        assert isinstance(field_type.schema_field_type.type, NumberTypeClass)
 
 
 class TestDremioAspectsExternalUrl:
@@ -211,3 +220,61 @@ class TestDremioAspectsViewProperties:
         dataset = _make_dataset(dataset_type=DremioDatasetType.VIEW)
         dataset.sql_definition = ""
         assert aspects._create_view_properties(dataset) is None
+
+
+def test_schema_field_keeps_native_type_and_nullability():
+    field = _make_aspects()._create_schema_field(
+        DremioDatasetColumn(
+            name="col_a",
+            ordinal_position=1,
+            is_nullable="YES",
+            data_type="character varying",
+            column_size=255,
+        )
+    )
+    assert isinstance(field.type.type, StringTypeClass)
+    assert field.nativeDataType == "character varying(255)"
+    assert field.nullable is True
+
+
+class TestDremioAspectsGlossaryTerms:
+    """Dremio tags become entity-level glossary terms. They must be patched in
+    scoped to Dremio, so terms from the UI or other sources survive a run."""
+
+    DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:dremio,space.tbl,PROD)"
+
+    def _glossary_mcps(
+        self, glossary_terms: List[DremioGlossaryTerm]
+    ) -> List[Union[MetadataChangeProposalClass, MetadataChangeProposalWrapper]]:
+        dataset = _make_dataset()
+        dataset.glossary_terms = glossary_terms
+        dataset.columns = []
+        dataset.sql_definition = None
+        return [
+            wu.metadata
+            for wu in _make_aspects().populate_dataset_mcp(self.DATASET_URN, dataset)
+            if isinstance(
+                wu.metadata,
+                (MetadataChangeProposalClass, MetadataChangeProposalWrapper),
+            )
+            and wu.metadata.aspectName == "glossaryTerms"
+        ]
+
+    def test_terms_are_patched_scoped_to_dremio(self) -> None:
+        terms = [DremioGlossaryTerm("finance"), DremioGlossaryTerm("pii")]
+        mcps = self._glossary_mcps(terms)
+
+        assert len(mcps) == 1
+        mcp = mcps[0]
+        assert isinstance(mcp, MetadataChangeProposalClass)
+        assert mcp.changeType == ChangeTypeClass.PATCH
+        assert mcp.aspect is not None
+        *remove_ops, add_op = json.loads(mcp.aspect.value)["patch"]
+        assert add_op["path"] == "/terms/urn:li:dataPlatform:dremio"
+        assert set(add_op["value"]) == {term.urn for term in terms}
+        assert {op["path"] for op in remove_ops} == {
+            f"/terms//{term.urn}" for term in terms
+        }
+
+    def test_no_terms_emits_nothing(self) -> None:
+        assert self._glossary_mcps([]) == []

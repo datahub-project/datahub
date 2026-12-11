@@ -604,7 +604,7 @@ public class Dataset extends Entity
     public Builder urn(@Nonnull DatasetUrn urn) {
       this.platform = urn.getPlatformEntity().getPlatformNameEntity();
       this.name = urn.getDatasetNameEntity();
-      this.env = urn.getOriginEntity().name();
+      this.env = urn.getEnv();
       return this;
     }
 
@@ -719,7 +719,7 @@ public class Dataset extends Entity
 
     log.debug(
         "Transforming editableDatasetProperties patch to full aspect for entity: {}",
-        patch.getEntityUrn().toString());
+        patch.getEntityUrn());
 
     // Step 1: Fetch current editableDatasetProperties aspect
     datahub.client.v2.operations.AspectWithMetadata<EditableDatasetProperties> aspectWithMetadata =

@@ -42,7 +42,6 @@ import enEntitySharedStats from '@src/i18n/locales/en/entity.shared.stats.json';
 import enEntitySharedVersioning from '@src/i18n/locales/en/entity.shared.versioning.json';
 import enEntityTypes from '@src/i18n/locales/en/entity.types.json';
 import enEntityViews from '@src/i18n/locales/en/entity.views.json';
-import enEntityV1SharedComponents from '@src/i18n/locales/en/entityV1.shared.components.json';
 import enGovernanceDomain from '@src/i18n/locales/en/governance.domain.json';
 import enGovernanceGlossary from '@src/i18n/locales/en/governance.glossary.json';
 import enGovernanceStructuredProperties from '@src/i18n/locales/en/governance.structured-properties.json';
@@ -56,6 +55,8 @@ import enMisc from '@src/i18n/locales/en/misc.json';
 import enModules from '@src/i18n/locales/en/modules.json';
 import enOnboarding from '@src/i18n/locales/en/onboarding.json';
 import enSearch from '@src/i18n/locales/en/search.json';
+import enSettingsAi from '@src/i18n/locales/en/settings.ai.json';
+import enSettingsEnvironments from '@src/i18n/locales/en/settings.environments.json';
 import enSettingsFeatures from '@src/i18n/locales/en/settings.features.json';
 import enSettingsPage from '@src/i18n/locales/en/settings.page.json';
 import enSettingsPermissions from '@src/i18n/locales/en/settings.permissions.json';
@@ -119,7 +120,6 @@ i18n.use(initReactI18next).init({
             'entity.shared.versioning': enEntitySharedVersioning,
             'entity.types': enEntityTypes,
             'entity.views': enEntityViews,
-            'entityV1.shared.components': enEntityV1SharedComponents,
             'governance.domain': enGovernanceDomain,
             'governance.glossary': enGovernanceGlossary,
             'governance.structured-properties': enGovernanceStructuredProperties,
@@ -132,6 +132,8 @@ i18n.use(initReactI18next).init({
             misc: enMisc,
             modules: enModules,
             onboarding: enOnboarding,
+            'settings.ai': enSettingsAi,
+            'settings.environments': enSettingsEnvironments,
             'settings.features': enSettingsFeatures,
             'settings.page': enSettingsPage,
             'settings.permissions': enSettingsPermissions,
@@ -169,7 +171,7 @@ global.matchMedia =
         };
     });
 
-window.location = {
+(window as { location: unknown }).location = {
     ...window.location,
     replace: () => {},
 };

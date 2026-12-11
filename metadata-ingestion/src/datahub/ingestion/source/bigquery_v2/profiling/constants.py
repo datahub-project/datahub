@@ -1,9 +1,35 @@
 import re
-from typing import Set, Tuple
+from typing import Dict, Set, Tuple
 
 # BigQuery partition ID lengths for date/time formats: YYYYMMDD and YYYYMMDDHH.
 PARTITION_ID_YYYYMMDD_LENGTH = 8
 PARTITION_ID_YYYYMMDDHH_LENGTH = 10
+
+# How many most-recently-modified populated partitions to pull from
+# INFORMATION_SCHEMA.PARTITIONS when deriving a partition filter. Small: the first one
+# that verifies as having data wins, so this only bounds how many candidates we try.
+MAX_PARTITIONS_TO_FETCH = 10
+
+# Ingestion-time partitioned tables are partitioned on BigQuery pseudo-columns that
+# never appear in INFORMATION_SCHEMA.COLUMNS, so their data types can't be looked up
+# there. Their types are fixed by BigQuery, so map them directly — otherwise the filter
+# builder falls back to string point-equality instead of a typed half-open range.
+PSEUDO_PARTITION_COLUMN_TYPES: Dict[str, str] = {
+    "_PARTITIONTIME": "TIMESTAMP",
+    "_PARTITIONDATE": "DATE",
+}
+
+# The require-filter error for an ingestion-time partitioned table lists every
+# pseudo-column alias for the one ingestion-time partition (_PARTITIONTIME, _PARTITIONDATE,
+# and the _PARTITION_LOAD_TIME alias). They are interchangeable views of the *same*
+# partition, so a filter on any one eliminates partitions — they are not a composite key.
+# Used to collapse the parsed set to a single column so single-column logic
+# (partition_datetime, max_partition_id) still applies.
+INGESTION_TIME_PSEUDO_COLUMNS: Set[str] = {
+    "_PARTITIONTIME",
+    "_PARTITIONDATE",
+    "_PARTITION_LOAD_TIME",
+}
 
 
 # Column names that suggest date/time data, used as a fallback when type info is
@@ -116,13 +142,11 @@ VALID_COLUMN_NAME_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 # FILTER_COLUMN_REF_RE, so such rare names are skipped rather than profiled.
 FLEXIBLE_COLUMN_NAME_PATTERN = re.compile(r"\w+", re.UNICODE)
 
-# BigQuery project ID: lowercase letters, numbers, hyphens; 6-30 chars.
-PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]*[a-z0-9]$")
-
-# Table name: hyphens allowed (unlike column/dataset identifiers), and a leading
-# digit is permitted because BigQuery date-sharded tables (e.g. `20200101`) are
-# backtick-quoted digit-leading names.
-TABLE_IDENTIFIER_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_-]*$")
+# Parts of a project.dataset.table path. These are backtick-quoted as-is rather than
+# matched against an allowlist, since BigQuery accepts spaces, Unicode and digit-leading
+# names there.
+QUOTED_PATH_IDENTIFIER_TYPES = ("project", "dataset", "table")
+MAX_IDENTIFIER_LENGTH = 1024
 
 
 # Collapses runs of whitespace when normalising a query before injection checks.
@@ -207,11 +231,15 @@ PARTITION_FILTER_PATTERN = re.compile(
 DATE_FORMAT_YYYYMMDD = "YYYYMMDD"
 DATE_FORMAT_YYYY_MM_DD = "YYYY-MM-DD"
 DATE_FORMAT_YYYYMMDDHH = "YYYYMMDDHH"
+DATE_FORMAT_DATETIME = "YYYY-MM-DD HH:MM:SS"
+DATE_FORMAT_DATETIME_OFFSET = "YYYY-MM-DD HH:MM:SS+HH:MM"
 
 STRFTIME_FORMATS = {
     DATE_FORMAT_YYYYMMDD: "%Y%m%d",
     DATE_FORMAT_YYYY_MM_DD: "%Y-%m-%d",
     DATE_FORMAT_YYYYMMDDHH: "%Y%m%d%H",
+    DATE_FORMAT_DATETIME: "%Y-%m-%d %H:%M:%S",
+    DATE_FORMAT_DATETIME_OFFSET: "%Y-%m-%d %H:%M:%S%z",
 }
 
 # Matches an ISO 8601 date string, used to detect YYYY-MM-DD strings destined for
@@ -220,6 +248,13 @@ ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # BigQuery partition-id / date-literal shapes normalised by FilterBuilder.
 DATETIME_SECONDS_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+# The TIMESTAMP range bound FilterBuilder._format_bound_literal renders for a
+# tz-aware value, e.g. "2024-01-01 00:00:00+00:00", or the hours-only "+00" offset
+# BigQuery's CAST(TIMESTAMP AS STRING) emits.
+DATETIME_SECONDS_OFFSET_PATTERN = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}(:\d{2})?$"
+)
+HOURS_ONLY_OFFSET_RE = re.compile(r"[+-]\d{2}$")
 # A DATETIME/TIMESTAMP value sampled from BigQuery can carry a 'T' separator,
 # fractional seconds, and/or a trailing UTC offset (e.g.
 # "2025-01-15T10:30:00.123456+00:00"). These are valid literals BigQuery casts, so
@@ -239,17 +274,29 @@ PARTITION_ID_YYYY_PATTERN = re.compile(r"^\d{4}$")
 # predicate so date windowing can reproduce the literal's exact shape.
 PARTITION_EQ_LITERAL_RE = re.compile(r"`([a-zA-Z_][a-zA-Z0-9_]*)`\s*=\s*(.+?)\s*$")
 
-# Range operators in a generated partition predicate. Their presence means the scan
-# may cover more than one partition (date windowing widened an equality to a range,
-# or a yearly partition became a full-year range), so labeling the profile with a
-# single max_partition_id could misdescribe the data scanned. Anchored on a
-# backtick-quoted column so an operator or the word BETWEEN appearing *inside* a
-# quoted STRING/Hive partition value (e.g. `country` = 'a>b') is not misread as a
-# range and does not strip the label from an exact single-partition equality scan.
+# Shared grammar for a backtick-quoted column followed by a range operator, defined once
+# so the detection and column-extraction regexes below cannot drift. The column name is
+# captured (group 1). `<` uses a negative lookahead so BigQuery's `<>` not-equal operator
+# is not misread as a `<` range bound. Anchoring on the backtick-quoted column keeps an
+# operator or the word BETWEEN appearing *inside* a quoted value (e.g. `country` = 'a>b')
+# from being read as a range. These predicates are always generated by partition discovery
+# (never arbitrary user SQL), so a backtick cannot occur inside a value here.
+_PARTITION_COLUMN_FRAGMENT = r"`([a-zA-Z_][a-zA-Z0-9_]*)`"
+_PARTITION_RANGE_OP_FRAGMENT = r"(?:>=|<=|<(?!>)|>|BETWEEN\b)"
+
+# Presence of a range operator means the scan may cover more than one partition (date
+# windowing widened an equality to a range, or a yearly partition became a full-year
+# range), so labeling the profile with a single max_partition_id could misdescribe the
+# data scanned, and it must not strip the label from an exact single-partition equality.
 PARTITION_RANGE_OPERATOR_RE = re.compile(
-    r"`[a-zA-Z_][a-zA-Z0-9_]*`\s*(?:>=|<=|>|<)|`[a-zA-Z_][a-zA-Z0-9_]*`\s+BETWEEN\b",
+    _PARTITION_COLUMN_FRAGMENT + r"\s*" + _PARTITION_RANGE_OP_FRAGMENT,
     re.IGNORECASE,
 )
+
+# Same compiled grammar; the captured column (group 1) lets date windowing tell whether a
+# given column already carries a discovered range predicate (a half-open month/timestamp
+# partition) that must not be overwritten with a today-based window.
+PARTITION_RANGE_COLUMN_RE = PARTITION_RANGE_OPERATOR_RE
 
 # Inclusive lower/upper bounds of a `col` >= X / `col` <= Y range, used to recognise
 # a zero-day window whose same-day (X == Y) range still scans exactly one partition.
@@ -258,6 +305,14 @@ PARTITION_GE_BOUND_RE = re.compile(
 )
 PARTITION_LE_BOUND_RE = re.compile(
     r"`([a-zA-Z_][a-zA-Z0-9_]*)`\s*<=\s*(.+?)(?:\s+AND\s|$)"
+)
+
+# Upper bound of a discovered range, matching both the exclusive `col` < U that
+# discovery emits for half-open temporal partitions and the inclusive `col` <= U that
+# equality windowing emits. Captures the operator (group 2) so date windowing can
+# anchor a narrower window on the discovered upper edge while preserving < vs <=.
+PARTITION_UPPER_BOUND_RE = re.compile(
+    r"`([a-zA-Z_][a-zA-Z0-9_]*)`\s*(<=?)\s*(.+?)(?:\s+AND\s|$)"
 )
 
 # Unwraps a DATE()/DATETIME()/TIMESTAMP() call around a date literal.
@@ -269,6 +324,8 @@ DATE_LITERAL_SHAPES = (
     (DATE_FORMAT_YYYYMMDDHH, PARTITION_ID_YYYYMMDDHH_PATTERN),
     (DATE_FORMAT_YYYY_MM_DD, ISO_DATE_PATTERN),
     (DATE_FORMAT_YYYYMMDD, PARTITION_ID_YYYYMMDD_PATTERN),
+    (DATE_FORMAT_DATETIME, DATETIME_SECONDS_PATTERN),
+    (DATE_FORMAT_DATETIME_OFFSET, DATETIME_SECONDS_OFFSET_PATTERN),
 )
 
 

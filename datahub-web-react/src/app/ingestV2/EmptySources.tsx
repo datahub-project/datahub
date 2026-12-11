@@ -1,44 +1,51 @@
-import { Text } from '@components';
+import { EmptyState } from '@components';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { Plugs } from '@phosphor-icons/react/dist/csr/Plugs';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
 
 import { EmptyContainer } from '@app/govern/structuredProperties/styledComponents';
-import EmptyFormsImage from '@src/images/empty-forms.svg?react';
 
-const TextContainer = styled.div`
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-`;
+export type EmptySourcesReason = 'search' | 'lastRunFilter';
 
 interface Props {
     sourceType?: string;
-    isEmptySearchResult?: boolean;
+    emptyReason?: EmptySourcesReason;
 }
 
-const EmptySources = ({ sourceType, isEmptySearchResult }: Props) => {
+const EmptySources = ({ sourceType, emptyReason }: Props) => {
     const { t } = useTranslation('ingestion');
+
+    if (emptyReason === 'search') {
+        return (
+            <EmptyContainer>
+                <EmptyState
+                    icon={MagnifyingGlass}
+                    title={t('source.emptySearchTitle')}
+                    description={t('source.emptySearchSubtitle')}
+                />
+            </EmptyContainer>
+        );
+    }
+    if (emptyReason === 'lastRunFilter') {
+        // Latest-run fields are filled in after an upgrade and as runs are recorded, so a source that
+        // has run can be missing from the results for a while.
+        return (
+            <EmptyContainer>
+                <EmptyState
+                    icon={MagnifyingGlass}
+                    title={t('source.emptyLastRunFilterTitle')}
+                    description={t('source.emptyLastRunFilterSubtitle')}
+                />
+            </EmptyContainer>
+        );
+    }
     return (
         <EmptyContainer>
-            {isEmptySearchResult ? (
-                <TextContainer>
-                    <Text size="lg" color="gray" weight="bold">
-                        {t('source.emptySearchTitle')}
-                    </Text>
-                    <Text size="sm" color="gray" weight="normal">
-                        {t('source.emptySearchSubtitle')}
-                    </Text>
-                </TextContainer>
-            ) : (
-                <>
-                    <EmptyFormsImage />
-                    <Text size="md" color="gray" weight="bold">
-                        {t('source.emptyTitle', { sourceType: sourceType || t('source.sourcesNoun') })}
-                    </Text>
-                </>
-            )}
+            <EmptyState
+                icon={Plugs}
+                title={t('source.emptyTitle', { sourceType: sourceType || t('source.sourcesNoun') })}
+            />
         </EmptyContainer>
     );
 };

@@ -53,7 +53,8 @@ public class PageModuleService {
           "urn:li:dataHubPageModule:semantic_model_dimensions",
           "urn:li:dataHubPageModule:ai_context",
           "urn:li:dataHubPageModule:sql",
-          "urn:li:dataHubPageModule:related_metrics");
+          "urn:li:dataHubPageModule:related_metrics",
+          "urn:li:dataHubPageModule:mcp");
 
   public PageModuleService(@Nonnull EntityClient entityClient) {
     this.entityClient = entityClient;
@@ -191,13 +192,13 @@ public class PageModuleService {
     try {
       checkDeleteModulePermissions(opContext, moduleUrn);
 
-      entityClient.deleteEntity(opContext, moduleUrn);
+      final var references = entityClient.deleteReferencesThenEntity(opContext, moduleUrn);
 
-      // Asynchronously delete all references to the entity (to return quickly)
+      // The entity is already gone. This removes the remaining references.
       CompletableFuture.runAsync(
           () -> {
             try {
-              entityClient.deleteEntityReferences(opContext, moduleUrn);
+              references.run();
             } catch (Exception e) {
               log.error(
                   String.format(

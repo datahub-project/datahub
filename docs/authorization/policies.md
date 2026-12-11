@@ -73,6 +73,33 @@ The associations in the list above are an _intersection_ or an _AND_ operation. 
 `1. resource type: dataset` and `3. resources tagged: 'myTag'`, it will apply to datasets that are tagged with tag 'myTag'.
 :::
 
+##### Match Conditions
+
+Each resource filter has a match condition that controls how its values are compared against the asset. You can set the condition for each filter in the policy builder UI, or through the `condition` field of a criterion in the API.
+
+<p align="center">
+  <img width="80%"  src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/policies/policy-match-condition.png"/>
+</p>
+
+| Condition     | UI label    | The filter matches an asset when...                                                           |
+| ------------- | ----------- | --------------------------------------------------------------------------------------------- |
+| `EQUALS`      | Equals      | The asset has at least one of the selected values. This is the default.                       |
+| `NOT_EQUALS`  | Not Equals  | The asset has none of the selected values.                                                    |
+| `STARTS_WITH` | Starts With | At least one of the asset's values starts with the entered prefix (for example a URN prefix). |
+
+For example, a policy with resource type `Equals dataset` and domain `Not Equals Finance` applies to every dataset that is not in the Finance domain.
+
+Keep the following in mind when using conditions:
+
+- **Hierarchies are respected.** Domain and container filters compare against the asset's full parent chain. `Not Equals`
+  on a domain or container therefore also excludes assets in its nested child domains or containers.
+- **`Starts With` compares raw values.** For resource URNs, tags, domains, containers, and glossary terms, the prefix is
+  matched against the URN, for example `urn:li:tag:pii_` matches `urn:li:tag:pii_email` and `urn:li:tag:pii_phone`.
+- **Resource types do not offer `Starts With` in the UI.** The privileges you can choose depend on the selected resource
+  types, so a prefix would leave no privileges to select. Use `Equals` or `Not Equals` instead.
+- **Changing to or from `Starts With` clears the filter's values**, because a prefix and a list of selected assets are
+  not interchangeable. Switching between `Equals` and `Not Equals` keeps your selections.
+
 ##### Domain-Based Policy Targeting
 
 Policies can be targeted to assets based on **Domains**. This allows you to apply permissions to all assets within a specific business domain.
@@ -107,7 +134,7 @@ domain the new asset proposes). Both must agree.
 Create a **Metadata** policy (UI: **Settings → Permissions → Policies → Create Policy**, or GraphQL
 `createPolicy`). The domain allowlist is the policy **Resources → Domains** filter — not an unscoped
 “all resources” policy, and not `privilegeConstraints` (that experimental field is for tag
-sub-resources only).
+and structured-property sub-resources only).
 
 | Field                               | Value                                                                                                      |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -174,9 +201,12 @@ Entity and `domains` PATCH](#domain-scoped-edit-entity-and-domains-patch).
 
 ###### Domain-scoped Edit Entity and `domains` PATCH
 
-`ChangeType.PATCH` always requires **Edit Entity** (`EDIT_ENTITY`) — never **Create Entity**, even when
-the target entity is missing. Domain-scoped writers that PATCH the `domains` aspect are authorized
-as follows:
+`ChangeType.PATCH` is authorized like an UPSERT: on an existing entity it requires **Edit Entity**
+(`EDIT_ENTITY`); on an entity that does not exist yet it creates the entity, so **Create Entity** (or
+Edit Entity) is enough. Entity types with their own create privilege, such as ingestion sources and
+structured properties, need that privilege instead. A PATCH on a schema field always requires Edit
+Entity. Domain-scoped writers that PATCH the `domains` aspect are authorized as
+follows:
 
 | Before `domains` | After (resolved patch) | Policy match                                                                             |
 | ---------------- | ---------------------- | ---------------------------------------------------------------------------------------- |
@@ -348,7 +378,7 @@ This section covers how to design access policies when **view-based access contr
 When VBAC is enabled (`VIEW_AUTHORIZATION_ENABLED` on OSS, or Cloud Search Access Controls), entity types are
 **restricted by default**. Types marked `viewUnrestricted: true` in `entity-registry.yml`, plus optional
 `VIEW_UNRESTRICTED_ENTITY_TYPES` / `_ADD` / `_REMOVE` overlays (see
-[Environment Variables](../deploy/environment-vars.md)), bypass view checks. Stock `_ADD` does **not** include
+[Environment Variables](../deploy/environment-vars.md)), bypass view checks. Stock `VIEW_UNRESTRICTED_ENTITY_TYPES` does **not** include
 `document`, `schemaField`, or `container` — those types are under view policy by default (`container` is no longer
 `viewUnrestricted` in the registry). For `schemaField`, **View Entity Page** inherits from the parent dataset
 encoded in the schemaField URN (then a direct column grant). GraphQL container loads use field-strip redaction.
@@ -474,7 +504,7 @@ These privileges are for DataHub operators to access & manage the administrative
 | Manage Secrets                  | Allow actor to create & remove Secrets stored inside DataHub.                                                                                                                             |
 | Manage Users & Groups           | Allow actor to create, remove, and update users and groups on DataHub.                                                                                                                    |
 | Manage All Access Tokens        | Allow actor to create, list and revoke access tokens on behalf of users in DataHub. Be careful - Actors with this privilege are effectively super users that can impersonate other users. |
-| Manage User Credentials         | Allow actor to manage credentials for native DataHub users, including inviting new users and resetting passwords                                                                          |     |
+| Manage User Credentials         | Allow actor to manage credentials for native DataHub users, including inviting new users and resetting passwords. Attaching a role to an invite link also requires Manage Policies.       |     |
 | Manage Connections              | Allow actor to manage connections to external DataHub platforms.                                                                                                                          |
 
 #### Product Features
@@ -484,6 +514,7 @@ These privileges are for DataHub operators to access & manage the administrative
 | Manage Home Page Posts          | Allow actor to create and delete home page posts                                                                                                                                                                                      |
 | Manage Business Attribute       | Allow actor to create, update, delete Business Attribute                                                                                                                                                                              |
 | Manage Documentation Forms      | Allow actor to manage forms assigned to assets to assist in documentation efforts.                                                                                                                                                    |
+| Manage Documents                | Allow actor to view, create, edit, move, delete, and import any document.                                                                                                                                                             |
 | Manage Metadata Ingestion       | Allow actor to create, remove, and update Metadata Ingestion sources. Recipes run as Python on the ingestion executor — grant only to trusted operators. See [Ingestion executor security](../docker/ingestion-executor-security.md). |
 | Manage Features                 | Umbrella privilege to manage all features.                                                                                                                                                                                            |
 | View Analytics                  | Allow actor to view the DataHub analytics dashboard.                                                                                                                                                                                  |
@@ -491,6 +522,7 @@ These privileges are for DataHub operators to access & manage the administrative
 | Manage Ownership Types          | Allow actor to create, update and delete Ownership Types.                                                                                                                                                                             |
 | Create Business Attribute       | Allow actor to create new Business Attribute.                                                                                                                                                                                         |
 | Manage Structured Properties    | Manage structured properties in your instance.                                                                                                                                                                                        |
+| Manage Environments             | Create, edit, deprecate and delete custom environments.                                                                                                                                                                               |
 | View Tests                      | View Asset Tests.                                                                                                                                                                                                                     |
 | Manage Tests[^1]                | Allow actor to create and remove Asset Tests.                                                                                                                                                                                         |
 | View Metadata Proposals[^1]     | Allow actor to view the requests tab for viewing metadata proposals.                                                                                                                                                                  |
@@ -498,14 +530,16 @@ These privileges are for DataHub operators to access & manage the administrative
 | Manage Platform Settings[^1]    | Allow actor to view and change platform-level settings, like integrations & notifications.                                                                                                                                            |
 | Manage Monitors[^1]             | Allow actor to create, update, and delete any data asset monitors, including Custom SQL monitors. Grant with care.                                                                                                                    |
 | View Manage Tags                | Allow the actor to view the Manage Tags page.                                                                                                                                                                                         |
+| View All Queries                | Allow actor to view every Query entity, including ones with no recorded subject dataset (orphan queries), which **View Entity Queries** alone can never grant access to — see [Query entities](#query-entities).                      |
 
 #### Entity Management
 
-| Platform Privileges | Description                                               |
-| ------------------- | --------------------------------------------------------- |
-| Manage Domains      | Allow actor to create and remove Asset Domains.           |
-| Manage Glossaries   | Allow actor to create, edit, and remove Glossary Entities |
-| Manage Tags         | Allow actor to create and remove Tags.                    |
+| Platform Privileges      | Description                                                          |
+| ------------------------ | -------------------------------------------------------------------- |
+| Manage Domains           | Allow actor to create and remove Asset Domains.                      |
+| Manage All Data Products | Allow actor to create, edit, and remove Data Products in any Domain. |
+| Manage Glossaries        | Allow actor to create, edit, and remove Glossary Entities            |
+| Manage Tags              | Allow actor to create and remove Tags.                               |
 
 #### System Management
 
@@ -552,6 +586,7 @@ These privileges are to view & modify any entity within DataHub.
 | Edit Description              | Allow actor to edit the description (documentation) of an entity.                                                                                                                                                                                                                                             |
 | Edit Links                    | Allow actor to edit links associated with an entity.                                                                                                                                                                                                                                                          |
 | Edit Status                   | Allow actor to edit the status of an entity (soft deleted or not).                                                                                                                                                                                                                                            |
+| Edit Lifecycle Stage          | Allow actor to set or clear the lifecycle stage of an entity, e.g. Draft or Published.                                                                                                                                                                                                                        |
 | Edit Domain                   | Allow actor to edit the Domain of an entity.                                                                                                                                                                                                                                                                  |
 | Edit Data Product             | Allow actor to add or remove Data Product membership **from an asset** (asset profile / `batchAddToDataProducts`, `batchRemoveFromDataProducts`, unset via `batchSetDataProduct`). Does not authorize editing a Data Product's `assets` list from the product page — see **Manage Data Products**.            |
 | Edit Deprecation              | Allow actor to edit the Deprecation status of an entity.                                                                                                                                                                                                                                                      |
@@ -593,29 +628,53 @@ These privileges are to view & modify any entity within DataHub.
 
 Some APIs authorize against **related** entities rather than only the URN in the request. These rules apply across GraphQL, Rest.li, and MCP ingestion (unless the change uses a system ingestion source).
 
+#### Documents
+
+| To...                   | You need                                                                   | Granted by default to           |
+| ----------------------- | -------------------------------------------------------------------------- | ------------------------------- |
+| Create a document       | **Edit Entity** or **Create Entity** on documents, or **Manage Documents** | Admins and Editors              |
+| Edit or move a document | **Edit Entity** on the document, or **Manage Documents**                   | Admins, Editors, and its owners |
+| Delete a document       | **Delete** on the document, or **Manage Documents**                        | Admins and its owners           |
+| Manage any document     | **Manage Documents**                                                       | Admins                          |
+
+Editors can create and edit documents but cannot delete documents they don't own. Document owners
+can always delete their own documents.
+
 #### Data Products
 
-| Operation                                                                             | Privilege evaluated                                                                                | Resource                                        |
-| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| Create Data Product                                                                   | **Manage Data Products**                                                                           | Domain from create input                        |
-| Update / delete Data Product                                                          | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
-| Change `dataProductProperties.assets` (MCP / ingestion)                               | **Manage Data Products** on any product Domain **or** **Edit Data Product** on every changed asset | Product Domain(s) and/or each changed **asset** |
-| Change `dataProductProperties.assets` (product page / `batchSetDataProduct` with urn) | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
-| Add/remove Data Product from asset profile                                            | **Edit Data Product**                                                                              | Target **asset**                                |
-| Rename Data Product (`updateName`)                                                    | **Manage Data Products** on any Domain **or** **Edit Entity** on the Data Product                  | Domains and/or product URN                      |
+| Operation                                                                                           | Privilege evaluated                                                                                | Resource                                        |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Create Data Product                                                                                 | **Manage Data Products** or **Manage All Data Products**                                           | Domain from create input                        |
+| Create Data Product with no Domain                                                                  | **Manage All Data Products**                                                                       | Platform                                        |
+| Update / delete Data Product                                                                        | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
+| Change `dataProductProperties.assets` (MCP / ingestion)                                             | **Manage Data Products** on any product Domain **or** **Edit Data Product** on every changed asset | Product Domain(s) and/or each changed **asset** |
+| Change `dataProductProperties.assets` (product page / `batchSetDataProduct` with urn)               | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
+| Add/remove Data Product from asset profile                                                          | **Edit Data Product**                                                                              | Target **asset**                                |
+| Rename Data Product (`updateName`)                                                                  | **Manage Data Products** on any Domain **or** **Edit Entity** on the Data Product                  | Domains and/or product URN                      |
+| Set, change or remove the Domain of a Data Product (`setDomain` / `batchSetDomain` / `unsetDomain`) | **Edit Domain** or **Edit Entity** on the product, or **Manage All Data Products**                 | Product URN / Platform                          |
 
-Domain URNs are read from the product's `domains` aspect, preferring `domainAssociations` and falling back to the legacy `domains` array. Duplicate entries are deduplicated. Products with no Domain associations are denied for product-side manage operations. Product and asset Domains do not need to match — authorization succeeds when either product-side manage or asset-side edit checks pass.
+Domain URNs are read from the product's `domains` aspect, preferring `domainAssociations` and falling back to the legacy `domains` array. Duplicate entries are deduplicated. **Manage All Data Products** is a platform privilege that allows the product-side operations above (create, update, rename, delete, and changing a product's assets from the product page) on any Data Product, with or without a Domain. It does not affect the asset-profile row, which still requires **Edit Data Product** on the asset. Without it, products with no Domain associations are denied for product-side manage operations, except that **Edit Entity** on the product or **Manage Domains** also allows managing a product that has no Domain. Product and asset Domains do not need to match — authorization succeeds when either product-side manage or asset-side edit checks pass.
 
 **Known issue:** Domain alignment is not enforced after membership is written. Changing a product's or asset's `domains` aspect does not re-validate or prune existing `assets` links.
 
 #### Query entities
 
-| Operation                                                           | Privilege evaluated                                  | Resource                                     |
-| ------------------------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------- |
-| Create / update / delete Query                                      | **Edit Dataset Queries** (or **Edit Entity**)        | Each subject dataset in `querySubjects`      |
-| Read Query metadata (GraphQL, Rest.li, search when view auth is on) | **View Entity Page** **or** **Edit Dataset Queries** | **Every** subject dataset in `querySubjects` |
+| Operation                                       | Privilege evaluated                                                                                | Resource                                                                                                                                                                                                                                             |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Create / update / delete Query                  | **Edit Dataset Queries** (or **Edit Entity**)                                                      | Each subject dataset in `querySubjects`                                                                                                                                                                                                              |
+| Read Query (GraphQL, Rest.li, OpenAPI v1/v2/v3) | **View Entity Queries**, **Edit Dataset Queries**, or all privileges — **or** **View All Queries** | **At least one** subject dataset in `querySubjects` under `QUERY_ENTITY_AUTHORIZATION_REQUIRE_ALL_SUBJECTS=false`; **every** subject dataset under `true`; the default `COMPAT` picks one or the other from `VIEW_AUTHORIZATION_ENABLED` (see below) |
 
-Query entities with **no subjects** are not readable when view authorization is enabled (fail-closed). Schema field subjects are resolved to their parent dataset for authorization. **Edit Entity** on a subject dataset also grants read access (same disjunction as write).
+**View All Queries** is a platform privilege, not tied to any dataset, and is checked before the subject-dataset logic above: an actor who holds it can read any Query regardless of subjects. This is the only way to read a Query with **no subjects at all** — such a Query has no dataset for the ordinary privileges to be checked against, so it is otherwise denied to every actor, including root/admin, in both modes. It is also the only way to read one under `QUERY_ENTITY_AUTHORIZATION_REQUIRE_ALL_SUBJECTS=true` when the Query has subjects but the actor's grant doesn't cover all of them.
+
+`QUERY_ENTITY_AUTHORIZATION_REQUIRE_ALL_SUBJECTS` takes three values, and they differ on two things: how many of a Query's subject datasets must grant the privilege, and what happens to `topSqlQueries` in dataset usage statistics (bare SQL strings with no per-statement subject list, so they can only ever be checked against the one dataset they belong to).
+
+- `false`: a grant on **any one** subject dataset reads the Query; `topSqlQueries` needs **View Entity Queries** on that dataset. `VIEW_AUTHORIZATION_ENABLED` has no effect on either.
+- `true`: **every** subject dataset must grant the privilege; `topSqlQueries` is **denied outright** unless the actor holds **View All Queries**, because there is no subject list to prove the strict rule against. `VIEW_AUTHORIZATION_ENABLED` has no effect on either.
+- `COMPAT` (the default): behaves as `false` while `VIEW_AUTHORIZATION_ENABLED` is off, which is exactly DataHub's behavior before this privilege existed. Once it is on, Query-entity reads switch to the `true` rule on every path — direct Query reads, `listQueries`, Rest.li/OpenAPI, and search-result / related-entity masking — because that is the require-all rule view authorization already applied to Query entities through **View Entity Page**. `topSqlQueries`, however, keeps the `false` rule in both states: **View Entity Queries** on the dataset is enough, and it is never denied outright. That last point is the only way COMPAT-with-view-authorization differs from `true`.
+
+Practical consequence of the default when you enable view authorization: a user who holds **View Entity Queries** on only some of a multi-dataset query's subjects, and does not hold **View All Queries**, stops seeing that query everywhere — including the dataset's Queries tab, not just search. Default users are unaffected because the default policy grants the privilege on all datasets. Set the variable to `false` explicitly to keep any-subject reads under view authorization.
+
+Schema field subjects are resolved to their parent dataset for authorization. Read enforcement is controlled by `QUERY_ENTITY_AUTHORIZATION_ENABLED` (default `true`), independently of the general `VIEW_AUTHORIZATION_ENABLED` switch (default `false`) — disabling the latter does not disable query read authorization.
 
 #### Schema field entities (view)
 
@@ -667,31 +726,37 @@ These privileges are not generalizable.
 
 #### Dataset
 
-| Entity       | Privilege                                 | Description                                                                                                                                                                                                                                |
-| ------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Dataset      | View Dataset Usage                        | Allow actor to access dataset usage information (includes usage statistics and queries). Also required to read dashboard `dashboardUsageStatistics` timeseries data.                                                                       |
-| Dataset      | View Dataset Profile                      | Allow actor to access dataset profile (snapshot statistics) on GraphQL, Rest.li, and OpenAPI.                                                                                                                                              |
-| Dataset      | Edit Dataset Column Descriptions          | Allow actor to edit the column (field) descriptions associated with a dataset schema.                                                                                                                                                      |
-| Dataset      | Edit Dataset Column Tags                  | Allow actor to edit the column (field) tags associated with a dataset schema.                                                                                                                                                              |
-| Dataset      | Edit Dataset Column Glossary Terms        | Allow actor to edit the column (field) glossary terms associated with a dataset schema.                                                                                                                                                    |
-| Dataset      | Edit Dataset Column Properties            | Allow actor to edit the column (field) properties associated with a dataset schema.                                                                                                                                                        |
-| Dataset      | Propose Dataset Column Glossary Terms[^1] | Allow actor to propose column (field) glossary terms associated with a dataset schema.                                                                                                                                                     |
-| Dataset      | Propose Dataset Column Tags[^1]           | Allow actor to propose new column (field) tags associated with a dataset schema.                                                                                                                                                           |
-| Dataset      | Manage Dataset Column Glossary Terms[^1]  | Allow actor to manage column (field) glossary term proposals associated with a dataset schema.                                                                                                                                             |
-| Dataset      | Propose Dataset Column Descriptions[^1]   | Allow actor to propose new descriptions associated with a dataset schema.                                                                                                                                                                  |
-| Dataset      | Manage Dataset Column Tag Proposals[^1]   | Allow actor to manage column (field) tag proposals associated with a dataset schema.                                                                                                                                                       |
-| Dataset      | Edit Assertions                           | Allow actor to add and remove assertions from an entity.                                                                                                                                                                                   |
-| Dataset      | Edit Dataset Queries                      | Allow actor to edit the Queries for a Dataset. Query entity **read** visibility is derived from **View Entity Page** or **Edit Dataset Queries** (or **Edit Entity**) on all subject datasets linked via `querySubjects`.                  |
-| Dataset      | View Dataset Operations                   | Allow actor to view operations on a Dataset, including the `operation` timeseries aspect on GraphQL, Rest.li, and OpenAPI.                                                                                                                 |
-| Dataset      | Create erModelRelationship                | Allow actor to add erModelRelationship on a dataset.                                                                                                                                                                                       |
-| Dataset      | Edit Monitors[^1]                         | Allow actor to edit monitors for the entity.                                                                                                                                                                                               |
-| Dataset      | Edit SQL Assertion Monitors[^1]           | Allow actor to edit custom SQL assertion monitors for the entity. Note that this gives read query access to users with through the Custom SQL assertion builder. Grant with care.                                                          |
-| Dataset      | Edit Data Contract[^1]                    | Allow actor to edit the Data Contract for an entity.                                                                                                                                                                                       |
-| Dataset      | Manage Data Contract Proposals[^1]        | Allow actor to manage a proposal for a Data Contract                                                                                                                                                                                       |
-| Tag          | Edit Tag Color                            | Allow actor to change the color of a Tag.                                                                                                                                                                                                  |
-| Domain       | Manage Data Products                      | Allow actor to create, update, and delete Data Products scoped to a Domain, including changing a product's `assets` membership from the product side when the actor has this privilege on at least one Domain associated with the product. |
-| GlossaryNode | Manage Direct Glossary Children           | Allow actor to create and delete the direct children of this entity.                                                                                                                                                                       |
-| GlossaryNode | Manage All Glossary Children              | Allow actor to create and delete everything underneath this entity.                                                                                                                                                                        |
+| Entity       | Privilege                                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dataset      | View Dataset Usage                        | Allow actor to access dataset usage information (numeric statistics). Also required to read dashboard `dashboardUsageStatistics` timeseries data. When `QUERY_ENTITY_AUTHORIZATION_REQUIRE_ALL_SUBJECTS=true`, holding **View Entity Queries** on the dataset is not sufficient to see the SQL text of the dataset's most frequently run queries — **View All Queries** is also required. See [Query entities](#query-entities). |
+| Dataset      | View Dataset Profile                      | Allow actor to access dataset profile (snapshot statistics) on GraphQL, Rest.li, and OpenAPI.                                                                                                                                                                                                                                                                                                                                    |
+| Dataset      | Edit Dataset Column Descriptions          | Allow actor to edit the column (field) descriptions associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                            |
+| Dataset      | Edit Dataset Column Tags                  | Allow actor to edit the column (field) tags associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                                    |
+| Dataset      | Edit Dataset Column Glossary Terms        | Allow actor to edit the column (field) glossary terms associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                          |
+| Dataset      | Edit Dataset Column Properties            | Allow actor to edit the column (field) properties associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                              |
+| Dataset      | Propose Dataset Column Glossary Terms[^1] | Allow actor to propose column (field) glossary terms associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                           |
+| Dataset      | Propose Dataset Column Tags[^1]           | Allow actor to propose new column (field) tags associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                                 |
+| Dataset      | Manage Dataset Column Glossary Terms[^1]  | Allow actor to manage column (field) glossary term proposals associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                   |
+| Dataset      | Propose Dataset Column Descriptions[^1]   | Allow actor to propose new descriptions associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                                        |
+| Dataset      | Manage Dataset Column Tag Proposals[^1]   | Allow actor to manage column (field) tag proposals associated with a dataset schema.                                                                                                                                                                                                                                                                                                                                             |
+| Dataset      | Edit Assertions                           | Allow actor to add and remove assertions from an entity.                                                                                                                                                                                                                                                                                                                                                                         |
+| Dataset      | Edit Dataset Queries                      | Allow actor to edit the Queries for a Dataset. Query entity **read** visibility is derived from **View Entity Queries** or **Edit Dataset Queries** (or all privileges) on all subject datasets linked via `querySubjects`.                                                                                                                                                                                                      |
+| Dataset      | View Dataset Operations                   | Allow actor to view operations on a Dataset, including the `operation` timeseries aspect on GraphQL, Rest.li, and OpenAPI.                                                                                                                                                                                                                                                                                                       |
+| Dataset      | Create erModelRelationship                | Allow actor to add erModelRelationship on a dataset.                                                                                                                                                                                                                                                                                                                                                                             |
+| Dataset      | Edit Monitors[^1]                         | Allow actor to edit monitors for the entity.                                                                                                                                                                                                                                                                                                                                                                                     |
+| Dataset      | Edit SQL Assertion Monitors[^1]           | Allow actor to edit custom SQL assertion monitors for the entity. Note that this gives read query access to users with through the Custom SQL assertion builder. Grant with care.                                                                                                                                                                                                                                                |
+| Dataset      | Edit Data Contract[^1]                    | Allow actor to edit the Data Contract for an entity.                                                                                                                                                                                                                                                                                                                                                                             |
+| Dataset      | Manage Data Contract Proposals[^1]        | Allow actor to manage a proposal for a Data Contract                                                                                                                                                                                                                                                                                                                                                                             |
+| Tag          | Edit Tag Color                            | Allow actor to change the color of a Tag.                                                                                                                                                                                                                                                                                                                                                                                        |
+| Domain       | Manage Data Products                      | Allow actor to create, update, and delete Data Products scoped to a Domain, including changing a product's `assets` membership from the product side when the actor has this privilege on at least one Domain associated with the product.                                                                                                                                                                                       |
+| GlossaryNode | Manage Direct Glossary Children           | Allow actor to create and delete the direct children of this entity.                                                                                                                                                                                                                                                                                                                                                             |
+| GlossaryNode | Manage All Glossary Children              | Allow actor to create and delete everything underneath this entity.                                                                                                                                                                                                                                                                                                                                                              |
+
+#### Queries
+
+| Entity                   | Privilege           | Description                                                                                                                                                                                                                                                                               |
+| ------------------------ | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dataset, Chart, Data Job | View Entity Queries | Allow actor to view Queries for a Dataset, Chart, or Data Job. Granted by the default policies, and on upgrade a one-time system-update step adds it to every existing policy that grants View Entity Page, so existing users keep query visibility; remove it from policies to restrict. |
 
 #### Misc
 
@@ -708,11 +773,31 @@ These privileges are not generalizable.
 
 Support for Policy Constraints based on entity sub-resources (tags, glossary terms, domains, containers, etc.) is currently in development and in an experimental phase.
 
-Currently the only supported sub-resources are tags. These are supported through an additional parameter in DataHubPolicyInfo which is currently only modifiable via API, there is no UI option to configure it. Specifically the
-option is `privilegeConstraints` which takes a `PolicyMatchFilter` within the existing `DataHubResourceFilter` for a policy. This works similarly to the existing resource filter, but instead of applying to the main entity being acted on
-it applies to the subResource targeted in the action. For example, if the policy specifies it is constrained to tags that equal `urn:li:tag:tag1` or `urn:li:tag:tag2` for `EDIT_DATASET_TAGS` privilege, then assuming no other policies match,
-a user would only be able to apply those tags to the dataset. This is also supported with the `NOT_EQUALS` condition for preventing certain tags from being added/removed. These policies apply by default in the UI and can be configured to apply
+Currently supported sub-resources are **tags** and **structured properties**. These are configured through the
+`privilegeConstraints` field in `DataHubPolicyInfo` (API-only; no UI option yet). The constraint applies to the
+sub-resource targeted by the action rather than the primary entity. For example, a policy constrained to
+`urn:li:structuredProperty:io.acryl.dataManagement.certifier` for the `EDIT_ENTITY_PROPERTIES` privilege lets a
+user set/change/remove only that structured property on matching assets. `NOT_EQUALS` is supported to block
+specific properties. These policies apply by default in the UI and can be configured to apply
 to API operations as well through the `MCP_VALIDATION_PRIVILEGE_CONSTRAINTS` environment variable which should be applied globally (GMS, MCE Consumer, and DataHub Upgrade specifically), which is enabled by default.
+
+A policy grants a write when its resource filter matches the asset and its privilege covers the
+operation. Policies are combined with OR: one policy with no `privilegeConstraints` list still
+grants the whole privilege even when another policy lists sub-resources. A list scopes only the
+policy that contains it, and only when the action names sub-resources. An action that names none
+is not filtered by the list. A list of tag URNs allows only those tag edits. It does not match a
+structured-property URN, so it does not allow that property write. A list of structured-property
+URNs allows only those properties. A criterion of type `structuredProperty` with no property URNs
+matches every structured property. A tag or domain on the resource filter (`resources.filter`)
+selects which assets the policy applies to; it is not a sub-resource list.
+
+The privilege can be the entity's update privilege (**Edit Entity**, and **Manage Documents** on
+documents) or the aspect privilege (**Edit Entity Properties** for every property, **Edit Entity
+Tags** for tags, **Edit Dataset Column Properties** or **Edit Entity** on the parent dataset or
+the schema field for a column). Creating an asset that does not exist yet uses **Create Entity**.
+Deleting the aspect uses **Delete Entity**. Answering a form prompt first checks that the form is
+on the asset and that the answer sets the property the prompt asks for. An assigned user or group
+can answer that property without the property privilege. A user who is not assigned still needs it.
 
 Example JSON of a policy with constraints:
 
@@ -745,6 +830,21 @@ Example JSON of a policy with constraints:
   "description": "",
   "state": "ACTIVE",
   "type": "METADATA"
+}
+```
+
+To constrain which structured properties a policy allows, target the structured-property URNs (the governing
+privilege here is `EDIT_ENTITY_PROPERTIES`):
+
+```json
+"privilegeConstraints": {
+  "criteria": [
+    {
+      "field": "URN",
+      "condition": "EQUALS",
+      "values": ["urn:li:structuredProperty:test1", "urn:li:structuredProperty:test2"]
+    }
+  ]
 }
 ```
 

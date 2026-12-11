@@ -5,7 +5,7 @@ import os
 import os.path
 import platform
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Dict, Iterable, List, Optional, Set, Union
 
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.ingestion.api.common import PipelineContext
@@ -20,11 +20,15 @@ from datahub.ingestion.api.source import (
     CapabilityReport,
     SourceCapability,
     SourceReport,
+    StructuredLogLevel,
     TestableSource,
     TestConnectionReport,
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.common.semantic_model_gate import (
+    resolve_and_report_emission,
+)
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.snowflake.constants import (
     GENERIC_PERMISSION_ERROR_KEY,
@@ -36,6 +40,9 @@ from datahub.ingestion.source.snowflake.snowflake_assertion import (
 )
 from datahub.ingestion.source.snowflake.snowflake_config import SnowflakeV2Config
 from datahub.ingestion.source.snowflake.snowflake_connection import (
+    SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_MESSAGE,
+    SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_TITLE,
+    SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_URL,
     SnowflakeConnection,
     SnowflakeConnectionConfig,
 )
@@ -62,15 +69,18 @@ from datahub.ingestion.source.snowflake.snowflake_schema import (
 from datahub.ingestion.source.snowflake.snowflake_schema_gen import (
     SnowflakeSchemaGenerator,
 )
-from datahub.ingestion.source.snowflake.snowflake_semantic_model_gate import (
-    resolve_emit_semantic_model_entities,
-)
 from datahub.ingestion.source.snowflake.snowflake_semantic_view_usage import (
     SemanticViewUsageExtractor,
 )
 from datahub.ingestion.source.snowflake.snowflake_shares import SnowflakeSharesHandler
 from datahub.ingestion.source.snowflake.snowflake_stages import (
     SnowflakeStagesExtractor,
+)
+from datahub.ingestion.source.snowflake.snowflake_tag_entities import (
+    SnowflakeTagPlatformResourceRepository,
+)
+from datahub.ingestion.source.snowflake.snowflake_tag_resolver import (
+    SnowflakeTagResolver,
 )
 from datahub.ingestion.source.snowflake.snowflake_tasks import (
     SnowflakeTasksExtractor,
@@ -99,6 +109,7 @@ from datahub.ingestion.source_report.ingestion_stage import (
     QUERIES_EXTRACTION,
     VIEW_PARSING,
 )
+from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
@@ -151,6 +162,10 @@ logger: logging.Logger = logging.getLogger(__name__)
     supported=True,
 )
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
+)
 class SnowflakeV2Source(
     SnowflakeCommonMixin,
     StatefulIngestionSourceBase,
@@ -160,6 +175,16 @@ class SnowflakeV2Source(
         super().__init__(config, ctx)
         self.config: SnowflakeV2Config = config
         self.report: SnowflakeV2Report = SnowflakeV2Report()
+
+        # Mirror the deprecation in the structured report so it surfaces in the
+        # DataHub UI, not just CLI stdout. The URL goes in `context` and the
+        # message is a Final literal so identical warnings group in the report.
+        if self.config.is_using_password_auth():
+            self.report.warning(
+                SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_MESSAGE,
+                context=SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_URL,
+                title=SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_TITLE,
+            )
 
         self.filters = SnowflakeFilter(
             filter_config=self.config, structured_reporter=self.report
@@ -353,6 +378,7 @@ class SnowflakeV2Source(
                 SourceCapability.DOMAINS,
                 SourceCapability.DELETION_DETECTION,
                 SourceCapability.TEST_CONNECTION,
+                SourceCapability.PROBE,
             )
         ]
 
@@ -367,18 +393,44 @@ class SnowflakeV2Source(
             [] if secondary_roles_str == "" else secondary_roles_str.split(",")
         )
 
-        roles = [current_role] + secondary_roles
+        roles: List[str] = []
+        seen_roles: Set[str] = set()
 
+        def add_role(role_name: str, *, already_rendered: bool = False) -> None:
+            # Roles are tracked in their quoted form. current_role() and
+            # current_secondary_roles() report raw names while `show grants` reports
+            # them quoted, so without normalizing the same role would be visited
+            # once under each spelling.
+            quoted = SnowflakeIdentifierBuilder.get_quoted_identifier_for_role(
+                role_name, already_rendered=already_rendered
+            )
+            if quoted not in seen_roles:
+                seen_roles.add(quoted)
+                roles.append(quoted)
+
+        add_role(current_role)
+        for secondary_role in secondary_roles:
+            # Names are raw and joined by commas without quoting, so a role whose
+            # name contains a comma cannot be recovered here. Its fragments fail
+            # to resolve and are skipped below.
+            add_role(secondary_role)
         # PUBLIC role is automatically granted to every role
-        if "PUBLIC" not in roles:
-            roles.append("PUBLIC")
+        add_role("PUBLIC")
+
         i = 0
 
         while i < len(roles):
             role = roles[i]
             i = i + 1
-            # for some roles, quoting is necessary. for example test-role
-            cur = conn.query(f'show grants to role "{role}"')
+            try:
+                cur = conn.query(f"show grants to role {role}")
+            except Exception as e:
+                # A role hierarchy can be large, so one role we cannot inspect
+                # should not fail the whole capability check.
+                logger.warning(
+                    f"Skipping role {role} in capability check, failed to show its grants: {e}"
+                )
+                continue
             for row in cur:
                 privilege = SnowflakePrivilege(
                     privilege=row["privilege"],
@@ -438,12 +490,8 @@ class SnowflakeV2Source(
                     break
 
                 # Due to this, entire role hierarchy is considered
-                if (
-                    privilege.object_type == "ROLE"
-                    and privilege.privilege == "USAGE"
-                    and privilege.object_name not in roles
-                ):
-                    roles.append(privilege.object_name)
+                if privilege.object_type == "ROLE" and privilege.privilege == "USAGE":
+                    add_role(privilege.object_name, already_rendered=True)
 
         cur = conn.query("select current_warehouse()")
         current_warehouse = [row["CURRENT_WAREHOUSE()"] for row in cur][0]
@@ -531,74 +579,21 @@ class SnowflakeV2Source(
         # Resolve the tri-state flag against server signals before any
         # semantic-view processing reads it. A None graph (file sink / no
         # connection) is handled by the resolver as the OSS path.
-        recipe_value = self.config.semantic_views.emit_semantic_model_entities
-        decision = resolve_emit_semantic_model_entities(self.ctx.graph, recipe_value)
+        decision = resolve_and_report_emission(
+            self.ctx.graph,
+            self.config.semantic_views.emit_semantic_model_entities,
+            self.report,
+            setting_name="semantic_views.emit_semantic_model_entities",
+            fallback_description="semantic model emission resolved to off and "
+            "semantic views use dataset mode",
+        )
 
         # Single-pass: overwrite the tri-state with the resolved bool so every
         # downstream call site reads it. Safe to clobber — ConfigModel has no
-        # validate_assignment (no revalidation), the original request is captured
-        # in report.semantic_model_emission_*, and recipe_value must not be read
-        # past this point.
+        # validate_assignment (no revalidation), and the original request is
+        # captured in report.semantic_model_emission_*.
         self.config.semantic_views.emit_semantic_model_entities = decision.enabled
-
-        self.report.semantic_model_emission_effective = decision.enabled
-        self.report.semantic_model_emission_reason = decision.reason
-        self.report.semantic_model_emission_is_saas = decision.is_saas
-        self.report.semantic_model_emission_metrics_enabled = decision.metrics_enabled
         self.report.semantic_model_entity_types_capable = decision.entity_types_capable
-
-        logger.info(
-            "Resolved semantic_views.emit_semantic_model_entities: effective=%s "
-            "(recipe=%s, managed_server=%s, version=%s, metricsEnabled=%s, reason=%s)",
-            decision.enabled,
-            recipe_value,
-            decision.is_saas,
-            decision.version,
-            decision.metrics_enabled,
-            decision.reason,
-        )
-
-        # An unparseable server version fails the capability check closed rather than
-        # crashing the source. Surface it regardless of recipe_value, since the
-        # default managed-server path (recipe_value=None) would otherwise silently
-        # drop to legacy mode without the recipe-request warning below firing.
-        if decision.version_unparseable:
-            self.report.warning(
-                title="Could not parse DataHub server version",
-                message=(
-                    "The DataHub server version string could not be parsed, so "
-                    "semanticModel/metric emission stayed off and ingestion "
-                    "proceeded in legacy dataset mode."
-                ),
-                context=decision.reason,
-            )
-
-        # The metricsEnabled kill-switch probe failed operationally, so emission
-        # failed closed to legacy. Surface it regardless of recipe_value, since the
-        # default managed-server path (recipe_value=None) would otherwise silently
-        # drop to legacy mode without the recipe-request warning below firing.
-        if decision.metrics_probe_failed:
-            self.report.warning(
-                title="Could not verify Metrics kill-switch",
-                message=(
-                    "The metricsEnabled feature-flag probe failed, so "
-                    "semanticModel/metric emission stayed off and ingestion "
-                    "proceeded in legacy dataset mode."
-                ),
-                context=decision.reason,
-            )
-
-        # Warn instead of failing when the recipe requested emission but a server
-        # veto forces it off, so ingestion still proceeds in legacy dataset mode.
-        if recipe_value is True and not decision.enabled:
-            self.report.warning(
-                title="semantic_views.emit_semantic_model_entities forced off",
-                message=(
-                    "semantic_views.emit_semantic_model_entities was requested but "
-                    "could not be enabled; falling back to legacy dataset emission."
-                ),
-                context=decision.reason,
-            )
 
         if decision.enabled and self.config.semantic_views.include_usage:
             self.report.warning(
@@ -620,6 +615,24 @@ class SnowflakeV2Source(
                 ),
                 context=decision.reason,
             )
+
+    def _build_tag_resolver(self) -> SnowflakeTagResolver:
+        # PlatformResource records need a DataHub graph; without one every
+        # Snowflake tag is ingested as native, as before.
+        repository = (
+            SnowflakeTagPlatformResourceRepository(
+                self.ctx.graph, platform_instance=self.config.platform_instance
+            )
+            if self.ctx.graph
+            else None
+        )
+        return SnowflakeTagResolver(
+            repository=repository,
+            config=self.config,
+            report=self.report,
+            identifiers=self.identifiers,
+            platform_instance=self.config.platform_instance,
+        )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         self._snowflake_clear_ocsp_cache()
@@ -647,6 +660,7 @@ class SnowflakeV2Source(
             filters=self.filters,
             identifiers=self.identifiers,
             fetch_views_from_information_schema=self.config.fetch_views_from_information_schema,
+            tag_resolver=self._build_tag_resolver(),
         )
 
         with self.report.new_stage(f"*: {METADATA_EXTRACTION}"):
@@ -751,44 +765,33 @@ class SnowflakeV2Source(
                         run_id=self.ctx.run_id,
                     )
 
-                queries_extractor = SnowflakeQueriesExtractor(
-                    connection=self.connection,
-                    # TODO: this should be its own section in main recipe
-                    config=SnowflakeQueriesExtractorConfig(
-                        window=BaseTimeWindowConfig(
-                            start_time=self.config.start_time,
-                            end_time=self.config.end_time,
-                            bucket_duration=self.config.bucket_duration,
-                        ),
-                        temporary_tables_pattern=self.config.temporary_tables_pattern,
-                        include_lineage=self.config.include_table_lineage,
-                        include_usage_statistics=self.config.include_usage_stats,
-                        include_operations=self.config.include_operational_stats,
-                        include_queries=self.config.include_queries,
-                        include_query_usage_statistics=self.config.include_query_usage_statistics,
-                        user_email_pattern=self.config.user_email_pattern,
-                        pushdown_deny_usernames=self.config.pushdown_deny_usernames,
-                        pushdown_allow_usernames=self.config.pushdown_allow_usernames,
-                        query_dedup_strategy=self.config.query_dedup_strategy,
-                        push_down_database_pattern_access_history=self.config.push_down_database_pattern_access_history,
-                        additional_database_names_allowlist=self.config.additional_database_names_allowlist,
-                    ),
-                    structured_report=self.report,
-                    filters=self.filters,
-                    identifiers=self.identifiers,
-                    redundant_run_skip_handler=redundant_queries_run_skip_handler,
-                    schema_resolver=schema_resolver,
-                    discovered_tables=self.discovered_datasets,
-                    graph=self.ctx.graph,
+                queries_extractor = self._create_queries_extractor(
+                    schema_resolver,
+                    redundant_queries_run_skip_handler,
+                    schema_extractor,
                 )
-
-                # TODO: This is slightly suboptimal because we create two SqlParsingAggregator instances with different configs
-                # but a shared schema resolver. That's fine for now though - once we remove the old lineage/usage extractors,
-                # it should be pretty straightforward to refactor this and only initialize the aggregator once.
-                # This also applies for the _is_temp_table and _is_allowed_table methods above, duplicated from SnowflakeQueriesExtractor.
-                self.report.queries_extractor = queries_extractor.report
-                yield from queries_extractor.get_workunits_internal()
-                queries_extractor.close()
+                # The extractor borrows the source's schema resolver and must not
+                # outlive it. Deliberately not `with queries_extractor:` the way
+                # BigQuery does: __exit__ would let a close() failure replace the
+                # stage's real exception, and a full disk fails both. report_exc
+                # downgrades the cleanup failure to a warning instead.
+                try:
+                    # TODO: This is slightly suboptimal because we create two SqlParsingAggregator instances with different configs
+                    # but a shared schema resolver. That's fine for now though - once we remove the old lineage/usage extractors,
+                    # it should be pretty straightforward to refactor this and only initialize the aggregator once.
+                    # This also applies for the _is_temp_table and _is_allowed_table methods above, duplicated from SnowflakeQueriesExtractor.
+                    self.report.queries_extractor = queries_extractor.report
+                    yield from queries_extractor.get_workunits_internal()
+                finally:
+                    with self.report.report_exc(
+                        title="Failed to clean up after query extraction",
+                        message="Cleaning up after the query-history stage failed; "
+                        "temporary files may have been left behind.",
+                        context=queries_extractor.report.audit_log_path
+                        or "audit log path not recorded",
+                        level=StructuredLogLevel.WARN,
+                    ):
+                        queries_extractor.close()
 
         else:
             if self.lineage_extractor:
@@ -846,6 +849,44 @@ class SnowflakeV2Source(
             ).get_assertion_workunits(self.discovered_datasets)
 
         self.connection.close()
+
+    def _create_queries_extractor(
+        self,
+        schema_resolver: SchemaResolver,
+        redundant_run_skip_handler: Optional[RedundantQueriesRunSkipHandler],
+        schema_extractor: SnowflakeSchemaGenerator,
+    ) -> SnowflakeQueriesExtractor:
+        return SnowflakeQueriesExtractor(
+            connection=self.connection,
+            # TODO: this should be its own section in main recipe
+            config=SnowflakeQueriesExtractorConfig(
+                window=BaseTimeWindowConfig(
+                    start_time=self.config.start_time,
+                    end_time=self.config.end_time,
+                    bucket_duration=self.config.bucket_duration,
+                ),
+                temporary_tables_pattern=self.config.temporary_tables_pattern,
+                include_lineage=self.config.include_table_lineage,
+                include_usage_statistics=self.config.include_usage_stats,
+                include_operations=self.config.include_operational_stats,
+                include_queries=self.config.include_queries,
+                include_query_usage_statistics=self.config.include_query_usage_statistics,
+                user_email_pattern=self.config.user_email_pattern,
+                pushdown_deny_usernames=self.config.pushdown_deny_usernames,
+                pushdown_allow_usernames=self.config.pushdown_allow_usernames,
+                query_dedup_strategy=self.config.query_dedup_strategy,
+                push_down_database_pattern_access_history=self.config.push_down_database_pattern_access_history,
+                additional_database_names_allowlist=self.config.additional_database_names_allowlist,
+            ),
+            structured_report=self.report,
+            filters=self.filters,
+            identifiers=self.identifiers,
+            redundant_run_skip_handler=redundant_run_skip_handler,
+            schema_resolver=schema_resolver,
+            discovered_tables=self.discovered_datasets,
+            dynamic_table_identifiers=schema_extractor.dynamic_table_identifiers,
+            graph=self.ctx.graph,
+        )
 
     def _get_stages_tasks_pipes_workunits(
         self,

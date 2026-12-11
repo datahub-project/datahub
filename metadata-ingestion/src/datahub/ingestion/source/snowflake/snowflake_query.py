@@ -5,6 +5,8 @@ from typing import AbstractSet, List, Optional
 from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.time_window_config import BucketDuration
 from datahub.ingestion.source.snowflake.constants import (
+    INTERACTIVE_TABLE_ACCESS_HISTORY_DOMAIN,
+    SNOWFLAKE_INFORMATION_SCHEMA,
     SnowflakeObjectDomain,
     SnowflakeShowKind,
 )
@@ -304,6 +306,7 @@ class SnowflakeQuery:
         SnowflakeObjectDomain.ICEBERG_TABLE.capitalize(),
         SnowflakeObjectDomain.STREAM.capitalize(),
         SnowflakeObjectDomain.DYNAMIC_TABLE.capitalize(),
+        INTERACTIVE_TABLE_ACCESS_HISTORY_DOMAIN,
     }
 
     ACCESS_HISTORY_TABLE_VIEW_DOMAINS_FILTER = "({})".format(
@@ -314,6 +317,7 @@ class SnowflakeQuery:
     DOWNSTREAM_TABLE_DOMAINS = {
         SnowflakeObjectDomain.TABLE.capitalize(),
         SnowflakeObjectDomain.DYNAMIC_TABLE.capitalize(),
+        INTERACTIVE_TABLE_ACCESS_HISTORY_DOMAIN,
     }
 
     DOWNSTREAM_TABLE_DOMAINS_FILTER = "({})".format(
@@ -377,7 +381,7 @@ class SnowflakeQuery:
     def schemas_for_database(db_name: str, schema_filter: str = "") -> str:
         db_clause = f'"{db_name}".'
 
-        where_conditions = ["schema_name != 'INFORMATION_SCHEMA'"]
+        where_conditions = [f"schema_name != '{SNOWFLAKE_INFORMATION_SCHEMA}'"]
         if schema_filter:
             where_conditions.append(schema_filter)
 
@@ -411,9 +415,12 @@ class SnowflakeQuery:
         type_list = ", ".join(f"'{t}'" for t in sorted(table_types))
         conditions.append(f"table_type in ({type_list})")
 
-        # Filter out dynamic tables if excluded
+        # Interactive tables with a target lag also report IS_DYNAMIC='YES', but they are emitted
+        # as interactive tables and opted out through table_types, so this flag leaves them in.
         if exclude_dynamic_tables:
-            conditions.append("COALESCE(is_dynamic, 'NO') = 'NO'")
+            conditions.append(
+                "(COALESCE(is_dynamic, 'NO') = 'NO' OR table_type = 'INTERACTIVE TABLE')"
+            )
 
         return conditions
 
@@ -427,7 +434,7 @@ class SnowflakeQuery:
         db_clause = f'"{db_name}".'
 
         where_conditions = [
-            "table_schema != 'INFORMATION_SCHEMA'",
+            f"table_schema != '{SNOWFLAKE_INFORMATION_SCHEMA}'",
             *SnowflakeQuery._build_table_type_conditions(
                 table_types, exclude_dynamic_tables
             ),
@@ -591,6 +598,14 @@ class SnowflakeQuery:
         return f"""SHOW {kind} IN DATABASE {database} LIMIT {limit};"""
 
     @staticmethod
+    def show_materialized_views_for_database(db_name: str) -> str:
+        # SHOW MATERIALIZED VIEWS takes no LIMIT and drops rows past 10,000 without an error.
+        database = SnowflakeIdentifierBuilder.get_quoted_identifier_for_database(
+            db_name
+        )
+        return f"""SHOW MATERIALIZED VIEWS IN DATABASE {database};"""
+
+    @staticmethod
     def show_objects_for_schema(
         kind: SnowflakeShowKind,
         db_name: str,
@@ -626,7 +641,7 @@ class SnowflakeQuery:
         # This is an experimental alternative query that might be more reliable.
         where_conditions = [
             f"TABLE_CATALOG = '{db_name}'",
-            "TABLE_SCHEMA != 'INFORMATION_SCHEMA'",
+            f"TABLE_SCHEMA != '{SNOWFLAKE_INFORMATION_SCHEMA}'",
         ]
         if view_filter:
             where_conditions.append(view_filter)
@@ -653,7 +668,7 @@ WHERE {where_clause}
     ) -> str:
         where_conditions = [
             f"TABLE_CATALOG = '{db_name}'",
-            "TABLE_SCHEMA != 'INFORMATION_SCHEMA'",
+            f"TABLE_SCHEMA != '{SNOWFLAKE_INFORMATION_SCHEMA}'",
             f"TABLE_SCHEMA = '{schema_name}'",
         ]
         if view_filter:
@@ -717,7 +732,24 @@ WHERE SCHEMA = '{schema_name}'
         Note: Inputs are expected to be pre-validated Snowflake identifiers from
         INFORMATION_SCHEMA queries. Double-quote escaping is used for identifiers.
         """
-        return f"""SELECT GET_DDL('SEMANTIC_VIEW', '"{db_name}"."{schema_name}"."{semantic_view_name}"') AS "DDL";"""
+        qualified = SnowflakeIdentifierBuilder.get_quoted_identifier_for_table(
+            db_name, schema_name, semantic_view_name
+        )
+        literal = _escape_sql_string_literal(qualified)
+        return f"""SELECT GET_DDL('SEMANTIC_VIEW', '{literal}') AS "DDL";"""
+
+    @staticmethod
+    def get_table_ddl(db_name: str, schema_name: str, table_name: str) -> str:
+        """Generate query to get the DDL definition of a table.
+
+        Note: Inputs are expected to be pre-validated Snowflake identifiers from
+        INFORMATION_SCHEMA queries. Double-quote escaping is used for identifiers.
+        """
+        qualified = SnowflakeIdentifierBuilder.get_quoted_identifier_for_table(
+            db_name, schema_name, table_name
+        )
+        literal = _escape_sql_string_literal(qualified)
+        return f"""SELECT GET_DDL('TABLE', '{literal}') AS "DDL";"""
 
     @staticmethod
     def get_semantic_tables_for_database(db_name: str) -> str:
@@ -1714,7 +1746,7 @@ WHERE table_schema='{schema_name}' AND {extra_clause}"""
                 TABLE_NAME AS "TABLE_NAME",
                 TABLE_TYPE AS "TABLE_TYPE"
             FROM {db_name}.INFORMATION_SCHEMA.TABLES
-            WHERE TABLE_SCHEMA != 'INFORMATION_SCHEMA'
+            WHERE TABLE_SCHEMA != '{SNOWFLAKE_INFORMATION_SCHEMA}'
             {schema_filter}
             ORDER BY TABLE_SCHEMA, TABLE_NAME
             """

@@ -214,6 +214,39 @@ public class OpenLineageEventToDatahubTest {
   }
 
   @Test
+  public void testSparkConfigAcceptsCustomEnvs() throws URISyntaxException {
+    Config datahubConfig =
+        ConfigFactory.parseString(
+            "metadata.dataset.env = \"my_env\"\n"
+                + "metadata.dataset.connections {\n"
+                + "  \"snowflake://acme\" { env = \"other_env\" }\n"
+                + "  \"snowflake://typo\" { platformInstance = \"t\", env = \"bad-env\" }\n"
+                + "}");
+
+    DatahubOpenlineageConfig conf =
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(datahubConfig, new SparkAppContext());
+
+    // Custom envs are kept, upper-cased like built-in ones; DataHub checks registration on write.
+    assertEquals("MY_ENV", conf.getEnv());
+    assertEquals(
+        Optional.of("OTHER_ENV"),
+        conf.getConnectionInstanceMap().get("snowflake://acme").getEnvName());
+    // A malformed connection env is still ignored, falling back to the job env.
+    assertEquals(
+        Optional.empty(), conf.getConnectionInstanceMap().get("snowflake://typo").getEnvName());
+
+    Optional<DatasetUrn> streamingUrn =
+        SparkStreamingEventToDatahub.generateUrnFromStreamingDescription(
+            "FileSink[/tmp/streaming_output/]",
+            SparkLineageConf.builder().openLineageConf(conf).build());
+    assertTrue(streamingUrn.isPresent());
+    assertEquals("MY_ENV", streamingUrn.get().getEnv());
+
+    Config malformed = ConfigFactory.parseString("metadata.dataset.env = \"bad-env\"");
+    assertEquals("PROD", SparkConfigParser.getCommonEnv(malformed));
+  }
+
+  @Test
   public void testGenerateUrnFromStreamingDescriptionGCSWithPathSpec()
       throws InstantiationException, IllegalArgumentException, URISyntaxException {
     Config datahubConfig =
@@ -685,6 +718,32 @@ public class OpenLineageEventToDatahubTest {
   }
 
   @Test
+  public void testUnityCatalogTableSymlinkConvertsToCatalogQualifiedUrn()
+      throws URISyntaxException {
+    OpenLineage openLineage = new OpenLineage(URI.create("https://test"));
+    OpenLineage.SymlinksDatasetFacet symlinks =
+        openLineage.newSymlinksDatasetFacet(
+            List.of(
+                openLineage.newSymlinksDatasetFacetIdentifiers(
+                    "unity-catalog", "main.sales.orders", "TABLE")));
+    OpenLineage.InputDataset inputDataset =
+        openLineage
+            .newInputDatasetBuilder()
+            .namespace("s3://bucket")
+            .name("managed/tables/12345678-1234-1234-1234-123456789abc")
+            .facets(openLineage.newDatasetFacetsBuilder().symlinks(symlinks).build())
+            .build();
+
+    Optional<DatasetUrn> urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
+            inputDataset, DatahubOpenlineageConfig.builder().fabricType(FabricType.PROD).build());
+
+    assertTrue(urn.isPresent());
+    assertEquals(
+        "urn:li:dataset:(urn:li:dataPlatform:hive,main.sales.orders,PROD)", urn.get().toString());
+  }
+
+  @Test
   public void testFilePartitionRegexpStripsBareFileNamespace() throws URISyntaxException {
     // Local "file" datasets use a bare namespace (no scheme), so they bypass HdfsPathDataset where
     // file_partition_regexp is normally applied. The opt-in regexp must still strip the partition.
@@ -785,12 +844,13 @@ public class OpenLineageEventToDatahubTest {
   @Test
   public void testConnectionInstanceMapEnvNormalizedAndValidated() {
     // env is normalized (case-insensitive) and validated at parse time: a lowercase value is
-    // accepted; an unparseable value is dropped (left empty) rather than silently corrupting URNs.
+    // accepted; a malformed value is dropped (left empty) rather than silently corrupting URNs. A
+    // well-formed unknown value (e.g. NONSENSE) may be a registered custom env, so it is kept.
     Config datahubConfig =
         ConfigFactory.parseString(
             "metadata.dataset.connections {\n"
                 + "  \"postgres://h1:5432\" { platformInstance = \"a\", env = \"prod\" }\n"
-                + "  \"postgres://h2:5432\" { platformInstance = \"b\", env = \"NONSENSE\" }\n"
+                + "  \"postgres://h2:5432\" { platformInstance = \"b\", env = \"non-sense\" }\n"
                 + "}");
 
     DatahubOpenlineageConfig conf =

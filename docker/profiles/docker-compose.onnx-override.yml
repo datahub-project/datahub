@@ -1,0 +1,48 @@
+---
+# Override file for ONNX-based semantic search in debug quickstart.
+# Mounts the host-side model directory into the GMS debug container AND sets the
+# semantic-search / ONNX environment on the GMS service so that
+# OnnxEmbeddingProvider loads and activates at startup.
+#
+# The values live in env/docker/variants/onnx/, added to the service's env_file
+# list here (not in the Gradle compose plugin's process env), because Compose
+# does not inject the plugin's process environment into sibling service
+# containers. ONNX_EMBEDDING_MODEL_DIR stays in environment: it is tied to the
+# /datahub/models mount below.
+#
+# Used automatically by the quickstartDebugBuiltinEmbedding Gradle target.
+# Not meant to be activated manually — use:
+#   ./gradlew quickstartDebugBuiltinEmbedding
+
+services:
+  datahub-gms-debug:
+    # Compose appends this file after the service's whole env_file list, so it wins over the
+    # extension, job and ad-hoc layers; only environment: beats it.
+    env_file:
+      - ../../env/docker/variants/onnx/shared.env
+    environment:
+      ONNX_EMBEDDING_MODEL_DIR: /datahub/models/snowflake_arctic_embed_s
+    volumes:
+      - ../datahub-gms-onnx/models:/datahub/models:ro
+      # Shadow the default (slim) war with the onnx boot archive so the debug stack runs the same
+      # BOOT-INF/lib the datahub-gms-onnx image ships. start.sh launches -jar .../war.war unchanged.
+      - ../../metadata-service/war/build/libs/war-onnx.war:/datahub/datahub-gms/bin/war.war:ro
+
+  # system-update builds the Elasticsearch indices, including the per-model
+  # semantic index (documentindex_v2_semantic with the nested vector field).
+  # Enabling semantic search wires the real embedding provider bean, so
+  # system-update needs the same ONNX config and model mount as GMS — otherwise
+  # it either skips the semantic index (flags off) or fails to start the
+  # provider bean (flags on, model missing). It mirrors the GMS service exactly.
+  system-update-debug:
+    # Compose appends this file after the service's whole env_file list, so it wins over the
+    # extension, job and ad-hoc layers; only environment: beats it.
+    env_file:
+      - ../../env/docker/variants/onnx/shared.env
+    environment:
+      ONNX_EMBEDDING_MODEL_DIR: /datahub/models/snowflake_arctic_embed_s
+    volumes:
+      - ../datahub-gms-onnx/models:/datahub/models:ro
+      # Shadow the default (slim) jar with the onnx boot archive so system-update embeds via the
+      # real datahub-upgrade-onnx BOOT-INF/lib. start.sh launches -jar .../datahub-upgrade.jar.
+      - ../../datahub-upgrade/build/libs/datahub-upgrade-onnx.jar:/datahub/datahub-upgrade/bin/datahub-upgrade.jar:ro

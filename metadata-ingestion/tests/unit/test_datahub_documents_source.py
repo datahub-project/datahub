@@ -1,9 +1,14 @@
 """Unit tests for DataHub Documents Source."""
 
+import copy
 import hashlib
 import json
-import sys
-from typing import Any, Optional
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Union
 from unittest.mock import Mock, patch
 
 import pytest
@@ -15,7 +20,7 @@ from datahub.ingestion.source.unstructured.event_consumer import (
     DocumentEventConsumer,
 )
 
-# Skip entire module if unstructured is not installed (requires Python 3.10+)
+# Skip entire module if unstructured is not installed (requires Python 3.11+)
 pytest.importorskip("unstructured")
 
 from datahub.ingestion.api.common import PipelineContext
@@ -26,6 +31,8 @@ from datahub.ingestion.source.datahub_documents.datahub_documents_source import 
     EMBED_SOURCE_ASPECT_NAMES,
     DataHubDocumentsSource,
     DocumentEnumerationError,
+    _AspectRead,
+    _OverrideRead,
 )
 from datahub.ingestion.source.datahub_documents.document_chunking_state import (
     DocumentChunkingCheckpointState,
@@ -34,7 +41,22 @@ from datahub.ingestion.source.datahub_documents.document_chunking_state_handler 
     DocumentChunkingStatefulIngestionConfig,
     DocumentChunkingStateHandler,
 )
-from datahub.ingestion.source.datahub_documents.text_partitioner import TextPartitioner
+from datahub.ingestion.source.datahub_documents.document_embedding import (
+    resolve_embed_text,
+)
+from datahub.ingestion.source.datahub_documents.markdown_link_guard import (
+    NoInlineLinksExtension,
+)
+from datahub.ingestion.source.datahub_documents.source_markers import (
+    ProfileState,
+    profile_state,
+    refresh_due,
+)
+from datahub.ingestion.source.datahub_documents.text_partitioner import (
+    PartitionTimeoutError,
+    TextPartitioner,
+    _TimeLimit,
+)
 from datahub.ingestion.source.state.checkpoint import Checkpoint
 from datahub.ingestion.source.unstructured.chunking_config import (
     ServerEmbeddingConfig,
@@ -43,26 +65,108 @@ from datahub.ingestion.source.unstructured.chunking_config import (
 from datahub.ingestion.source.unstructured.chunking_source import (
     compute_source_text_sha256,
 )
-from datahub.metadata.schema_classes import SemanticContentClass
+from datahub.metadata.schema_classes import (
+    AuditStampClass,
+    SemanticContentClass,
+    SemanticSourceTokenClass,
+    SystemMetadataClass,
+)
+
+
+class _StoredAspect:
+    """Stands in for a typed aspect: the source only reads it through `to_obj`."""
+
+    def __init__(self, obj: dict[str, Any]):
+        self._obj = obj
+
+    def to_obj(self) -> dict[str, Any]:
+        return copy.deepcopy(self._obj)
+
+
+def _system_metadata(
+    created_time: Optional[int] = 1_000, version: Optional[str] = "1"
+) -> SystemMetadataClass:
+    return SystemMetadataClass(
+        aspectCreated=(
+            AuditStampClass(time=created_time, actor="urn:li:corpuser:test")
+            if created_time is not None
+            else None
+        ),
+        version=version,
+    )
+
+
+def _stored_aspects(
+    entity: dict[str, Any],
+    info_metadata: Optional[SystemMetadataClass] = None,
+    semantic_metadata: Optional[SystemMetadataClass] = None,
+) -> dict[str, Any]:
+    """The batchGet aspects of a stored document, from the entity shape the
+    batch-mode filters read (`info`, `dataPlatformInstance`)."""
+    aspects: dict[str, Any] = {}
+    info = copy.deepcopy(entity.get("info"))
+    if info is not None:
+        contents = info.get("contents")
+        if contents is not None and contents.get("semanticText") is not None:
+            aspects["semanticText"] = (
+                _StoredAspect({"text": contents.pop("semanticText")}),
+                semantic_metadata or _system_metadata(2_000, "3"),
+            )
+        aspects["documentInfo"] = (
+            _StoredAspect(info),
+            info_metadata or _system_metadata(),
+        )
+    platform = (entity.get("dataPlatformInstance") or {}).get("platform")
+    if platform:
+        aspects["dataPlatformInstance"] = (
+            _StoredAspect({"platform": platform["urn"]}),
+            None,
+        )
+    return aspects
+
+
+def _batch_get(
+    stored: Mapping[str, dict[str, Any]],
+) -> Callable[..., dict[str, dict[str, Any]]]:
+    """A `get_entities` that, like batchGet, returns only the requested URNs that
+    have stored aspects."""
+
+    def get_entities(
+        entity_name: str,
+        urns: list[str],
+        aspects: Optional[list[str]] = None,
+        with_system_metadata: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        return {urn: stored[urn] for urn in urns if urn in stored}
+
+    return get_entities
+
+
+def _store_documents(
+    source: DataHubDocumentsSource, entities: list[Optional[dict[str, Any]]]
+) -> None:
+    """Serve `entities` (entity-shaped dicts; None entries are orphans and are
+    simply not stored) through `get_entities`."""
+    source.graph.get_entities = Mock(  # type: ignore[method-assign]
+        side_effect=_batch_get(
+            {e["urn"]: _stored_aspects(e) for e in entities if e and e.get("urn")}
+        )
+    )
 
 
 def _mock_fetch(source, entities, urns=None):
     """Wire a source so _fetch_documents_graphql enumerates `urns` and hydrates
-    them to `entities` (order preserved; a None entry is an orphan). URNs default
-    to the entities' own urns."""
+    them to `entities` (a None entry is an orphan). URNs default to the
+    entities' own urns."""
     if urns is None:
         urns = [e["urn"] for e in entities if e]
     source._scroll_document_urns = Mock(return_value=iter(urns))
-    source.graph.execute_graphql = Mock(return_value={"entities": entities})
+    _store_documents(source, entities)
 
 
 class TestTextPartitioner:
     """Test text partitioner."""
 
-    @pytest.mark.skipif(
-        sys.version_info < (3, 10),
-        reason="unstructured requires Python 3.10+",
-    )
     def test_partition_simple_markdown(self):
         """Test partitioning simple markdown text."""
         partitioner = TextPartitioner()
@@ -76,10 +180,6 @@ class TestTextPartitioner:
         element_types = {elem.get("type") for elem in elements}
         assert "Title" in element_types or "Header" in element_types
 
-    @pytest.mark.skipif(
-        sys.version_info < (3, 10),
-        reason="unstructured requires Python 3.10+",
-    )
     def test_partition_empty_text(self):
         """Test partitioning empty text."""
         partitioner = TextPartitioner()
@@ -89,10 +189,6 @@ class TestTextPartitioner:
 
         assert elements == []
 
-    @pytest.mark.skipif(
-        sys.version_info < (3, 10),
-        reason="unstructured requires Python 3.10+",
-    )
     def test_partition_single_character_falls_back(self):
         """A single-character document yields zero elements from the markdown
         partitioner; the fallback keeps it embeddable instead of silently
@@ -235,13 +331,34 @@ class TestDataHubDocumentsSource:
 
     def test_resolve_embed_text_prefers_semantic_text(self):
         """semanticText overrides text as the embedding source when present."""
-        resolve = DataHubDocumentsSource._resolve_embed_text
+        resolve = resolve_embed_text
 
         assert resolve({"text": "body", "semanticText": "summary"}) == "summary"
         assert resolve({"text": "body"}) == "body"
         assert resolve({}) == ""
         # Empty-string semanticText is treated as absent (falls back to text).
         assert resolve({"text": "body", "semanticText": ""}) == "body"
+
+    def test_resolve_embed_text_treats_blank_override_as_absent(self):
+        """A whitespace-only override is truthy, so `or` alone would let it win and the
+        document would embed as whitespace -- unretrievable -- while a good body sat
+        unused in `text`."""
+        resolve = resolve_embed_text
+
+        assert resolve({"text": "body", "semanticText": "   \n  "}) == "body"
+        assert resolve({"text": "body", "semanticText": "\t"}) == "body"
+        # Nothing usable anywhere resolves to "" so the callers' guard skips it.
+        assert resolve({"text": "  ", "semanticText": "  "}) == ""
+        assert resolve({"text": "   "}) == ""
+
+    def test_resolve_embed_text_returns_value_verbatim(self):
+        """Only the emptiness test strips. Returning a stripped value would change the
+        content hash of every document with surrounding whitespace, and re-embedding is
+        gated on that hash."""
+        resolve = resolve_embed_text
+
+        assert resolve({"semanticText": "  summary  "}) == "  summary  "
+        assert resolve({"text": "  body  "}) == "  body  "
 
     def test_semantic_text_governs_reembed_hash(self, ctx, config):
         """The content hash tracks the embedded value: a change to `text` while
@@ -251,16 +368,40 @@ class TestDataHubDocumentsSource:
         ):
             source = DataHubDocumentsSource(ctx, config)
 
-            before = source._resolve_embed_text(
-                {"text": "body-v1", "semanticText": "summary"}
-            )
-            after_body_edit = source._resolve_embed_text(
+            before = resolve_embed_text({"text": "body-v1", "semanticText": "summary"})
+            after_body_edit = resolve_embed_text(
                 {"text": "body-v2", "semanticText": "summary"}
             )
             assert before == after_body_edit
             assert source._calculate_text_hash(before) == source._calculate_text_hash(
                 after_body_edit
             )
+
+    def test_title_only_version_bump_keeps_the_hash(self, ctx, config):
+        """A title edit moves documentInfo's version but not the embedded text. The hash
+        covers only the text and config, so the recorded hash still matches."""
+        with patch(
+            "datahub.ingestion.source.datahub_documents.datahub_documents_source.DataHubGraph"
+        ):
+            source = DataHubDocumentsSource(ctx, config)
+            source.config.incremental.enabled = True
+            source._update_document_state("urn:li:document:1", "summary")
+
+            assert (
+                source._should_process("urn:li:document:1", "summary", False) is False
+            )
+
+    def test_refresh_due_reprocesses_when_the_hash_matches(self, ctx, config):
+        """A watched edit that moved the refresh marker leaves the text unchanged. The
+        stored profile is due for re-embedding, so the matching hash must not skip it."""
+        with patch(
+            "datahub.ingestion.source.datahub_documents.datahub_documents_source.DataHubGraph"
+        ):
+            source = DataHubDocumentsSource(ctx, config)
+            source.config.incremental.enabled = True
+            source._update_document_state("urn:li:document:1", "summary")
+
+            assert source._should_process("urn:li:document:1", "summary", True) is True
 
     def test_should_process_incremental_mode(self, ctx, config):
         """Test should_process logic in incremental mode."""
@@ -474,7 +615,7 @@ class TestSemanticTextReembedInvariant:
         """Mirror one ingestion pass: resolve the embed source from contents (as the
         fetch call sites do), decide via `_should_process`, then commit state if
         processed. Returns whether the document was (re-)embedded this pass."""
-        resolved = source._resolve_embed_text(contents)
+        resolved = resolve_embed_text(contents)
         processed = source._should_process(self.URN, resolved)
         if processed:
             source._update_document_state(self.URN, resolved)
@@ -672,7 +813,7 @@ class TestEventModeFallback:
         with mock_graph as mock_graph_cls:
             source = DataHubDocumentsSource(ctx, config)
             # The document carries no standalone semanticText aspect.
-            mock_graph_cls.return_value.get_aspect.return_value = None
+            mock_graph_cls.return_value.get_entities.return_value = {}
             # Mock state handler with valid offset
             mock_state_handler = patch.object(source, "state_handler").start()
             mock_state_handler.is_checkpointing_enabled.return_value = True
@@ -955,7 +1096,9 @@ class TestStateStorage:
             mock_state_handler.get_document_hash.return_value = None
             mock_state_handler.update_document_state = Mock()
 
-            def _yield_then_fail(document_urn, elements, source_text_sha256=None):
+            def _yield_then_fail(
+                document_urn, elements, source_text_sha256=None, refresh_marker=None
+            ):
                 yield Mock()
                 raise RuntimeError("embedding provider unavailable")
 
@@ -1144,7 +1287,7 @@ class TestStateStorage:
         with mock_graph as mock_graph_cls:
             source = DataHubDocumentsSource(ctx, config)
             # The document carries no standalone semanticText aspect.
-            mock_graph_cls.return_value.get_aspect.return_value = None
+            mock_graph_cls.return_value.get_entities.return_value = {}
             source.config.event_mode.enabled = True
 
             # Mock state handler
@@ -1368,6 +1511,12 @@ class TestStateStorage:
                 run_id="previous-run",
                 state=previous_state,
             ),
+            current_checkpoint=Checkpoint(
+                job_name="document_chunking",
+                pipeline_name="test-pipeline",
+                run_id="current-run",
+                state=DocumentChunkingCheckpointState(),
+            ),
         )
 
         assert handler.get_last_state() is None
@@ -1575,6 +1724,18 @@ class TestSourceTypeFiltering:
                 entity_external, info_external
             )
             assert should_process_external is True
+
+            # SYSTEM (platform-managed) documents are DataHub-owned, like NATIVE
+            entity_system: dict[str, Any] = {
+                "urn": "urn:li:document:system1",
+                "info": {"source": {"sourceType": "SYSTEM"}},
+            }
+            assert source._should_process_by_source_type(
+                entity_system, entity_system["info"]
+            )
+            assert source._should_process_by_source_type_event(
+                "SYSTEM", {}, "urn:li:document:system1"
+            )
 
     def test_external_skipped_when_include_external_disabled(self, ctx, mock_graph):
         """EXTERNAL documents are skipped when include_external_documents is False."""
@@ -2217,6 +2378,213 @@ class TestConfigFingerprintInHash:
             assert documents[0]["urn"] == "urn:li:document:notion1"
 
 
+_SERVER_SEMANTIC_SEARCH_OFF = ServerSemanticSearchConfig(
+    enabled=False, enabled_entities=["document"], embedding_config=None
+)
+_SERVER_BEDROCK_COHERE_V3 = ServerSemanticSearchConfig(
+    enabled=True,
+    enabled_entities=["document"],
+    embedding_config=ServerEmbeddingConfig(
+        provider="bedrock",
+        model_id="cohere.embed-english-v3",
+        aws_region="us-west-2",
+        model_embedding_key="cohere_embed_v3",
+    ),
+)
+_SERVER_BEDROCK_TITAN_V2 = ServerSemanticSearchConfig(
+    enabled=True,
+    enabled_entities=["document"],
+    embedding_config=ServerEmbeddingConfig(
+        provider="bedrock",
+        model_id="amazon.titan-embed-text-v2:0",
+        aws_region="us-west-2",
+        model_embedding_key="titan_embed_text_v2",
+    ),
+)
+_SERVER_VERTEX_GEMINI = ServerSemanticSearchConfig(
+    enabled=True,
+    enabled_entities=["document"],
+    embedding_config=ServerEmbeddingConfig(
+        provider="vertex_ai",
+        model_id="gemini-embedding-001",
+        model_embedding_key="gemini_embedding_001",
+        vertex_project_id="test-project",
+        vertex_location="us-east1",
+    ),
+)
+_SERVER_ONNX_ARCTIC = ServerSemanticSearchConfig(
+    enabled=True,
+    enabled_entities=["document"],
+    embedding_config=ServerEmbeddingConfig(
+        provider="onnx",
+        model_id="snowflake_arctic_embed_s",
+        model_embedding_key="snowflake_arctic_embed_s",
+    ),
+)
+
+
+class TestFingerprintFollowsServerEmbeddingConfig:
+    """The managed recipe has no local embedding block: provider and model come
+    from the server. The skip hash must follow them, or documents hashed under
+    one server config are skipped as unchanged under the next one forever."""
+
+    URN = "urn:li:document:analytics-knowledge"
+    TEXT = "Analytics Knowledge -- how revenue is defined"
+
+    def _run_source(
+        self,
+        tmp_path: Path,
+        server_config: Union[ServerSemanticSearchConfig, Exception],
+    ) -> DataHubDocumentsSource:
+        config = DataHubDocumentsSourceConfig(
+            datahub={"server": "http://test-server:8080"},
+            incremental={"state_file_path": str(tmp_path / "state.json")},
+            locking={"enabled": False},
+            stateful_ingestion={"enabled": False},
+        )
+        ctx = PipelineContext(run_id="test-run", pipeline_name="test-pipeline")
+        lookup: dict[str, Any] = (
+            {"side_effect": server_config}
+            if isinstance(server_config, Exception)
+            else {"return_value": server_config}
+        )
+        with (
+            patch(
+                "datahub.ingestion.source.datahub_documents.datahub_documents_source.DataHubGraph"
+            ),
+            patch(
+                "datahub.ingestion.source.unstructured.chunking_source.get_semantic_search_config",
+                **lookup,
+            ),
+        ):
+            return DataHubDocumentsSource(ctx, config)
+
+    def _run_batch(self, source: DataHubDocumentsSource) -> Mock:
+        """One scheduled batch run over the test document; returns the embed mock."""
+        with (
+            patch.object(
+                source,
+                "_fetch_documents_graphql",
+                return_value=[{"urn": self.URN, "text": self.TEXT}],
+            ),
+            patch.object(
+                source.chunking_source,
+                "process_elements_inline",
+                return_value=iter([]),
+            ) as embed,
+        ):
+            list(source.get_workunits_internal())
+        return embed
+
+    def _record_processed(self, source: DataHubDocumentsSource) -> None:
+        source._update_document_state(self.URN, self.TEXT)
+        source._save_state()
+
+    @pytest.mark.parametrize(
+        "earlier, later",
+        [
+            pytest.param(
+                _SERVER_SEMANTIC_SEARCH_OFF,
+                _SERVER_BEDROCK_COHERE_V3,
+                id="semantic-search-turned-on",
+            ),
+            pytest.param(
+                _SERVER_SEMANTIC_SEARCH_OFF,
+                _SERVER_VERTEX_GEMINI,
+                id="semantic-search-turned-on-vertex",
+            ),
+            pytest.param(
+                _SERVER_BEDROCK_COHERE_V3,
+                _SERVER_BEDROCK_TITAN_V2,
+                id="server-model-changed",
+            ),
+        ],
+    )
+    def test_reprocesses_document_when_server_embedding_config_changes(
+        self, tmp_path, earlier, later
+    ):
+        self._record_processed(self._run_source(tmp_path, earlier))
+
+        assert self._run_source(tmp_path, later)._should_process(self.URN, self.TEXT)
+
+    @pytest.mark.parametrize(
+        "earlier_pooling, later_pooling", [("cls", "mean"), ("mean", "cls")]
+    )
+    def test_reprocesses_document_when_onnx_pooling_changes(
+        self, tmp_path, monkeypatch, earlier_pooling, later_pooling
+    ):
+        # The server does not expose pooling; the executor reads the env var GMS
+        # uses. cls and mean pooling give different vectors from the same model.
+        monkeypatch.setenv("ONNX_EMBEDDING_MODEL_DIR", "/models/arctic")
+        monkeypatch.setenv("ONNX_EMBEDDING_POOLING", earlier_pooling)
+        self._record_processed(self._run_source(tmp_path, _SERVER_ONNX_ARCTIC))
+
+        monkeypatch.setenv("ONNX_EMBEDDING_POOLING", later_pooling)
+        assert self._run_source(tmp_path, _SERVER_ONNX_ARCTIC)._should_process(
+            self.URN, self.TEXT
+        )
+
+    def test_storage_key_change_reembeds_and_default_key_keeps_old_hashes(
+        self, tmp_path
+    ):
+        # The default key adds nothing, so hashes recorded before the key was
+        # fingerprinted stay valid.
+        default = self._run_source(tmp_path, _SERVER_BEDROCK_COHERE_V3)
+        assert "embedding_model_key" not in default._get_processing_config_fingerprint()
+        self._record_processed(default)
+
+        # The server writes the same model under a new key: vectors stored under
+        # the old key would be orphaned, so the document must be embedded again.
+        assert _SERVER_BEDROCK_COHERE_V3.embedding_config is not None
+        renamed = ServerSemanticSearchConfig(
+            enabled=True,
+            enabled_entities=["document"],
+            embedding_config=_SERVER_BEDROCK_COHERE_V3.embedding_config.model_copy(
+                update={"model_embedding_key": "cohere_embed_v3_custom"}
+            ),
+        )
+        assert self._run_source(tmp_path, renamed)._should_process(self.URN, self.TEXT)
+
+    @pytest.mark.parametrize("pooling", [None, "cls", "CLS"])
+    def test_default_onnx_pooling_is_not_fingerprinted(
+        self, tmp_path, monkeypatch, pooling
+    ):
+        # Onnx documents hashed before pooling was fingerprinted must not all
+        # re-embed on upgrade, so the default (cls) adds nothing to the hash.
+        monkeypatch.setenv("ONNX_EMBEDDING_MODEL_DIR", "/models/arctic")
+        if pooling is None:
+            monkeypatch.delenv("ONNX_EMBEDDING_POOLING", raising=False)
+        else:
+            monkeypatch.setenv("ONNX_EMBEDDING_POOLING", pooling)
+        source = self._run_source(tmp_path, _SERVER_ONNX_ARCTIC)
+
+        assert "onnx_pooling" not in source._get_processing_config_fingerprint()
+
+    def test_failed_config_lookup_fails_run_and_keeps_saved_hashes(self, tmp_path):
+        # A transient AppConfig failure must not look like "semantic search off":
+        # that would re-hash every document without embedding it, then re-embed
+        # the whole corpus once the lookup recovers.
+        self._run_batch(self._run_source(tmp_path, _SERVER_BEDROCK_COHERE_V3))
+        saved_state = (tmp_path / "state.json").read_text()
+
+        with pytest.raises(ValueError, match="embedding configuration"):
+            self._run_batch(
+                self._run_source(tmp_path, GraphError("AppConfig unavailable"))
+            )
+
+        assert (tmp_path / "state.json").read_text() == saved_state
+        recovered = self._run_source(tmp_path, _SERVER_BEDROCK_COHERE_V3)
+        self._run_batch(recovered).assert_not_called()
+        assert recovered.report.num_documents_skipped_unchanged == 1
+
+    def test_skips_unchanged_document_under_same_server_config(self, tmp_path):
+        self._record_processed(self._run_source(tmp_path, _SERVER_BEDROCK_COHERE_V3))
+
+        assert not self._run_source(
+            tmp_path, _SERVER_BEDROCK_COHERE_V3
+        )._should_process(self.URN, self.TEXT)
+
+
 class TestPartialEntityHandling:
     """Test defensive handling of partial entities with null info/contents fields.
 
@@ -2366,7 +2734,7 @@ class TestPartialEntityHandling:
         """Test _process_single_event when MCL aspect has contents: null."""
         with mock_graph as mock_graph_cls:
             source = DataHubDocumentsSource(ctx, config)
-            mock_graph_cls.return_value.get_aspect.return_value = None
+            mock_graph_cls.return_value.get_entities.return_value = {}
 
             event: dict[str, Any] = {
                 "entityUrn": "urn:li:document:partial1",
@@ -2386,9 +2754,14 @@ class TestPartialEntityHandling:
 
         with mock_graph as mock_graph_cls:
             source = DataHubDocumentsSource(ctx, config)
-            mock_graph_cls.return_value.get_aspect.return_value = SemanticTextClass(
-                text="curated summary"
-            )
+            mock_graph_cls.return_value.get_entities.return_value = {
+                "urn:li:document:doc1": {
+                    "semanticText": (
+                        SemanticTextClass(text="curated summary"),
+                        _system_metadata(),
+                    )
+                }
+            }
 
             event: dict[str, Any] = {
                 "entityUrn": "urn:li:document:doc1",
@@ -2410,21 +2783,22 @@ class TestPartialEntityHandling:
     ):
         """A semanticText aspect event re-embeds using the event's text, pulling
         body and source type from the fetched documentInfo."""
-        from datahub.metadata.schema_classes import DocumentInfoClass
-
         with mock_graph as mock_graph_cls:
             source = DataHubDocumentsSource(ctx, config)
 
-            mock_info = Mock()
-            mock_info.to_obj.return_value = {
-                "contents": {"text": "full body"},
-                "source": {"sourceType": "NATIVE"},
+            mock_graph_cls.return_value.get_entities.return_value = {
+                "urn:li:document:doc1": {
+                    "documentInfo": (
+                        _StoredAspect(
+                            {
+                                "contents": {"text": "full body"},
+                                "source": {"sourceType": "NATIVE"},
+                            }
+                        ),
+                        _system_metadata(),
+                    )
+                }
             }
-
-            def get_aspect(entity_urn: str, aspect_type: type) -> Optional[Mock]:
-                return mock_info if aspect_type is DocumentInfoClass else None
-
-            mock_graph_cls.return_value.get_aspect.side_effect = get_aspect
 
             event: dict[str, Any] = {
                 "entityUrn": "urn:li:document:doc1",
@@ -2448,7 +2822,7 @@ class TestPartialEntityHandling:
         """A semanticText event for a document without readable documentInfo is skipped."""
         with mock_graph as mock_graph_cls:
             source = DataHubDocumentsSource(ctx, config)
-            mock_graph_cls.return_value.get_aspect.return_value = None
+            mock_graph_cls.return_value.get_entities.return_value = {}
 
             event: dict[str, Any] = {
                 "entityUrn": "urn:li:document:orphan",
@@ -2458,6 +2832,68 @@ class TestPartialEntityHandling:
 
             workunits = list(source._process_single_event(event))
             assert len(workunits) == 0
+
+    def test_document_info_event_null_contents_falls_back_to_fetch(
+        self, ctx, config, mock_graph
+    ):
+        """A partial documentInfo event (null contents) falls back to fetching the full
+        aspect instead of dropping the event, so a document whose only event carried a
+        partial payload is still embedded."""
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, config)
+
+            event: dict[str, Any] = {
+                "entityUrn": "urn:li:document:partial-event",
+                "aspectName": "documentInfo",
+                "aspect": json.dumps({"contents": None}),
+            }
+
+            with (
+                patch.object(
+                    source,
+                    "_read_document_info",
+                    return_value=_AspectRead(
+                        {
+                            "source": {"sourceType": "NATIVE"},
+                            "contents": {"text": "full body from fetch"},
+                        },
+                        None,
+                    ),
+                ) as mock_fetch,
+                patch.object(
+                    source,
+                    "_read_semantic_text",
+                    return_value=_OverrideRead(read=None, confirmed_absent=True),
+                ),
+                patch.object(
+                    source, "_process_document_with_throttle", return_value=iter([])
+                ) as mock_process,
+            ):
+                list(source._process_single_event(event))
+
+            mock_fetch.assert_called_once()
+            mock_process.assert_called_once()
+            doc = mock_process.call_args[0][0]
+            assert doc["text"] == "full body from fetch"
+
+    def test_document_info_event_null_contents_and_unreadable_fallback_skips(
+        self, ctx, config, mock_graph
+    ):
+        """When the fetch fallback is also unreadable, the event is skipped without
+        stamping a skip marker from content that was never readable."""
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, config)
+
+            event: dict[str, Any] = {
+                "entityUrn": "urn:li:document:unreadable",
+                "aspectName": "documentInfo",
+                "aspect": json.dumps({"contents": None}),
+            }
+
+            with patch.object(source, "_read_document_info", return_value=None):
+                workunits = list(source._process_single_event(event))
+
+        assert workunits == []
 
     def test_fetch_documents_mixed_null_and_valid(self, ctx, config, mock_graph):
         """Test batch mode with a mix of null-info, null-contents, and valid entities."""
@@ -2571,6 +3007,37 @@ class TestSkipMarkersAndProvenance:
         assert isinstance(aspect, SemanticContentClass)
         assert aspect.skipReason == "BELOW_MIN_TEXT_LENGTH"
 
+    def test_skip_profile_is_not_due_against_the_tokens_it_was_read_at(
+        self, ctx, config, mock_graph
+    ):
+        """A skip records the source tokens its text was read at. Against the same entity
+        marker the stored skip is not due, so incremental mode does not rewrite it on every
+        run; a newer watched token makes it due again."""
+        token = SemanticSourceTokenClass(createdTime=1_000, version=4)
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, config)
+            source.chunking_source.config.embedding._semantic_content_patch_supported = True
+            model_key = source.chunking_source.get_model_embedding_key()
+            assert model_key is not None
+            wus, result = self._drain(
+                source._process_single_document(
+                    {
+                        "urn": "urn:li:document:short",
+                        "text": "tiny",
+                        "source_tokens": {"documentInfo#contents.text": token},
+                    }
+                )
+            )
+
+        assert result is True
+        (wu,) = wus
+        profile = json.loads(wu.metadata.aspect.value)[0]["value"]
+        stored = profile_state({"embeddings": {model_key: profile}}, model_key)
+        assert stored is not None
+        assert not refresh_due(stored, {"documentInfo#contents.text": token})
+        newer = SemanticSourceTokenClass(createdTime=1_000, version=5)
+        assert refresh_due(stored, {"documentInfo#contents.text": newer})
+
     def test_source_text_sha256_passed_to_chunking(self, ctx, config, mock_graph):
         text = "This document has enough content to be partitioned and embedded."
         with mock_graph:
@@ -2661,8 +3128,10 @@ class TestSkipMarkersAndProvenance:
             source = DataHubDocumentsSource(ctx, config)
             with patch.object(
                 source,
-                "_fetch_document_info_dict",
-                return_value={"source": {"sourceType": "NATIVE"}, "contents": None},
+                "_read_document_info",
+                return_value=_AspectRead(
+                    {"source": {"sourceType": "NATIVE"}, "contents": None}, None
+                ),
             ):
                 event: dict[str, Any] = {
                     "entityUrn": "urn:li:document:partial-override",
@@ -3276,20 +3745,46 @@ class TestFetchDocumentsPagination:
             assert mock_execute.call_count == 1
             assert not source.report.failures
 
-    def test_requests_hidden_lifecycle_stages(self, ctx, config, mock_graph):
-        """Enumeration requests hidden-lifecycle stages so hidden documents are included."""
+    @pytest.mark.parametrize(
+        "schema_check_kwargs,expect_flag",
+        [
+            ({"return_value": True}, True),
+            ({"return_value": False}, False),
+            # Schema check failed: fail closed, but surface it in the report.
+            ({"side_effect": GraphError("introspection failed")}, False),
+        ],
+    )
+    def test_search_flags_reach_hidden_documents(
+        self, ctx, config, mock_graph, schema_check_kwargs, expect_flag
+    ):
+        """Hidden-lifecycle docs are always requested; non-global-context docs only when
+        the server supports the flag, since older servers reject unknown search flags."""
         with mock_graph:
             source = DataHubDocumentsSource(ctx, config)
 
             response = self._make_scroll_page(0, 0, next_scroll_id=None)
 
-            with patch.object(
-                source.graph, "execute_graphql", return_value=response
-            ) as mock_execute:
+            with (
+                patch.object(
+                    source.graph,
+                    "_graphql_input_type_has_field",
+                    **schema_check_kwargs,
+                ) as mock_schema_check,
+                patch.object(
+                    source.graph, "execute_graphql", return_value=response
+                ) as mock_execute,
+            ):
                 list(source._scroll_document_urns())
 
-            query = mock_execute.call_args[0][0]
-            assert "includeHiddenLifecycleStages: true" in query
+            mock_schema_check.assert_called_once_with(
+                "SearchFlags", "includeNonGlobalContextDocuments"
+            )
+            flags = mock_execute.call_args[0][1]["searchFlags"]
+            assert flags["includeHiddenLifecycleStages"] is True
+            assert ("includeNonGlobalContextDocuments" in flags) is expect_flag
+            assert bool(source.report.warnings) is (
+                "side_effect" in schema_check_kwargs
+            )
 
     def test_empty_result_set(self, ctx, config, mock_graph):
         """Zero documents yields no URNs after one call."""
@@ -3484,7 +3979,11 @@ class TestIndexDelay:
             source = DataHubDocumentsSource(ctx, config)
             fake_wu = Mock()
 
-            def should_process(urn: str, text: str) -> bool:
+            def should_process(
+                urn: str,
+                text: str,
+                source_tokens: Optional[Mapping[str, Any]] = None,
+            ) -> bool:
                 return urn.endswith(":new")
 
             with (
@@ -3563,7 +4062,7 @@ class TestSkipIfSemanticContentExists:
         )
 
     @staticmethod
-    def _semantic_aspect(model_key: str) -> Any:
+    def _semantic_aspect(model_key: str, vector_state: Optional[str] = None) -> Any:
         from datahub.metadata.schema_classes import (
             EmbeddingModelDataClass,
             SemanticContentClass,
@@ -3577,6 +4076,7 @@ class TestSkipIfSemanticContentExists:
                     chunkingStrategy="by_title",
                     totalChunks=1,
                     chunks=[],
+                    vectorState=vector_state,
                 )
             }
         )
@@ -3599,6 +4099,21 @@ class TestSkipIfSemanticContentExists:
                 return_value=self._semantic_aspect(model_key),
             ):
                 assert source._is_indexed_by_source("urn:li:document:ext", True) is True
+
+    def test_external_with_only_a_skip_profile_is_not_owned(self, ctx, mock_graph):
+        """A skip marker holds no vectors, so it is not an index the source wrote.
+        After a checkpoint gap the document is looked at again once it gains text."""
+        config = _make_config()
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, config)
+            source.document_state = {}
+            model_key = source.chunking_source.get_model_embedding_key()
+            assert model_key is not None
+            skipped = self._semantic_aspect(model_key, vector_state="SKIPPED")
+            with patch.object(source.graph, "get_aspect", return_value=skipped):
+                assert (
+                    source._is_indexed_by_source("urn:li:document:ext", True) is False
+                )
 
     def test_external_without_aspect_is_not_owned(self, ctx, mock_graph):
         """EXTERNAL + no aspect -> the source did not index it; we take ownership."""
@@ -4099,6 +4614,25 @@ class TestLockIntegrationWithSource:
             mock_batch.assert_not_called()
             mock_release.assert_not_called()
 
+    def test_run_skipped_when_server_generates_embeddings(self, ctx, mock_graph):
+        config = _make_config(locking={"enabled": True})
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, config)
+            assert source.lock is not None
+            assert source.chunking_source.config.embedding is not None
+            source.chunking_source.config.embedding._server_generates_embeddings = True
+            with (
+                patch.object(source.lock, "acquire") as mock_acquire,
+                patch.object(source, "_process_batch_mode") as mock_batch,
+            ):
+                workunits = list(source.get_workunits_internal())
+
+            assert workunits == []
+            assert source.report.skipped_server_generates_embeddings is True
+            assert source.report.event_not_produced_warn is False
+            mock_acquire.assert_not_called()
+            mock_batch.assert_not_called()
+
     def test_run_proceeds_and_releases_when_lock_acquired(self, ctx, mock_graph):
         config = _make_config(locking={"enabled": True})
         with mock_graph:
@@ -4288,6 +4822,740 @@ class TestDocumentEventConsumerAspectFilter:
         assert [e.get("entityUrn") for e in yielded] == ["urn:li:document:d2"]
 
 
+class TestRefreshDue:
+    """A profile is due for re-embedding when the server would mark it not current, or
+    when it is not current already. Only watched body and override keys count."""
+
+    BODY_KEY = "documentInfo#contents.text"
+    OVERRIDE_KEY = "semanticText#text"
+
+    @staticmethod
+    def _token(created: int, version: int) -> SemanticSourceTokenClass:
+        return SemanticSourceTokenClass(createdTime=created, version=version)
+
+    def _profile(
+        self,
+        current: bool,
+        snapshot: Mapping[str, SemanticSourceTokenClass],
+    ) -> ProfileState:
+        return ProfileState(current=current, snapshot=snapshot)
+
+    def test_no_profile_is_not_due(self):
+        assert refresh_due(None, {self.BODY_KEY: self._token(2, 1)}) is False
+
+    def test_profile_marked_not_current_is_due(self):
+        profile = self._profile(False, {self.BODY_KEY: self._token(1, 1)})
+        assert refresh_due(profile, {self.BODY_KEY: self._token(1, 1)}) is True
+
+    def test_watched_marker_newer_than_snapshot_is_due(self):
+        profile = self._profile(True, {self.BODY_KEY: self._token(1, 1)})
+        assert refresh_due(profile, {self.BODY_KEY: self._token(1, 2)}) is True
+
+    def test_title_only_bump_is_not_due(self):
+        """The profile's snapshot is newer than the marker, because documentInfo moved
+        for a title edit the marker does not watch."""
+        profile = self._profile(True, {self.BODY_KEY: self._token(1, 3)})
+        assert refresh_due(profile, {self.BODY_KEY: self._token(1, 2)}) is False
+
+    def test_snapshot_missing_a_watched_override_is_due(self):
+        """A deleted override's token carried into the snapshot is what lets the profile
+        cover it. Without it the profile stays due until a read carries it."""
+        profile = self._profile(True, {self.BODY_KEY: self._token(1, 1)})
+        assert refresh_due(profile, {self.OVERRIDE_KEY: self._token(5, 2)}) is True
+
+    def test_unwatched_key_is_ignored(self):
+        profile = self._profile(True, {self.BODY_KEY: self._token(1, 1)})
+        assert (
+            refresh_due(profile, {"documentInfo#contents.title": self._token(9, 9)})
+            is False
+        )
+
+
+class TestRefreshMarkerTokens:
+    """The source names the version of each aspect it read the text from, so the
+    server can tell whether a later edit post-dates the vectors it writes."""
+
+    BODY_KEY = "documentInfo#contents.text"
+    OVERRIDE_KEY = "semanticText#text"
+    URN = "urn:li:document:tokens"
+
+    @pytest.fixture
+    def ctx(self):
+        return PipelineContext(run_id="test-run", pipeline_name="test-pipeline")
+
+    @pytest.fixture
+    def mock_graph(self):
+        return patch(
+            "datahub.ingestion.source.datahub_documents.datahub_documents_source.DataHubGraph"
+        )
+
+    @staticmethod
+    def _mcl_system_metadata(created_time: int, version: str) -> dict[str, Any]:
+        """System metadata as the events API serializes it (Avro JSON)."""
+        return {
+            "com.linkedin.pegasus2avro.mxe.SystemMetadata": {
+                "version": {"string": version},
+                "aspectCreated": {
+                    "com.linkedin.pegasus2avro.common.AuditStamp": {
+                        "time": created_time,
+                        "actor": "urn:li:corpuser:test",
+                    }
+                },
+            }
+        }
+
+    def _process_event(
+        self, source: DataHubDocumentsSource, event: dict[str, Any]
+    ) -> dict[str, Any]:
+        with patch.object(
+            source, "_process_document_with_throttle", return_value=iter([])
+        ) as mock_process:
+            list(source._process_single_event(event))
+        mock_process.assert_called_once()
+        return mock_process.call_args[0][0]
+
+    @staticmethod
+    def _tokens(doc: dict[str, Any]) -> dict[str, tuple[int, int]]:
+        return {
+            key: (token.createdTime, token.version)
+            for key, token in doc["source_tokens"].items()
+        }
+
+    def test_document_info_event_tokens_cover_an_override_that_was_not_embedded(
+        self, ctx, mock_graph
+    ):
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            # A blank override is ignored when resolving the text, but it was read,
+            # so an edit that gives it content must still mark these vectors stale.
+            mock_graph_cls.return_value.get_entities.return_value = {
+                self.URN: {
+                    "semanticText": (
+                        _StoredAspect({"text": "   "}),
+                        _system_metadata(2_000, "3"),
+                    )
+                }
+            }
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "documentInfo",
+                    "aspect": json.dumps({"contents": {"text": "body text"}}),
+                    "systemMetadata": self._mcl_system_metadata(1_000, "4"),
+                },
+            )
+
+        assert doc["text"] == "body text"
+        assert self._tokens(doc) == {
+            self.BODY_KEY: (1_000, 4),
+            self.OVERRIDE_KEY: (2_000, 3),
+        }
+
+    def test_avro_wrapped_event_fields_are_processed(self, ctx, mock_graph):
+        """The events API encodes nullable strings as {"string": ...}. A wrapped
+        aspectName must not be dropped, and the URN must be the unwrapped string."""
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.return_value = {}
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": {"string": self.URN},
+                    "aspectName": {"string": "documentInfo"},
+                    "aspect": {
+                        "com.linkedin.pegasus2avro.mxe.GenericAspect": {
+                            "value": json.dumps({"contents": {"text": "body text"}})
+                        }
+                    },
+                    "systemMetadata": self._mcl_system_metadata(1_000, "4"),
+                },
+            )
+
+        assert doc["urn"] == self.URN
+        assert doc["text"] == "body text"
+        assert self._tokens(doc) == {self.BODY_KEY: (1_000, 4)}
+        args, kwargs = mock_graph_cls.return_value.get_entities.call_args
+        assert args[1] == [self.URN]
+        assert kwargs["with_system_metadata"] is True
+
+    def test_event_leaves_out_tokens_it_cannot_name(self, ctx, mock_graph):
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            # No override aspect was read, and the event's row predates aspectCreated.
+            mock_graph_cls.return_value.get_entities.return_value = {}
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "documentInfo",
+                    "aspect": json.dumps({"contents": {"text": "body text"}}),
+                    "systemMetadata": {"lastObserved": 1},
+                },
+            )
+
+        assert doc["source_tokens"] == {}
+
+    def test_semantic_text_event_pairs_its_token_with_the_document_info_read(
+        self, ctx, mock_graph
+    ):
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.return_value = {
+                self.URN: {
+                    "documentInfo": (
+                        _StoredAspect({"contents": {"text": "body text"}}),
+                        _system_metadata(1_000, "4"),
+                    )
+                }
+            }
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "semanticText",
+                    "aspect": json.dumps({"text": "curated summary"}),
+                    "systemMetadata": self._mcl_system_metadata(2_000, "3"),
+                },
+            )
+
+        assert doc["text"] == "curated summary"
+        assert self._tokens(doc) == {
+            self.BODY_KEY: (1_000, 4),
+            self.OVERRIDE_KEY: (2_000, 3),
+        }
+
+    def test_batch_documents_carry_the_tokens_of_the_aspects_read(
+        self, ctx, mock_graph
+    ):
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            _mock_fetch(
+                source,
+                [
+                    {
+                        "urn": "urn:li:document:override",
+                        "info": {
+                            "contents": {
+                                "text": "body text",
+                                "semanticText": "curated summary",
+                            }
+                        },
+                    },
+                    {
+                        "urn": "urn:li:document:body-only",
+                        "info": {"contents": {"text": "body text"}},
+                    },
+                ],
+            )
+            docs = {d["urn"]: d for d in source._fetch_documents_graphql()}
+
+        assert self._tokens(docs["urn:li:document:override"]) == {
+            self.BODY_KEY: (1_000, 1),
+            self.OVERRIDE_KEY: (2_000, 3),
+        }
+        assert self._tokens(docs["urn:li:document:body-only"]) == {
+            self.BODY_KEY: (1_000, 1)
+        }
+
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            _system_metadata(created_time=None),
+            _system_metadata(version=None),
+            None,
+        ],
+        ids=["no-aspect-created", "no-version", "no-system-metadata"],
+    )
+    def test_batch_leaves_out_a_token_without_aspect_created_or_version(
+        self, ctx, mock_graph, metadata
+    ):
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            entity = {
+                "urn": self.URN,
+                "info": {"contents": {"text": "body text"}},
+            }
+            aspects = _stored_aspects(entity)
+            aspects["documentInfo"] = (aspects["documentInfo"][0], metadata)
+            source._scroll_document_urns = Mock(return_value=iter([self.URN]))  # type: ignore[method-assign]
+            source.graph.get_entities = Mock(  # type: ignore[method-assign]
+                side_effect=_batch_get({self.URN: aspects})
+            )
+            docs = list(source._fetch_documents_graphql())
+
+        assert docs[0]["source_tokens"] == {}
+
+    @staticmethod
+    def _marker_then_entity_graph(
+        marker: dict[str, Any], entity: dict[str, Any]
+    ) -> Callable[..., dict[str, dict[str, Any]]]:
+        """A get_entities that serves the marker read and the source read separately."""
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            stored = marker if aspects == ["semanticContent"] else entity
+            return {urn: stored[urn] for urn in urns if urn in stored}
+
+        return get_entities
+
+    def test_batch_carries_a_deleted_override_token_from_the_marker(
+        self, ctx, mock_graph
+    ):
+        """An absent override leaves its deletion token on the marker. The body's
+        profile must cover that token, or it stays not current after re-embedding."""
+        marker = {
+            self.URN: {
+                "semanticContent": (
+                    _StoredAspect(
+                        {
+                            "refreshMarker": {
+                                "sources": {
+                                    self.OVERRIDE_KEY: {
+                                        "createdTime": 2_500,
+                                        "version": 4,
+                                    }
+                                }
+                            }
+                        }
+                    ),
+                    None,
+                )
+            }
+        }
+        entity = {
+            self.URN: {
+                "documentInfo": (
+                    _StoredAspect({"contents": {"text": "body text"}}),
+                    _system_metadata(1_000, "4"),
+                )
+            }
+        }
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            source._scroll_document_urns = Mock(return_value=iter([self.URN]))  # type: ignore[method-assign]
+            source.graph.get_entities = Mock(  # type: ignore[method-assign]
+                side_effect=self._marker_then_entity_graph(marker, entity)
+            )
+            docs = list(source._fetch_documents_graphql())
+
+        assert self._tokens(docs[0]) == {
+            self.BODY_KEY: (1_000, 4),
+            self.OVERRIDE_KEY: (2_500, 4),
+        }
+
+    def test_title_only_bump_hydrates_a_current_profile_as_not_due(
+        self, ctx, mock_graph
+    ):
+        """documentInfo moved for a title edit the marker does not watch. The entity
+        carries the newer snapshot token, and the current profile is not re-embedded."""
+        semantic = {
+            "embeddings": {
+                "cohere_embed_v3": {
+                    "current": True,
+                    "refreshMarker": {
+                        "sources": {self.BODY_KEY: {"createdTime": 1_000, "version": 4}}
+                    },
+                }
+            },
+            "refreshMarker": {
+                "sources": {self.BODY_KEY: {"createdTime": 1_000, "version": 4}}
+            },
+        }
+        entity = {
+            self.URN: {
+                "documentInfo": (
+                    _StoredAspect({"contents": {"text": "body text"}}),
+                    _system_metadata(1_000, "5"),
+                )
+            }
+        }
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            if aspects == ["semanticContent"]:
+                return {
+                    self.URN: {
+                        "semanticContent": (
+                            _StoredAspect(semantic),
+                            _system_metadata(1_000, "4"),
+                        )
+                    }
+                }
+            return {urn: entity[urn] for urn in urns if urn in entity}
+
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            source.chunking_source = Mock()
+            source.chunking_source.get_model_embedding_key.return_value = (
+                "cohere_embed_v3"
+            )
+            source.graph.get_entities = Mock(side_effect=get_entities)  # type: ignore[method-assign]
+            (doc,) = list(source._hydrate_documents([self.URN]))
+
+        assert doc["refresh_due"] is False
+        assert self._tokens(doc) == {self.BODY_KEY: (1_000, 5)}
+
+    def test_marker_timeout_still_hydrates_without_the_override_token(
+        self, ctx, mock_graph
+    ):
+        """The marker read is optional. A timeout there must not abort embedding;
+        the document is hydrated without the deleted override's token."""
+        entity = {
+            self.URN: {
+                "documentInfo": (
+                    _StoredAspect({"contents": {"text": "body text"}}),
+                    _system_metadata(1_000, "4"),
+                )
+            }
+        }
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            if aspects == ["semanticContent"]:
+                raise requests.Timeout("marker read timed out")
+            return {urn: entity[urn] for urn in urns if urn in entity}
+
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            source.graph.get_entities = Mock(side_effect=get_entities)  # type: ignore[method-assign]
+            docs = list(source._hydrate_documents([self.URN]))
+
+        assert len(docs) == 1
+        assert docs[0]["info"]["contents"]["text"] == "body text"
+        assert self._tokens(docs[0]) == {self.BODY_KEY: (1_000, 4)}
+
+    def test_source_read_timeout_aborts_hydration(self, ctx, mock_graph):
+        """A timeout reading the source aspects is a GMS outage and still aborts."""
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            if aspects == ["semanticContent"]:
+                return {}
+            raise requests.Timeout("source read timed out")
+
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            source.graph.get_entities = Mock(side_effect=get_entities)  # type: ignore[method-assign]
+            with pytest.raises(OperationalError):
+                list(source._hydrate_documents([self.URN]))
+
+    def test_batch_reads_the_marker_before_the_source_aspects(self, ctx, mock_graph):
+        calls: list[list[str]] = []
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            calls.append(list(aspects or []))
+            return {}
+
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            source.graph.get_entities = Mock(side_effect=get_entities)  # type: ignore[method-assign]
+            source._read_documents([self.URN])
+
+        assert calls[0] == ["semanticContent"]
+        assert "semanticText" in calls[1]
+
+    def test_document_info_event_carries_a_deleted_override_token(
+        self, ctx, mock_graph
+    ):
+        marker = {
+            self.URN: {
+                "semanticContent": (
+                    _StoredAspect(
+                        {
+                            "refreshMarker": {
+                                "sources": {
+                                    self.OVERRIDE_KEY: {
+                                        "createdTime": 2_500,
+                                        "version": 4,
+                                    }
+                                }
+                            }
+                        }
+                    ),
+                    None,
+                )
+            }
+        }
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.side_effect = (
+                self._marker_then_entity_graph(marker, {})
+            )
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "documentInfo",
+                    "aspect": json.dumps({"contents": {"text": "body text"}}),
+                    "systemMetadata": self._mcl_system_metadata(1_000, "4"),
+                },
+            )
+
+        assert self._tokens(doc) == {
+            self.BODY_KEY: (1_000, 4),
+            self.OVERRIDE_KEY: (2_500, 4),
+        }
+
+    def test_semantic_text_delete_event_carries_the_deletion_token(
+        self, ctx, mock_graph
+    ):
+        """A delete has no system metadata of its own. Its token is the creation time
+        and last version of the override it removed, plus one."""
+        entity = {
+            self.URN: {
+                "documentInfo": (
+                    _StoredAspect({"contents": {"text": "body text"}}),
+                    _system_metadata(1_000, "4"),
+                )
+            }
+        }
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.return_value = entity
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "semanticText",
+                    "changeType": "DELETE",
+                    "aspect": None,
+                    "previousSystemMetadata": self._mcl_system_metadata(2_500, "5"),
+                },
+            )
+
+        assert doc["text"] == "body text"
+        assert self._tokens(doc) == {
+            self.BODY_KEY: (1_000, 4),
+            self.OVERRIDE_KEY: (2_500, 6),
+        }
+
+    def test_semantic_text_delete_embeds_the_body_not_the_deleted_override(
+        self, ctx, mock_graph
+    ):
+        """The delete's previous value still holds the removed override. It only decides
+        whether the watched text moved; the embedded text is the body."""
+        entity = {
+            self.URN: {
+                "documentInfo": (
+                    _StoredAspect({"contents": {"text": "body text"}}),
+                    _system_metadata(1_000, "4"),
+                )
+            }
+        }
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.return_value = entity
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "semanticText",
+                    "changeType": "DELETE",
+                    "aspect": None,
+                    "previousAspectValue": {
+                        "com.linkedin.pegasus2avro.mxe.GenericAspect": {
+                            "value": json.dumps({"text": "deleted override text"}),
+                            "contentType": "application/json",
+                        }
+                    },
+                    "previousSystemMetadata": self._mcl_system_metadata(2_500, "5"),
+                },
+            )
+
+        assert doc["text"] == "body text"
+
+    def test_semantic_text_delete_without_previous_metadata_carries_no_token(
+        self, ctx, mock_graph
+    ):
+        entity = {
+            self.URN: {
+                "documentInfo": (
+                    _StoredAspect({"contents": {"text": "body text"}}),
+                    _system_metadata(1_000, "4"),
+                )
+            }
+        }
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.return_value = entity
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "semanticText",
+                    "changeType": "DELETE",
+                    "aspect": None,
+                    "previousSystemMetadata": None,
+                },
+            )
+
+        assert self._tokens(doc) == {self.BODY_KEY: (1_000, 4)}
+
+    def test_failed_override_read_does_not_carry_the_deletion_token(
+        self, ctx, mock_graph
+    ):
+        """A failed read does not show the override is gone, so the body is embedded
+        without the deletion token the marker holds."""
+        marker = {
+            self.URN: {
+                "semanticContent": (
+                    _StoredAspect(
+                        {
+                            "refreshMarker": {
+                                "sources": {
+                                    self.OVERRIDE_KEY: {
+                                        "createdTime": 2_500,
+                                        "version": 4,
+                                    }
+                                }
+                            }
+                        }
+                    ),
+                    None,
+                )
+            }
+        }
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            if aspects == ["semanticContent"]:
+                return marker
+            if aspects == ["semanticText"]:
+                raise RuntimeError("read failed")
+            return {}
+
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.side_effect = get_entities
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "documentInfo",
+                    "aspect": json.dumps({"contents": {"text": "body text"}}),
+                    "systemMetadata": self._mcl_system_metadata(1_000, "4"),
+                },
+            )
+
+        assert doc["text"] == "body text"
+        assert self._tokens(doc) == {self.BODY_KEY: (1_000, 4)}
+
+    def test_marker_is_read_before_the_document_info_fallback(self, ctx, mock_graph):
+        marker = {
+            self.URN: {
+                "semanticContent": (
+                    _StoredAspect(
+                        {
+                            "refreshMarker": {
+                                "sources": {
+                                    self.OVERRIDE_KEY: {
+                                        "createdTime": 2_500,
+                                        "version": 4,
+                                    }
+                                }
+                            }
+                        }
+                    ),
+                    None,
+                )
+            }
+        }
+        entity = {
+            self.URN: {
+                "documentInfo": (
+                    _StoredAspect({"contents": {"text": "body text"}}),
+                    _system_metadata(1_000, "4"),
+                )
+            }
+        }
+        calls: list[list[str]] = []
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            calls.append(list(aspects or []))
+            if aspects == ["semanticContent"]:
+                return marker
+            if aspects == ["documentInfo"]:
+                return entity
+            return {}
+
+        with mock_graph as mock_graph_cls:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            mock_graph_cls.return_value.get_entities.side_effect = get_entities
+            doc = self._process_event(
+                source,
+                {
+                    "entityUrn": self.URN,
+                    "aspectName": "documentInfo",
+                    "aspect": json.dumps({"contents": None}),
+                    "systemMetadata": self._mcl_system_metadata(1_000, "4"),
+                },
+            )
+
+        assert calls[:2] == [["semanticContent"], ["documentInfo"]]
+        assert self._tokens(doc) == {
+            self.BODY_KEY: (1_000, 4),
+            self.OVERRIDE_KEY: (2_500, 4),
+        }
+
+    def test_tokens_reach_the_chunking_source_as_a_refresh_marker(
+        self, ctx, mock_graph
+    ):
+        text = "This document has enough content to be partitioned and embedded."
+        with mock_graph:
+            source = DataHubDocumentsSource(ctx, _make_config())
+            source.chunking_source = Mock()
+            source.chunking_source.process_elements_inline.return_value = iter([])
+            list(
+                source._process_single_document(
+                    {
+                        "urn": self.URN,
+                        "text": text,
+                        "source_tokens": {
+                            self.BODY_KEY: SemanticSourceTokenClass(
+                                createdTime=1_000, version=4
+                            )
+                        },
+                    }
+                )
+            )
+
+        marker = source.chunking_source.process_elements_inline.call_args.kwargs[
+            "refresh_marker"
+        ]
+        assert marker.sources[self.BODY_KEY].version == 4
+
+
 class TestOrphanedDocumentResilience:
     """Where the line sits between orphan drift and a broken document set.
 
@@ -4338,6 +5606,13 @@ class TestOrphanedDocumentResilience:
         source.graph.config.server = "http://test-server:8080"
         return source
 
+    def _store(self, source: DataHubDocumentsSource, urns: list[str]) -> None:
+        source.graph.get_entities = Mock(  # type: ignore[method-assign]
+            side_effect=_batch_get(
+                {u: _stored_aspects(self._native_notion_doc(u)) for u in urns}
+            )
+        )
+
     def test_orphaned_urn_is_skipped_not_fatal(self, ctx, config):
         source = self._make_source(ctx, config)
         urns = [
@@ -4346,25 +5621,15 @@ class TestOrphanedDocumentResilience:
             "urn:li:document:real-2",
         ]
 
-        def _graphql(query, variables=None):
-            if "scrollAcrossEntities" in query:
-                return {
-                    "scrollAcrossEntities": {
-                        "nextScrollId": None,
-                        "searchResults": [{"entity": {"urn": u}} for u in urns],
-                    }
-                }
-            # Hydration resolves the orphan to null (as GMS does for an index
-            # entry with no backing entity), the two real docs to full payloads.
-            return {
-                "entities": [
-                    self._native_notion_doc("urn:li:document:real-1"),
-                    None,
-                    self._native_notion_doc("urn:li:document:real-2"),
-                ]
+        source.graph.execute_graphql.return_value = {
+            "scrollAcrossEntities": {
+                "nextScrollId": None,
+                "searchResults": [{"entity": {"urn": u}} for u in urns],
             }
-
-        source.graph.execute_graphql.side_effect = _graphql
+        }
+        # An index entry with no backing entity has no stored aspects, so batchGet
+        # leaves it out of the response.
+        self._store(source, ["urn:li:document:real-1", "urn:li:document:real-2"])
 
         documents = list(source._fetch_documents_graphql())
 
@@ -4388,7 +5653,7 @@ class TestOrphanedDocumentResilience:
                 return {
                     "scrollAcrossEntities": {"nextScrollId": None, "searchResults": []}
                 }
-            return {"entities": []}
+            raise AssertionError(f"unexpected GraphQL query: {query}")
 
         source.graph.execute_graphql.side_effect = _graphql
 
@@ -4403,35 +5668,27 @@ class TestOrphanedDocumentResilience:
         # the second batch, exercising per-batch handling beyond the first page.
         source = self._make_source(ctx, config)
         urns = [f"urn:li:document:doc-{i}" for i in range(150)]
-
-        batch1 = {"entities": [self._native_notion_doc(u) for u in urns[:100]]}
-        batch2_entities: list = [self._native_notion_doc(u) for u in urns[100:]]
-        batch2_entities[25] = None  # one orphan in the second batch
-        batch2 = {"entities": batch2_entities}
-        source.graph.execute_graphql.side_effect = [batch1, batch2]
+        self._store(source, [u for i, u in enumerate(urns) if i != 125])
 
         hydrated = list(source._hydrate_documents(urns))
 
-        assert source.graph.execute_graphql.call_count == 2
+        # Each batch reads its entity markers, then its source aspects.
+        assert source.graph.get_entities.call_count == 2 * 2
         assert len(hydrated) == 149
         assert source.report.num_documents_skipped_orphaned == 1
 
-    def test_batch_graph_error_falls_back_to_per_urn(self, ctx, config):
-        # A GraphError on the batch call (e.g. one document with a null in a
-        # non-null field) must not drop the whole batch: retry per-URN, yield the
-        # good ones, and skip only the offender.
+    def test_batch_read_error_falls_back_to_per_urn(self, ctx, config):
+        # One document GMS cannot serialize fails the whole batch call. Retry
+        # per-URN, yield the good ones, and skip only the offender.
         source = self._make_source(ctx, config)
-        good = self._native_notion_doc("urn:li:document:good")
+        good = _stored_aspects(self._native_notion_doc("urn:li:document:good"))
 
-        def _graphql(query, variables=None):
-            urns = variables["urns"]
-            if len(urns) > 1:
-                raise GraphError("NullValueInNonNullableField")
+        def _get_entities(entity_name, urns, aspects=None, with_system_metadata=False):
             if urns == ["urn:li:document:good"]:
-                return {"entities": [good]}
-            raise GraphError("NullValueInNonNullableField")
+                return {"urn:li:document:good": good}
+            raise requests.HTTPError("500 Server Error")
 
-        source.graph.execute_graphql.side_effect = _graphql
+        source.graph.get_entities = Mock(side_effect=_get_entities)
 
         hydrated = list(
             source._hydrate_documents(["urn:li:document:good", "urn:li:document:bad"])
@@ -4443,33 +5700,35 @@ class TestOrphanedDocumentResilience:
             for w in source.report.warnings
         )
 
-    def test_transport_error_aborts_not_swallowed(self, ctx, config):
-        # A transport/outage error (OperationalError) must abort the run, not be
-        # caught as a per-document skip — otherwise the run reports success with
-        # zero embeddings, the source's documented catastrophic mode.
+    @pytest.mark.parametrize(
+        "error",
+        [requests.ConnectionError("refused"), requests.Timeout("timed out")],
+    )
+    def test_transport_error_aborts_not_swallowed(self, ctx, config, error):
+        # A transport/outage error must abort the run, not be caught as a
+        # per-document skip — otherwise the run reports success with zero
+        # embeddings, the source's documented catastrophic mode.
         source = self._make_source(ctx, config)
-        source.graph.execute_graphql.side_effect = OperationalError(
-            "connection refused"
-        )
+        source.graph.get_entities = Mock(side_effect=error)
 
         with pytest.raises(OperationalError):
             list(source._hydrate_documents(["urn:li:document:a", "urn:li:document:b"]))
 
     def test_batch_all_urns_fail_reports_failure(self, ctx, config):
-        # If every URN in a batch fails identically (e.g. a GraphQL schema
-        # mismatch — GMS missing a queried field), the run must fail loudly, not
-        # report success with zero embeddings.
+        # If every URN in a batch fails identically (e.g. GMS rejecting the
+        # request), the run must fail loudly, not report success with zero
+        # embeddings.
         source = self._make_source(ctx, config)
-        source.graph.execute_graphql.side_effect = GraphError(
-            "Cannot query field 'semanticText'"
+        source.graph.get_entities = Mock(
+            side_effect=requests.HTTPError("403 Forbidden")
         )
 
         with pytest.raises(DocumentEnumerationError) as excinfo:
             list(source._hydrate_documents(["urn:li:document:a", "urn:li:document:b"]))
 
-        # The originating GraphError is kept as the cause so the GMS message
-        # (e.g. the missing field) survives in the traceback.
-        assert isinstance(excinfo.value.__cause__, GraphError)
+        # The originating error is kept as the cause so the GMS message survives
+        # in the traceback.
+        assert isinstance(excinfo.value.__cause__, requests.HTTPError)
         assert any(
             "entire batch" in (f.title or "").lower() for f in source.report.failures
         )
@@ -4479,45 +5738,75 @@ class TestOrphanedDocumentResilience:
         # batch would repeat the batch call plus a doomed per-URN retry for each
         # of its URNs, i.e. O(total URNs) failing requests on a large catalog.
         source = self._make_source(ctx, config)
-        source.graph.execute_graphql.side_effect = GraphError(
-            "Cannot query field 'semanticText'"
+        source.graph.get_entities = Mock(
+            side_effect=requests.HTTPError("403 Forbidden")
         )
         urns = [f"urn:li:document:doc-{i}" for i in range(250)]
 
         with pytest.raises(DocumentEnumerationError):
             list(source._hydrate_documents(urns))
 
-        # One batch call + one retry per URN in that batch — nothing beyond it.
-        assert source.graph.execute_graphql.call_count == 1 + 100
+        # One batch (marker read + source read) + a retry per URN in that batch, each
+        # retry also reading markers — nothing beyond the first batch.
+        assert source.graph.get_entities.call_count == 2 + 2 * 100
 
-    def test_hydration_matches_entities_by_urn_not_position(self, ctx, config):
-        # A reordered response must not shift one document's content onto
-        # another's URN, as a positional zip would.
+    @staticmethod
+    def _http_error(status: int) -> requests.HTTPError:
+        response = requests.Response()
+        response.status_code = status
+        return requests.HTTPError(f"{status} Error", response=response)
+
+    @pytest.mark.parametrize("status", [401, 403, 502, 503, 504])
+    def test_auth_or_outage_status_aborts_without_a_per_urn_retry(
+        self, ctx, config, status
+    ):
+        # get_entities raises a bare HTTPError. An auth failure or an unavailable
+        # GMS must abort on the first batch instead of retrying every URN in it.
         source = self._make_source(ctx, config)
-        source.graph.execute_graphql.return_value = {
-            "entities": [
-                self._native_notion_doc("urn:li:document:b"),
-                self._native_notion_doc("urn:li:document:a"),
-            ]
-        }
+        source.graph.get_entities = Mock(side_effect=self._http_error(status))
+        urns = [f"urn:li:document:doc-{i}" for i in range(250)]
+
+        with pytest.raises(OperationalError):
+            list(source._hydrate_documents(urns))
+
+        # The first batch's marker read and source read only.
+        assert source.graph.get_entities.call_count == 2
+
+    def test_plain_500_still_isolates_the_bad_document(self, ctx, config):
+        # A 500 can be one document GMS cannot serialize, so it keeps the per-URN
+        # fallback instead of aborting the run.
+        source = self._make_source(ctx, config)
+        good = _stored_aspects(self._native_notion_doc("urn:li:document:good"))
+
+        def _get_entities(entity_name, urns, aspects=None, with_system_metadata=False):
+            if urns == ["urn:li:document:good"]:
+                return {"urn:li:document:good": good}
+            raise self._http_error(500)
+
+        source.graph.get_entities = Mock(side_effect=_get_entities)
 
         hydrated = list(
-            source._hydrate_documents(["urn:li:document:a", "urn:li:document:b"])
+            source._hydrate_documents(["urn:li:document:good", "urn:li:document:bad"])
         )
 
-        assert sorted(e["urn"] for e in hydrated) == [
-            "urn:li:document:a",
-            "urn:li:document:b",
-        ]
-        assert source.report.num_documents_skipped_orphaned == 0
+        assert [e["urn"] for e in hydrated] == ["urn:li:document:good"]
 
-    def test_full_length_response_with_null_slot_orphans(self, ctx, config):
-        # The contract-honouring shape: one slot per URN, null where the entity
-        # can't be resolved. That single null is orphan drift, not a failure.
+    def test_response_for_unrequested_urn_is_ignored(self, ctx, config):
         source = self._make_source(ctx, config)
-        source.graph.execute_graphql.return_value = {
-            "entities": [self._native_notion_doc("urn:li:document:a"), None]
-        }
+        source.graph.get_entities = Mock(
+            return_value={
+                u: _stored_aspects(self._native_notion_doc(u))
+                for u in ("urn:li:document:a", "urn:li:document:stray")
+            }
+        )
+
+        hydrated = list(source._hydrate_documents(["urn:li:document:a"]))
+
+        assert [e["urn"] for e in hydrated] == ["urn:li:document:a"]
+
+    def test_orphan_beside_live_document_is_skipped_not_fatal(self, ctx, config):
+        source = self._make_source(ctx, config)
+        self._store(source, ["urn:li:document:a"])
 
         hydrated = list(
             source._hydrate_documents(["urn:li:document:a", "urn:li:document:b"])
@@ -4527,56 +5816,54 @@ class TestOrphanedDocumentResilience:
         assert source.report.num_documents_skipped_orphaned == 1
         assert not source.report.failures
 
-    def test_short_entity_response_is_fatal(self, ctx, config):
-        # GMS returns exactly one slot per requested URN, so a short list is a
-        # broken contract, not orphans. Booking the missing URNs as orphans would
-        # let the run finish SUCCESS having embedded only the returned subset.
-        source = self._make_source(ctx, config)
-        source.graph.execute_graphql.return_value = {
-            "entities": [self._native_notion_doc("urn:li:document:a")]
-        }
-
-        with pytest.raises(DocumentEnumerationError):
-            list(source._hydrate_documents(["urn:li:document:a", "urn:li:document:b"]))
-
-        assert source.report.num_documents_skipped_orphaned == 0
-        assert any(
-            "unexpected entity count" in (f.title or "").lower()
-            for f in source.report.failures
-        )
-
-    def test_empty_entity_response_is_fatal(self, ctx, config):
-        # An empty entity list for a non-empty batch is the degenerate short
-        # response: a serving problem, not a batch of orphans.
-        source = self._make_source(ctx, config)
-        source.graph.execute_graphql.return_value = {"entities": []}
-
-        with pytest.raises(DocumentEnumerationError):
-            list(source._hydrate_documents(["urn:li:document:a"]))
-
-        assert source.report.num_documents_skipped_orphaned == 0
-        assert any(
-            "unexpected entity count" in (f.title or "").lower()
-            for f in source.report.failures
-        )
-
-    def test_all_null_batch_fails_but_does_not_abort(self, ctx, config):
-        # Right length, every slot null. Unlike a length mismatch this is
-        # interpretable, and the rest of the catalog may be healthy — so the run
-        # goes red without one drifted page taking down the whole run.
+    def test_all_orphan_batch_warns_and_does_not_abort(self, ctx, config):
+        # Nothing in the first batch is stored, but a later batch resolves: the
+        # live catalog is being served, so the empty batch is orphan drift. Warn,
+        # skip it, and keep the run green.
         source = self._make_source(ctx, config)
         urns = [f"urn:li:document:doc-{i}" for i in range(150)]
-        batch1 = {"entities": [None] * 100}
-        batch2 = {"entities": [self._native_notion_doc(u) for u in urns[100:]]}
-        source.graph.execute_graphql.side_effect = [batch1, batch2]
+        self._store(source, urns[100:])
 
         hydrated = list(source._hydrate_documents(urns))
 
-        # Second batch still hydrated: the failure did not abort the run.
         assert len(hydrated) == 50
         assert source.report.num_documents_skipped_orphaned == 100
         assert any(
-            "resolved nothing" in (f.title or "").lower()
+            "resolved nothing in a batch" in (w.title or "").lower()
+            for w in source.report.warnings
+        )
+        assert not source.report.failures
+
+    def test_clustered_orphans_spanning_batches_do_not_fail(self, ctx, config):
+        # Enumeration is URN-ordered, so orphans sharing a prefix are contiguous.
+        # 250 of them between live documents fill two whole hydration batches;
+        # that is drift, not a serving problem, and must not fail the run.
+        source = self._make_source(ctx, config)
+        live_before = [f"urn:li:document:a-{i:03d}" for i in range(50)]
+        orphans = [f"urn:li:document:proposed-{i:03d}" for i in range(250)]
+        live_after = [f"urn:li:document:z-{i:03d}" for i in range(100)]
+        self._store(source, live_before + live_after)
+
+        hydrated = list(source._hydrate_documents(live_before + orphans + live_after))
+
+        assert len(hydrated) == 150
+        assert source.report.num_documents_skipped_orphaned == 250
+        assert not source.report.failures
+
+    def test_nothing_resolved_in_any_batch_fails(self, ctx, config):
+        # Every batch empty across the whole run: nothing in the catalog is being
+        # served, which is a serving problem, not orphans. The run must go red
+        # rather than finish green having embedded nothing.
+        source = self._make_source(ctx, config)
+        urns = [f"urn:li:document:doc-{i}" for i in range(150)]
+        self._store(source, [])
+
+        hydrated = list(source._hydrate_documents(urns))
+
+        assert hydrated == []
+        assert source.report.num_documents_skipped_orphaned == 150
+        assert any(
+            (f.title or "") == "Document hydration resolved nothing"
             for f in source.report.failures
         )
 
@@ -4628,19 +5915,21 @@ class TestOrphanedDocumentResilience:
         calls: list[str] = []
 
         def _graphql(query, variables=None):
-            if "scrollAcrossEntities" in query:
-                page = len([c for c in calls if c == "scroll"])
-                calls.append("scroll")
-                return {
-                    "scrollAcrossEntities": {
-                        "nextScrollId": "cursor-1" if page == 0 else None,
-                        "searchResults": [{"entity": {"urn": u}} for u in pages[page]],
-                    }
+            page = len([c for c in calls if c == "scroll"])
+            calls.append("scroll")
+            return {
+                "scrollAcrossEntities": {
+                    "nextScrollId": "cursor-1" if page == 0 else None,
+                    "searchResults": [{"entity": {"urn": u}} for u in pages[page]],
                 }
+            }
+
+        def _get_entities(entity_name, urns, aspects=None, with_system_metadata=False):
             calls.append("hydrate")
-            return {"entities": [self._native_notion_doc(u) for u in variables["urns"]]}
+            return {u: _stored_aspects(self._native_notion_doc(u)) for u in urns}
 
         source.graph.execute_graphql.side_effect = _graphql
+        source.graph.get_entities = Mock(side_effect=_get_entities)
 
         hydrated = list(source._hydrate_documents(source._scroll_document_urns()))
 
@@ -4753,3 +6042,786 @@ class TestTotalProcessingFailure:
             source = self._run(ctx, failed=2, processed=5)
 
         assert not source.report.failures
+
+
+class TestCheckpointPruning:
+    """A complete batch enumeration lists every live document, so incremental state
+    for any other URN belongs to a deleted document. Keeping it grows the checkpoint
+    by one entry per document ever embedded, until it no longer fits in a single
+    request and no run can commit progress."""
+
+    LIVE = "urn:li:document:live"
+    DELETED = "urn:li:document:deleted"
+
+    @pytest.fixture
+    def ctx(self):
+        return PipelineContext(run_id="test-run", pipeline_name="test-pipeline")
+
+    def _make_source(
+        self,
+        ctx: PipelineContext,
+        backend: str,
+        scroll_urns: tuple[str, ...] = (LIVE,),
+        **config: Any,
+    ) -> DataHubDocumentsSource:
+        with patch(
+            "datahub.ingestion.source.datahub_documents.datahub_documents_source.DataHubGraph"
+        ):
+            source = DataHubDocumentsSource(ctx, _make_config(**config))
+        source.graph = Mock()
+        source.graph.config.server = "http://test-server:8080"
+
+        live_doc = TestOrphanedDocumentResilience._native_notion_doc(self.LIVE)
+        # The live document is unchanged since the last run, so it is skipped
+        # without embedding and only the carried-forward state is in play.
+        previous = {
+            self.LIVE: {
+                "content_hash": source._calculate_text_hash(
+                    live_doc["info"]["contents"]["text"]
+                ),
+                "last_processed": "2026-09-01T00:00:00",
+            },
+            self.DELETED: {
+                "content_hash": "hash-of-a-deleted-document",
+                "last_processed": "2026-09-01T00:00:00",
+            },
+        }
+        if backend == "state_handler":
+            handler = TestStateStorage._make_state_handler(
+                stateful_ingestion=DocumentChunkingStatefulIngestionConfig(
+                    enabled=True
+                ),
+                last_checkpoint=Checkpoint(
+                    job_name="document_chunking",
+                    pipeline_name="test-pipeline",
+                    run_id="previous-run",
+                    state=DocumentChunkingCheckpointState(document_state=previous),
+                ),
+            )
+            # Like the real provider, the current checkpoint is seeded from the last one.
+            handler.state_provider.get_current_checkpoint.return_value = (  # type: ignore[attr-defined]
+                handler.create_checkpoint()
+            )
+            source.state_handler = handler
+        else:
+            source.document_state = previous
+
+        self._serve(source, scroll_urns)
+        return source
+
+    def _serve(
+        self, source: DataHubDocumentsSource, scroll_urns: tuple[str, ...]
+    ) -> None:
+        """Answer the scroll with `scroll_urns`. Only the live document resolves; any
+        other listed URN is an orphan (an index entry whose entity is gone)."""
+        live_doc = TestOrphanedDocumentResilience._native_notion_doc(self.LIVE)
+
+        def _graphql(query: str, variables: Optional[dict] = None) -> dict:
+            assert "scrollAcrossEntities" in query
+            return {
+                "scrollAcrossEntities": {
+                    "nextScrollId": None,
+                    "searchResults": [{"entity": {"urn": u}} for u in scroll_urns],
+                }
+            }
+
+        source.graph.execute_graphql.side_effect = _graphql  # type: ignore[attr-defined]
+        source.graph.get_entities = Mock(  # type: ignore[attr-defined,method-assign]
+            side_effect=_batch_get({self.LIVE: _stored_aspects(live_doc)})
+        )
+
+    @staticmethod
+    def _tracked_urns(source: DataHubDocumentsSource) -> set[str]:
+        if source.state_handler is not None:
+            state = source.state_handler.get_current_state()
+            assert state is not None
+            return set(state.document_state)
+        return set(source.document_state)
+
+    @pytest.mark.parametrize("backend", ["local", "state_handler"])
+    def test_full_enumeration_drops_state_for_deleted_documents(self, ctx, backend):
+        source = self._make_source(ctx, backend)
+
+        list(source._process_batch_mode())
+
+        assert self._tracked_urns(source) == {self.LIVE}
+        assert source.report.num_documents_pruned_from_state == 1
+
+    @pytest.mark.parametrize("backend", ["local", "state_handler"])
+    def test_truncated_enumeration_keeps_state(self, ctx, backend):
+        # A full page without a continuation cursor means some live documents
+        # were never listed. Dropping their state would re-embed them next run.
+        source = self._make_source(ctx, backend, scroll_batch_size=1)
+
+        list(source._process_batch_mode())
+
+        assert self._tracked_urns(source) == {self.LIVE, self.DELETED}
+        assert source.report.num_documents_pruned_from_state == 0
+
+    @pytest.mark.parametrize("backend", ["local", "state_handler"])
+    def test_orphaned_index_entry_is_pruned(self, ctx, backend):
+        # The deleted document's search entry outlived it: listed, but unresolvable.
+        source = self._make_source(ctx, backend, scroll_urns=(self.LIVE, self.DELETED))
+
+        list(source._process_batch_mode())
+
+        assert self._tracked_urns(source) == {self.LIVE}
+
+    @pytest.mark.parametrize("backend", ["local", "state_handler"])
+    def test_empty_enumeration_keeps_state(self, ctx, backend):
+        # Zero listed documents is far likelier an index problem than an empty
+        # catalog; pruning against it would re-embed everything next run.
+        source = self._make_source(ctx, backend, scroll_urns=())
+
+        list(source._process_batch_mode())
+
+        assert self._tracked_urns(source) == {self.LIVE, self.DELETED}
+
+    @pytest.mark.parametrize("backend", ["local", "state_handler"])
+    def test_state_written_earlier_in_the_run_survives_prune(self, ctx, backend):
+        # E.g. a document embedded from an event before the event-mode fallback to
+        # batch: it may not be searchable yet, but its new hash must not be dropped.
+        source = self._make_source(ctx, backend)
+        source._update_document_state("urn:li:document:just-created", "fresh body")
+
+        list(source._process_batch_mode())
+
+        assert self._tracked_urns(source) == {self.LIVE, "urn:li:document:just-created"}
+
+    @pytest.mark.parametrize("listed", [(), (DELETED,)], ids=["empty", "all-orphans"])
+    @pytest.mark.parametrize("backend", ["local", "state_handler"])
+    def test_listing_without_live_documents_keeps_state_despite_writes(
+        self, ctx, backend, listed
+    ):
+        # Writes from earlier in the run must not make a listing with no live
+        # documents look usable, or the prune would keep only those writes.
+        source = self._make_source(ctx, backend, scroll_urns=listed)
+        source._update_document_state("urn:li:document:just-created", "fresh body")
+
+        list(source._process_batch_mode())
+
+        assert self._tracked_urns(source) == {
+            self.LIVE,
+            self.DELETED,
+            "urn:li:document:just-created",
+        }
+
+    @pytest.mark.parametrize("backend", ["local", "state_handler"])
+    def test_prune_uses_only_the_latest_listing(self, ctx, backend):
+        # An earlier scroll in the same run (e.g. before an event-mode fallback) must
+        # not keep documents the latest complete listing no longer returns.
+        source = self._make_source(ctx, backend, scroll_urns=(self.LIVE, self.DELETED))
+        list(source._scroll_document_urns())
+        self._serve(source, (self.LIVE,))
+
+        list(source._process_batch_mode())
+
+        assert self._tracked_urns(source) == {self.LIVE}
+
+
+def test_datahub_documents_does_not_embed_when_only_v3_enabled():
+    """V3 on with semantic search off must not start embedding generation."""
+    from datahub.ingestion.source.unstructured.chunking_config import EmbeddingConfig
+    from datahub.ingestion.source.unstructured.chunking_source import (
+        DocumentChunkingSource,
+    )
+
+    fake_graph = Mock()
+    fake_graph.execute_graphql.return_value = {
+        "appConfig": {
+            "semanticSearchConfig": {
+                "enabled": False,
+                "enabledEntities": ["document"],
+                "embeddingConfig": None,
+            },
+            "entityIndexV3": {"enabled": True},
+        }
+    }
+    resolved = DocumentChunkingSource.resolve_embedding_config(
+        EmbeddingConfig(), graph=fake_graph
+    )
+    assert resolved.provider is None
+    query = fake_graph.execute_graphql.call_args.kwargs["query"]
+    assert "entityIndexV3" in query
+
+
+class TestCheckpointHashWithinARun:
+    """A hash recorded earlier in a run must be visible to later events in the same
+    run, or an edit that is reverted before the run ends is skipped as unchanged."""
+
+    URN = "urn:li:document:revert"
+    TEXT_A = "Original body text of the document."
+    TEXT_B = "Edited body text of the document."
+    TEXT_BODY_BEFORE = "Earlier body text of the document."
+    JOB_NAME = "document_chunking"
+
+    @pytest.fixture
+    def ctx(self):
+        return PipelineContext(run_id="test-run", pipeline_name="test-pipeline")
+
+    @pytest.fixture
+    def mock_graph(self):
+        return patch(
+            "datahub.ingestion.source.datahub_documents.datahub_documents_source.DataHubGraph"
+        )
+
+    def _checkpointing_handler(
+        self, previous_hashes: dict[str, str], ignore_new_state: bool = False
+    ) -> DocumentChunkingStateHandler:
+        previous_state = DocumentChunkingCheckpointState(
+            document_state={
+                urn: {"content_hash": content_hash, "last_processed": "2026-11-01"}
+                for urn, content_hash in previous_hashes.items()
+            }
+        )
+        handler = TestStateStorage._make_state_handler(
+            stateful_ingestion=DocumentChunkingStatefulIngestionConfig(
+                enabled=True, ignore_new_state=ignore_new_state
+            ),
+            last_checkpoint=Checkpoint(
+                job_name=self.JOB_NAME,
+                pipeline_name="test-pipeline",
+                run_id="previous-run",
+                state=previous_state,
+            ),
+        )
+        # The state provider builds the current checkpoint on first read, seeded
+        # from the last committed one.
+        state_provider = handler.state_provider
+        assert isinstance(state_provider, Mock)
+        state_provider.get_current_checkpoint.return_value = handler.create_checkpoint()
+        return handler
+
+    @staticmethod
+    def _event(urn: str, text: str, version: int, **extra: Any) -> dict[str, Any]:
+        return {
+            "entityUrn": urn,
+            "aspectName": "documentInfo",
+            "aspect": json.dumps({"contents": {"text": text}, **extra}),
+            "systemMetadata": TestRefreshMarkerTokens._mcl_system_metadata(
+                1_000, str(version)
+            ),
+        }
+
+    @staticmethod
+    def _with_previous_body(event: dict[str, Any], body: str) -> dict[str, Any]:
+        """The MCL's previous documentInfo value, in the Avro union form the event carries."""
+        event["previousAspectValue"] = {
+            "com.linkedin.pegasus2avro.mxe.GenericAspect": {
+                "value": json.dumps({"contents": {"text": body}}),
+                "contentType": "application/json",
+            }
+        }
+        return event
+
+    def _embedded_texts(
+        self, source: DataHubDocumentsSource, events: list[dict[str, Any]]
+    ) -> list[str]:
+        embedded: list[str] = []
+
+        def record(doc: dict[str, Any]) -> Any:
+            embedded.append(doc["text"])
+            yield from ()
+            return True
+
+        with patch.object(
+            source, "_process_document_with_throttle", side_effect=record
+        ):
+            for event in events:
+                list(source._process_single_event(event))
+        return embedded
+
+    def _source_with_stuck_marker(
+        self, ctx: PipelineContext, mock_graph_cls: Mock
+    ) -> DataHubDocumentsSource:
+        source = DataHubDocumentsSource(ctx, _make_config())
+        source.config.incremental.enabled = True
+        # The profile and the entity marker stay at v1 for every read, as when the
+        # marker update for the source edits has not been delivered yet.
+        v1 = {
+            "sources": {
+                "documentInfo#contents.text": {"createdTime": 1_000, "version": 1}
+            }
+        }
+        semantic = {
+            "embeddings": {"cohere_embed_v3": {"current": True, "refreshMarker": v1}},
+            "refreshMarker": v1,
+        }
+
+        def get_entities(
+            entity_name: str,
+            urns: list[str],
+            aspects: Optional[list[str]] = None,
+            with_system_metadata: bool = False,
+        ) -> dict[str, dict[str, Any]]:
+            if aspects == ["semanticContent"]:
+                return {
+                    urn: {
+                        "semanticContent": (
+                            _StoredAspect(semantic),
+                            _system_metadata(1_000, "1"),
+                        )
+                    }
+                    for urn in urns
+                }
+            return {}
+
+        mock_graph_cls.return_value.get_entities.side_effect = get_entities
+        source.chunking_source.get_model_embedding_key = Mock(  # type: ignore[method-assign]
+            return_value="cohere_embed_v3"
+        )
+        return source
+
+    def test_state_handler_returns_a_hash_recorded_this_run(self):
+        handler = self._checkpointing_handler(
+            {self.URN: "hash-a", "urn:li:document:untouched": "hash-u"}
+        )
+
+        assert handler.get_document_hash(self.URN) == "hash-a"
+        handler.update_document_state(self.URN, "hash-b", "2026-11-20")
+
+        assert handler.get_document_hash(self.URN) == "hash-b"
+        assert handler.get_document_hash("urn:li:document:untouched") == "hash-u"
+        assert handler.get_document_hash("urn:li:document:unknown") is None
+
+    def test_edit_reverted_in_the_same_run_is_embedded_again(self, ctx, mock_graph):
+        with mock_graph as mock_graph_cls:
+            source = self._source_with_stuck_marker(ctx, mock_graph_cls)
+            source.state_handler = self._checkpointing_handler(
+                {self.URN: source._calculate_text_hash(self.TEXT_A)}
+            )
+
+            embedded = self._embedded_texts(
+                source,
+                [
+                    self._event(self.URN, self.TEXT_B, version=2),
+                    self._event(self.URN, self.TEXT_A, version=3),
+                    self._event(self.URN, self.TEXT_A, version=4, title="Renamed"),
+                ],
+            )
+
+        # The title-only bump at v4 leaves the text where the last embed put it.
+        assert embedded == [self.TEXT_B, self.TEXT_A]
+
+    def test_title_only_edit_is_not_embedded(self, ctx, mock_graph):
+        with mock_graph as mock_graph_cls:
+            source = self._source_with_stuck_marker(ctx, mock_graph_cls)
+            source.state_handler = self._checkpointing_handler(
+                {self.URN: source._calculate_text_hash(self.TEXT_A)}
+            )
+
+            embedded = self._embedded_texts(
+                source, [self._event(self.URN, self.TEXT_A, version=2, title="Renamed")]
+            )
+
+        assert embedded == []
+
+    def test_body_edit_under_override_with_lagging_marker_is_embedded(
+        self, ctx, mock_graph
+    ):
+        """The override keeps the embedded text at A while the body moves. The watched
+        body key moved past the profile, so the profile is re-embedded even though the
+        text is unchanged and the marker has not landed yet."""
+        with mock_graph as mock_graph_cls:
+            source = self._source_with_stuck_marker(ctx, mock_graph_cls)
+            source.state_handler = self._checkpointing_handler(
+                {self.URN: source._calculate_text_hash(self.TEXT_A)}
+            )
+            stuck = mock_graph_cls.return_value.get_entities.side_effect
+
+            def get_entities(
+                entity_name: str,
+                urns: list[str],
+                aspects: Optional[list[str]] = None,
+                with_system_metadata: bool = False,
+            ) -> dict[str, dict[str, Any]]:
+                if aspects == ["semanticText"]:
+                    return {
+                        urn: {
+                            "semanticText": (
+                                _StoredAspect({"text": self.TEXT_A}),
+                                _system_metadata(1_000, "1"),
+                            )
+                        }
+                        for urn in urns
+                    }
+                return stuck(entity_name, urns, aspects, with_system_metadata)
+
+            mock_graph_cls.return_value.get_entities.side_effect = get_entities
+
+            embedded = self._embedded_texts(
+                source,
+                [
+                    self._with_previous_body(
+                        self._event(self.URN, self.TEXT_B, version=2),
+                        self.TEXT_BODY_BEFORE,
+                    )
+                ],
+            )
+
+        assert embedded == [self.TEXT_A]
+
+    def test_title_only_edit_with_an_unchanged_body_is_not_embedded(
+        self, ctx, mock_graph
+    ):
+        """A previous value with the same body means the watched text did not move."""
+        with mock_graph as mock_graph_cls:
+            source = self._source_with_stuck_marker(ctx, mock_graph_cls)
+            source.state_handler = self._checkpointing_handler(
+                {self.URN: source._calculate_text_hash(self.TEXT_A)}
+            )
+
+            embedded = self._embedded_texts(
+                source,
+                [
+                    self._with_previous_body(
+                        self._event(self.URN, self.TEXT_A, version=2, title="Renamed"),
+                        self.TEXT_A,
+                    )
+                ],
+            )
+
+        assert embedded == []
+
+    def test_revert_in_the_same_run_is_embedded_when_new_state_is_ignored(
+        self, ctx, mock_graph
+    ):
+        """With ignore_new_state the run keeps no checkpoint of its own. The reverting event
+        matches the previous run's hash, so only its previous body shows the text moved."""
+        with mock_graph as mock_graph_cls:
+            source = self._source_with_stuck_marker(ctx, mock_graph_cls)
+            source.state_handler = self._checkpointing_handler(
+                {self.URN: source._calculate_text_hash(self.TEXT_A)},
+                ignore_new_state=True,
+            )
+
+            embedded = self._embedded_texts(
+                source,
+                [
+                    self._with_previous_body(
+                        self._event(self.URN, self.TEXT_B, version=2), self.TEXT_A
+                    ),
+                    self._with_previous_body(
+                        self._event(self.URN, self.TEXT_A, version=3), self.TEXT_B
+                    ),
+                ],
+            )
+
+        assert embedded == [self.TEXT_B, self.TEXT_A]
+
+    @pytest.mark.parametrize("previous", ["not json", "[1, 2]"])
+    def test_unreadable_previous_value_leaves_the_hash_decision(
+        self, ctx, mock_graph, previous
+    ):
+        """A previous value that is not an aspect object must not fail the event loop."""
+        with mock_graph as mock_graph_cls:
+            source = self._source_with_stuck_marker(ctx, mock_graph_cls)
+            source.state_handler = self._checkpointing_handler(
+                {self.URN: source._calculate_text_hash(self.TEXT_A)}
+            )
+            event = self._event(self.URN, self.TEXT_A, version=2, title="Renamed")
+            event["previousAspectValue"] = previous
+
+            embedded = self._embedded_texts(source, [event])
+
+        assert embedded == []
+
+
+_LINK_PATTERN_NAMES = (
+    "reference",
+    "link",
+    "image_link",
+    "image_reference",
+    "short_reference",
+    "short_image_ref",
+)
+
+
+def _texts(elements: list[dict[str, Any]]) -> str:
+    return "\n".join(e["text"] for e in elements)
+
+
+class TestMarkdownLinkGuard:
+    """CVE-2019-25781 workaround: Markdown link and image syntax is not parsed."""
+
+    def test_extension_removes_link_patterns(self):
+        import markdown
+
+        md = markdown.Markdown(extensions=[NoInlineLinksExtension()])
+        assert not [n for n in _LINK_PATTERN_NAMES if n in md.inlinePatterns]
+
+    @pytest.mark.parametrize("payload", ["[" * 32000, "![" * 8000, "[a](" * 4000])
+    def test_quadratic_inputs_are_fast(self, payload):
+        # Markdown directly, not partition_md: spaCy's tokenizer is separately slow
+        # on long punctuation runs, which the partition time limit covers.
+        import markdown
+
+        start = time.monotonic()
+        markdown.markdown(
+            payload, extensions=["tables", "fenced_code", NoInlineLinksExtension()]
+        )
+        assert time.monotonic() - start < 5
+
+    def test_link_syntax_kept_as_literal_text(self):
+        elements = TextPartitioner().partition_text(
+            "See [docs](https://x) here for the details."
+        )
+        assert "[docs](https://x)" in _texts(elements)
+
+    def test_documents_without_links_are_unchanged(self):
+        from unstructured.partition.md import partition_md
+
+        text = (
+            "# Runbook\n\nIntro paragraph with *emphasis* and `code`.\n\n"
+            "## Steps\n\n- first item\n- second item\n\n"
+            "| col_a | col_b |\n|---|---|\n| 1 | 2 |\n\n"
+            "```python\nprint('hi')\n```\n"
+        )
+
+        def shape(elements: list[dict[str, Any]]) -> list[tuple[str, str]]:
+            return [(e["type"], e["text"]) for e in elements]
+
+        assert shape(TextPartitioner().partition_text(text)) == shape(
+            [e.to_dict() for e in partition_md(text=text)]
+        )
+
+
+def _burn_cpu(seconds: float) -> None:
+    # The limit counts user CPU time, so the mocks must burn it: sleeping wouldn't
+    # count, and a tight loop over the clock is mostly system time.
+    deadline = time.process_time() + seconds
+    while time.process_time() < deadline:
+        total = 0
+        for i in range(20_000):
+            total += i
+
+
+def _slow_partition_md(**kwargs: Any) -> list:
+    _burn_cpu(5)
+    return []
+
+
+def _swallowing_partition_md(**kwargs: Any) -> list:
+    # Mimics a library with a broad `except` around slow work.
+    try:
+        _burn_cpu(5)
+    except PartitionTimeoutError:
+        pass
+    _burn_cpu(5)
+    return []
+
+
+def _catch_exception_loop_partition_md(**kwargs: Any) -> list:
+    # Mimics a per-item loop that catches Exception on every pass.
+    deadline = time.process_time() + 5
+    while time.process_time() < deadline:
+        try:
+            _burn_cpu(0.05)
+        except Exception:
+            pass
+    return []
+
+
+def _waiting_partition_md(**kwargs: Any) -> list:
+    time.sleep(1)
+    return []
+
+
+class TestPartitionTimeout:
+    # Measure partitioning CPU time, excluding profile initialization just as
+    # TextPartitioner does when arming its timer.
+
+    def test_config_default_timeout(self):
+        assert _make_config().partition_timeout_seconds == 30.0
+
+    @pytest.mark.parametrize("value", [-1, float("inf"), float("nan")])
+    def test_config_rejects_invalid_timeout(self, value):
+        with pytest.raises(ValueError):
+            _make_config(partition_timeout_seconds=value)
+
+    def test_existing_virtual_timer_is_left_alone(self):
+        previous = signal.signal(signal.SIGVTALRM, signal.SIG_IGN)
+        signal.setitimer(signal.ITIMER_VIRTUAL, 1000)
+        try:
+            TextPartitioner(timeout_seconds=5).partition_text("Some text.")
+            assert signal.getitimer(signal.ITIMER_VIRTUAL)[0] > 0
+            assert signal.getsignal(signal.SIGVTALRM) == signal.SIG_IGN
+        finally:
+            signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+            signal.signal(signal.SIGVTALRM, previous)
+
+    def test_timeout_passes_through_except_exception(self):
+        with patch(
+            "unstructured.partition.md.partition_md", _catch_exception_loop_partition_md
+        ):
+            TextPartitioner._preload_language_profiles()
+            start = time.process_time()
+            with pytest.raises(PartitionTimeoutError):
+                TextPartitioner(timeout_seconds=0.5).partition_text("some text")
+            assert time.process_time() - start < 2
+
+    def test_timeout_survives_a_swallowed_alarm(self):
+        with patch("unstructured.partition.md.partition_md", _swallowing_partition_md):
+            TextPartitioner._preload_language_profiles()
+            start = time.process_time()
+            with pytest.raises(PartitionTimeoutError):
+                TextPartitioner(timeout_seconds=0.5).partition_text("some text")
+            assert time.process_time() - start < 3
+        assert signal.getitimer(signal.ITIMER_VIRTUAL) == (0.0, 0.0)
+
+    def test_timer_left_armed_after_the_block_is_disarmed_not_raised(self):
+        # Simulates an alarm interrupting __exit__ before it disarms: the timer is
+        # still on after the limited block has returned.
+        def leave_armed() -> None:
+            _TimeLimit(0.2).__enter__()
+
+        def previous(signum: int, frame: Any) -> None:
+            pass
+
+        original = signal.signal(signal.SIGVTALRM, previous)
+        try:
+            leave_armed()
+            _burn_cpu(1)  # would raise PartitionTimeoutError into this code
+            assert signal.getitimer(signal.ITIMER_VIRTUAL) == (0.0, 0.0)
+            assert signal.getsignal(signal.SIGVTALRM) is previous
+        finally:
+            signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+            signal.signal(signal.SIGVTALRM, original)
+
+    def test_waiting_does_not_count_toward_the_limit(self):
+        # A busy or throttled machine stalls the process without using its CPU time.
+        with patch("unstructured.partition.md.partition_md", _waiting_partition_md):
+            TextPartitioner(timeout_seconds=0.3).partition_text("some text")
+
+    def test_language_profiles_load_before_the_time_limit(self):
+        from langdetect import detector_factory
+
+        with (
+            patch.object(detector_factory, "_factory", None),
+            patch("unstructured.partition.md.partition_md", _slow_partition_md),
+        ):
+            with pytest.raises(PartitionTimeoutError):
+                TextPartitioner(timeout_seconds=0.1).partition_text("some text")
+            # Fully loaded, not left half-built by an interrupted first load.
+            assert detector_factory._factory is not None
+            assert len(detector_factory._factory.get_lang_list()) == len(
+                os.listdir(detector_factory.PROFILES_DIRECTORY)
+            )
+
+    def test_timeout_fires_and_restores_handler(self):
+        def previous(signum: int, frame: Any) -> None:
+            pass
+
+        original = signal.signal(signal.SIGVTALRM, previous)
+        try:
+            with patch("unstructured.partition.md.partition_md", _slow_partition_md):
+                TextPartitioner._preload_language_profiles()
+                start = time.process_time()
+                with pytest.raises(PartitionTimeoutError):
+                    TextPartitioner(timeout_seconds=0.5).partition_text("some text")
+                assert time.process_time() - start < 2
+            assert signal.getsignal(signal.SIGVTALRM) is previous
+            assert signal.getitimer(signal.ITIMER_VIRTUAL) == (0.0, 0.0)
+        finally:
+            signal.signal(signal.SIGVTALRM, original)
+
+    def test_no_time_limit_off_main_thread(self):
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                TextPartitioner(timeout_seconds=0.5).partition_text("some text")
+            except BaseException as e:
+                errors.append(e)
+
+        with (
+            patch(
+                "unstructured.partition.md.partition_md",
+                Mock(return_value=[]),
+            ),
+            patch(
+                "datahub.ingestion.source.datahub_documents.text_partitioner.signal.signal"
+            ) as mock_signal,
+        ):
+            thread = threading.Thread(target=run)
+            thread.start()
+            thread.join()
+
+        assert not errors
+        mock_signal.assert_not_called()
+
+    @staticmethod
+    def _run_batch_with_timeout(
+        existing_semantic_content: Union[None, Exception],
+    ) -> tuple[DataHubDocumentsSource, list, Mock, Mock]:
+        """Batch-run two documents; the first one's partition times out."""
+        ctx = PipelineContext(run_id="test-run", pipeline_name="test-pipeline")
+        text = "Document text that takes too long to partition."
+        with patch(
+            "datahub.ingestion.source.datahub_documents.datahub_documents_source.DataHubGraph"
+        ):
+            source = DataHubDocumentsSource(ctx, _make_config())
+            source.config.incremental.enabled = True
+            mock_state_handler = Mock()
+            mock_state_handler.get_document_hash.return_value = "old-hash"
+            source.state_handler = mock_state_handler
+            docs = [
+                {"urn": "urn:li:document:slow", "text": text},
+                {"urn": "urn:li:document:next", "text": text},
+            ]
+            with (
+                patch.object(source, "_fetch_documents_graphql", return_value=docs),
+                patch.object(
+                    source.graph,
+                    "get_aspect",
+                    side_effect=existing_semantic_content,
+                    return_value=None,
+                ),
+                patch.object(
+                    source.text_partitioner,
+                    "partition_text",
+                    side_effect=[PartitionTimeoutError("slow"), [{"text": "ok"}]],
+                ),
+                patch.object(
+                    source.chunking_source,
+                    "process_elements_inline",
+                    return_value=iter([]),
+                ) as mock_process_elements,
+            ):
+                workunits = list(source._process_batch_mode())
+        return source, workunits, mock_state_handler, mock_process_elements
+
+    def test_timed_out_document_is_marked_and_hash_recorded(self):
+        source, workunits, state_handler, process_elements = (
+            self._run_batch_with_timeout(existing_semantic_content=None)
+        )
+
+        # A skip marker replaces embeddings built from an earlier version of the text.
+        assert len(workunits) == 1
+        aspect = workunits[0].metadata.aspect
+        assert isinstance(aspect, SemanticContentClass)
+        assert aspect.skipReason == "PARTITION_TIMEOUT"
+        assert aspect.embeddings == {}
+        assert source.report.num_documents_partition_timeout == 1
+        assert source.report.num_documents_failed == 0
+        # The run continued past the timed-out document.
+        process_elements.assert_called_once()
+        recorded = [
+            c.args[0] for c in state_handler.update_document_state.call_args_list
+        ]
+        assert "urn:li:document:slow" in recorded
+
+    def test_timed_out_document_retried_when_marker_cannot_be_built(self):
+        source, workunits, state_handler, process_elements = (
+            self._run_batch_with_timeout(
+                existing_semantic_content=RuntimeError("GMS unavailable")
+            )
+        )
+
+        assert workunits == []
+        assert source.report.num_documents_failed == 1
+        process_elements.assert_called_once()
+        recorded = [
+            c.args[0] for c in state_handler.update_document_state.call_args_list
+        ]
+        assert "urn:li:document:slow" not in recorded

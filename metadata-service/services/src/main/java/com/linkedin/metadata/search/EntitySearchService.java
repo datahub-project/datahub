@@ -65,6 +65,24 @@ public interface EntitySearchService {
       @Nonnull OperationContext opContext, @Nonnull String entityName, @Nonnull String docId);
 
   /**
+   * Updates or inserts a document in the V3 search-group index. Default is a no-op for
+   * implementations that do not write V3. Elasticsearch also no-ops when the V3 entity index is
+   * disabled.
+   */
+  default void upsertDocumentBySearchGroup(
+      @Nonnull OperationContext opContext,
+      @Nonnull String searchGroup,
+      @Nonnull String document,
+      @Nonnull String docId) {}
+
+  /**
+   * Deletes a document from the V3 search-group index. Default is a no-op for implementations that
+   * do not write V3. Elasticsearch also no-ops when the V3 entity index is disabled.
+   */
+  default void deleteDocumentBySearchGroup(
+      @Nonnull OperationContext opContext, @Nonnull String searchGroup, @Nonnull String docId) {}
+
+  /**
    * Appends a run id to the list for a certain document
    *
    * @param urn the urn of the user
@@ -203,6 +221,33 @@ public interface EntitySearchService {
   @Nonnull
   Map<Urn, IncidentStats> getActiveIncidentStats(
       @Nonnull OperationContext opContext, @Nonnull Set<Urn> entityUrns);
+
+  /**
+   * For each of {@code ingestionSourceUrns}, returns its newest execution request, and its newest
+   * successful and failed requests (as {@code IngestionSourceRunEvents} classifies statuses), by
+   * request time, computed in a single aggregation over the execution request index. Sources with
+   * no execution requests are absent from the returned map.
+   *
+   * @param opContext the operation context
+   * @param ingestionSourceUrns the ingestion sources to look up
+   * @return map of ingestion source urn -> {@link LatestIngestionRuns}
+   */
+  @Nonnull
+  default Map<Urn, LatestIngestionRuns> getLatestIngestionRuns(
+      @Nonnull OperationContext opContext, @Nonnull Set<Urn> ingestionSourceUrns) {
+    return getLatestIngestionRuns(opContext, ingestionSourceUrns, Set.of());
+  }
+
+  /**
+   * As {@link #getLatestIngestionRuns(OperationContext, Set)}, ignoring the execution requests in
+   * {@code excludedExecutionRequests}, e.g. runs being rolled back that the index may still show
+   * with their earlier status.
+   */
+  @Nonnull
+  Map<Urn, LatestIngestionRuns> getLatestIngestionRuns(
+      @Nonnull OperationContext opContext,
+      @Nonnull Set<Urn> ingestionSourceUrns,
+      @Nonnull Set<Urn> excludedExecutionRequests);
 
   /**
    * Gets a list of groups/entities that match given browse request.

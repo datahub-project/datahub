@@ -1,20 +1,24 @@
 import datetime
 import json
 import logging
+import time
 from dataclasses import dataclass
 from json import JSONDecodeError
 from typing import (
+    AbstractSet,
     Any,
     Dict,
     Iterable,
     List,
     MutableMapping,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
     Tuple,
     Union,
 )
+from urllib.parse import quote
 
 from looker_sdk.error import SDKError
 from looker_sdk.rtl.serialize import DeserializeError
@@ -29,8 +33,8 @@ from looker_sdk.sdk.api40.models import (
 )
 
 import datahub.emitter.mce_builder as builder
+from datahub.configuration.git import GitReference
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -68,11 +72,35 @@ from datahub.ingestion.source.looker.looker_common import (
     LookerUtil,
     ViewField,
     ViewFieldType,
+    extract_project_from_imported_file_path,
     gen_model_key,
     get_urn_looker_element_id,
+    https_repo_url_from_git_remote,
 )
 from datahub.ingestion.source.looker.looker_config import LookerDashboardSourceConfig
-from datahub.ingestion.source.looker.looker_lib_wrapper import LookerAPI
+from datahub.ingestion.source.looker.looker_constant import (
+    EXPLORE_GIT_LINK_LABEL,
+    LOOKER_DEFAULT_GIT_BRANCH,
+)
+from datahub.ingestion.source.looker.looker_lib_wrapper import (
+    BASIC_INGEST_REQUIRED_PERMISSIONS,
+    USAGE_INGEST_REQUIRED_PERMISSIONS,
+    LookerAPI,
+)
+from datahub.ingestion.source.looker.looker_selection import (
+    LOOK_HAS_NO_QUERY,
+    ON_A_KEPT_DASHBOARD,
+    SKIP_PERSONAL_FOLDERS,
+    LookFacts,
+    chart_id_verdict,
+    dashboard_id_verdict,
+    element_type_verdict,
+    folder_path_verdict,
+    is_personal_folder,
+    looker_folder_path,
+    personal_folder_verdict,
+    standalone_look_verdict,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
@@ -80,22 +108,45 @@ from datahub.metadata.com.linkedin.pegasus2avro.common import (
     Status,
 )
 from datahub.metadata.schema_classes import (
+    AuditStampClass,
     ChartTypeClass,
     EmbedClass,
     InputFieldClass,
     InputFieldsClass,
+    InstitutionalMemoryClass,
+    InstitutionalMemoryMetadataClass,
+    InstitutionalMemoryMetadataSettingsClass,
     OwnerClass,
     OwnershipTypeClass,
 )
+from datahub.sdk._utils import DEFAULT_ACTOR_URN
 from datahub.sdk.chart import Chart
 from datahub.sdk.container import Container
 from datahub.sdk.dashboard import Dashboard
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity
+from datahub.specific.aspect_helpers.institutional_memory import (
+    HasInstitutionalMemoryPatch,
+)
 from datahub.utilities.backpressure_aware_executor import BackpressureAwareExecutor
 from datahub.utilities.sentinels import Unset, unset
 
 logger = logging.getLogger(__name__)
+
+
+class ExploreGitLink(NamedTuple):
+    project_name: str
+    file_path: str
+    existing_urls: Set[str]
+
+
+class ExploreFetchResult(NamedTuple):
+    dataset: Optional[Dataset]
+    explore_id: str
+    start_time: datetime.datetime
+    end_time: datetime.datetime
+    # None means write nothing; otherwise the known links (empty means add-only).
+    git_link: Optional[ExploreGitLink]
 
 
 @dataclass
@@ -134,6 +185,10 @@ class DashboardProcessingResult:
         SourceCapabilityModifier.LOOKML_MODEL,
         SourceCapabilityModifier.LOOKER_FOLDER,
     ],
+)
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
 class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
     """
@@ -180,6 +235,13 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         # Explores we actually emitted, so we only attach usage stats to them
         self.explores_for_usage: List[looker_usage.LookerExploreForUsage] = []
 
+        self._project_git_refs: Dict[str, Optional[GitReference]] = {}
+        if config.extract_explore_git_links and ctx.graph is None:
+            self.reporter.info(
+                title="Explore Git links are add-only",
+                message="No DataHub connection to read existing links from, so an Explore's old Git link is not removed when its URL changes.",
+            )
+
     @staticmethod
     def test_connection(config_dict: dict) -> TestConnectionReport:
         test_report = TestConnectionReport()
@@ -189,27 +251,6 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
 
             test_report.basic_connectivity = CapabilityReport(capable=True)
             test_report.capability_report = {}
-
-            BASIC_INGEST_REQUIRED_PERMISSIONS = {
-                # TODO: Make this a bit more granular.
-                "access_data",
-                "explore",
-                "manage_models",
-                "see_datagroups",
-                "see_lookml",
-                "see_lookml_dashboards",
-                "see_looks",
-                "see_pdts",
-                "see_queries",
-                "see_schedules",
-                "see_sql",
-                "see_user_dashboards",
-                "see_users",
-            }
-
-            USAGE_INGEST_REQUIRED_PERMISSIONS = {
-                "see_system_activity",
-            }
 
             LookerDashboardSource._set_test_connection_capability(
                 test_report,
@@ -246,17 +287,17 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         test_report: TestConnectionReport,
         permissions: Set[str],
         perm: SourceCapability,
-        required: Set[str],
+        required: AbstractSet[str],
     ) -> None:
         assert test_report.capability_report is not None
 
-        if required.issubset(permissions):
+        if required <= permissions:
             test_report.capability_report[perm] = CapabilityReport(capable=True)
         else:
             missing = required - permissions
             test_report.capability_report[perm] = CapabilityReport(
                 capable=False,
-                error_message=f"Missing required permissions: {', '.join(missing)}",
+                failure_reason=f"Missing required permissions: {', '.join(missing)}",
             )
 
     @staticmethod
@@ -843,7 +884,7 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
 
     def _make_explore_containers(
         self,
-    ) -> Iterable[Union[Container, Dataset]]:
+    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit]]:
         if not self.source_config.emit_used_explores_only:
             explores_to_fetch = list(self.list_all_explores())
         else:
@@ -879,13 +920,18 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
             ((model, explore) for (_project, model, explore) in explores_to_fetch),
             max_workers=self.source_config.max_threads,
         ):
-            explore_dataset_entity, explore_id, start_time, end_time = future.result()
+            result = future.result()
             self.reporter.explores_scanned += 1
-            if explore_dataset_entity:
-                yield explore_dataset_entity
-            self.reporter.report_upstream_latency(start_time, end_time)
+            if result.dataset:
+                yield result.dataset
+                if result.git_link is not None:
+                    # Built here, not in the worker, so the project cache needs no lock.
+                    yield from self._make_explore_git_link(
+                        result.git_link, str(result.dataset.urn)
+                    )
+            self.reporter.report_upstream_latency(result.start_time, result.end_time)
             logger.debug(
-                f"Running time of fetch_one_explore for {explore_id}: {(end_time - start_time).total_seconds()}"
+                f"Running time of fetch_one_explore for {result.explore_id}: {(result.end_time - result.start_time).total_seconds()}"
             )
 
     def list_all_explores(self) -> Iterable[Tuple[Optional[str], str, str]]:
@@ -899,14 +945,7 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
                     continue
                 yield (model.project_name, model.name, explore.name)
 
-    def fetch_one_explore(
-        self, model: str, explore: str
-    ) -> Tuple[
-        Optional[Dataset],
-        str,
-        datetime.datetime,
-        datetime.datetime,
-    ]:
+    def fetch_one_explore(self, model: str, explore: str) -> ExploreFetchResult:
         start_time = datetime.datetime.now()
         looker_explore = self.explore_registry.get_explore(model, explore)
         explore_dataset_entity: Optional[Dataset] = None
@@ -926,12 +965,147 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
                     )
                 )
 
-        return (
-            explore_dataset_entity,
-            f"{model}:{explore}",
-            start_time,
-            datetime.datetime.now(),
+        git_link = None
+        if (
+            self.source_config.extract_explore_git_links
+            and explore_dataset_entity is not None
+            and looker_explore is not None
+            and looker_explore.project_name
+            and self._project_git_refs.get(looker_explore.project_name, unset)
+            is not None
+        ):
+            file_path = looker_explore.lookml_file_path
+            if file_path is None:
+                self.reporter.info(
+                    title="Explore has no LookML file link",
+                    message="Looker returned no usable LookML file link for this Explore, so it gets no Git link.",
+                    context=f"{model}:{explore}",
+                    log=False,
+                )
+            # shortcut: explores defined in an imported project get no link, since their
+            # repo is the imported project's; resolve that project if users ask for it.
+            elif extract_project_from_imported_file_path(file_path) is None:
+                # Read here, on the worker thread, so the GMS round trip runs in parallel
+                # with other Explore fetches instead of on the thread that drains them.
+                existing_urls = self._existing_git_link_urls(
+                    str(explore_dataset_entity.urn)
+                )
+                if existing_urls is not None:
+                    git_link = ExploreGitLink(
+                        project_name=looker_explore.project_name,
+                        file_path=file_path,
+                        existing_urls=existing_urls,
+                    )
+
+        return ExploreFetchResult(
+            dataset=explore_dataset_entity,
+            explore_id=f"{model}:{explore}",
+            start_time=start_time,
+            end_time=datetime.datetime.now(),
+            git_link=git_link,
         )
+
+    def _make_explore_git_link(
+        self, git_link: ExploreGitLink, explore_urn: str
+    ) -> List[MetadataWorkUnit]:
+        git_ref = self._get_project_git_ref(git_link.project_name)
+        if git_ref is None:
+            return []
+        url = git_ref.get_url_for_file_path(quote(git_link.file_path, safe="/"))
+        existing_urls = git_link.existing_urls
+        patch = HasInstitutionalMemoryPatch(explore_urn)
+        for stale_url in sorted(existing_urls - {url}):
+            patch.remove_institutional_memory_by_url_and_label(
+                stale_url, EXPLORE_GIT_LINK_LABEL
+            )
+        if url not in existing_urls:
+            patch.add_institutional_memory_by_url_and_label(
+                InstitutionalMemoryMetadataClass(
+                    url=url,
+                    description=EXPLORE_GIT_LINK_LABEL,
+                    createStamp=AuditStampClass(
+                        time=int(time.time() * 1000), actor=DEFAULT_ACTOR_URN
+                    ),
+                    settings=InstitutionalMemoryMetadataSettingsClass(
+                        showInAssetPreview=True
+                    ),
+                )
+            )
+        return [
+            MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
+            for mcp in patch.build()
+        ]
+
+    def _existing_git_link_urls(self, explore_urn: str) -> Optional[Set[str]]:
+        if self.ctx.graph is None:
+            return set()
+        try:
+            memory = self.ctx.graph.get_aspect(explore_urn, InstitutionalMemoryClass)
+        except Exception as e:
+            self.reporter.warning(
+                title="Could not read an Explore's existing links",
+                message="No Git link is written for this Explore this run; its existing links are left unchanged.",
+                context=explore_urn,
+                exc=e,
+            )
+            return None
+        return {
+            link.url
+            for link in (memory.elements if memory else [])
+            if link.description == EXPLORE_GIT_LINK_LABEL
+        }
+
+    def _get_project_git_ref(self, project_name: str) -> Optional[GitReference]:
+        # Failures (None) are cached too, so each project is fetched and warned about once.
+        if project_name not in self._project_git_refs:
+            self._project_git_refs[project_name] = self._fetch_project_git_ref(
+                project_name
+            )
+        return self._project_git_refs[project_name]
+
+    def _fetch_project_git_ref(self, project_name: str) -> Optional[GitReference]:
+        try:
+            project = self.looker_api.project(project_name)
+        except (SDKError, DeserializeError) as e:
+            self.reporter.warning(
+                title="Failed to fetch Looker project",
+                message="Explores in this project get no new or updated Git link; existing links are left unchanged. The API key may lack permission to read project settings.",
+                context=project_name,
+                exc=e,
+            )
+            return None
+        if not project.git_remote_url:
+            self.reporter.warning(
+                title="Looker project has no Git remote",
+                message="Explores in this project get no new or updated Git link; existing links are left unchanged.",
+                context=project_name,
+            )
+            return None
+        repo = https_repo_url_from_git_remote(project.git_remote_url)
+        if repo is None:
+            # The remote itself is not echoed: it may carry credentials.
+            self.reporter.warning(
+                title="Malformed Git remote for Explore links",
+                message="The project's Git remote is not a URL or [user@]host:path remote; explores in this project get no new or updated Git link; existing links are left unchanged.",
+                context=project_name,
+            )
+            return None
+        try:
+            return GitReference(
+                repo=repo,
+                branch=quote(
+                    project.git_production_branch_name or LOOKER_DEFAULT_GIT_BRANCH,
+                    safe="/",
+                ),
+            )
+        except ValueError as e:
+            self.reporter.warning(
+                title="Unsupported Git host for Explore links",
+                message="Only github.com and gitlab.com remotes are supported; explores in this project get no new or updated Git link; existing links are left unchanged.",
+                context=f"{project_name}: {repo}",
+                exc=e,
+            )
+            return None
 
     def _emit_folder_as_container(self, folder: LookerFolder) -> Iterable[Container]:
         if folder.id not in self.processed_folders:
@@ -970,7 +1144,7 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         # Step 1: Emit metadata for each Chart inside the Dashboard.
         chart_events: List[Chart] = []
         for element in looker_dashboard.dashboard_elements:
-            if element.type == "vis":
+            if element_type_verdict(element.type).included:
                 chart_events.extend(
                     self._make_chart_entities(element, looker_dashboard)
                 )
@@ -1054,10 +1228,13 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
 
     def _get_folder_path(self, folder: FolderBase, client: LookerAPI) -> str:
         assert folder.id
-        ancestors = [
-            ancestor.name for ancestor in client.folder_ancestors(folder_id=folder.id)
-        ]
-        return "/".join(ancestors + [folder.name])
+        return looker_folder_path(
+            [
+                ancestor.name
+                for ancestor in client.folder_ancestors(folder_id=folder.id)
+            ],
+            folder.name,
+        )
 
     def _get_looker_dashboard(self, dashboard: LookerAPIDashboard) -> LookerDashboard:
         self.reporter.accessed_dashboards += 1
@@ -1074,8 +1251,9 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         )
         for element in elements:
             self.reporter.report_charts_scanned()
-            if element.id is not None and not self.source_config.chart_pattern.allowed(
-                element.id
+            if (
+                element.id is not None
+                and not chart_id_verdict(self.source_config, element.id).included
             ):
                 self.reporter.report_charts_dropped(element.id)
                 continue
@@ -1229,13 +1407,9 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         self, dashboard_object: LookerAPIDashboard
     ) -> bool:
         """Check if dashboard should be skipped due to being in personal folder."""
-        if not self.source_config.skip_personal_folders:
-            return False
-
-        if dashboard_object.folder is not None and (
-            dashboard_object.folder.is_personal
-            or dashboard_object.folder.is_personal_descendant
-        ):
+        if not personal_folder_verdict(
+            self.source_config, is_personal_folder(dashboard_object.folder)
+        ).included:
             self.reporter.info(
                 title="Dropped Dashboard",
                 message="Dropped due to being a personal folder",
@@ -1250,12 +1424,9 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         self, looker_dashboard: LookerDashboard
     ) -> bool:
         """Check if dashboard should be skipped based on folder path pattern."""
-        if (
-            looker_dashboard.folder_path is not None
-            and not self.source_config.folder_path_pattern.allowed(
-                looker_dashboard.folder_path
-            )
-        ):
+        if not folder_path_verdict(
+            self.source_config, looker_dashboard.folder_path
+        ).included:
             logger.debug(
                 f"Folder path {looker_dashboard.folder_path} is denied in folder_path_pattern"
             )
@@ -1478,31 +1649,46 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
         )
 
         for look in all_looks:
-            # Skip looks that are already referenced from a dashboard
             if look.id is None:
                 logger.warning("Encountered Look with no ID, skipping.")
                 continue
 
-            if look.id in self.reachable_look_registry:
+            verdict = standalone_look_verdict(
+                self.source_config,
+                LookFacts(
+                    on_kept_dashboard=look.id in self.reachable_look_registry,
+                    has_query=look.query_id is not None,
+                    personal=is_personal_folder(look.folder),
+                ),
+            )
+            # Skip looks that are already referenced from a dashboard
+            if verdict.excluded_by == ON_A_KEPT_DASHBOARD:
                 continue
 
-            if look.query_id is None:
+            if verdict.excluded_by == LOOK_HAS_NO_QUERY:
                 logger.info(f"query_id is None for look {look.title}({look.id})")
                 continue
 
-            # Skip looks in personal folders if configured
-            if self.source_config.skip_personal_folders:
-                if look.folder is not None and (
-                    look.folder.is_personal or look.folder.is_personal_descendant
-                ):
-                    self.reporter.info(
-                        title="Dropped Look",
-                        message="Dropped due to being a personal folder",
-                        context=f"Look ID: {look.id}",
-                    )
+            if verdict.excluded_by == SKIP_PERSONAL_FOLDERS:
+                self.reporter.info(
+                    title="Dropped Look",
+                    message="Dropped due to being a personal folder",
+                    context=f"Look ID: {look.id}",
+                )
 
-                    self.reporter.report_charts_dropped(look.id)
-                    continue
+                self.reporter.report_charts_dropped(look.id)
+                continue
+
+            # Unreachable today (the switch is on here and deleted is not
+            # judged); a rule added to standalone_look_verdict still drops.
+            if not verdict.included:
+                self.reporter.info(
+                    title="Dropped Look",
+                    message=f"Dropped by {verdict.excluded_by}",
+                    context=f"Look ID: {look.id}",
+                )
+                self.reporter.report_charts_dropped(look.id)
+                continue
 
             # Fetch the Look's query and filter to allowed fields
             query: Optional[Query] = None
@@ -1578,7 +1764,7 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
             for dashboard_id in all_dashboard_ids:
                 if dashboard_id is None:
                     continue
-                if not self.source_config.dashboard_pattern.allowed(dashboard_id):
+                if not dashboard_id_verdict(self.source_config, dashboard_id).included:
                     self.reporter.report_dashboards_dropped(dashboard_id)
                 else:
                     filtered_dashboard_ids.append(dashboard_id)
@@ -1672,10 +1858,8 @@ class LookerDashboardSource(TestableSource, StatefulIngestionSourceBase):
             self.source_config.tag_measures_and_dimensions
             and self.reporter.explores_scanned > 0
         ):
-            # Emit tag MCPs for measures and dimensions if we produced any explores:
-            # Tags MCEs are converted to MCPs
-            for tag_mce in LookerUtil.get_tag_mces():
-                yield from auto_workunit(mcps_from_mce(tag_mce))
+            # Emit tag definitions for measures and dimensions if we produced any explores:
+            yield from LookerUtil.gen_tag_workunits()
 
         # Extract usage history is enabled
         if self.source_config.extract_usage_history:

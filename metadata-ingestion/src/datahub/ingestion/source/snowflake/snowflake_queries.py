@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Union
 
 import pydantic
 from typing_extensions import Self
@@ -22,13 +22,23 @@ from datahub.configuration.time_window_config import (
 )
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.api.decorators import SupportStatus, config_class, support_status
+from datahub.ingestion.api.decorators import (
+    SupportStatus,
+    capability,
+    config_class,
+    support_status,
+)
 from datahub.ingestion.api.report import Report
-from datahub.ingestion.api.source import Source, SourceReport
+from datahub.ingestion.api.source import Source, SourceCapability, SourceReport
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.source.snowflake.constants import SnowflakeObjectDomain
+from datahub.ingestion.source.snowflake.constants import (
+    INTERACTIVE_TABLE_CREATE_RE,
+    SnowflakeObjectDomain,
+    has_target_lag_property,
+    rewrite_interactive_table_create,
+)
 from datahub.ingestion.source.snowflake.snowflake_config import (
     DEFAULT_TEMP_TABLES_PATTERNS,
     QueryDedupStrategyType,
@@ -86,6 +96,11 @@ from datahub.utilities.perf_timer import PerfTimer
 logger = logging.getLogger(__name__)
 
 _SYS_VIEW_PLACEHOLDER_PREFIX = "$SYS_VIEW_"
+
+# Snowflake's per-refresh bookkeeping statement for a dynamic table
+# (`alter dynamic table /* NAME */ identifier(<id>) refresh at <ts>`), as tagged in QUERY_HISTORY.
+REFRESH_DYNAMIC_TABLE_QUERY_TYPE = "REFRESH_DYNAMIC_TABLE_AT_REFRESH_VERSION"
+CREATE_TABLE_AS_SELECT_QUERY_TYPE = "CREATE_TABLE_AS_SELECT"
 
 
 @dataclass(frozen=True)
@@ -207,16 +222,24 @@ class SnowflakeQueriesExtractorReport(Report):
     audit_log_load_timer: PerfTimer = dataclasses.field(default_factory=PerfTimer)
     aggregator_generate_timer: PerfTimer = dataclasses.field(default_factory=PerfTimer)
 
+    # Best-effort path (the intended one, not confirmed) for a cleanup-failure
+    # warning to cite. Recorded here, not read from local_temp_path in the
+    # finally, which mkdtemps on access and would leave a stray dir on error.
+    audit_log_path: Optional[str] = None
+
     sql_aggregator: Optional[SqlAggregatorReport] = None
     stored_proc_lineage: Optional[StoredProcLineageReport] = None
 
     num_ddl_queries_dropped: int = 0
+    num_dynamic_table_refresh_stmts_filtered: int = 0
+    num_dynamic_table_write_stmts_filtered: int = 0
     num_stream_queries_observed: int = 0
     num_stream_queries_clean_fast_path: int = 0
     num_stream_bypass_by_query_type: Dict[str, int] = dataclasses.field(
         default_factory=dict
     )
     num_create_temp_view_queries_observed: int = 0
+    num_interactive_table_ctas_observed: int = 0
     num_audit_rows_missing_object_name: int = 0
     num_audit_rows_unknown_dollar_prefix: int = 0
     num_query_type_counts: Dict[str, int] = dataclasses.field(default_factory=dict)
@@ -245,6 +268,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         graph: Optional[DataHubGraph] = None,
         schema_resolver: Optional[SchemaResolver] = None,
         discovered_tables: Optional[List[str]] = None,
+        dynamic_table_identifiers: Optional[Set[str]] = None,
     ):
         self.connection = connection
 
@@ -253,6 +277,13 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         self.filters = filters
         self.identifiers = identifiers
         self.discovered_tables = set(discovered_tables) if discovered_tables else None
+        # Dynamic tables whose query-log rows are suppressed (see _row_modifies_dynamic_table). Held
+        # by reference to schema-gen's set, not copied, so construction order vs discovery is moot.
+        self.dynamic_table_identifiers = (
+            dynamic_table_identifiers
+            if dynamic_table_identifiers is not None
+            else set()
+        )
         self.redundant_run_skip_handler = redundant_run_skip_handler
 
         self._structured_report = structured_report
@@ -361,6 +392,41 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
             name, SnowflakeObjectDomain.TABLE
         )
 
+    def _row_modifies_dynamic_table(self, row: Dict[str, Any]) -> bool:
+        """True if a query-log row writes a known dynamic table. Those rows are the table's own
+        refresh; their derived lineage is spurious (self-loops, phantom column lineage), so the caller
+        drops them and lets the definition/INPUTS path be authoritative for dynamic-table lineage.
+
+        Scope is intentionally the schema-discovered dynamic tables (the ones that also receive
+        definition/INPUTS lineage). DTs only the standalone queries source or allowlist-only DBs
+        surface are left unsuppressed: they have no replacement lineage."""
+        if not self.dynamic_table_identifiers:
+            return False
+        objects_modified = row.get("OBJECTS_MODIFIED")
+        if isinstance(objects_modified, str):
+            try:
+                objects_modified = json.loads(objects_modified)
+            except json.JSONDecodeError:
+                return False
+            # Reuse this parse downstream; OBJECTS_MODIFIED is the largest column in the row.
+            row["OBJECTS_MODIFIED"] = objects_modified
+        # Runs outside the per-row try/except, so an unexpected non-list shape must return, not raise:
+        # a raise here would abort the whole query-log stage rather than skip one row.
+        if not isinstance(objects_modified, list):
+            return False
+        for obj in objects_modified:
+            if not isinstance(obj, dict):
+                continue
+            name = obj.get("objectName")
+            if not isinstance(name, str) or not name:
+                continue
+            identifier = self.identifiers.get_dataset_identifier_from_qualified_name(
+                name
+            )
+            if identifier in self.dynamic_table_identifiers:
+                return True
+        return False
+
     def get_workunits_internal(
         self,
     ) -> Iterable[MetadataWorkUnit]:
@@ -369,6 +435,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
 
         # TODO: Add some logic to check if the cached audit log is stale or not.
         audit_log_file = self.local_temp_path / "audit_log.sqlite"
+        self.report.audit_log_path = str(audit_log_file)
         use_cached_audit_log = audit_log_file.exists()
 
         if self.config.local_temp_path is None:
@@ -466,10 +533,11 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     users[row["NAME"]] = row["EMAIL"]
                     self.report.num_users += 1
                 except Exception as e:
+                    # The exception text can quote row values, so only DEBUG gets it.
+                    logger.debug("Error parsing user row", exc_info=True)
                     self.structured_reporter.warning(
                         "Error parsing user row",
-                        context=f"{row}",
-                        exc=e,
+                        context=type(e).__name__,
                     )
         return users
 
@@ -498,10 +566,13 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                         )
                     )
                 except Exception as e:
+                    logger.debug("Error parsing copy history row", exc_info=True)
                     self.structured_reporter.warning(
                         "Error parsing copy history row",
-                        context=f"{row}",
-                        exc=e,
+                        context=(
+                            f"downstream table {row.get('DOWNSTREAM_TABLE_NAME')}: "
+                            f"{type(e).__name__}"
+                        ),
                     )
                 else:
                     if result:
@@ -538,13 +609,28 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     logger.info(f"Processed {i} query log rows so far")
 
                 assert isinstance(row, dict)
+
+                # Every dynamic-table refresh normalizes to the same DataHub query fingerprint, so
+                # keeping them cross-attributes one table's upstreams onto others. Dropped for every
+                # config (unlike the DT-scoped OBJECTS_MODIFIED check below). Skipping the whole row
+                # also drops its usage/operation signal, which is intended: a refresh is
+                # Snowflake-internal, not user activity, so it should not count as usage of the sources.
+                if row.get("QUERY_TYPE") == REFRESH_DYNAMIC_TABLE_QUERY_TYPE:
+                    self.report.num_dynamic_table_refresh_stmts_filtered += 1
+                    continue
+
+                # A statement that writes a dynamic table names it in OBJECTS_MODIFIED.
+                if self._row_modifies_dynamic_table(row):
+                    self.report.num_dynamic_table_write_stmts_filtered += 1
+                    continue
+
                 try:
                     yield from self._parse_audit_log_row(row, users)
                 except Exception as e:
+                    logger.debug("Error parsing query log row", exc_info=True)
                     self.structured_reporter.warning(
                         "Error parsing query log row",
-                        context=f"{row}",
-                        exc=e,
+                        context=f"query {row.get('QUERY_ID')}: {type(e).__name__}",
                     )
 
     @classmethod
@@ -553,6 +639,29 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
             re.search(r"\bTEMP\b", query_text, re.IGNORECASE) is not None
             or re.search(r"\bTEMPORARY\b", query_text, re.IGNORECASE) is not None
         )
+
+    def _interactive_table_ctas_query(
+        self,
+        snowflake_query_type: str,
+        objects_modified: List[Dict[str, Any]],
+        query_text: str,
+    ) -> Optional[str]:
+        """Parseable text for a CTAS into an interactive table, else None.
+
+        ACCESS_HISTORY leaves objects_modified empty for CREATE INTERACTIVE TABLE ... AS SELECT
+        (observed live), so the target is only recoverable by parsing the query text. A
+        TARGET_LAG create is skipped: that table's lineage comes from its definition, and the
+        dynamic-table refresh suppression cannot match a row with no objects_modified.
+        """
+        if (
+            snowflake_query_type != CREATE_TABLE_AS_SELECT_QUERY_TYPE
+            or objects_modified
+            or INTERACTIVE_TABLE_CREATE_RE.search(query_text) is None
+            or has_target_lag_property(query_text)
+        ):
+            return None
+        self.report.num_interactive_table_ctas_observed += 1
+        return rewrite_interactive_table_create(query_text)
 
     @staticmethod
     def _classify_audit_log_objects(
@@ -607,7 +716,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
 
         res = {}
         for key, value in row.items():
-            if key in json_fields and value:
+            if key in json_fields and isinstance(value, str) and value:
                 value = json.loads(value)
             key = key.lower()
             res[key] = value
@@ -704,6 +813,10 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         is_multi_target: bool = len(objects_modified) > 1
         is_create_view = query_type == QueryType.CREATE_VIEW
         is_create_temp_view = is_create_view and self._has_temp_keyword(query_text)
+        interactive_ctas_query = self._interactive_table_ctas_query(
+            snowflake_query_type, objects_modified, query_text
+        )
+        query_text = interactive_ctas_query or query_text
 
         stream_clean: bool = (
             has_stream_objects
@@ -718,7 +831,11 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         # proceed to the PreparsedQuery path to preserve native CLL from directSources.
         # CREATE TEMPORARY VIEW takes the bypass regardless of stream presence because
         # sqlglot resolves temp-view references correctly without audit-log metadata.
-        if (has_stream_objects and not stream_clean) or is_create_temp_view:
+        if (
+            (has_stream_objects and not stream_clean)
+            or is_create_temp_view
+            or interactive_ctas_query is not None
+        ):
             if has_stream_objects:
                 self.report.num_stream_queries_observed += 1
                 self.report.num_stream_bypass_by_query_type[snowflake_query_type] = (
@@ -750,6 +867,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     query_text, self.identifiers.platform, fast=True
                 ),
                 extra_info=extra_info,
+                source_query_id=res["query_id"],
             )
             return
 
@@ -822,6 +940,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                             query_text, self.identifiers.platform, fast=True
                         ),
                         extra_info=extra_info,
+                        source_query_id=res["query_id"],
                     )
                     return
                 columns.add(self.identifiers.snowflake_column_identifier(column_name))
@@ -853,6 +972,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     query_text, self.identifiers.platform, fast=True
                 ),
                 extra_info=extra_info,
+                source_query_id=res["query_id"],
             )
             return
 
@@ -881,6 +1001,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     query_text, self.identifiers.platform, fast=True
                 ),
                 extra_info=extra_info,
+                source_query_id=res["query_id"],
             )
             return
 
@@ -1071,6 +1192,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
 
 @support_status(SupportStatus.GA)
 @config_class(SnowflakeQueriesSourceConfig)
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class SnowflakeQueriesSource(Source):
     def __init__(self, ctx: PipelineContext, config: SnowflakeQueriesSourceConfig):
         self.ctx = ctx

@@ -5,6 +5,7 @@ import com.linkedin.gms.factory.system_telemetry.usage.DataHubUsageSpanExporter;
 import com.linkedin.metadata.event.GenericProducer;
 import com.linkedin.metadata.utils.metrics.MetricSpanExporter;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import io.datahubproject.metadata.context.IngressLinkSampler;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.metadata.context.kafka.SpanProducerRecordResolver;
 import io.datahubproject.metadata.context.telemetry.EnrichingSpanProcessor;
@@ -65,6 +66,7 @@ public abstract class OpenTelemetryBaseFactory {
     return SystemTelemetryContext.builder()
         .metricUtils(metricUtils)
         .tracer(tracer(openTelemetry))
+        .textMapPropagator(openTelemetry.getPropagators().getTextMapPropagator())
         .usageSpanExporter(usageSpanExporter)
         .build();
   }
@@ -124,12 +126,27 @@ public abstract class OpenTelemetryBaseFactory {
 
                   return props;
                 })
+            .addResourceCustomizer(
+                (resource, configProperties) ->
+                    resource.merge(
+                        Resource.create(
+                            Attributes.of(
+                                SERVICE_NAME,
+                                getApplicationComponent() != null
+                                    ? getApplicationComponent()
+                                    : "default-service"))))
+            .addSamplerCustomizer(
+                (sampler, configProperties) ->
+                    // Preserve the caller's sampling decision when TracingInterceptor links an
+                    // inbound traceparent onto a new DataHub root span in link mode.
+                    IngressLinkSampler.wrap(sampler))
             .addTracerProviderCustomizer(
                 (sdkTracerProviderBuilder, configProperties) -> {
                   // Network/heavy exporters use async BatchSpanProcessor so span-end never blocks
                   // the request thread. BSP drops spans when the queue is full (bounded at 2048)
                   // rather than blocking the producer — this is the intended behavior.
-                  // Full sampling is retained: no sampler is configured, so every span is recorded.
+                  // Default OTel ParentBased(AlwaysOn) sampling (or OTEL_TRACES_SAMPLER if set)
+                  // is wrapped with IngressLinkSampler above.
                   //
                   // EXCEPTION — ConditionalLogSpanExporter (LOG_SPAN_EXPORTER) stays on a
                   // SimpleSpanProcessor (synchronous, same thread) ON PURPOSE. It decides
@@ -153,17 +170,7 @@ public abstract class OpenTelemetryBaseFactory {
                       .setIdGenerator(
                           SystemTelemetryContext.TRACE_ID_GENERATOR != null
                               ? SystemTelemetryContext.TRACE_ID_GENERATOR
-                              : io.opentelemetry.sdk.trace.IdGenerator
-                                  .random()) // Fallback for ID generator
-                      .setResource(
-                          Resource.getDefault()
-                              .merge(
-                                  Resource.create(
-                                      Attributes.of(
-                                          SERVICE_NAME,
-                                          getApplicationComponent() != null
-                                              ? getApplicationComponent()
-                                              : "default-service"))));
+                              : io.opentelemetry.sdk.trace.IdGenerator.random());
                   if (usageSpanExporter != null) {
                     sdkTracerProviderBuilder.addSpanProcessor(usageSpanExporter);
                   }

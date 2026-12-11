@@ -22,6 +22,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.client.EntityClientAspectRetriever;
 import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
@@ -31,8 +32,10 @@ import com.linkedin.metadata.models.SearchableFieldSpec;
 import com.linkedin.metadata.models.SearchableRefFieldSpec;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation.FieldType;
+import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.extractor.FieldExtractor;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.search.utils.SearchDocumentSanitizer;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -42,13 +45,16 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -60,7 +66,6 @@ import lombok.extern.slf4j.Slf4j;
  * Class that provides a utility function that transforms the snapshot object into a search document
  */
 @Slf4j
-@Setter
 @RequiredArgsConstructor
 public class SearchDocumentTransformer {
   // Number of elements to index for a given array.
@@ -73,12 +78,80 @@ public class SearchDocumentTransformer {
   private final int maxValueLength;
 
   /**
+   * When true, omit string-backed structured property values whose UTF-8 length exceeds {@link
+   * #keywordMaxLength} from the search document (they remain in primary storage).
+   */
+  private final boolean dropOversizedKeywordValuesFromIndex;
+
+  /**
+   * UTF-8 byte threshold for omitting string-backed structured properties from the search document.
+   * Callers pass {@link ESUtils#KEYWORD_MAXLENGTH} unless a different configured limit is in use.
+   */
+  private final int keywordMaxLength;
+
+  /**
    * Aspects that contain semantic/embedding data for vector search. These aspects are transformed
    * specially to extract embeddings and write them to the search index.
    */
   public static final Set<String> SEMANTIC_DATA_ASPECTS = Set.of("semanticContent");
 
   private static final String BROWSE_PATH_V2_DELIMITER = "␟";
+
+  /**
+   * Set while a Search V3 document is projected. That path reads structured-property definitions
+   * through the entity-client cache.
+   */
+  private static final ThreadLocal<Integer> V3_PROJECTION_DEPTH = ThreadLocal.withInitial(() -> 0);
+
+  /**
+   * Search V3 copies a business attribute's searchable fields only when this is set. The default
+   * stores the URN from the event. V2 expansion does not read this flag.
+   */
+  @Setter private boolean v3BusinessAttributeExpansionEnabled;
+
+  private List<SearchDocumentEnricher> enrichers = List.of();
+
+  public void setEnrichers(@Nullable List<SearchDocumentEnricher> enrichers) {
+    this.enrichers = enrichers == null ? List.of() : List.copyOf(enrichers);
+  }
+
+  public SearchDocumentTransformer(
+      final int maxArrayLength, final int maxObjectKeys, final int maxValueLength) {
+    this(maxArrayLength, maxObjectKeys, maxValueLength, false, ESUtils.KEYWORD_MAXLENGTH);
+  }
+
+  public static boolean v3ProjectionActive() {
+    return V3_PROJECTION_DEPTH.get() > 0;
+  }
+
+  public static void beginV3Projection() {
+    V3_PROJECTION_DEPTH.set(V3_PROJECTION_DEPTH.get() + 1);
+  }
+
+  public static void endV3Projection() {
+    int depth = V3_PROJECTION_DEPTH.get();
+    if (depth <= 1) {
+      V3_PROJECTION_DEPTH.remove();
+    } else {
+      V3_PROJECTION_DEPTH.set(depth - 1);
+    }
+  }
+
+  private static boolean v3Projection() {
+    return V3_PROJECTION_DEPTH.get() > 0;
+  }
+
+  @Nonnull
+  private static AspectRetriever structuredPropertyRetriever(
+      @Nonnull final OperationContext opContext) {
+    if (v3Projection() && opContext.getRetrieverContext() != null) {
+      AspectRetriever caching = opContext.getRetrieverContext().getCachingAspectRetriever();
+      if (caching instanceof EntityClientAspectRetriever) {
+        return caching;
+      }
+    }
+    return opContext.getAspectRetriever();
+  }
 
   public Optional<String> transformSnapshot(
       final RecordTemplate snapshot, final EntitySpec entitySpec, final Boolean forDelete) {
@@ -123,6 +196,26 @@ public class SearchDocumentTransformer {
       searchDocument.put(SYSTEM_CREATED_FIELD, auditStamp.getTime());
     }
     return searchDocument;
+  }
+
+  /**
+   * The document to write to a V2 base entity index: a copy without the semantic-only root fields
+   * ({@link SemanticEmbeddingMappings#V2_BASE_EXCLUDED_ROOT_FIELDS}), which belong to the semantic
+   * sidecar. Empty when stripping removed those fields and left nothing but {@code urn}, so a
+   * semanticContent-only event has nothing to write to the base index. A document that carried none
+   * of those fields is returned unchanged, including a urn-only one from an aspect with no
+   * searchable fields.
+   */
+  public static Optional<ObjectNode> toV2BaseIndexDocument(@Nonnull ObjectNode searchDocument) {
+    final ObjectNode copy = searchDocument.deepCopy();
+    boolean removedAny = false;
+    for (String field : SemanticEmbeddingMappings.V2_BASE_EXCLUDED_ROOT_FIELDS) {
+      removedAny |= copy.remove(field) != null;
+    }
+    if (removedAny && copy.size() == 1 && copy.has("urn")) {
+      return Optional.empty();
+    }
+    return Optional.of(copy);
   }
 
   /**
@@ -175,8 +268,17 @@ public class SearchDocumentTransformer {
       JsonNode currentValue = current.get(fieldName);
 
       if (currentValue == null) {
-        // Field was removed, set it to null
-        current.set(fieldName, JsonNodeFactory.instance.nullNode());
+        if ("structuredPropertyRankFeatures".equals(fieldName) && prevValue.isObject()) {
+          // rank_features rejects a null field and accepts nulls for individual feature keys.
+          ObjectNode removedFeatures = JsonNodeFactory.instance.objectNode();
+          prevValue
+              .fieldNames()
+              .forEachRemaining(
+                  feature -> removedFeatures.set(feature, JsonNodeFactory.instance.nullNode()));
+          current.set(fieldName, removedFeatures);
+        } else {
+          current.set(fieldName, JsonNodeFactory.instance.nullNode());
+        }
       } else if (currentValue.isObject() && prevValue.isObject()) {
         // Both are objects, recurse into them
         processFieldsForRemoval((ObjectNode) currentValue, prevValue);
@@ -194,8 +296,10 @@ public class SearchDocumentTransformer {
       final Boolean forDelete,
       final AuditStamp mclCreateAuditStamp)
       throws RemoteInvocationException, URISyntaxException {
+    final EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     final Map<SearchableFieldSpec, List<Object>> extractedSearchableFields =
-        FieldExtractor.extractFields(aspect, aspectSpec.getSearchableFieldSpecs(), maxValueLength);
+        FieldExtractor.extractFields(
+            aspect, entityDocumentFieldSpecs(entitySpec, aspectSpec), maxValueLength);
     final Map<SearchableRefFieldSpec, List<Object>> extractedSearchRefFields =
         FieldExtractor.extractFields(
             aspect, aspectSpec.getSearchableRefFieldSpecs(), maxValueLength);
@@ -208,7 +312,6 @@ public class SearchDocumentTransformer {
     searchDocument.put("urn", urn.toString());
 
     // Check if the entity has any searchable aspects
-    EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     boolean entityHasSearchableAspects = !entitySpec.getSearchableFieldSpecs().isEmpty();
 
     if (!extractedSearchableFields.isEmpty()
@@ -231,8 +334,12 @@ public class SearchDocumentTransformer {
     }
 
     if (STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectSpec.getName())) {
-      setStructuredPropertiesSearchValue(
-          opContext, new StructuredProperties(aspect.data()), searchDocument, forDelete);
+      // A delete MCL carries no record. The projector removes fields from the previous document,
+      // so there is nothing to read here. Dereferencing the record aborts the whole batch.
+      if (aspect != null) {
+        setStructuredPropertiesSearchValue(
+            opContext, new StructuredProperties(aspect.data()), searchDocument, forDelete);
+      }
       result = Optional.of(searchDocument);
     }
 
@@ -242,7 +349,36 @@ public class SearchDocumentTransformer {
       result = Optional.of(searchDocument);
     }
 
+    if (result.isPresent()) {
+      for (SearchDocumentEnricher enricher : enrichers) {
+        enricher.enrich(
+            opContext, urn, aspectSpec, aspect, searchDocument, Boolean.TRUE.equals(forDelete));
+      }
+    }
     return result;
+  }
+
+  /**
+   * A timeseries aspect is written into the entity document as a partial update, so a field it
+   * shares with a versioned aspect of the same entity (both include the same record, e.g.
+   * CustomProperties or ExternalReference) would replace that aspect's value on every event, or
+   * clear it when the event does not carry the field. The versioned aspect owns such a field.
+   */
+  private static List<SearchableFieldSpec> entityDocumentFieldSpecs(
+      @Nonnull final EntitySpec entitySpec, @Nonnull final AspectSpec aspectSpec) {
+    if (!aspectSpec.isTimeseries()) {
+      return aspectSpec.getSearchableFieldSpecs();
+    }
+    final Set<String> versionedFieldNames =
+        entitySpec.getAspectSpecs().stream()
+            .filter(spec -> !spec.isTimeseries())
+            .flatMap(spec -> spec.getSearchableFieldSpecs().stream())
+            .map(spec -> spec.getSearchableAnnotation().getFieldName())
+            .collect(Collectors.toSet());
+    return aspectSpec.getSearchableFieldSpecs().stream()
+        .filter(
+            spec -> !versionedFieldNames.contains(spec.getSearchableAnnotation().getFieldName()))
+        .collect(Collectors.toList());
   }
 
   public void setSearchableValue(
@@ -276,7 +412,14 @@ public class SearchDocumentTransformer {
                 } else {
                   hasValue = !fieldValues.isEmpty();
                 }
-                searchDocument.set(fieldName, JsonNodeFactory.instance.booleanNode(hasValue));
+                // Several fields in one aspect share this boolean. An empty source must not
+                // clear a true another source in this same aspect already published. A later
+                // aspect is its own document, so this guard cannot see it. Inline column
+                // documentation also declares hasDescription; Search V3 indexes that copy as
+                // hasDescription_1, and this write keeps the declared name.
+                if (hasValue || !searchDocument.path(fieldName).asBoolean(false)) {
+                  searchDocument.set(fieldName, JsonNodeFactory.instance.booleanNode(hasValue));
+                }
               }
             });
 
@@ -322,7 +465,10 @@ public class SearchDocumentTransformer {
           JsonNodeFactory.instance.numberNode((Long) mclCreatedAuditStamp.getTime()));
     }
 
-    if (isArray || (valueType == DataSchema.Type.MAP && !OBJECT_FIELD_TYPES.contains(fieldType))) {
+    if (isArray
+        || (valueType == DataSchema.Type.MAP
+            && !OBJECT_FIELD_TYPES.contains(fieldType)
+            && fieldType != FieldType.RANK_FEATURES)) {
       if (fieldType == FieldType.BROWSE_PATH_V2) {
         String browsePathV2Value = getBrowsePathV2Value(fieldValues);
         searchDocument.set(fieldName, JsonNodeFactory.instance.textNode(browsePathV2Value));
@@ -361,10 +507,22 @@ public class SearchDocumentTransformer {
           .subList(0, Math.min(fieldValues.size(), maxObjectKeys))
           .forEach(
               fieldValue -> {
-                String[] keyValues = fieldValue.toString().split("=");
+                String entry = fieldValue.toString();
+                String[] keyValues = entry.split("=");
                 String key = keyValues[0], value = "";
                 if (keyValues.length > 1) {
                   value = keyValues[1];
+                  if (fieldType == FieldType.RANK_FEATURES) {
+                    // A feature key may itself contain '='. The weight is the part after the last
+                    // '='. Split there, then keep only a key and weight the rank_features mapper
+                    // can index.
+                    int separator = entry.lastIndexOf('=');
+                    key = indexableRankFeatureKey(entry.substring(0, separator));
+                    value = entry.substring(separator + 1);
+                    if (key == null || !isIndexableRankFeatureWeight(value)) {
+                      return;
+                    }
+                  }
                   if (((MapDataSchema) fieldSpec.getPegasusSchema())
                       .getValues()
                       .getType()
@@ -472,6 +630,22 @@ public class SearchDocumentTransformer {
             && fieldSpec.getSearchableAnnotation().isSanitizeRichText()) {
           value = SearchDocumentSanitizer.sanitizeForIndexing(value);
         }
+        // Analyzed text is stored under a keyword parent. A term longer than Lucene's limit
+        // rejects the whole document, so the indexed value is cut on a UTF-8 boundary.
+        if (fieldType == FieldType.TEXT
+            || fieldType == FieldType.TEXT_PARTIAL
+            || fieldType == FieldType.WORD_GRAM) {
+          String truncated =
+              SearchDocumentSanitizer.truncateForIndexing(value, ESUtils.KEYWORD_MAXLENGTH);
+          if (truncated != null && !truncated.equals(value)) {
+            log.warn(
+                "Truncated field '{}' from {} bytes to fit the {}-byte OpenSearch term limit",
+                fieldSpec.getSearchableAnnotation().getFieldName(),
+                value.getBytes(StandardCharsets.UTF_8).length,
+                ESUtils.KEYWORD_MAXLENGTH);
+            value = truncated;
+          }
+        }
         return value.isEmpty()
             ? Optional.of(JsonNodeFactory.instance.nullNode())
             : Optional.of(JsonNodeFactory.instance.textNode(value));
@@ -514,8 +688,7 @@ public class SearchDocumentTransformer {
                     StructuredPropertyValueAssignment::getPropertyUrn, Collectors.toSet()));
 
     Map<Urn, Map<String, Aspect>> definitions =
-        opContext
-            .getAspectRetriever()
+        structuredPropertyRetriever(opContext)
             .getLatestAspectObjects(
                 opContext,
                 propertyMap.keySet(),
@@ -535,11 +708,10 @@ public class SearchDocumentTransformer {
         .entrySet()
         .forEach(
             propertyEntry -> {
+              Map<String, Aspect> propertyAspects = definitions.get(propertyEntry.getKey());
               Optional<StructuredPropertyDefinition> definition =
-                  Optional.ofNullable(
-                          definitions
-                              .get(propertyEntry.getKey())
-                              .get(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME))
+                  Optional.ofNullable(propertyAspects)
+                      .map(aspects -> aspects.get(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME))
                       .map(def -> new StructuredPropertyDefinition(def.data()));
 
               LogicalValueType logicalValueType =
@@ -558,6 +730,7 @@ public class SearchDocumentTransformer {
                 searchDocument.set(fieldName, JsonNodeFactory.instance.nullNode());
               } else {
                 ArrayNode arrayNode = JsonNodeFactory.instance.arrayNode();
+                int[] omittedOversized = new int[] {0};
 
                 propertyEntry
                     .getValue()
@@ -584,18 +757,40 @@ public class SearchDocumentTransformer {
                                                   JsonNodeFactory.instance.numberNode(doubleValue));
                                           break;
                                         default:
-                                          searchValue =
-                                              propertyValue.getString().isEmpty()
-                                                  ? Optional.empty()
-                                                  : Optional.of(
-                                                      JsonNodeFactory.instance.textNode(
-                                                          propertyValue.getString()));
+                                          if (propertyValue.getString() == null
+                                              || propertyValue.getString().isEmpty()) {
+                                            searchValue = Optional.empty();
+                                          } else if (dropOversizedKeywordValuesFromIndex
+                                              && ESUtils.exceedsKeywordMaxBytes(
+                                                  propertyValue.getString(), keywordMaxLength)) {
+                                            omittedOversized[0]++;
+                                            log.warn(
+                                                "Omitting structured property {} from the search"
+                                                    + " document: value is {} UTF-8 bytes, exceeding"
+                                                    + " keywordMaxLength {}",
+                                                propertyEntry.getKey(),
+                                                propertyValue
+                                                    .getString()
+                                                    .getBytes(StandardCharsets.UTF_8)
+                                                    .length,
+                                                keywordMaxLength);
+                                            searchValue = Optional.empty();
+                                          } else {
+                                            searchValue =
+                                                Optional.of(
+                                                    JsonNodeFactory.instance.textNode(
+                                                        propertyValue.getString()));
+                                          }
                                           break;
                                       }
                                       searchValue.ifPresent(arrayNode::add);
                                     }));
 
-                searchDocument.set(fieldName, arrayNode);
+                if (arrayNode.isEmpty() && omittedOversized[0] > 0) {
+                  searchDocument.set(fieldName, JsonNodeFactory.instance.nullNode());
+                } else {
+                  searchDocument.set(fieldName, arrayNode);
+                }
               }
             });
   }
@@ -608,11 +803,17 @@ public class SearchDocumentTransformer {
       searchDocument.set("embeddings", JsonNodeFactory.instance.nullNode());
       searchDocument.set("skipReason", JsonNodeFactory.instance.nullNode());
       searchDocument.set("skippedAt", JsonNodeFactory.instance.nullNode());
+      // V3 stores the entity marker at the document root. A delete has to null it or
+      // doc_as_upsert keeps the previous marker.
+      if (v3Projection()) {
+        searchDocument.set("refreshMarker", JsonNodeFactory.instance.nullNode());
+      }
       return;
     }
     try {
       // Direct pass-through - PDL camelCase matches OpenSearch camelCase
       ObjectMapper mapper = new ObjectMapper();
+      boolean projectProfileState = v3Projection();
       Object embeddings = aspect.data().get("embeddings");
       // An empty embeddings map (skip marker) must project as an explicit null: under
       // doc_as_upsert an empty object is a merge no-op, so {} could not clear a previous
@@ -622,7 +823,21 @@ public class SearchDocumentTransformer {
       if (embeddings instanceof Map && ((Map<?, ?>) embeddings).isEmpty()) {
         searchDocument.set("embeddings", JsonNodeFactory.instance.nullNode());
       } else {
-        searchDocument.set("embeddings", mapper.valueToTree(embeddings));
+        JsonNode embeddingsNode = mapper.valueToTree(embeddings);
+        // The V2 sidecar maps chunks and the source digest only. V3 mappings include the
+        // profile state, and the lift step copies whatever this projection wrote.
+        if (!projectProfileState) {
+          stripProfileControlFields(embeddingsNode);
+        }
+        searchDocument.set("embeddings", embeddingsNode);
+      }
+      if (projectProfileState) {
+        Object refreshMarker = aspect.data().get("refreshMarker");
+        searchDocument.set(
+            "refreshMarker",
+            refreshMarker != null
+                ? mapper.valueToTree(refreshMarker)
+                : JsonNodeFactory.instance.nullNode());
       }
       // Skip marker fields are ALWAYS set (value or explicit null): index updates merge via
       // doc_as_upsert, so omitting them after a real embed would leave a previous skip marker
@@ -645,6 +860,38 @@ public class SearchDocumentTransformer {
     }
   }
 
+  /**
+   * The V2 semantic sidecar maps chunks and sourceTextSha256 only. Control fields stay on the
+   * aspect and on the V3 document.
+   */
+  private static final List<String> PROFILE_CONTROL_FIELDS =
+      List.of(
+          "vectorState",
+          "workState",
+          "stateReason",
+          "policyVersion",
+          "current",
+          "refreshMarker",
+          "dirty",
+          "partial",
+          "contentHash",
+          "vectorDimension",
+          "textVersion");
+
+  private static void stripProfileControlFields(JsonNode embeddingsNode) {
+    if (!(embeddingsNode instanceof ObjectNode embeddings)) {
+      return;
+    }
+    embeddings
+        .fields()
+        .forEachRemaining(
+            entry -> {
+              if (entry.getValue() instanceof ObjectNode profile) {
+                profile.remove(PROFILE_CONTROL_FIELDS);
+              }
+            });
+  }
+
   public void setSearchableRefValue(
       @Nonnull final OperationContext opContext,
       final SearchableRefFieldSpec searchableRefFieldSpec,
@@ -660,7 +907,7 @@ public class SearchDocumentTransformer {
       searchDocument.set(fieldName, JsonNodeFactory.instance.nullNode());
       return;
     }
-    int depth = searchableRefFieldSpec.getSearchableRefAnnotation().getDepth();
+    int depth = refDepth(searchableRefFieldSpec);
     if (isArray) {
       ArrayNode arrayNode = JsonNodeFactory.instance.arrayNode();
       fieldValues
@@ -677,6 +924,20 @@ public class SearchDocumentTransformer {
     } else {
       searchDocument.set(fieldName, JsonNodeFactory.instance.nullNode());
     }
+  }
+
+  /**
+   * Depth to walk for this reference. Search V3 leaves a business attribute as the URN on the event
+   * unless expansion is enabled, so indexing that reference does not read the attribute.
+   */
+  private int refDepth(@Nonnull final SearchableRefFieldSpec searchableRefFieldSpec) {
+    SearchableRefAnnotation annotation = searchableRefFieldSpec.getSearchableRefAnnotation();
+    if (v3Projection()
+        && !v3BusinessAttributeExpansionEnabled
+        && BUSINESS_ATTRIBUTE_ENTITY_NAME.equals(annotation.getRefType())) {
+      return 0;
+    }
+    return annotation.getDepth();
   }
 
   private Optional<JsonNode> getNodeForRef(
@@ -744,7 +1005,7 @@ public class SearchDocumentTransformer {
                 String fieldName = spec.getSearchableRefAnnotation().getFieldName();
                 boolean isArray = spec.isArray();
                 if (!value.isEmpty()) {
-                  int newDepth = Math.min(depth - 1, spec.getSearchableRefAnnotation().getDepth());
+                  int newDepth = Math.min(depth - 1, refDepth(spec));
                   if (isArray) {
                     ArrayNode arrayNode = JsonNodeFactory.instance.arrayNode();
                     value
@@ -788,5 +1049,32 @@ public class SearchDocumentTransformer {
       }
     }
     return Optional.empty();
+  }
+
+  private static final Pattern RANK_FEATURE_KEY_SEPARATORS =
+      Pattern.compile("[.\\s\\u200b\\ufeff]+", Pattern.UNICODE_CHARACTER_CLASS);
+
+  @Nullable
+  private static String indexableRankFeatureKey(@Nonnull String rawTerm) {
+    String feature =
+        RANK_FEATURE_KEY_SEPARATORS
+            .matcher(rawTerm.strip())
+            .replaceAll(" ")
+            .strip()
+            .toLowerCase(Locale.ROOT);
+    if (feature.isEmpty()
+        || feature.getBytes(StandardCharsets.UTF_8).length > ESUtils.KEYWORD_MAXLENGTH) {
+      return null;
+    }
+    return feature;
+  }
+
+  private static boolean isIndexableRankFeatureWeight(@Nonnull String rawWeight) {
+    try {
+      float weight = Float.parseFloat(rawWeight);
+      return Float.isFinite(weight) && weight >= Float.MIN_NORMAL;
+    } catch (NumberFormatException e) {
+      return false;
+    }
   }
 }
