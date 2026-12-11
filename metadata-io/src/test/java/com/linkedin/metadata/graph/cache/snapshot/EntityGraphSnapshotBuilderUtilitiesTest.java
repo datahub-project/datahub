@@ -5,13 +5,17 @@ import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.GraphEdgeTriplet;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.ResolvedGraphEdge;
 import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.SearchEntity;
+import com.linkedin.metadata.search.utils.SearchResultUtils;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.testng.annotations.Test;
 
 public class EntityGraphSnapshotBuilderUtilitiesTest {
@@ -200,23 +204,39 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
                         "null",
                         "_aspects",
                         "{\"domains\":{\"domains\":[\"urn:li:domain:a\",\"urn:li:domain:b\"]}}")));
-    ResolvedGraphEdge domainsEdge =
-        ResolvedGraphEdge.builder()
-            .triplet(
-                GraphEdgeTriplet.builder()
-                    .sourceEntityType("dataProduct")
-                    .destinationEntityType("domain")
-                    .relationshipType("AssociatedWith")
-                    .build())
-            .aspectName("domains")
-            .searchField("domains")
-            .searchable(true)
-            .graphDirection(RelationshipDirection.OUTGOING)
-            .build();
-
     assertEquals(
-        EntityGraphSnapshotBuilder.relatedUrns(entity, domainsEdge),
+        EntityGraphSnapshotBuilder.relatedUrns(entity, domainsEdge()),
         List.of("urn:li:domain:a", "urn:li:domain:b"));
+  }
+
+  @Test
+  public void relatedUrnsReadsTheV3AspectCopyFromASearchHitSource() {
+    // A Search V3 hit as the backend returns it for the requested fields: the root is null and the
+    // aspect copy is a nested object, not a dotted key.
+    Map<String, Object> source = new HashMap<>();
+    source.put("urn", "urn:li:dataProduct:p");
+    source.put("domains", null);
+    source.put(
+        "_aspects",
+        Map.of("domains", Map.of("domains", List.of("urn:li:domain:a", "urn:li:domain:b"))));
+    ResolvedGraphEdge edge = domainsEdge();
+    List<String> requested = List.of("domains", EntityGraphSnapshotBuilder.storedFieldPath(edge));
+    ObjectMapper mapper = new ObjectMapper();
+
+    // Extra fields that hold only the requested keys.
+    SearchEntity requestedOnly =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:dataProduct:p"))
+            .setExtraFields(SearchResultUtils.toExtraFields(mapper, source, requested));
+    // Extra fields that hold every fetched source field.
+    SearchEntity allFetched =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:dataProduct:p"))
+            .setExtraFields(SearchResultUtils.toExtraFields(mapper, source));
+
+    List<String> expected = List.of("urn:li:domain:a", "urn:li:domain:b");
+    assertEquals(EntityGraphSnapshotBuilder.relatedUrns(requestedOnly, edge), expected);
+    assertEquals(EntityGraphSnapshotBuilder.relatedUrns(allFetched, edge), expected);
   }
 
   @Test
@@ -225,6 +245,21 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
         EntityGraphSnapshotBuilder.storedFieldPath(parentDomainEdge()),
         "_aspects.domainProperties.parentDomain");
     assertNull(EntityGraphSnapshotBuilder.storedFieldPath(parentDomainEdge("")));
+  }
+
+  private static ResolvedGraphEdge domainsEdge() {
+    return ResolvedGraphEdge.builder()
+        .triplet(
+            GraphEdgeTriplet.builder()
+                .sourceEntityType("dataProduct")
+                .destinationEntityType("domain")
+                .relationshipType("AssociatedWith")
+                .build())
+        .aspectName("domains")
+        .searchField("domains")
+        .searchable(true)
+        .graphDirection(RelationshipDirection.OUTGOING)
+        .build();
   }
 
   private static ResolvedGraphEdge parentDomainEdge() {

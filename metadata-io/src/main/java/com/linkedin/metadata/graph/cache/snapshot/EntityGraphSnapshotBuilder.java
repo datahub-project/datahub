@@ -826,14 +826,21 @@ public class EntityGraphSnapshotBuilder {
   }
 
   /**
-   * Reads {@code <aspect>.<field>} from the {@code _aspects} extra field, which a search hit
-   * carries as the JSON of the fetched {@code _aspects} subtree.
+   * Reads the {@code _aspects} copy of the field. A search hit carries it under the requested
+   * {@link #storedFieldPath} when extra fields hold only the requested keys, or inside the {@code
+   * _aspects} extra field (the JSON of the fetched subtree) when they hold every fetched source
+   * field.
    */
   @Nonnull
   static List<String> extractStoredRelatedUrns(
       @Nonnull SearchEntity entity, @Nonnull ResolvedGraphEdge resolved) {
-    if (storedFieldPath(resolved) == null || entity.getExtraFields() == null) {
+    String path = storedFieldPath(resolved);
+    if (path == null || entity.getExtraFields() == null) {
       return List.of();
+    }
+    List<String> byPath = parseUrns(entity.getExtraFields().get(path));
+    if (!byPath.isEmpty()) {
+      return byPath;
     }
     String aspects = entity.getExtraFields().get(MappingConstants.ASPECTS_FIELD_NAME);
     if (aspects == null || aspects.isBlank()) {

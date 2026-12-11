@@ -27,6 +27,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class SearchResultUtils {
 
+  /** Marks a requested extra field the source map does not hold. */
+  private static final Object MISSING = new Object();
+
   private SearchResultUtils() {}
 
   /**
@@ -67,8 +70,10 @@ public final class SearchResultUtils {
   }
 
   /**
-   * JSON-stringify only the requested {@code keys} from {@code sourceAsMap}. Missing keys are
-   * skipped. Empty or null {@code keys} yields an empty map.
+   * JSON-stringify only the requested {@code keys} from {@code sourceAsMap}. A dotted key that is
+   * not a top-level field, such as {@code _aspects.domainProperties.parentDomain}, is read from the
+   * nested objects the search backend returns for it and stored under the dotted key. Missing keys
+   * are skipped. Empty or null {@code keys} yields an empty map.
    */
   @Nonnull
   public static StringMap toExtraFields(
@@ -80,15 +85,39 @@ public final class SearchResultUtils {
       return stringMap;
     }
     for (String key : keys) {
-      if (key == null || key.isBlank() || !sourceAsMap.containsKey(key)) {
+      if (key == null || key.isBlank()) {
+        continue;
+      }
+      Object value =
+          sourceAsMap.containsKey(key) ? sourceAsMap.get(key) : nestedValue(sourceAsMap, key);
+      if (value == MISSING) {
         continue;
       }
       try {
-        stringMap.put(key, objectMapper.writeValueAsString(sourceAsMap.get(key)));
+        stringMap.put(key, objectMapper.writeValueAsString(value));
       } catch (IOException e) {
         log.warn("Failed to serialize extra field {}", key, e);
       }
     }
     return stringMap;
+  }
+
+  /**
+   * The value at a dotted {@code path} through nested objects, or {@link #MISSING} when a segment
+   * is absent or not an object.
+   */
+  @Nullable
+  private static Object nestedValue(@Nonnull Map<String, Object> source, @Nonnull String path) {
+    if (!path.contains(".")) {
+      return MISSING;
+    }
+    Object current = source;
+    for (String segment : path.split("\\.")) {
+      if (!(current instanceof Map<?, ?> map) || !map.containsKey(segment)) {
+        return MISSING;
+      }
+      current = map.get(segment);
+    }
+    return current;
   }
 }
