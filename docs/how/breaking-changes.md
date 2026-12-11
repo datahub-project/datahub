@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Request-per-minute limits hold with parallel requests ([#PR](https://github.com/datahub-project/datahub/pull/PR))
+### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
 
 **Affected config:** Mode recipes with `max_threads` above 1, and Vertex AI recipes with `rate_limit: true`. Mode with `max_threads` 1, BigQuery and document chunking use the same limiter from one thread at a time; they get only the change after a pause. Slack gets that change too. Its public channel listing counted each request twice, so it got at most half of `api_requests_per_min` (default 10 a minute); it now gets the full rate.
 
