@@ -232,6 +232,32 @@ class TestLookerModelFromDict:
             "sales_explore",
         ]
 
+    def test_local_wildcard_excludes_imported_projects(
+        self, lookml_project: LookMLProject
+    ) -> None:
+        local_view = lookml_project.write(
+            "views/events.view.lkml",
+            "view: events { sql_table_name: db.raw.events ;; }\n",
+        )
+        imported_refine = lookml_project.write(
+            "imported_projects/foreign/views/events_refine.view.lkml",
+            "view: +events { sql_table_name: db.clean.events ;; }\n",
+        )
+        lookml_project.projects["foreign"] = (
+            lookml_project.base_folder / "imported_projects" / "foreign"
+        )
+        model_path = lookml_project.write("models/data.model.lkml")
+
+        local_resolved = lookml_project.resolve_includes(["/**/*.view"], model_path)
+        assert [r.include for r in local_resolved] == [local_view]
+
+        explicit_resolved = lookml_project.resolve_includes(
+            ["//foreign/views/*.view"], model_path
+        )
+        assert explicit_resolved == [
+            ProjectInclude(project="foreign", include=imported_refine)
+        ]
+
 
 class TestDetermineViewFilePath:
     def test_returns_path_relative_to_base_folder(self) -> None:

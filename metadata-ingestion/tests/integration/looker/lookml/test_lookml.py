@@ -31,7 +31,10 @@ from datahub.ingestion.source.looker.lookml_config import (
 )
 from datahub.ingestion.source.looker.lookml_refinement import LookerRefinementResolver
 from datahub.ingestion.source.looker.lookml_source import LookMLSource
-from datahub.metadata.schema_classes import UpstreamLineageClass
+from datahub.metadata.schema_classes import (
+    UpstreamLineageClass,
+    ViewPropertiesClass,
+)
 from datahub.sdk.entity import Entity
 from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
 from datahub.testing import mce_helpers
@@ -217,6 +220,108 @@ def test_lookml_refinement_include_order(pytestconfig, tmp_path, mock_time):
         output_path=tmp_path / mce_out_file,
         golden_path=golden_path,
         fail_on_output_mces=True,
+    )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_lookml_refinement_view_parameters(pytestconfig, tmp_path, mock_time):
+    """
+    Refinements override view parameters such as sql_table_name and derived_table, and
+    can be defined in any LookML file: a view file, another .lkml file or the model file.
+    """
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/looker/lookml"
+    mce_out_file = "refinement_view_parameters_mces_output.json"
+
+    new_recipe = get_default_recipe(
+        f"{tmp_path}/{mce_out_file}",
+        f"{test_resources_dir}/lkml_refinement_samples/sample2",
+    )
+    new_recipe["source"]["config"]["process_refinements"] = True
+    new_recipe["source"]["config"]["project_name"] = "lkml_refinement_sample2"
+    new_recipe["source"]["config"]["connection_to_platform_map"] = {
+        "db-connection": {
+            "platform": "postgres",
+            "default_db": "db",
+            "default_schema": "public",
+        }
+    }
+    pipeline = Pipeline.create(new_recipe)
+    pipeline.run()
+    pipeline.pretty_print_summary()
+    pipeline.raise_from_status(raise_warnings=False)
+    assert pipeline.source.get_report().warnings.total_elements == 0
+
+    def view_urn(view_name: str) -> str:
+        return f"urn:li:dataset:(urn:li:dataPlatform:looker,lkml_refinement_sample2.view.{view_name},PROD)"
+
+    # Refinements are not emitted as separate views, and a refinement that adds
+    # extends does not drop the view it refines
+    assert {
+        urn
+        for urn in mce_helpers.get_entity_urns(str(tmp_path / mce_out_file))
+        if urn.startswith("urn:li:dataset:")
+    } == {
+        view_urn("orders"),
+        view_urn("customers"),
+        view_urn("events"),
+        view_urn("order_summary"),
+        view_urn("order_totals"),
+        view_urn("customer_orders_ndt"),
+        view_urn("audit_mixin"),
+    }
+
+    mcps = list(read_metadata_file(tmp_path / mce_out_file))
+    upstreams_by_view = {
+        mcp.entityUrn: [upstream.dataset for upstream in mcp.aspect.upstreams]
+        for mcp in mcps
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and isinstance(mcp.aspect, UpstreamLineageClass)
+    }
+    assert upstreams_by_view == {
+        # sql_table_name refined in a layer file, then overridden later in the model file
+        view_urn("orders"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.orders_final,PROD)"
+        ],
+        # sql_table_name refined in the model file, using a manifest constant
+        view_urn("customers"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.customers,PROD)"
+        ],
+        # sql_table_name refined in the model file BEFORE events.layer.lkml is included,
+        # so the later include wins in top-to-bottom model declaration order
+        view_urn("events"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.events_from_layer,PROD)"
+        ],
+        # derived_table sql refined in a plain .lkml file
+        view_urn("order_summary"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.orders,PROD)"
+        ],
+        # SQL-based derived_table refined with persist_for only keeps its original upstream
+        view_urn("order_totals"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.public.orders,PROD)"
+        ],
+        # Native derived_table refined with persist_for only keeps its explore_source upstream
+        view_urn("customer_orders_ndt"): [
+            "urn:li:dataset:(urn:li:dataPlatform:looker,model_1.explore.orders,PROD)"
+        ],
+        view_urn("audit_mixin"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.public.audit_mixin,PROD)"
+        ],
+    }
+
+    materialized_by_view = {
+        mcp.entityUrn: mcp.aspect.materialized
+        for mcp in mcps
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and isinstance(mcp.aspect, ViewPropertiesClass)
+    }
+    assert materialized_by_view[view_urn("order_totals")] is True
+    assert materialized_by_view[view_urn("customer_orders_ndt")] is True
+
+    golden_path = test_resources_dir / "refinement_view_parameters_golden.json"
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=tmp_path / mce_out_file,
+        golden_path=golden_path,
     )
 
 

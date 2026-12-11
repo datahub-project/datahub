@@ -1,5 +1,5 @@
 import pathlib
-from typing import Union
+from typing import List, Tuple, Union
 
 import lkml
 import lkml.simple
@@ -26,3 +26,30 @@ def load_lkml(path: Union[str, pathlib.Path]) -> dict:
 
     with open(path) as file:
         return lkml.load(file)
+
+
+def load_lkml_with_declaration_order(
+    path: Union[str, pathlib.Path],
+) -> Tuple[dict, List[Tuple[str, int]]]:
+    """Loads a LookML file and returns ``(parsed_dict, declaration_order)``.
+
+    ``declaration_order`` lists top-level ``include`` and ``view`` items in
+    source order as ``(kind, index)`` pairs indexing into ``parsed["includes"]``
+    and ``parsed["views"]``.
+    """
+    with open(path) as file:
+        tree = lkml.parse(file.read())
+
+    parsed = lkml.simple.DictVisitor().visit(tree)
+    declaration_order: List[Tuple[str, int]] = []
+    include_idx = 0
+    view_idx = 0
+    for item in tree.container.items:
+        if isinstance(item, lkml.tree.PairNode) and item.type.value == "include":
+            declaration_order.append(("include", include_idx))
+            include_idx += 1
+        elif isinstance(item, lkml.tree.BlockNode) and item.type.value == "view":
+            declaration_order.append(("view", view_idx))
+            view_idx += 1
+
+    return parsed, declaration_order
