@@ -8,6 +8,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -36,9 +37,11 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.openlineage.client.OpenLineage;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
@@ -308,13 +311,55 @@ public class LineageApiImplTest {
   }
 
   @Test
+  public void testRunEventWritesARunAlongsideTheJob() {
+    Set<String> types = assertDispatched(SAMPLE_START_EVENT);
+    assertTrue(types.containsAll(Set.of("dataFlow", "dataJob", "dataProcessInstance")), "" + types);
+  }
+
+  @Test
   public void testJobEventIsDispatchedAndIngested() {
-    assertDispatched(SAMPLE_JOB_EVENT);
+    Set<String> types = assertDispatched(SAMPLE_JOB_EVENT);
+    assertTrue(types.containsAll(Set.of("dataFlow", "dataJob")), "" + types);
+    assertFalse(types.contains("dataProcessInstance"), "a JobEvent has no run: " + types);
   }
 
   @Test
   public void testDatasetEventIsDispatchedAndIngested() {
-    assertDispatched(SAMPLE_DATASET_EVENT);
+    assertEquals(assertDispatched(SAMPLE_DATASET_EVENT), Set.of("dataset"));
+  }
+
+  @Test
+  public void testJobAndDatasetEventsThatFailToDeserializeGet400() {
+    String badTime = "\"eventTime\":\"not-a-timestamp\"";
+    assertEquals(
+        statusOf(SAMPLE_JOB_EVENT.replace("\"eventTime\":\"2024-01-01T10:00:00.000Z\"", badTime)),
+        HttpStatus.BAD_REQUEST);
+    assertEquals(
+        statusOf(
+            SAMPLE_DATASET_EVENT.replace("\"eventTime\":\"2024-01-01T10:00:00.000Z\"", badTime)),
+        HttpStatus.BAD_REQUEST);
+  }
+
+  @Test
+  public void testBodyThatIsNotAJsonObjectGets400() {
+    assertEquals(statusOf("[]"), HttpStatus.BAD_REQUEST);
+    assertEquals(statusOf("\"x\""), HttpStatus.BAD_REQUEST);
+    assertEquals(statusOf(""), HttpStatus.BAD_REQUEST);
+  }
+
+  /**
+   * The schemaURL is the spec's discriminator, so it outranks the event's shape: a body that names
+   * RunEvent is read as one even when it looks like a JobEvent, and then lacks the run a RunEvent
+   * requires.
+   */
+  @Test
+  public void testSchemaUrlOutranksTheEventsShape() {
+    String runSchemaOnJobShape = SAMPLE_JOB_EVENT.replace("$defs/JobEvent", "$defs/RunEvent");
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(true)) {
+      assertEquals(statusOf(runSchemaOnJobShape), HttpStatus.UNPROCESSABLE_ENTITY);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
   }
 
   /**
@@ -334,13 +379,18 @@ public class LineageApiImplTest {
     assertDispatched(JOB_EVENT_WITHOUT_SCHEMA_URL);
   }
 
-  private void assertDispatched(String body) {
+  /** Posts the event, expects one ingested batch, and returns the entity types it wrote. */
+  private Set<String> assertDispatched(String body) {
     try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
         MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0)) {
       ResponseEntity<Void> response = controller.postRunEventRaw(body);
 
       assertEquals(response.getStatusCode(), HttpStatus.CREATED);
-      verify(entityService, times(1)).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+      ArgumentCaptor<AspectsBatch> batch = ArgumentCaptor.forClass(AspectsBatch.class);
+      verify(entityService, times(1)).ingestProposal(any(), batch.capture(), anyBoolean());
+      return batch.getValue().getItems().stream()
+          .map(item -> item.getUrn().getEntityType())
+          .collect(Collectors.toSet());
     }
   }
 
