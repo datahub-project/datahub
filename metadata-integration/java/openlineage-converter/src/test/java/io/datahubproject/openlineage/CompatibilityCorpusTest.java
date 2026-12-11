@@ -72,11 +72,11 @@ public class CompatibilityCorpusTest {
   }
 
   /**
-   * A malformed runId has to fail during deserialization, which is what lets the REST endpoint
-   * answer 400 rather than 500 -- the caller sent something the spec does not allow.
+   * A malformed runId has to fail during deserialization, before conversion. The endpoint turns a
+   * deserialization failure into a 400; that mapping is covered by LineageApiImplTest, not here.
    */
   @Test
-  public void nonConformantRunIdFailsAsAClientError() throws Exception {
+  public void nonConformantRunIdFailsDuringDeserialization() throws Exception {
     File f =
         corpus().stream()
             .filter(x -> relative(x).equals(NON_CONFORMANT))

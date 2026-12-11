@@ -122,7 +122,9 @@ public class CompatibilityGoldenTest {
           .forEachRemaining(
               name -> {
                 JsonNode child = obj.get(name);
-                if (child.isNumber() && isWallClock(child.asLong(), now)) {
+                // Only audit-stamp "time" fields are generated from the clock; any other number
+                // near now is real output and must still be compared.
+                if ("time".equals(name) && child.isNumber() && isWallClock(child.asLong(), now)) {
                   obj.put(name, "<WALL_CLOCK>");
                 } else {
                   blankWallClockTimes(child, now);
