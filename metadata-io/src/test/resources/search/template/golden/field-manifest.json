@@ -920,6 +920,15 @@
         "field" : "source"
       } ]
     },
+    "relationshipType" : {
+      "queryFields" : [ {
+        "boost" : 2.0,
+        "field" : "id"
+      }, {
+        "boost" : 10.0,
+        "field" : "name"
+      } ]
+    },
     "repository" : {
       "queryFields" : [ {
         "boost" : 0.5,
