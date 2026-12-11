@@ -1461,6 +1461,10 @@ def test_qvd_path_pattern_keeps_the_variables_the_app_resolves() -> None:
             "NEXT vConn",
             "lib://$(vConn)/Items_$(vYearMonth).qvd",
         ),
+        (
+            "Expr: LOAD * FROM [lib://$(=Upper('dev'))QVD Data/Items_$(vYearMonth).qvd] (qvd);",
+            "lib://$(=Upper('dev'))QVD Data/Items_$(vYearMonth).qvd",
+        ),
     ],
 )
 def test_qvd_path_that_may_match_any_file_is_no_pattern(

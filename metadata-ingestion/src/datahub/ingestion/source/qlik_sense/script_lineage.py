@@ -1506,8 +1506,12 @@ class _ScriptParser(BaseModel):
         if lib_path:
             connection = lib_path.group("connection")
             path = lib_path.group("path")
-            if self._reads_unknown_variable(connection) or QLIK_WILDCARD_RE.search(
-                connection
+            if (
+                self._reads_unknown_variable(connection)
+                or QLIK_WILDCARD_RE.search(connection)
+                # An expression such as $(=...) can't be resolved to a
+                # connection, and stripping it would name another one.
+                or DOLLAR_EXPANSION in VARIABLE_REFERENCE_RE.sub("", connection)
             ):
                 return None
         elif not ABSOLUTE_PATH_RE.match(path):
