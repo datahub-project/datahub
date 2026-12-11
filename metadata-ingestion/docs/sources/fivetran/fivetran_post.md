@@ -177,7 +177,18 @@ source:
       # ... destination config ...
 ```
 
-For backward compatibility, the same fields are still accepted under `fivetran_log_config` (with a deprecation warning); top-level placement wins on conflict. When these limits are exceeded, only the most recent entries are ingested.
+For backward compatibility, the same fields are still accepted under `fivetran_log_config` (with a deprecation warning); top-level placement wins on conflict.
+
+The limits keep warehouse cost and ingestion time bounded, so they are not raised automatically. What happens when a connector exceeds a lineage limit depends on where its lineage is read from.
+
+**Lineage read from the Fivetran log** (`log_database` mode, or `rest_api` mode with a `fivetran_log_config` block, for connectors the log covers):
+
+- The limits count distinct table pairs and distinct column pairs, and keep the most recent ones per connector.
+- The ingestion report shows one warning per truncated connector, `Fivetran connector table lineage truncated` or `Fivetran connector column lineage truncated`. The warning names the connector and gives the number of pairs in the log, how many the query kept and how many it dropped, the setting to raise, and the value that would keep them all.
+- The `num_table_lineage_entries_dropped_by_limit` and `num_column_lineage_entries_dropped_by_limit` report counters hold the dropped pairs across connectors.
+- The column lineage limit counts all of a connector's column pairs together, so tables whose lineage was created earlier can lose all of their column lineage. Those tables still get table-level lineage, but their column lineage is emitted empty, which replaces any column lineage an earlier run published for them. Column pairs are emitted only for table pairs that also fit `max_table_lineage_per_connector`; when both limits truncate a connector, the column warning says so. If you need complete column lineage, raise `max_column_lineage_per_connector` to at least the total in the warning, and `max_table_lineage_per_connector` too if it was hit.
+
+**Lineage read from the Fivetran REST API** (`rest_api` mode, for connectors without lineage in a log): tables and columns are taken in schema order until a limit is reached, not newest first. The report shows the same warning titles, without counts, and these connectors don't add to the counters above.
 
 ### Troubleshooting
 
