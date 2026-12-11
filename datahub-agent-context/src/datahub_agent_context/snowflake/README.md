@@ -89,7 +89,7 @@ This will open your browser for SSO authentication. Ideal for organizations usin
 | `--agent-color`         | Agent color in UI                                                                                | `blue`                  |
 | `--output-dir`          | Output directory for SQL files                                                                   | `./snowflake_setup`     |
 | `--enable-mutations`    | Include mutation/write tools (tags, descriptions, owners, etc.)                                  | `True` (enabled)        |
-| `--no-enable-mutations` | Disable mutation tools (read-only mode with 9 UDFs instead of 20)                                | N/A                     |
+| `--no-enable-mutations` | Disable mutation tools (read-only mode with 10 UDFs instead of 26)                               | N/A                     |
 | `--execute`             | Execute scripts directly                                                                         | `False`                 |
 | `--sf-password`         | Snowflake password (required if --execute is used with `snowflake` authenticator)                | None                    |
 | `--sf-authenticator`    | Authentication method: `snowflake` (password), `externalbrowser` (SSO), or `oauth` (token-based) | `snowflake`             |
@@ -133,18 +133,18 @@ Note: OAuth authentication requires additional token configuration in your envir
 
 ## Read-Only vs Read+Write Modes
 
-By default, the generator creates 20 UDFs including both read and write operations:
+By default, the generator creates 26 UDFs including both read and write operations:
 
-- **Read-only tools (9 UDFs)**: Search, retrieve metadata, lineage, queries, documents
-- **Mutation tools (11 UDFs)**: Add/remove tags, update descriptions, manage owners, domains, glossary terms, and structured properties
+- **Read-only tools (10 UDFs)**: Search, retrieve metadata, lineage, queries, assertions, documents, current user
+- **Mutation tools (16 UDFs)**: Add/remove tags, update descriptions, manage owners, glossary terms and structured properties, assign/remove domains, create and move domains (`CREATE_DOMAIN`, `MOVE_DOMAIN`), and create data products and add/remove their assets (`CREATE_DATA_PRODUCT`, `ADD_ASSETS_TO_DATA_PRODUCT`, `REMOVE_ASSETS_FROM_DATA_PRODUCT`)
 
-Use `--no-enable-mutations` to generate only the 9 read-only UDFs for environments where metadata modifications should be restricted.
+Use `--no-enable-mutations` to generate only the 10 read-only UDFs for environments where metadata modifications should be restricted.
 
 ## Generated Files
 
 1. **00_configuration.sql** - Configuration variables and secrets
 2. **01_network_rules.sql** - Network rules and external access integration
-3. **02_datahub_udfs.sql** - DataHub API UDFs (9 read-only or 20 read+write depending on `--enable-mutations`)
+3. **02_datahub_udfs.sql** - DataHub API UDFs (10 read-only or 26 read+write depending on `--enable-mutations`)
 4. **03_stored_procedure.sql** - Dynamic SQL execution procedure
 5. **04_cortex_agent.sql** - Cortex Agent definition
 

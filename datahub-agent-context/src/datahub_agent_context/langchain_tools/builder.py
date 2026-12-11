@@ -8,8 +8,18 @@ from datahub_agent_context.mcp_tools.ask_datahub import (
     get_datahub_chat,
 )
 from datahub_agent_context.mcp_tools.assertions import get_dataset_assertions
+from datahub_agent_context.mcp_tools.data_products import (
+    add_assets_to_data_product,
+    create_data_product,
+    remove_assets_from_data_product,
+)
 from datahub_agent_context.mcp_tools.documents import grep_documents, search_documents
-from datahub_agent_context.mcp_tools.domains import remove_domains, set_domains
+from datahub_agent_context.mcp_tools.domains import (
+    create_domain,
+    move_domain,
+    remove_domains,
+    set_domains,
+)
 from datahub_agent_context.mcp_tools.structured_properties import (
     add_structured_properties,
     remove_structured_properties,
@@ -98,6 +108,13 @@ def build_langchain_tools(
         tools.append(tool(create_context_wrapper(update_description, client)))
         tools.append(tool(create_context_wrapper(set_domains, client)))
         tools.append(tool(create_context_wrapper(remove_domains, client)))
+        tools.append(tool(create_context_wrapper(create_domain, client)))
+        tools.append(tool(create_context_wrapper(move_domain, client)))
+        tools.append(tool(create_context_wrapper(create_data_product, client)))
+        tools.append(tool(create_context_wrapper(add_assets_to_data_product, client)))
+        tools.append(
+            tool(create_context_wrapper(remove_assets_from_data_product, client))
+        )
         tools.append(tool(create_context_wrapper(add_owners, client)))
         tools.append(tool(create_context_wrapper(remove_owners, client)))
         tools.append(tool(create_context_wrapper(add_structured_properties, client)))
