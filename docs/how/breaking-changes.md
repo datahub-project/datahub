@@ -849,9 +849,12 @@ They are now reported:
   for its batch, and no record of that batch is counted as written.
 - In the sink's `SYNC` mode, a record that fails to be written is now reported as a failure, as in
   the other modes, so a run with such failures no longer succeeds.
+- A request DataHub refuses because it can accept none of its writes still fails the run, as before.
+  In `ASYNC_BATCH` mode only the records of that request are failed, and the rest of the batch is
+  still sent.
 - `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes.
 
-For this release they are reported as warnings, so a run that succeeded before still succeeds. To
+For this release, writes left out of a saved request are reported as warnings, so a run that succeeded before still succeeds. To
 report them as failures, and have `emit_mcps` raise `RejectedProposalsError`, set the environment
 variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`, or set
 `fail_on_rejected_proposals: true` in the `datahub-rest` sink config or the client config. A later release will make failure

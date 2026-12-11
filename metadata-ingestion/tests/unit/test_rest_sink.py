@@ -18,9 +18,15 @@ from datahub.configuration.common import (
     TraceTimeoutError,
     TraceValidationError,
 )
+from datahub.emitter import rest_emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.response_helper import RejectedProposal
-from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode, RestliBatchResult
+from datahub.emitter.rest_emitter import (
+    REFUSED_REQUEST_REASON,
+    DatahubRestEmitter,
+    EmitMode,
+    RestliBatchResult,
+)
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -873,9 +879,11 @@ class TestRestSinkRejectedProposals:
 
     @pytest.mark.parametrize("mode", ["ASYNC_BATCH", "ASYNC", "SYNC"])
     @pytest.mark.parametrize("fail_on_rejected", [False, True])
-    def test_request_rejected_as_a_whole_follows_the_policy(
+    def test_request_refused_as_a_whole_fails_the_run(
         self, requests_mock, monkeypatch, mode, fail_on_rejected
     ):
+        # Nothing of it was written, and it has always failed the run: the
+        # warn-first default covers only proposals left out of a written request.
         report, callback = self._send(
             requests_mock,
             monkeypatch,
@@ -889,9 +897,52 @@ class TestRestSinkRejectedProposals:
         assert report.total_records_written == 0
         callback.on_success.assert_not_called()
         callback.on_failure.assert_called_once()
-        entries = report.failures if fail_on_rejected else report.warnings
-        assert len(report.warnings if fail_on_rejected else report.failures) == 0
-        assert self._only_entry(entries)["info"]["urn"] == self.BAD_URN
+        assert len(report.warnings) == 0
+        assert self._only_entry(report.failures)["info"]["urn"] == self.BAD_URN
+
+    def test_refused_request_gives_each_record_a_short_reason(
+        self, requests_mock, monkeypatch
+    ):
+        other_errors = "; ".join(f"urn:li:tag:t{i} status: {'x' * 500}" for i in range(9))
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: f"Every proposal was rejected: {other_errors}",
+            status_code=400,
+        )
+
+        assert report.total_records_written == 0
+        assert [f["info"]["urn"] for f in report.failures] == [
+            self.GOOD_URN,
+            self.BAD_URN,
+        ]
+        for failure in report.failures:
+            assert failure["info"]["rejected"] == [
+                f"{failure['info']['urn']} status: {REFUSED_REQUEST_REASON}"
+            ]
+
+    def test_unmatched_rejection_leaves_only_its_request_unconfirmed(
+        self, requests_mock, monkeypatch
+    ):
+        written_differently = self.BAD_URN.replace("db.bad", "DB.BAD")
+        # One proposal per request, so the batch goes out as two requests.
+        monkeypatch.setattr(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 1)
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: (
+                self._skipped([written_differently])
+                if self.BAD_URN in sent
+                else "success"
+            ),
+        )
+
+        assert self._posts(requests_mock) == 2
+        assert report.total_records_written == 1
+        assert callback.on_success.call_args[0][0].record.entityUrn == self.GOOD_URN
+        assert callback.on_failure.call_args[0][0].record.entityUrn == self.BAD_URN
 
     @pytest.mark.parametrize("mode", ["ASYNC_BATCH", "ASYNC", "SYNC"])
     def test_server_error_is_a_failure(self, requests_mock, monkeypatch, mode):
