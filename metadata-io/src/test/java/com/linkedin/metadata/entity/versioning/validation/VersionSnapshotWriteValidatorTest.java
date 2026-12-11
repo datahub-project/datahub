@@ -89,7 +89,8 @@ public class VersionSnapshotWriteValidatorTest {
   private static VersionSnapshotRules rulesWith(Set<String> writableAspects) {
     VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
     when(rules.rule("dataset"))
-        .thenReturn(Optional.of(new SnapshotRule("name", Set.of(), null, writableAspects, Set.of())));
+        .thenReturn(
+            Optional.of(new SnapshotRule("name", Set.of(), null, writableAspects, Set.of())));
     return rules;
   }
 
@@ -198,8 +199,10 @@ public class VersionSnapshotWriteValidatorTest {
     storeSnapshots(SNAPSHOT);
     OperationContext system = context(true, null);
 
+    // Refused twice: a plain system client may not set the marker, and the new column's parent is
+    // a snapshot.
     SystemMetadata marked = VersionSnapshotMarker.mark(new SystemMetadata(), COLUMN_COPY);
-    assertEquals(proposed(system, item(COLUMN_COPY, "schemaFieldInfo", marked)).size(), 1);
+    assertEquals(proposed(system, item(COLUMN_COPY, "schemaFieldInfo", marked)).size(), 2);
 
     SystemMetadata systemUpdate = VersionSnapshotMarker.mark(new SystemMetadata(), COLUMN_COPY);
     systemUpdate.getProperties().put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
@@ -266,16 +269,22 @@ public class VersionSnapshotWriteValidatorTest {
   }
 
   @Test
-  public void testMarkerOnlyFromSystemOrExemptWriterAndOnlyForOwnUrn() {
+  public void testMarkerOnlyFromExemptWriterOrSystemUpdateAndOnlyForOwnUrn() {
     SystemMetadata marked = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
+    SystemMetadata markedBySystemUpdate =
+        VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
+    markedBySystemUpdate.getProperties().put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
 
     // Forged marker from a user, even on a URN that is not yet a snapshot.
     assertEquals(proposed(context(false, null), item(SNAPSHOT, DATASET_KEY, marked)).size(), 1);
-    assertTrue(proposed(context(true, null), item(SNAPSHOT, DATASET_KEY, marked)).isEmpty());
+    // A plain system client (actions, the executor) may not set it either.
+    assertEquals(proposed(context(true, null), item(SNAPSHOT, DATASET_KEY, marked)).size(), 1);
+    assertTrue(
+        proposed(context(true, null), item(SNAPSHOT, DATASET_KEY, markedBySystemUpdate)).isEmpty());
     assertTrue(
         proposed(context(false, "snapshotCreate"), item(SNAPSHOT, DATASET_KEY, marked)).isEmpty());
-    // A system write carrying a marker for another URN is not a snapshot write.
-    assertEquals(proposed(context(true, null), item(HEAD, "status", marked)).size(), 1);
+    // A write carrying a marker for another URN is not a snapshot write.
+    assertEquals(proposed(context(true, "snapshotCreate"), item(HEAD, "status", marked)).size(), 1);
     // The HEAD pointer alone is server-only as well.
     SystemMetadata headOnly = new SystemMetadata();
     headOnly.setProperties(new StringMap(Map.of(VersionSnapshotMarker.HEAD_KEY, HEAD.toString())));
