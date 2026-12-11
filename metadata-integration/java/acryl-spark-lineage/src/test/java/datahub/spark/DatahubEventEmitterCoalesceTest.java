@@ -21,6 +21,8 @@ import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.StringMap;
+import com.linkedin.dataset.DatasetProperties;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
 import io.datahubproject.openlineage.dataset.DatahubDataset;
@@ -31,6 +33,7 @@ import java.net.URISyntaxException;
 import java.time.ZonedDateTime;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -183,5 +186,29 @@ class DatahubEventEmitterCoalesceTest {
           "emission " + emission + " re-appended points from an earlier emission");
     }
     assertEquals(1, firstEvent.iterator().next().getOperations().size());
+  }
+
+  @Test
+  void testDatasetPropertiesMergeAcrossCoalescedEvents() throws URISyntaxException {
+    DatasetUrn urn =
+        new DatasetUrn(new DataPlatformUrn("s3"), "my_db.my_schema.events", FabricType.PROD);
+    DatasetProperties first =
+        new DatasetProperties()
+            .setDescription("Raw events")
+            .setCustomProperties(new StringMap(Map.of("storageLayer", "iceberg", "version", "1")));
+    DatasetProperties second =
+        new DatasetProperties().setCustomProperties(new StringMap(Map.of("version", "2")));
+
+    Set<DatahubDataset> coalesced = new LinkedHashSet<>();
+    DatahubEventEmitter.mergeDatasets(
+        Set.of(DatahubDataset.builder().urn(urn).properties(first).build()), coalesced);
+    DatahubEventEmitter.mergeDatasets(
+        Set.of(DatahubDataset.builder().urn(urn).properties(second).build()), coalesced);
+
+    DatasetProperties merged = coalesced.iterator().next().getProperties();
+    assertEquals("Raw events", merged.getDescription(), "the earlier description was dropped");
+    assertEquals("iceberg", merged.getCustomProperties().get("storageLayer"));
+    assertEquals("2", merged.getCustomProperties().get("version"), "the later value should win");
+    assertEquals("1", first.getCustomProperties().get("version"), "a stored event was mutated");
   }
 }
