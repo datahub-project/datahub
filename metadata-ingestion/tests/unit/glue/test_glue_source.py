@@ -1857,8 +1857,8 @@ def test_database_resource_link_marked_as_shared_copy() -> None:
         "consumer_inst.resource-link-test-database.transactions,PROD)"
     )
     assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
-        "Resource Link",
         "Table",
+        "Shared Copy",
     ]
     custom_properties = _aspect_of(
         wus, link_urn, models.DatasetPropertiesClass
@@ -1882,9 +1882,10 @@ def test_resource_link_with_unmapped_owner_omits_target_urn() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:glue,"
         "consumer_inst.test-database.transactions,PROD)"
     )
-    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames[0] == (
-        "Resource Link"
-    )
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
     custom_properties = _aspect_of(
         wus, link_urn, models.DatasetPropertiesClass
     ).customProperties

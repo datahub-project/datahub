@@ -511,8 +511,8 @@
     "aspect": {
         "json": {
             "typeNames": [
-                "Resource Link",
-                "Table"
+                "Table",
+                "Shared Copy"
             ]
         }
     },

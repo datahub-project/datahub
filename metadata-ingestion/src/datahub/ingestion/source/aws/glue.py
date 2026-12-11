@@ -2694,9 +2694,9 @@ class GlueSource(StatefulIngestionSourceBase):
             DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE
         ]
         if "TargetTable" in table:
-            # Listed first because the UI shows the first subtype as the entity's type; Table/View
-            # stays so subtype filters on it still match the link.
-            type_names.insert(0, DatasetSubTypes.GLUE_RESOURCE_LINK)
+            # Appended so the UI keeps showing Table/View as the entity's type; the "Shared copy"
+            # badge already marks the link, and this subtype makes it filterable in search.
+            type_names.append(DatasetSubTypes.SHARED_COPY)
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
             aspect=SubTypes(typeNames=type_names),
