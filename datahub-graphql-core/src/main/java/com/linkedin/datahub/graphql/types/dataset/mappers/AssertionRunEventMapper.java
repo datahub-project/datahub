@@ -3,6 +3,8 @@ package com.linkedin.datahub.graphql.types.dataset.mappers;
 import com.linkedin.assertion.AssertionRunEvent;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.AssertionResult;
+import com.linkedin.datahub.graphql.generated.AssertionResultError;
+import com.linkedin.datahub.graphql.generated.AssertionResultErrorType;
 import com.linkedin.datahub.graphql.generated.AssertionResultSeverity;
 import com.linkedin.datahub.graphql.generated.AssertionResultType;
 import com.linkedin.datahub.graphql.generated.AssertionRunStatus;
@@ -10,6 +12,7 @@ import com.linkedin.datahub.graphql.generated.BatchSpec;
 import com.linkedin.datahub.graphql.generated.PartitionSpec;
 import com.linkedin.datahub.graphql.generated.PartitionType;
 import com.linkedin.datahub.graphql.types.common.mappers.StringMapMapper;
+import com.linkedin.datahub.graphql.types.mappers.PdlEnumMapper;
 import com.linkedin.datahub.graphql.types.mappers.TimeSeriesAspectMapper;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -85,6 +88,20 @@ public class AssertionRunEventMapper
     if (gmsResult.hasType()) {
       AssertionResultType assertionType = AssertionResultType.valueOf(gmsResult.getType().name());
       datasetAssertionResult.setType(assertionType);
+    }
+
+    if (gmsResult.hasError()) {
+      final com.linkedin.assertion.AssertionResultError gmsError = gmsResult.getError();
+      final AssertionResultError error = new AssertionResultError();
+      error.setType(
+          PdlEnumMapper.map(
+              AssertionResultErrorType.class,
+              gmsError.getType(),
+              AssertionResultErrorType.UNKNOWN_ERROR));
+      if (gmsError.hasProperties()) {
+        error.setProperties(StringMapMapper.map(context, gmsError.getProperties()));
+      }
+      datasetAssertionResult.setError(error);
     }
 
     if (gmsResult.hasNativeResults()) {
