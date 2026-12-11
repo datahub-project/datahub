@@ -4,7 +4,7 @@ import json
 import logging
 from dataclasses import dataclass
 from hashlib import md5
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import avro.schema
 import jsonref
@@ -76,29 +76,37 @@ def _ref_siblings_to_annotations(schema: Any) -> Any:
     }
 
 
-def _plain_json(value: Any, ancestors: Tuple[int, ...]) -> Any:
-    """A copy of a resolved JSON Schema with jsonref proxies replaced by plain values.
+JsonValue = Union[
+    Dict[str, "JsonValue"], List["JsonValue"], str, int, float, bool, None
+]
 
-    A recursive schema refers back to itself; the repeat is left out.
+
+def _is_recursive(item: Any, ancestors: Tuple[int, ...]) -> bool:
+    subject = getattr(item, "__subject__", item)
+    return isinstance(subject, (dict, list)) and id(subject) in ancestors
+
+
+def _plain_json(value: Any, ancestors: Tuple[int, ...] = ()) -> JsonValue:
+    """A copy of a resolved JSON value with jsonref proxies replaced by plain values.
+
+    `value` may be a jsonref proxy. A recursive reference back to an enclosing
+    value is left out, as a dict key or a list item.
     """
     subject = getattr(value, "__subject__", value)
     if isinstance(subject, dict):
-        if id(subject) in ancestors:
-            return None
         inner = (*ancestors, id(subject))
         return {
             key: _plain_json(item, inner)
             for key, item in subject.items()
-            if not (
-                isinstance(getattr(item, "__subject__", item), (dict, list))
-                and id(getattr(item, "__subject__", item)) in inner
-            )
+            if not _is_recursive(item, inner)
         }
     if isinstance(subject, list):
-        if id(subject) in ancestors:
-            return None
         inner = (*ancestors, id(subject))
-        return [_plain_json(item, inner) for item in subject]
+        return [
+            _plain_json(item, inner)
+            for item in subject
+            if not _is_recursive(item, inner)
+        ]
     return subject
 
 
@@ -607,9 +615,22 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 )
             )
             if not is_key_schema:
-                self._store_json_root_ref_meta(
-                    topic, self._require_schema_str(schema, topic), jsonref_schema
-                )
+                schema_text = self._require_schema_str(schema, topic)
+                # Topic meta is an extra: failing to read it must not cost the
+                # topic its schema fields.
+                try:
+                    self._store_json_root_ref_meta(topic, schema_text, jsonref_schema)
+                except Exception as e:
+                    self._document_meta.pop(
+                        _document_meta_key(topic, schema_text), None
+                    )
+                    self.report.warning(
+                        title="Failed to read JSON Schema topic annotations",
+                        message="The topic keeps its schema fields but not the "
+                        "description, tags, owners and terms of the schema its $ref points to.",
+                        context=topic,
+                        exc=e,
+                    )
         elif not self.source_config.ignore_warnings_on_schema_type:
             self.report.warning(
                 message="Parsing kafka schema type is currently not implemented",
@@ -670,25 +691,27 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 )
 
     def _store_json_root_ref_meta(
-        self, topic: str, schema_text: str, resolved: Any
+        self, topic: str, schema_text: str, resolved: Dict[str, Any]
     ) -> None:
-        """Topic meta for a JSON Schema whose root is a $ref, read from its target.
+        """Topic meta for a JSON Schema whose root is a $ref.
 
         The base class reads the raw root, which for a bundled schema holds only
-        the $ref and its definitions.
+        the $ref and its definitions. What the root says itself still wins, as it
+        did; the $ref's target fills in the rest.
         """
         meta_key = _document_meta_key(topic, schema_text)
         raw = json.loads(schema_text)
         if not (isinstance(raw, dict) and "$ref" in raw and isinstance(resolved, dict)):
             self._document_meta.pop(meta_key, None)
             return
-        # Only the root's own keywords: walking properties or definitions would
+        # Only the target's own keywords: walking properties or definitions would
         # expand every shared $ref again, and topic meta never reads them.
-        props = {
-            keyword: _plain_json(value, ())
+        target_props: Dict[str, JsonValue] = {
+            keyword: _plain_json(value)
             for keyword, value in resolved.items()
             if keyword in ("description", "title") or is_json_schema_annotation(keyword)
         }
+        props: Dict[str, Any] = {**target_props, **raw}
         description = props.get("description")
         title = props.get("title")
         self._document_meta[meta_key] = DocumentSchemaMeta(

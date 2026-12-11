@@ -680,6 +680,57 @@ def test_json_schema_root_ref_into_its_own_definitions_keeps_fields(
     assert "urn:li:tag:alpha" in [t.tag for t in tags.tags]
 
 
+def test_json_schema_root_ref_keeps_what_the_root_says_itself() -> None:
+    schema = {
+        "$ref": "#/definitions/Contact",
+        "title": "ContactEvent",
+        "description": "A contact changed.",
+        "definitions": {
+            "Contact": {
+                "title": "Contact",
+                "description": "A contact.",
+                "type": "object",
+                "properties": {"email": {"type": "string"}},
+            }
+        },
+    }
+    subjects = {"titled-value": _registered("titled-value", json.dumps(schema), "JSON")}
+    aspects = _aspects(
+        _workunits({**RECIPE, "write_semantics": "OVERRIDE"}, subjects=subjects),
+        TOPIC_URN.format("titled"),
+    )
+    properties = aspects["datasetProperties"]
+    assert isinstance(properties, DatasetPropertiesClass)
+    assert properties.description == "A contact changed."
+    assert properties.customProperties["Schema Record Name"] == "ContactEvent"
+
+
+def test_json_schema_root_ref_meta_failure_keeps_fields_and_warns() -> None:
+    schema = {
+        "$ref": "#/definitions/Contact",
+        "definitions": {
+            "Contact": {
+                "type": "object",
+                "x-owner": "contacts-team",
+                "properties": {"email": {"type": "string"}},
+            }
+        },
+    }
+    subjects = {"broken-value": _registered("broken-value", json.dumps(schema), "JSON")}
+    with patch(
+        "datahub.ingestion.source.confluent_schema_registry._plain_json",
+        side_effect=RuntimeError("boom"),
+    ):
+        workunits, source = _run(
+            {**RECIPE, "write_semantics": "OVERRIDE"}, subjects=subjects
+        )
+    assert "email" in _fields(_aspects(workunits, TOPIC_URN.format("broken")))
+    assert any(
+        warning.title == "Failed to read JSON Schema topic annotations"
+        for warning in source.get_report().warnings
+    )
+
+
 def test_json_schema_map_java_type_does_not_rename_the_value_field() -> None:
     value_schema = {"type": "object", "properties": {"text": {"type": "string"}}}
 

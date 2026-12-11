@@ -300,7 +300,7 @@ class OperationProcessor:
                         raw_props_value = reduce(
                             operator.getitem, operation_key.split("."), raw_props
                         )
-                    except (KeyError, TypeError, IndexError):
+                    except (KeyError, TypeError):
                         # The path runs into a value that isn't a dict (a string,
                         # list or bool): this directive doesn't apply, the rest do.
                         pass

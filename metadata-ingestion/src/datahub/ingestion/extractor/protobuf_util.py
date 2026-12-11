@@ -542,14 +542,18 @@ def _compile_descriptor_set_bytes(
             # Registry reference names are untrusted: the same check as the field
             # compile keeps them inside schema_dir and off the main file.
             full_path = _resolve_schema_path(str(schema_dir), schema.name)
-            if full_path is None or _is_same_file(full_path, main_path):
-                logger.warning(
-                    f"Skipping protobuf schema with invalid name {schema.name!r} "
-                    "while reading annotations"
-                )
-                continue
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            full_path.write_text(schema.content)
+            if full_path is not None and not _is_same_file(full_path, main_path):
+                try:
+                    full_path.parent.mkdir(parents=True, exist_ok=True)
+                    full_path.write_text(schema.content)
+                    continue
+                except OSError:
+                    # Names that collide, like "a.proto" and "a.proto/b.proto".
+                    pass
+            logger.warning(
+                f"Skipping protobuf schema with invalid name {schema.name!r} "
+                "while reading annotations"
+            )
         out = Path(tmpdir, "descriptor_set.pb")
         # A separate process: grpc_tools' in-process compiler keeps global import state,
         # and running it here breaks the later grpc.protos() compile of the same files.
