@@ -69,6 +69,7 @@ public class PatchEntityRegistry implements EntityRegistry {
   private final String registryName;
   private final ComparableVersion registryVersion;
   private final String identifier;
+  private final List<DeclaredUrnFieldReference> urnFieldReferences;
 
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper(new YAMLFactory());
 
@@ -219,6 +220,7 @@ public class PatchEntityRegistry implements EntityRegistry {
     } else {
       identifier = "Unknown";
     }
+    this.urnFieldReferences = DeclaredUrnFieldReference.read(entities.getEntities());
 
     // Build Entity Specs
     EntitySpecBuilder entitySpecBuilder = new EntitySpecBuilder();
@@ -275,6 +277,12 @@ public class PatchEntityRegistry implements EntityRegistry {
   @Override
   public String getIdentifier() {
     return this.identifier;
+  }
+
+  @Nonnull
+  @Override
+  public List<DeclaredUrnFieldReference> getUrnFieldReferences() {
+    return urnFieldReferences;
   }
 
   @Nonnull

@@ -54,7 +54,7 @@ public interface Template<T extends RecordTemplate> {
 
     JsonNode stored = preprocessTemplate(recordTemplate);
     JsonPatch effectivePatch = preprocessPatch(stored, jsonPatch);
-    JsonNode transformed = populateTopLevelKeys(stored, effectivePatch);
+    JsonNode transformed = populateParents(stored, effectivePatch);
     try {
       // Hack in a more efficient patcher. Even with the serialization overhead 140% faster
       JsonObject patched =
@@ -70,6 +70,11 @@ public interface Template<T extends RecordTemplate> {
               recordTemplate.schema().getName(), effectivePatch, transformed.toString()),
           e);
     }
+  }
+
+  /** Creates the missing parents of the patch paths, which JSON Patch requires to exist. */
+  default JsonNode populateParents(JsonNode transformed, JsonPatch jsonPatch) {
+    return populateTopLevelKeys(transformed, jsonPatch);
   }
 
   /**

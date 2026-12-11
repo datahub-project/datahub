@@ -293,7 +293,7 @@ jobs:
 
           # Verify we got XML files
           # Pytest XMLs are in smoke-test/junit.*.xml
-          if find . -path "*/junit*.xml" -print -quit | grep -q .; then
+          if [[ -n "$(find . -path "*/junit*.xml" -print -quit)" ]]; then
             echo "Successfully downloaded pytest test results"
             echo "download_success=true" >> "$GITHUB_OUTPUT"
           else

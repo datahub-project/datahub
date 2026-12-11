@@ -17,6 +17,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -100,6 +101,7 @@ from datahub.metadata.urns import (
     MlModelGroupUrn,
     MlModelUrn,
     MlPrimaryKeyUrn,
+    OwnershipTypeUrn,
     Urn,
 )
 from datahub.specific.aspect_helpers.structured_properties import (
@@ -172,6 +174,7 @@ def entity_type_to_graphql(entity_type: str) -> str:
         MlFeatureTableUrn.ENTITY_TYPE: "MLFEATURE_TABLE",
         MlFeatureUrn.ENTITY_TYPE: "MLFEATURE",
         MlPrimaryKeyUrn.ENTITY_TYPE: "MLPRIMARY_KEY",
+        OwnershipTypeUrn.ENTITY_TYPE: "CUSTOM_OWNERSHIP_TYPE",
     }
     if entity_type in special_cases:
         return special_cases[entity_type]
@@ -257,6 +260,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             datahub_component=config.datahub_component,
             server_config_refresh_interval=config.server_config_refresh_interval,
             tcp_keepalive=self.config.tcp_keepalive,
+            fail_on_rejected_proposals=self.config.fail_on_rejected_proposals,
         )
         self.server_id: str = _MISSING_SERVER_ID
         self._query_projector: Optional["QueryProjector"] = None
@@ -376,6 +380,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
                 # emitter to a graph (e.g. emitter.to_graph()) doesn't silently
                 # revert to the global default.
                 default_emit_mode=emitter._default_emit_mode,
+                fail_on_rejected_proposals=emitter._fail_on_rejected_proposals,
             ),
         )
         if emitter._session.auth is not None:
@@ -440,7 +445,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # TODO: We should refactor out the multithreading functionality of the sink
         # into a separate class that can be used by both the sink and the graph client
         # e.g. a DatahubBulkRestEmitter that both the sink and the graph client use.
-        return DatahubRestSinkConfig(**self.config.model_dump(), **(extra_config or {}))
+        return DatahubRestSinkConfig(
+            **{**self.config.model_dump(), **(extra_config or {})}
+        )
 
     @contextlib.contextmanager
     def make_rest_sink(
@@ -479,6 +486,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         with self.make_rest_sink(run_id=run_id) as sink:
             for item in items:
                 sink.emit_async(item)
+        # Rejected writes are reported as warnings unless fail_on_rejected_proposals
+        # is set, and make_rest_sink raises only on failures.
+        if sink.report.warnings:
+            logger.warning(
+                f"{len(sink.report.warnings)} warning(s) while emitting records, "
+                f"e.g. {sink.report.warnings[0]}"
+            )
 
     def get_aspect(
         self,
@@ -718,10 +732,29 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         filter: Dict[str, Any],
         limit: int = 10,
     ) -> List[Aspect]:
+        return [
+            aspect_type.from_obj(value, tuples=False)
+            for value in self.get_timeseries_values_raw(
+                entity_urn, aspect_type.ASPECT_NAME, filter, limit
+            )
+        ]
+
+    def get_timeseries_values_raw(
+        self,
+        entity_urn: str,
+        aspect_name: str,
+        filter: Mapping[str, object],
+        limit: int = 10,
+    ) -> List[Dict[str, object]]:
+        """Timeseries values as the server returned them, without typing.
+
+        Unlike get_timeseries_values, fields the SDK's model does not define
+        are kept.
+        """
         query_body = {
             "urn": entity_urn,
             "entity": guess_entity_type(entity_urn),
-            "aspect": aspect_type.ASPECT_NAME,
+            "aspect": aspect_name,
             "limit": limit,
             "filter": filter,
         }
@@ -729,18 +762,16 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         resp: Dict = self._post_generic(end_point, query_body)
 
         values: Optional[List] = resp.get("value", {}).get("values")
-        aspects: List[Aspect] = []
+        raw_values: List[Dict[str, object]] = []
         for value in values or []:
             aspect_json: str = value.get("aspect", {}).get("value")
             if aspect_json:
-                aspects.append(
-                    aspect_type.from_obj(json.loads(aspect_json), tuples=False)
-                )
+                raw_values.append(json.loads(aspect_json))
             else:
                 raise GraphError(
-                    f"Failed to find {aspect_type} in response {aspect_json}"
+                    f"Failed to find {aspect_name} in response {aspect_json}"
                 )
-        return aspects
+        return raw_values
 
     def get_entity_raw(
         self, entity_urn: str, aspects: Optional[List[str]] = None
@@ -1166,7 +1197,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         Note that specifying a platform filter will automatically exclude all entity types that do not have a platform.
         The same goes for the env filter.
 
-        :param entity_types: List of entity types to include. If None, all entity types will be returned.
+        :param entity_types: List of entity types to include. If None, the server's default
+            search entity types are used (elasticsearch.search.defaultEntityTypes), which omit
+            some registered types such as structuredProperty, assertion and ownershipType.
         :param platform: Platform to filter on. If None, all platforms will be returned.
         :param platform_instance: Platform instance to filter on. If None, all platform instances will be returned.
         :param env: Environment (e.g. PROD, DEV) to filter on. If None, all environments will be returned.

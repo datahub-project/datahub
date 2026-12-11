@@ -14,6 +14,14 @@ from datahub_agent_context.langchain_tools.builder import (
 
 CLOUD_TOOL_NAMES = {"ask_datahub_chat", "get_datahub_chat"}
 
+DOMAIN_AND_DATA_PRODUCT_MUTATIONS = {
+    "create_domain",
+    "move_domain",
+    "create_data_product",
+    "add_assets_to_data_product",
+    "remove_assets_from_data_product",
+}
+
 
 @pytest.fixture
 def mock_client():
@@ -110,6 +118,7 @@ def test_build_langchain_tools_without_mutations(mock_client):
     assert "update_description" not in tool_names
     assert "add_tags" not in tool_names
     assert "remove_tags" not in tool_names
+    assert not DOMAIN_AND_DATA_PRODUCT_MUTATIONS & tool_names
 
 
 def test_build_langchain_tools_with_mutations(mock_client):
@@ -126,6 +135,7 @@ def test_build_langchain_tools_with_mutations(mock_client):
     assert "update_description" in tool_names
     assert "add_tags" in tool_names
     assert "remove_tags" in tool_names
+    assert DOMAIN_AND_DATA_PRODUCT_MUTATIONS <= tool_names
 
 
 def test_wrapped_tools_manage_context_automatically(mock_client):

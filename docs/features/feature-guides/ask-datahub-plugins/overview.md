@@ -10,6 +10,8 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 With Plugins, can connect any MCP-compatible server that supports [Streamable HTTP transport](https://modelcontextprotocol.io/docs/concepts/transports). Once connected, Ask DataHub can use these tools alongside your metadata catalog to answer richer questions and perform cross-tool workflows.
 
+Plugins aren't limited to the Ask DataHub chat. From DataHub Cloud v2.5.0, the same plugins can also be [exposed through DataHub's MCP server](#expose-plugins-through-datahubs-mcp-server) to agents in Claude, ChatGPT, and other MCP clients, and [used in Context Evals](#use-plugins-in-evals).
+
 ## Why Use Plugins?
 
 Plugins unlock powerful capabilities that go beyond what metadata alone can provide:
@@ -17,6 +19,8 @@ Plugins unlock powerful capabilities that go beyond what metadata alone can prov
 - **Conversational analytics**: Find the right data in DataHub, then query it directly on Snowflake, Databricks, or BigQuery — all in a single conversation. DataHub acts as a semantic layer, guiding the AI to the right tables before executing queries.
 - **Cross-tool debugging**: Root-cause a data issue by checking dbt run history, querying tables on Snowflake, and reviewing recent code changes on GitHub — without leaving the chat.
 - **Governance workflows**: Verify data lineage in DataHub, check transformation logic in dbt, and review access controls — bringing together context from multiple systems.
+- **One MCP server for external agents**: Connect a warehouse to DataHub once, then expose its tools alongside DataHub's own through a single MCP server that your agents connect to.
+- **End-to-end data evals**: Let the agent under evaluation query your warehouse, so evals can check the answer it produces from real data and not only the SQL it writes.
 
 ## Available Plugins
 
@@ -166,3 +170,25 @@ Once enabled, plugin tools are seamlessly available during Ask DataHub conversat
 - _"Did the latest dbt run succeed for the revenue model?"_ — dbt Cloud job history
 - _"Show me recent changes to the ETL pipeline code"_ — GitHub commit browsing
 - _"Find our internal documentation about the data retention policy"_ — Glean knowledge search
+
+## Using Plugins Beyond Ask DataHub
+
+_Available in DataHub Cloud v2.5.0 and later._
+
+### Expose Plugins Through DataHub's MCP Server
+
+A plugin's tools can be offered on DataHub's own [MCP server](../mcp.md), next to the DataHub tools. An agent in Claude, ChatGPT, Cursor, or any other MCP client then connects to one server and gets both: it finds the right data in DataHub and queries it in the warehouse, with DataHub proxying the calls. Users don't set up a separate warehouse MCP server or hold its credentials in their client.
+
+An admin turns plugins on per server, on the **Plugins** tab under **Settings > AI > MCP Servers**. This works for the default server and for [scoped servers](../scoped-mcp-servers.md).
+
+<p align="center">
+  <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/features/feature-guides/mcp/mcp-server-plugins.png" alt="Plugins tab of the Edit MCP Server dialog, listing the available plugins"/>
+</p>
+
+Calls use the plugin's configured credentials: the shared API key, or the calling user's own key or OAuth connection. Users who haven't connected a per-user plugin under **Settings > My AI Settings** don't see its tools. See [Expose AI Plugin Tools](../scoped-mcp-servers.md#expose-ai-plugin-tools) for the full setup.
+
+### Use Plugins in Evals
+
+[Context Evals](../context/context-evals.md) can use plugins too. With a warehouse plugin, the agent answering an eval can run its query and report the result, so you can evaluate the answer it gives from real data and not only whether its SQL matches yours.
+
+Choose which plugins an eval may use in the **Plugins** field when you create or edit it. Scheduled and on-demand eval runs are unattended, so they only use enabled plugins that authenticate with a **Shared API Key** or **None**, and only those plugins' read-only tools. See [Using plugins in evals](../context/context-evals.md#using-plugins-in-evals).

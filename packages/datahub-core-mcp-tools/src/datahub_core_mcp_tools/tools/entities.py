@@ -100,8 +100,10 @@ _ADVERTISED_FIELDS = (
 _ALWAYS_PRESENT_FIELDS = frozenset(
     {
         "deprecation",
+        "aiContext",
         "relatedAssets",
         "parentDocument",
+        "card",
         "subTypes",
         "definition",
         "siblings",
@@ -148,12 +150,18 @@ _CORE_FIELDS = frozenset(
         "subjects",
         # An agent that cannot see a deprecation recommends the deprecated table.
         "deprecation",
+        # Instructions the data's owners wrote for agents; an agent that skips
+        # them answers against their stated rules.
+        "aiContext",
         "error",
         # Sibling URNs (the dbt model behind a warehouse table). Their metadata is
         # merged in, but a caller must still learn the other entity exists.
         "siblings",
         # A Semantic Model Dataset's only link back to its model.
         "semanticModelProperties",
+        # An OKF document's card (document_card.py): what it is, how far to trust it,
+        # and the facts its frontmatter states that its body does not.
+        "card",
         # Logical model links. Not lineage, so no other tool shows them.
         LOGICAL_PARENT_KEY,
         PHYSICAL_CHILDREN_KEY,
@@ -782,12 +790,26 @@ class SchemaFieldsTool:
         Each column's role and expression are `semanticFieldAnnotation`, returned with
         `schemaMetadata` or `schema_columns`.
 
+        A document published from a context repo (OKF frontmatter, DataHub 1.10.0+)
+        has a `card`, always returned: its type, description, status (none
+        means stable), stale_after and whether it has passed (`stale`), who verified or
+        generated it, and the facts its frontmatter states under `facts` (a table's
+        grain, a metric's timezone), which the body often leaves out. `facts_omitted`
+        counts keys left off. It also has concept_id, declared_id, bundle and
+        bundle_root, which the okf_* search filters match.
+
         Descriptions written by propagation, by AI, or extracted from a linked document
         live in `documentation`, not `description`. Asking for `description` returns
         both. Each `documentation` entry carries an `origin` — `propagated` and
         `ui_authored` are copies of text a human wrote, `document_extracted` is an
         excerpt of a human-written document about this asset, `ai_generated` is model
-        output that may be wrong.
+        output that may be wrong, and `declared` was stated by the entity in its
+        `source` (for example a data contract).
+
+        A dataset's `aiContext`, always returned when set, holds guidance its owners
+        wrote for agents (instructions, constraints as `customInstructions`, worked
+        `examples`), e.g. from a data contract; `attribution.source` names who stated
+        it. Follow it when querying the dataset.
 
         A dataset's descriptions, tags and glossary terms include those of its siblings
         (e.g. the dbt model behind a warehouse table), merged as the DataHub UI shows them;
@@ -971,10 +993,10 @@ class SchemaFieldsTool:
             Field(validation_alias=arg_validation.KEYWORDS_ALIASES),
         ] = None,
         limit: Annotated[
-            int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+            int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
         ] = 100,
         offset: Annotated[
-            int, Field(validation_alias=arg_validation.OFFSET_ALIASES)
+            int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
         ] = 0,
     ) -> dict:
         """Explore a dataset's columns, ranking keyword matches first.

@@ -94,6 +94,7 @@ public class RelationshipEdgeUniquenessMergeTest {
           e.getCause() instanceof RelationshipEdgeUniquenessException,
           "Expected uniqueness cause, got: " + e.getCause());
     }
+    UrnFieldReferenceMergeTest.assertAllLoadsFailed(pluginEntityRegistryLoader);
   }
 
   private static AspectSpec keyAspect() {

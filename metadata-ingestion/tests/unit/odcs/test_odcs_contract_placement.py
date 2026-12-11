@@ -7,7 +7,6 @@
 
 import json
 import pathlib
-import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
@@ -27,7 +26,6 @@ GMS_SERVER = "http://localhost:8080"
 TABLE = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
 OURS = "urn:li:dataContract:c1/orders"
 HAND_WRITTEN = "urn:li:dataContract:hand-written"
-_CONTRACT_URN = re.compile(r"urn:li:dataContract:[^\s,]+")
 
 
 def _contract(
@@ -139,9 +137,8 @@ class FakeDataHub:
                 aspects["dataContractProperties"] = (
                     DataContractPropertiesClass.from_obj(payload)
                 )
-            elif record.get("aspectName") == "status":
-                if urn in self.contracts:
-                    self.contracts[urn]["status"] = StatusClass.from_obj(payload)
+            elif record.get("aspectName") == "status" and urn in self.contracts:
+                self.contracts[urn]["status"] = StatusClass.from_obj(payload)
                 if payload.get("removed"):
                     soft_deleted.append(urn)
         return soft_deleted
@@ -254,12 +251,10 @@ def _assert_every_removal_is_reported(
     report: ODCSSourceReport, soft_deleted: List[str]
 ) -> None:
     """No silent deletion: each soft-deleted contract is named in the report."""
-    named = set(report.soft_deleted_stale_entities) | {
-        urn
-        for entry in [*report.infos, *report.warnings]
-        for c in entry.context
-        for urn in _CONTRACT_URN.findall(c)
-    }
+    named = " ".join(
+        [*report.soft_deleted_stale_entities]
+        + [c for entry in [*report.infos, *report.warnings] for c in entry.context]
+    )
     unreported = [urn for urn in soft_deleted if urn not in named]
     assert not unreported, f"soft-deleted without a report entry: {unreported}"
 
@@ -1059,6 +1054,59 @@ def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -
         f"urn={_c('c1/y')}" in c and "holder=unwritten" in c
         for c in second.warning_contexts
     ), second.warning_contexts
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_contract_written_at_the_end_of_the_run_links_to_its_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    datahub = FakeDataHub()
+    datahub.graph.execute_graphql.return_value = {
+        "__type": {"fields": [{"name": "externalUrl"}]}
+    }
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+        patch.object(
+            ODCSSource,
+            "_contract_source_link",
+            lambda self, file, source_uri, from_checkout: f"https://git.example/{file}",
+        ),
+    ):
+        _run(tmp_path, datahub, 0, Run({"c.yaml": _contract()}))
+        # d's contract waits on c's, written by the previous run, so it is
+        # written once the run knows c's is gone, after e.yaml was read: it
+        # must keep its own file's link, not the last file's.
+        _run(
+            tmp_path,
+            datahub,
+            1,
+            Run(
+                {
+                    "d.yaml": _contract(contract_id="d"),
+                    "e.yaml": _contract(contract_id="e", entries=["items@items"]),
+                }
+            ),
+        )
+
+    assert (
+        datahub.contracts["urn:li:dataContract:d/orders"][
+            "dataContractProperties"
+        ].externalUrl
+        == "https://git.example/d.yaml"
+    )
+    assert (
+        datahub.contracts["urn:li:dataContract:e/items"][
+            "dataContractProperties"
+        ].externalUrl
+        == "https://git.example/e.yaml"
+    )
 
 
 def test_retired_contract_keeps_a_urn_a_held_back_contract_keeps(

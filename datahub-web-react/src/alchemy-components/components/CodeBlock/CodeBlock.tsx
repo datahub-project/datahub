@@ -36,6 +36,7 @@ import {
 } from '@components/components/CodeBlock/formatCode';
 import { SyntaxHighlighter } from '@components/components/CodeBlock/highlighter';
 import { getCodeBlockPrismStyle } from '@components/components/CodeBlock/prismTheme';
+import { renderHighlightedRows } from '@components/components/CodeBlock/renderHighlightedRows';
 import { CodeBlockProps } from '@components/components/CodeBlock/types';
 import { useHighlightLanguage } from '@components/components/CodeBlock/useHighlightLanguage';
 import {
@@ -369,6 +370,7 @@ export function CodeBlock({
                 wrapLines={!!highlightedLines || !!linePropsProp}
                 lineProps={highlightedLines || linePropsProp ? mergedLineProps : undefined}
                 customStyle={customStyle}
+                renderer={renderHighlightedRows}
             >
                 {code}
             </SyntaxHighlighter>

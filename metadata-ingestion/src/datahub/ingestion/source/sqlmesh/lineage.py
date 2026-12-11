@@ -36,6 +36,7 @@ class LineageMixin(SqlmeshSourceBase):
         dep_name: str,
         effective: _EffectiveProjectConfig,
         sqlmesh_ctx: "SqlmeshContextType",
+        referrer: Optional["SqlmeshModel"] = None,
     ) -> _EffectiveProjectConfig:
         """Gateway-effective config that owns a dependency.
 
@@ -44,7 +45,7 @@ class LineageMixin(SqlmeshSourceBase):
         building a dep's FQN, so the name they filter on is the same name the
         emitted URN is built from.
         """
-        dep_model = sqlmesh_ctx.get_model(dep_name)
+        dep_model = self._get_model(sqlmesh_ctx, dep_name, referrer)
         return (
             self._effective_for_model(dep_model) if dep_model is not None else effective
         )
@@ -56,6 +57,7 @@ class LineageMixin(SqlmeshSourceBase):
         effective: _EffectiveProjectConfig,
         sqlmesh_ctx: "SqlmeshContextType",
         record: bool = True,
+        referrer: Optional["SqlmeshModel"] = None,
     ) -> Optional[str]:
         """
         Map a dependency name to the correct DataHub URN using 3-category logic.
@@ -81,9 +83,9 @@ class LineageMixin(SqlmeshSourceBase):
         records; column lineage revisits the same deps once per column and must
         not inflate the numbers.
         """
-        dep_model = sqlmesh_ctx.get_model(dep_name)
-        dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
-        dep_fqn = self._build_logical_fqn(dep_name, dep_effective)
+        dep_model = self._get_model(sqlmesh_ctx, dep_name, referrer)
+        dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx, referrer)
+        dep_fqn = self._build_logical_fqn(dep_name, dep_effective, referrer)
         platform_resolved = self._has_resolved_platform(dep_effective)
 
         if dep_model is None:
@@ -150,12 +152,12 @@ class LineageMixin(SqlmeshSourceBase):
         # stable run-to-run rather than dependent on set iteration order.
         for dep in sorted(raw_deps, key=str):
             dep_name = str(dep)
-            dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
-            dep_fqn = self._build_logical_fqn(dep_name, dep_effective)
+            dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx, model)
+            dep_fqn = self._build_logical_fqn(dep_name, dep_effective, model)
             if not self.config.model_name_pattern.allowed(dep_fqn):
                 continue
             dep_urn = self._resolve_dep_urn(
-                model_name, dep_name, effective, sqlmesh_ctx
+                model_name, dep_name, effective, sqlmesh_ctx, referrer=model
             )
             if dep_urn is None:
                 continue
@@ -237,9 +239,11 @@ class LineageMixin(SqlmeshSourceBase):
                 dep_name = str(upstream_model_name)
                 # Honour model_name_pattern here too; otherwise a model denied
                 # at the table-lineage level reappears as a column-lineage edge.
-                dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
+                dep_effective = self._dep_effective(
+                    dep_name, effective, sqlmesh_ctx, model
+                )
                 if not self.config.model_name_pattern.allowed(
-                    self._build_logical_fqn(dep_name, dep_effective)
+                    self._build_logical_fqn(dep_name, dep_effective, model)
                 ):
                     continue
                 upstream_dataset_urn = self._resolve_dep_urn(
@@ -251,6 +255,7 @@ class LineageMixin(SqlmeshSourceBase):
                     # again per column would multiply the reported numbers by
                     # the column count.
                     record=False,
+                    referrer=model,
                 )
                 if upstream_dataset_urn is None:
                     continue

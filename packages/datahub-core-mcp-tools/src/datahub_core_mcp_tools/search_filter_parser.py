@@ -24,7 +24,12 @@ Grammar::
 
 Supported filter fields (case-insensitive, with aliases):
     entity_type (or type), entity_subtype (or subtype), platform, domain,
-    container, env (or environment), owner, tag, glossary_term, status
+    container, env (or environment), owner, tag, glossary_term, status,
+    okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id, okf_stale_after
+
+``type`` is an alias for ``entity_type``: ``type = guide`` filters on entity
+type, not on a document's type.  OKF document fields have their own ``okf_*``
+aliases, which match case-insensitively (``IEQUAL``).
 
 Known limitations:
     - Field names that collide with SQL keywords (``in``, ``not``, ``and``,
@@ -59,6 +64,8 @@ Known limitations:
       comparisons in Elasticsearch, which is rarely useful.
 """
 
+import re
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Callable, List, Sequence, Tuple, Union
 
@@ -92,6 +99,9 @@ SUPPORTED FILTER FIELDS:
 - status: NOT_SOFT_DELETED, ALL, ONLY_SOFT_DELETED
 - deprecated, hasActiveIncidents, hasFailingAssertions: true or false
 - columnCount: number of columns (from dataset profiling)
+- okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id, okf_stale_after:
+  fields of documents with OKF frontmatter (see search_documents). type and
+  entity_type are the ENTITY type, not a document's own type.
 - lastModifiedAt, createdAt: when the asset was last changed / created in the
   source system (datasets, dashboards, charts, pipelines, containers, etc.)
 - lastOperationTime: time of the last write seen in the source's audit logs
@@ -144,7 +154,32 @@ def parse_filter_string(s: str) -> Filter:
 
     tokens = _tokenize(s.strip())
     parser = _Parser(tokens)
-    return parser.parse()
+    parsed = parser.parse()
+    if _compiled_clause_count(parsed) > MAX_COMPILED_CLAUSES:
+        raise ValueError(
+            f"Filter expands to more than {MAX_COMPILED_CLAUSES} OR clauses: each "
+            "AND of OR groups multiplies them. Use field IN (a, b, ...) instead of "
+            "OR between values of one field."
+        )
+    return parsed
+
+
+# A filter compiles to OR clauses of ANDed conditions, so an AND of OR groups
+# multiplies out: ten "(a = 1 OR b = 2)" groups make 1,024 clauses. Counted before
+# compiling, so a filter that would expand without bound fails fast instead.
+MAX_COMPILED_CLAUSES = 500
+
+
+def _compiled_clause_count(filter: Filter) -> int:
+    if isinstance(filter, _And):
+        count = 1
+        for child in filter.and_:
+            # Stop multiplying once over the limit: the exact excess doesn't matter.
+            count = min(count * _compiled_clause_count(child), MAX_COMPILED_CLAUSES + 1)
+        return count
+    if isinstance(filter, _Or):
+        return sum(_compiled_clause_count(child) for child in filter.or_)
+    return len(filter.compile())
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +520,11 @@ class _Parser:
         elif self._peek().type in self._COMPARISON_OPS:
             op_token = self._advance()
             value = self._expect_condition_value().value
-            return F.custom_filter(field, self._COMPARISON_OPS[op_token.type], [value])
+            return F.custom_filter(
+                _resolve_range_field(field),
+                self._COMPARISON_OPS[op_token.type],
+                _range_values(field, [value]),
+            )
         elif self._peek().type == _TokenType.IN:
             self._advance()  # consume IN
             return _make_filter(field, self._parse_value_list(field, "IN"))
@@ -621,6 +660,88 @@ _BACKEND_FIELD_MAP = {
 }
 
 
+# OKF document fields: user-facing alias -> index fields. A value matches when
+# any of the fields equals it, ignoring case (IEQUAL): frontmatter values are
+# free-form, so "Guide" and "guide" should find the same documents.
+_OKF_FIELD_MAP = {
+    "okf_type": ("okfType",),
+    "okf_status": ("okfStatus",),
+    "okf_bundle": ("okfBundleLocation",),
+    "okf_bundle_root": ("okfBundleRootPath",),
+    "okf_id": ("okfConceptId", "okfDeclaredId"),
+}
+
+# OKF fields that hold numbers (epoch milliseconds), matched exactly and usable
+# with comparison operators.
+_OKF_RANGE_FIELD_MAP = {
+    "okf_stale_after": "okfStaleAfter",
+}
+
+
+def _resolve_range_field(field: str) -> str:
+    """Map a numeric alias (okf_stale_after) to its index field; others pass through."""
+    return _OKF_RANGE_FIELD_MAP.get(field.lower(), field)
+
+
+def _range_values(field: str, values: Sequence[str]) -> List[str]:
+    """Values for a numeric alias as epoch ms: an ISO date or time (UTC unless it has
+    an offset) is converted, since agents compare dates more reliably than epoch ms.
+    Other fields' values pass through."""
+    if field.lower() not in _OKF_RANGE_FIELD_MAP:
+        return list(values)
+    out = []
+    for value in values:
+        # A date first: 20260131 is a basic-format date, not 20 seconds after 1970.
+        # Eight digits are always meant as a date, so one that is not a real day
+        # (20261331) is an error rather than a time in early 1970.
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            if re.fullmatch(r"-?\d+", value) and len(value.lstrip("-")) != 8:
+                out.append(value)
+                continue
+            raise ValueError(
+                f"{field} takes a date (2026-01-31) or epoch milliseconds, "
+                f"not {value!r}"
+            ) from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        out.append(str(int(moment.timestamp() * 1000)))
+    return out
+
+
+# OKF treats a document without a status as stable.
+_OKF_DEFAULT_STATUS = "stable"
+
+
+def _is_okf_document() -> Filter:
+    # Every OKF document has a conceptId; documents that are not (or no longer)
+    # OKF have none.
+    return F.custom_filter("okfConceptId", "EXISTS", [])
+
+
+def _okf_without_status() -> Filter:
+    """An OKF document that declares no status, which OKF reads as stable."""
+    return F.and_(
+        F.not_(F.custom_filter("okfStatus", "EXISTS", [])), _is_okf_document()
+    )
+
+
+def _make_okf_filter(
+    alias: str, index_fields: Sequence[str], values: Sequence[str]
+) -> Filter:
+    conditions: List[Filter] = [
+        F.custom_filter(f, "IEQUAL", list(values)) for f in index_fields
+    ]
+    if alias == "okf_status" and any(
+        v.strip().lower() == _OKF_DEFAULT_STATUS for v in values
+    ):
+        conditions.append(_okf_without_status())
+    if len(conditions) == 1:
+        return conditions[0]
+    return F.or_(*conditions)
+
+
 def _make_exists_filter(field: str, negated: bool) -> Filter:
     """Create an EXISTS or NOT EXISTS filter for IS NOT NULL / IS NULL.
 
@@ -628,6 +749,17 @@ def _make_exists_filter(field: str, negated: bool) -> Filter:
         field: User-facing field name (e.g. "glossary_term")
         negated: True for IS NOT NULL (field EXISTS), False for IS NULL (field NOT EXISTS)
     """
+    okf_fields = _OKF_FIELD_MAP.get(field.lower())
+    if okf_fields:
+        exists = [F.custom_filter(f, "EXISTS", []) for f in okf_fields]
+        if negated:
+            # IS NOT NULL: any of the fields exists
+            return exists[0] if len(exists) == 1 else F.or_(*exists)
+        # IS NULL: none of the fields exists
+        missing = [F.not_(e) for e in exists]
+        return missing[0] if len(missing) == 1 else F.and_(*missing)
+    field = _resolve_range_field(field)
+
     normalized = _FIELD_MAP.get(field.lower())
 
     if normalized == "env":
@@ -710,8 +842,12 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
         if len(values) != 1:
             raise ValueError(f"{normalized} filter must have exactly one value")
         return _make_boolean_filter(normalized, values[0])
+    elif field.lower() in _OKF_FIELD_MAP:
+        return _make_okf_filter(field.lower(), _OKF_FIELD_MAP[field.lower()], values)
     else:
-        return F.custom_filter(field, "EQUAL", list(values))
+        return F.custom_filter(
+            _resolve_range_field(field), "EQUAL", _range_values(field, values)
+        )
 
 
 def _validated_urns(
@@ -779,7 +915,7 @@ def _make_negated_filter(field: str, values: Union[List[str], Sequence[str]]) ->
     normalized = _FIELD_MAP.get(field.lower())
     if normalized == "env":
         return _negate_env_filter(list(values))
-    return F.not_(_make_filter(field, values))
+    return _negate_filter(_make_filter(field, values))
 
 
 def _negate_env_filter(values: List[str]) -> Filter:

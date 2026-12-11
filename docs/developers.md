@@ -11,7 +11,7 @@ description: "Local development guide for DataHub contributors, including system
 - [Python 3.11](https://www.python.org/downloads/latest/python3.11/)
 - [Docker](https://www.docker.com/)
 - [Node 22.x](https://nodejs.org/en/about/previous-releases)
-- [Docker Compose >=2.20](https://docs.docker.com/compose/)
+- [Docker Compose >=2.24](https://docs.docker.com/compose/)
 - [Yarn >=v1.22](https://yarnpkg.com/en/docs/cli/) for documentation building
 - Docker engine with at least 8GB of memory to run tests.
 

@@ -181,6 +181,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PLATFORM = "glue"
 VALID_PLATFORMS = [DEFAULT_PLATFORM, "athena"]
+ICEBERG_FIELD_CURRENT = "iceberg.field.current"
 
 GLUE_TABLE_TYPE_ICEBERG = "ICEBERG"
 
@@ -440,6 +441,11 @@ class GlueSourceConfig(
     extract_delta_schema_from_parameters: Optional[bool] = Field(
         default=False,
         description="If enabled, delta schemas can be alternatively fetched from table parameters.",
+    )
+
+    include_non_current_iceberg_columns: bool = Field(
+        default=False,
+        description="Whether to include dropped Iceberg columns that Glue marks with `iceberg.field.current` set to `false`.",
     )
 
     include_column_lineage: bool = Field(
@@ -739,6 +745,7 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_view_schema_from_view_definition: int = 0
     num_view_placeholder_schema_unresolved: int = 0
     num_view_columns_type_unresolved: int = 0
+    num_non_current_iceberg_columns_skipped: int = 0
     # Counts skipped column edges, not columns: a table with both storage and
     # resource-link lineage skips (and warns about) the same column once per upstream.
     num_column_lineage_empty_field_path: int = 0
@@ -1123,11 +1130,14 @@ class GlueSource(StatefulIngestionSourceBase):
                 message="A Lake Formation resource link's owning catalog is not in "
                 "catalog_to_platform_instance, or is mapped to the same platform_instance/env as "
                 "the ingesting catalog, so the shared table resolves to the link's own URN and no "
-                "upstream lineage or owner schema is emitted for it. Map the owning account "
-                "(arn:<partition>:glue:<region>:<account_id>) in catalog_to_platform_instance to "
-                "the platform_instance/env its own Glue ingestion uses. If both ingestions use "
-                "the same instance and env, give one of them a distinct platform_instance or "
-                "rename the link.",
+                "upstream edge to the owner or owner schema is emitted for it. A link to a view "
+                "instead gets lineage parsed from the view's SQL under this source's "
+                "platform_instance, which can name datasets that do not exist. Map the owning "
+                "account (arn:<partition>:glue:<region>:<account_id>) in "
+                "catalog_to_platform_instance to the platform_instance/env its own Glue ingestion "
+                "uses; for a link to a view, this also replaces the parsed lineage with an edge to "
+                "the owner view. If both ingestions use the same instance and env, give one of "
+                "them a distinct platform_instance or rename the link.",
                 context=f"{dataset_urn} -> owning catalog {target.get('CatalogId')}",
             )
             return None
@@ -2326,6 +2336,8 @@ class GlueSource(StatefulIngestionSourceBase):
         # inject column level stats
         dataset_profile.fieldProfiles = []
         for profile in column_stats:
+            if self._should_skip_iceberg_column(profile):
+                continue
             column_name = profile["Name"]
 
             # some columns may not be profiled
@@ -2644,7 +2656,12 @@ class GlueSource(StatefulIngestionSourceBase):
             platform_instance=resolved.platform_instance,
         )
 
-        yield from self._extract_record(dataset_urn, table, full_table_name)
+        # Computed once: it bumps counters and reports warnings, and it decides below
+        # whether a resource link to a view has its SQL parsed.
+        link_owner_urn = self._resource_link_upstream_urn(table, dataset_urn)
+        yield from self._extract_record(
+            dataset_urn, table, full_table_name, resource_link_owner_urn=link_owner_urn
+        )
 
         is_view = table.get("TableType") == self._VIRTUAL_VIEW_TABLE_TYPE
 
@@ -2666,7 +2683,11 @@ class GlueSource(StatefulIngestionSourceBase):
                     viewLogic=view_definition.sql if view_definition else "",
                 ),
             ).as_workunit()
-            if view_definition and self.aggregator:
+            # Skip resource links that got a COPY edge to the owner. upstreamLineage is
+            # written as a whole aspect, so the aggregator's parsed lineage (resolved under
+            # this catalog's instance) would replace that edge rather than add to it. The
+            # owner's own ingestion parses the SQL.
+            if view_definition and self.aggregator and link_owner_urn is None:
                 # Glue is a two-level namespace (database.table); the view's Glue
                 # database is the default schema for resolving unqualified tables.
                 # Parse with the view's own dialect (Trino for Athena/Presto views,
@@ -2786,7 +2807,11 @@ class GlueSource(StatefulIngestionSourceBase):
                     self.report.num_dataset_to_dataset_edges_in_job += 1
 
     def _extract_record(
-        self, dataset_urn: str, table: Dict, table_name: str
+        self,
+        dataset_urn: str,
+        table: Dict,
+        table_name: str,
+        resource_link_owner_urn: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         """Extract and yield metadata work units for a Glue table."""
         logger.debug(
@@ -2921,9 +2946,7 @@ class GlueSource(StatefulIngestionSourceBase):
             dataset_urn,
             dataset_properties,
             schema_metadata,
-            resource_link_owner_urn=self._resource_link_upstream_urn(
-                table, dataset_urn
-            ),
+            resource_link_owner_urn=resource_link_owner_urn,
         )
 
         # Add profile if enabled
@@ -3093,6 +3116,9 @@ class GlueSource(StatefulIngestionSourceBase):
 
         # Process regular columns
         for field in schema:
+            if self._should_skip_iceberg_column(field):
+                self.report.num_non_current_iceberg_columns_skipped += 1
+                continue
             schema_fields = get_schema_fields_for_hive_column(
                 hive_column_name=field["Name"],
                 hive_column_type=field["Type"],
@@ -3326,10 +3352,20 @@ class GlueSource(StatefulIngestionSourceBase):
         )
         return f"urn:li:structuredProperty:{qualified_name}"
 
+    def _should_skip_iceberg_column(self, column: Mapping[str, Any]) -> bool:
+        if self.source_config.include_non_current_iceberg_columns:
+            return False
+        current = (column.get("Parameters") or {}).get(ICEBERG_FIELD_CURRENT)
+        return isinstance(current, str) and current.lower() == "false"
+
     def _get_column_param_workunits(
         self, table: Dict, dataset_urn: str
     ) -> Iterable[MetadataWorkUnit]:
-        columns = table.get("StorageDescriptor", {}).get("Columns", [])
+        columns = [
+            column
+            for column in table.get("StorageDescriptor", {}).get("Columns", [])
+            if not self._should_skip_iceberg_column(column)
+        ]
         columns = columns + table.get("PartitionKeys", [])
         for column in columns:
             try:
