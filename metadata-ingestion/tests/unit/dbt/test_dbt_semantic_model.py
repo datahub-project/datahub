@@ -1211,19 +1211,32 @@ def test_meta_mapped_owners_follow_enable_owner_extraction():
     assert _metric_aspect(disabled, OwnershipClass) is None
 
 
-def test_metric_owner_falls_back_to_meta_owner_like_a_dbt_node() -> None:
+@pytest.mark.parametrize(
+    "meta_owner, expected",
+    [
+        ("team:alice@example.com", ["urn:li:corpuser:alice"]),
+        (
+            ["team:alice@example.com", "team:bob@example.com"],
+            ["urn:li:corpuser:alice", "urn:li:corpuser:bob"],
+        ),
+    ],
+)
+def test_metric_owner_falls_back_to_meta_owner_like_a_dbt_node(
+    meta_owner: Any, expected: List[str]
+) -> None:
     # No add_owner rule: a model with this meta gets the owner from meta.owner,
-    # after owner_extraction_pattern and strip_user_ids_from_email.
+    # after owner_extraction_pattern and strip_user_ids_from_email, applied to
+    # each owner of a list.
     mapper = _mapper(
         owner_extraction_pattern=r"^team:(?P<owner>.+)$",
         strip_user_ids_from_email=True,
     )
-    metrics = _revenue(meta={"owner": "team:alice@example.com"})
+    metrics = _revenue(meta={"owner": meta_owner})
     workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
 
     ownership = _metric_aspect(workunits, OwnershipClass)
     assert ownership is not None
-    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:alice"]
+    assert [o.owner for o in ownership.owners] == expected
 
 
 def _two_metrics(**revenue_fields: Any) -> List[DBTMetric]:
@@ -1367,6 +1380,23 @@ def test_metric_meta_prefers_config_meta(
     fields: Dict[str, Any], expected: Dict[str, Any]
 ) -> None:
     assert _revenue(**fields)[0].meta == expected
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        # Unlike meta, top-level meta.owner wins, as for dbt nodes.
+        (
+            {"config": {"meta": {"owner": "a"}}, "meta": {"owner": "b"}},
+            "b",
+        ),
+        ({"config": {"meta": {"owner": "a"}}, "meta": {}}, "a"),
+    ],
+)
+def test_metric_owner_prefers_top_level_meta(
+    fields: Dict[str, Any], expected: str
+) -> None:
+    assert _revenue(**fields)[0].owner == expected
 
 
 # --- browse paths -----------------------------------------------------------

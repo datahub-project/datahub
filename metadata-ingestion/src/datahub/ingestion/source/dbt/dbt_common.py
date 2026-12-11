@@ -2707,16 +2707,16 @@ def aggregate_owners(
         # we disregard owners generated from node.owner because that is also coming from the meta section
         owner_list = meta_owner_aspect.owners
     elif owner:
-        if compiled_owner_extraction_pattern and isinstance(owner, str):
-            match = re.match(compiled_owner_extraction_pattern, owner)
-            if match:
-                owner = match.group("owner")
-                logger.debug(
-                    f"Owner after applying owner extraction pattern:'{config.owner_extraction_pattern}' is '{owner}'."
-                )
         owners = owner if isinstance(owner, list) else [owner]
 
         for owner_name in owners:
+            if compiled_owner_extraction_pattern:
+                match = re.match(compiled_owner_extraction_pattern, owner_name)
+                if match:
+                    owner_name = match.group("owner")
+                    logger.debug(
+                        f"Owner after applying owner extraction pattern:'{config.owner_extraction_pattern}' is '{owner_name}'."
+                    )
             if config.strip_user_ids_from_email:
                 owner_name = owner_name.split("@")[0]
                 logger.debug(f"Owner (after stripping email):{owner_name}")
