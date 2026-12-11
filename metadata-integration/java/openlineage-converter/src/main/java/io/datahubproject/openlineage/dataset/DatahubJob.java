@@ -43,6 +43,8 @@ import com.linkedin.dataset.Upstream;
 import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
+import com.linkedin.metadata.aspect.patch.builder.DataFlowInfoPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DataJobInfoPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataJobInputOutputPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceInputPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceOutputPatchBuilder;
@@ -111,6 +113,13 @@ public class DatahubJob {
   DataProcessInstanceRelationships dataProcessInstanceRelationships;
   Urn dataProcessInstanceUrn;
 
+  /**
+   * Write DataFlowInfo and DataJobInfo as field-level patches rather than whole aspects. A JobEvent
+   * knows only a job's name, type and jobType facet; upserting from it would erase the flow
+   * description and the run-derived properties a RunEvent stored for the same job.
+   */
+  boolean patchInfoAspects;
+
   final Set<DatahubDataset> inSet = new TreeSet<>(new DataSetComparator());
   final Set<DatahubDataset> outSet = new TreeSet<>(new DataSetComparator());
   final Set<DataJobUrn> parentJobs = new TreeSet<>(new DataJobUrnComparator());
@@ -159,7 +168,11 @@ public class DatahubJob {
 
     // Generate and add DataFlow Aspect
     log.debug("Generating MCPs for job: {}", jobUrn);
-    addAspectToMcps(flowUrn, DATA_FLOW_ENTITY_TYPE, dataFlowInfo, mcps);
+    if (patchInfoAspects) {
+      mcps.add(dataFlowInfoPatch());
+    } else {
+      addAspectToMcps(flowUrn, DATA_FLOW_ENTITY_TYPE, dataFlowInfo, mcps);
+    }
     generateStatus(flowUrn, DATA_FLOW_ENTITY_TYPE, mcps);
 
     // Generate and add PlatformInstance Aspect
@@ -188,7 +201,11 @@ public class DatahubJob {
     }
     log.debug("Setting custom properties for job: {}", jobUrn);
     jobInfo.setCustomProperties(customProperties);
-    addAspectToMcps(jobUrn, DATAJOB_ENTITY_TYPE, jobInfo, mcps);
+    if (patchInfoAspects) {
+      mcps.add(dataJobInfoPatch());
+    } else {
+      addAspectToMcps(jobUrn, DATAJOB_ENTITY_TYPE, jobInfo, mcps);
+    }
     generateStatus(jobUrn, DATAJOB_ENTITY_TYPE, mcps);
 
     // Generate and add tags Aspect. Airflow DAG tags stay on the DataFlow (backward compatible);
@@ -232,6 +249,43 @@ public class DatahubJob {
 
     log.debug("Mcp generation finished for urn {}", jobUrn);
     return mcps;
+  }
+
+  /**
+   * Name is always written because it is required: when the patch creates the aspect, the template
+   * starts from an empty record and the result must still validate. Optional fields are only
+   * written when present, so an absent one never clears what another event stored.
+   */
+  private MetadataChangeProposal dataFlowInfoPatch() {
+    DataFlowInfoPatchBuilder builder =
+        new DataFlowInfoPatchBuilder().urn(flowUrn).setName(dataFlowInfo.getName());
+    if (dataFlowInfo.getDescription() != null) {
+      builder.setDescription(dataFlowInfo.getDescription());
+    }
+    if (dataFlowInfo.getCustomProperties() != null) {
+      dataFlowInfo.getCustomProperties().forEach(builder::addCustomProperty);
+    }
+    return builder.build();
+  }
+
+  /** Same contract as {@link #dataFlowInfoPatch()}; DataJobInfo also requires a type. */
+  private MetadataChangeProposal dataJobInfoPatch() {
+    DataJobInfoPatchBuilder builder =
+        new DataJobInfoPatchBuilder()
+            .urn(jobUrn)
+            .setName(jobInfo.getName())
+            .setType(jobInfo.getType().getString())
+            .setFlowUrn(jobInfo.getFlowUrn());
+    if (jobInfo.getDescription() != null) {
+      builder.setDescription(jobInfo.getDescription());
+    }
+    if (jobInfo.getCreated() != null) {
+      builder.setCreated(jobInfo.getCreated());
+    }
+    if (jobInfo.getCustomProperties() != null) {
+      jobInfo.getCustomProperties().forEach(builder::addCustomProperty);
+    }
+    return builder.build();
   }
 
   private FineGrainedLineageArray mergeFinegrainedLineages() {

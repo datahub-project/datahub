@@ -2550,6 +2550,7 @@ public class OpenLineageToDataHub {
     DataFlowInfo dataFlowInfo = new DataFlowInfo();
     dataFlowInfo.setName(getFlowName(job.getName(), datahubConf.getPipelineName()));
     jobBuilder.dataFlowInfo(dataFlowInfo);
+    jobBuilder.patchInfoAspects(true);
     applyJobFacets(jobBuilder, dataFlowUrn, job, event.getEventTime(), datahubConf);
 
     DatahubJob datahubJob = jobBuilder.build();
