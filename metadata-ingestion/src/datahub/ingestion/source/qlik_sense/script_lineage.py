@@ -1,10 +1,18 @@
+import posixpath
 import re
 from collections import Counter
 from typing import AbstractSet, Callable, Dict, List, Optional, Set
 
 from pydantic import BaseModel, Field
 
-from datahub.ingestion.source.qlik_sense.constants import QVD_EXTENSION
+from datahub.ingestion.source.qlik_sense.constants import (
+    DOLLAR_EXPANSION,
+    PATH_SEPARATOR_RE,
+    PATH_WILDCARD,
+    QLIK_WILDCARD_RE,
+    QVD_EXTENSION,
+    UNRESOLVED_PATH_PART_RE,
+)
 from datahub.ingestion.source.qlik_sense.file_lineage import (
     FilePlatform,
     FileStorage,
@@ -389,6 +397,9 @@ class QvdReference(BaseModel):
 
     connection: Optional[str] = None
     path: str
+    # The path holds a PATH_WILDCARD for each part the connector can't
+    # resolve, so it names every file that matches rather than one.
+    pattern: bool = False
 
     @property
     def as_written(self) -> str:
@@ -1151,6 +1162,9 @@ class _ScriptParser(BaseModel):
     # The app's variables from the Engine, for paths the script builds from
     # variables it can't evaluate.
     app_variables: Dict[str, str] = {}
+    # Whether a QVD path with parts the connector can't resolve is kept as a
+    # pattern rather than left unresolved.
+    qvd_path_patterns: bool = False
     tables: List[ScriptTable] = []
     qvd_loads: List[QvdLoad] = []
     qvd_stores: List[QvdStore] = []
@@ -1468,7 +1482,47 @@ class _ScriptParser(BaseModel):
             is_qvd = default_qvd or path.lower().endswith(QVD_EXTENSION)
         if not is_qvd:
             return None
-        return self._file_reference(path, self.unresolved_qvd_paths)
+        return self._qvd_reference(path)
+
+    def _qvd_reference(self, path: str) -> Optional[QvdReference]:
+        """The QVD an expanded path names, or the pattern of the QVDs it may
+        name, or None, added to the unresolved paths, when it names neither."""
+        unresolved: List[str] = []
+        file = self._file_reference(path, unresolved)
+        if file is None and self.qvd_path_patterns:
+            file = self._qvd_pattern(path)
+        if file is None:
+            self.unresolved_qvd_paths.extend(unresolved)
+        return file
+
+    def _qvd_pattern(self, path: str) -> Optional[QvdReference]:
+        """The files a path may name when variables set at reload, such as a
+        period, or a wildcard pick them: a STORE writing one file per period
+        and the LOADs reading them name the same pattern, whatever their
+        variables are called. The connection and the file's stem must be
+        known, as a pattern that matches any file joins unrelated ones."""
+        connection: Optional[str] = None
+        lib_path = LIB_PATH_RE.match(path)
+        if lib_path:
+            connection = lib_path.group("connection")
+            path = lib_path.group("path")
+            if self._reads_unknown_variable(connection) or QLIK_WILDCARD_RE.search(
+                connection
+            ):
+                return None
+        elif not ABSOLUTE_PATH_RE.match(path):
+            return None
+        pattern = UNRESOLVED_PATH_PART_RE.sub(PATH_WILDCARD, path)
+        stem = posixpath.splitext(PATH_SEPARATOR_RE.split(pattern)[-1])[0]
+        if DOLLAR_EXPANSION in pattern or not stem.replace(PATH_WILDCARD, ""):
+            return None
+        return QvdReference(connection=connection, path=pattern, pattern=True)
+
+    def _reads_unknown_variable(self, text: str) -> bool:
+        return any(
+            reference.group("name").strip() in self.flow.state.unknown
+            for reference in VARIABLE_REFERENCE_RE.finditer(text)
+        )
 
     def _expanded_file_path(self, path: str) -> str:
         path = _unquote(path.strip()).strip()
@@ -1480,10 +1534,7 @@ class _ScriptParser(BaseModel):
     ) -> Optional[QvdReference]:
         """The file an expanded path names, or None, added to `unresolved`, when
         it names no single resolvable file."""
-        if any(
-            reference.group("name").strip() in self.flow.state.unknown
-            for reference in VARIABLE_REFERENCE_RE.finditer(path)
-        ):
+        if self._reads_unknown_variable(path):
             # Such as a connection prefix that varies in a loop: it is not an
             # unset prefix that expands to nothing.
             unresolved.append(path)
@@ -1620,15 +1671,13 @@ class _ScriptParser(BaseModel):
         format_name = _format_name(store.group("spec")) or "qvd"
         if format_name != "qvd" and format_name not in STORED_FILE_FORMATS:
             return
-        unresolved: List[str] = []
-        file = self._file_reference(
-            self._expanded_file_path(store.group("path")), unresolved
-        )
+        path = self._expanded_file_path(store.group("path"))
         if format_name == "qvd":
-            self.unresolved_qvd_paths.extend(unresolved)
-            self.has_unresolved_store |= bool(unresolved)
+            file = self._qvd_reference(path)
+            self.has_unresolved_store |= file is None
         else:
-            self.has_unresolved_file_store |= bool(unresolved)
+            file = self._file_reference(path, [])
+            self.has_unresolved_file_store |= file is None
         if file is None:
             return
         what = store.group("what")
@@ -1793,6 +1842,7 @@ def parse_script(
     script: str,
     app_variables: Optional[Dict[str, str]] = None,
     app_variable_names: Optional[AbstractSet[str]] = None,
+    qvd_path_patterns: bool = False,
 ) -> ParsedScript:
     """`app_variables` may include recipe values; `app_variable_names` are the
     ones the app itself holds, all of `app_variables` when not given."""
@@ -1801,7 +1851,11 @@ def parse_script(
     # comments, SUBs it never calls and anything after EXIT SCRIPT.
     first = _ScriptParser(subs=parsed.subs, app_variables=app_variables or {})
     first.run(parsed.pieces)
-    parser = _ScriptParser(subs=parsed.subs, app_variables=app_variables or {})
+    parser = _ScriptParser(
+        subs=parsed.subs,
+        app_variables=app_variables or {},
+        qvd_path_patterns=qvd_path_patterns,
+    )
     parser.flow.total_assignments = first.flow.assignments
     parser.flow.app_variable_names = set(
         (app_variables or {}) if app_variable_names is None else app_variable_names
