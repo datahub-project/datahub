@@ -2,13 +2,16 @@
 
 import json
 import pathlib
+import uuid
 from functools import partial
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from pydantic import ValidationError
 
+from datahub.configuration.common import GraphError
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -18,6 +21,7 @@ from datahub.ingestion.graph.openapi import RelatedEntity
 from datahub.ingestion.source.common.object_store_files import FileSizeExceededError
 from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
+from datahub.ingestion.source.odcs.odcs_constants import ODCS_ACTOR
 from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_data_contract_urn,
     physical_column_paths,
@@ -36,6 +40,8 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
+from datahub.masking.masking_filter import SecretMaskingFilter
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.metadata.schema_classes import (
     AiContextClass,
     AssertionInfoClass,
@@ -51,6 +57,7 @@ from datahub.metadata.schema_classes import (
     GlossaryTermKeyClass,
     InstitutionalMemoryClass,
     LogicalParentClass,
+    MetadataAttributionClass,
     MetadataChangeProposalClass,
     NumberTypeClass,
     OtherSchemaClass,
@@ -733,9 +740,11 @@ def _soft_deleted_urns(workunits: List) -> List[Optional[str]]:
     ]
 
 
-def _graph_with_contracts(removed: Optional[bool]) -> MagicMock:
+def _graph_with_contracts(
+    removed: Optional[bool], stage: Optional[str] = None
+) -> MagicMock:
     """A graph where every data contract asked for exists, soft-deleted when
-    `removed`; with None, none exists."""
+    `removed` and in lifecycle `stage`; with None, none exists."""
     graph = MagicMock()
     graph.exists.return_value = True
     graph.get_aspect.return_value = None
@@ -748,7 +757,10 @@ def _graph_with_contracts(removed: Optional[bool]) -> MagicMock:
                     DataContractPropertiesClass(entity="urn:li:dataset:x"),
                     None,
                 ),
-                "status": (StatusClass(removed=removed), None),
+                "status": (
+                    StatusClass(removed=removed, lifecycleStage=stage),
+                    None,
+                ),
             }
             for urn in urns
         }
@@ -895,6 +907,299 @@ def test_retired_contract_urn_too_long_to_exist_is_not_looked_up(
         for i in src.report.infos
     )
     assert not src.report.warnings
+
+
+_IN_REVIEW = "urn:li:lifecycleStageType:IN_REVIEW"
+_DRAFT = "urn:li:lifecycleStageType:DRAFT"
+_DEPRECATED = "urn:li:lifecycleStageType:DEPRECATED"
+_ARCHIVED = "urn:li:lifecycleStageType:ARCHIVED"
+_FOR_CONTRACTS = ["document", "glossaryTerm", "dataContract"]
+_CONTRACT_STAGES: Dict[str, Optional[List[str]]] = {
+    _IN_REVIEW: _FOR_CONTRACTS,
+    _DRAFT: _FOR_CONTRACTS,
+    _DEPRECATED: _FOR_CONTRACTS,
+    _ARCHIVED: _FOR_CONTRACTS,
+    "urn:li:lifecycleStageType:PUBLISHED": ["document", "glossaryTerm"],
+}
+
+
+def _field_undefined(query: str) -> GraphError:
+    """The error a server raises for a field its schema doesn't have."""
+    return GraphError(
+        "Error executing graphql query: [{'message': 'Validation error "
+        f"(FieldUndefined@[{query[:20]}]) : Field is undefined'}}]"
+    )
+
+
+def _answer_lifecycle_stages(
+    graph: MagicMock, stages: Optional[Dict[str, Optional[List[str]]]]
+) -> MagicMock:
+    """Makes `graph` answer the lifecycle stage queries: `stages` maps each
+    stage urn to its entity types (None: every type); None is a server without
+    lifecycle stages."""
+
+    def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "listLifecycleStages" in query and stages is not None:
+            return {
+                "listLifecycleStages": [
+                    {"urn": urn, "entityTypes": types} for urn, types in stages.items()
+                ]
+            }
+        raise _field_undefined(query)
+
+    graph.execute_graphql.side_effect = answer
+    return graph
+
+
+def _contract_stages(workunits: List) -> List[Optional[str]]:
+    return [
+        aspect.lifecycleStage
+        for wu in workunits
+        if isinstance(aspect := _mcp(wu).aspect, StatusClass)
+        and guess_entity_type(_mcp(wu).entityUrn or "") == "dataContract"
+    ]
+
+
+@pytest.mark.parametrize(
+    "status, stage, state",
+    [
+        ("proposed", _IN_REVIEW, DataContractStateClass.PENDING),
+        ("draft", _DRAFT, DataContractStateClass.PENDING),
+        # Written whole, so an active contract clears an earlier stage.
+        ("active", None, DataContractStateClass.ACTIVE),
+        ("deprecated", _DEPRECATED, DataContractStateClass.ACTIVE),
+        ("production", None, DataContractStateClass.PENDING),
+    ],
+)
+def test_contract_status_maps_to_a_lifecycle_stage(
+    tmp_path: pathlib.Path, status: str, stage: Optional[str], state: str
+) -> None:
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), _CONTRACT_STAGES)
+    src, workunits = _status_run(tmp_path, status, graph=graph)
+
+    assert _contract_stages(workunits) == [stage]
+    [contract_status] = _aspects_of(workunits, DataContractStatusClass)
+    assert contract_status.state == state
+    assert src.report.data_contract_lifecycle_stages == ({stage: 1} if stage else {})
+    assert not src.report.warnings
+
+
+def test_a_stage_for_every_entity_type_applies_to_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), {_DEPRECATED: None})
+    _, workunits = _status_run(tmp_path, "deprecated", graph=graph)
+
+    assert _contract_stages(workunits) == [_DEPRECATED]
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        pytest.param(None, id="no-lifecycle-stages"),
+        pytest.param(
+            {_DEPRECATED: ["document", "glossaryTerm"]}, id="not-for-contracts"
+        ),
+        pytest.param({_DEPRECATED: []}, id="disabled"),
+        pytest.param({_DRAFT: _FOR_CONTRACTS}, id="not-listed"),
+    ],
+)
+def test_contract_gets_no_stage_the_server_does_not_accept(
+    tmp_path: pathlib.Path, stages: Optional[Dict[str, Optional[List[str]]]]
+) -> None:
+    """The server rejects a stage that doesn't apply to data contracts, so it
+    isn't sent; the contract keeps its state, and the run says why."""
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), stages)
+    src, workunits = _status_run(tmp_path, "deprecated", graph=graph)
+
+    assert _contract_stages(workunits) == [None]
+    [contract_status] = _aspects_of(workunits, DataContractStatusClass)
+    assert contract_status.state == DataContractStateClass.ACTIVE
+    [info] = [
+        i
+        for i in src.report.infos
+        if i.title == "ODCS contracts written without a lifecycle stage"
+    ]
+    assert _DEPRECATED in str(info.context)
+    assert not src.report.warnings
+
+
+_STAGES_LEFT = "ODCS contracts' lifecycle stages left as they are"
+
+
+@pytest.mark.parametrize(
+    "status, stages",
+    [
+        # The status aspect is left out, so a stage an earlier, connected run
+        # set isn't cleared by this one.
+        ("deprecated", []),
+        ("draft", []),
+        # No stage to keep: written whole, as with a connection.
+        ("active", [None]),
+    ],
+)
+def test_contract_stage_is_left_alone_without_a_datahub_connection(
+    tmp_path: pathlib.Path, status: str, stages: List[Optional[str]]
+) -> None:
+    src, workunits = _status_run(tmp_path, status)
+
+    assert _contract_stages(workunits) == stages
+    assert len(_aspects_of(workunits, DataContractStatusClass)) == 1
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos) is (not stages)
+    assert not any(
+        i.title == "ODCS contracts written without a lifecycle stage"
+        for i in src.report.infos
+    )
+
+
+def test_unreadable_lifecycle_stages_are_a_warning(tmp_path: pathlib.Path) -> None:
+    graph = _graph_with_contracts(None)
+    graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+    src, workunits = _status_run(tmp_path, "deprecated", graph=graph)
+
+    assert _contract_stages(workunits) == []
+    assert any(
+        w.title == "Could not read DataHub's lifecycle stages"
+        for w in src.report.warnings
+    )
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos)
+
+
+def test_retired_contract_is_kept_when_lifecycle_stages_are_unreadable(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Neither archived nor soft-deleted: either would clear what the other
+    set, so the outcome would flip with the stage read."""
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_contracts(False, stage=_ARCHIVED)
+    graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    with patch.object(
+        src.stale_entity_removal_handler, "add_entity_to_state"
+    ) as add_to_state:
+        workunits = list(src.get_workunits_internal())
+
+    urn = "urn:li:dataContract:test-contract-1/t"
+    assert not _soft_deleted_urns(workunits)
+    assert _contract_stages(workunits) == []
+    assert src.report.data_contracts_archived == 0
+    assert urn in [c.args[1] for c in add_to_state.call_args_list]
+    assert any(i.title == _STAGES_LEFT for i in src.report.infos)
+
+
+def test_lifecycle_stages_are_read_once_per_run(tmp_path: pathlib.Path) -> None:
+    for name in ("a", "b"):
+        _write(
+            tmp_path / f"{name}.odcs.yaml",
+            _VALID_CONTRACT_BODY.replace(
+                "status: active", "status: deprecated"
+            ).replace("id: test-contract-1", f"id: contract-{name}", 1),
+        )
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), _CONTRACT_STAGES)
+    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert _contract_stages(workunits) == [_DEPRECATED, _DEPRECATED]
+    stage_reads = [
+        c
+        for c in graph.execute_graphql.call_args_list
+        if "listLifecycleStages" in c.args[0]
+    ]
+    assert len(stage_reads) == 1
+
+
+def test_active_contract_reads_no_lifecycle_stages(tmp_path: pathlib.Path) -> None:
+    graph = _answer_lifecycle_stages(_graph_with_contracts(None), _CONTRACT_STAGES)
+    _, workunits = _status_run(tmp_path, "active", graph=graph)
+
+    assert _contract_stages(workunits) == [None]
+    assert not any(
+        "LifecycleStage" in str(c.args[0]) for c in graph.execute_graphql.call_args_list
+    )
+
+
+@pytest.mark.parametrize(
+    "removed, stage, archived",
+    [
+        (False, None, True),
+        (True, None, True),
+        (False, _ARCHIVED, False),
+        (None, None, False),
+    ],
+    ids=["live", "soft-deleted", "already-archived", "never-written"],
+)
+def test_retired_contract_is_archived_where_the_server_accepts_it(
+    tmp_path: pathlib.Path,
+    removed: Optional[bool],
+    stage: Optional[str],
+    archived: bool,
+) -> None:
+    """Archived instead of soft-deleted: hidden, but kept and reversible. One
+    already archived isn't sent again, and none is created to be archived."""
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _answer_lifecycle_stages(
+        _graph_with_contracts(removed, stage=stage), _CONTRACT_STAGES
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    with patch.object(
+        src.stale_entity_removal_handler, "add_entity_to_state"
+    ) as add_to_state:
+        workunits = list(src.get_workunits_internal())
+
+    urn = "urn:li:dataContract:test-contract-1/t"
+    assert not _soft_deleted_urns(workunits)
+    assert _contract_stages(workunits) == ([_ARCHIVED] if archived else [])
+    assert src.report.data_contracts_archived == (1 if archived else 0)
+    # Tracked while retired, so it goes with its file.
+    kept = [c.args[1] for c in add_to_state.call_args_list]
+    assert (urn in kept) is (removed is not None)
+    infos = [
+        i
+        for i in src.report.infos
+        if i.title == "Retired ODCS contract's data contract archived"
+    ]
+    assert len(infos) == (1 if archived else 0)
+    if archived:
+        assert ("was=soft-deleted" in str(infos[0].context)) is bool(removed)
+
+
+def test_retired_contract_is_soft_deleted_where_archived_is_not_accepted(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _answer_lifecycle_stages(
+        _graph_with_contracts(False), {_DEPRECATED: _FOR_CONTRACTS}
+    )
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert _soft_deleted_urns(workunits) == ["urn:li:dataContract:test-contract-1/t"]
+    assert any(
+        i.title == "ODCS contracts written without a lifecycle stage"
+        and _ARCHIVED in str(i.context)
+        for i in src.report.infos
+    )
 
 
 def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
@@ -1054,12 +1359,19 @@ def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     assert not _aspects_of(workunits, AssertionInfoClass)
 
 
+@pytest.mark.parametrize(
+    "stage, reported",
+    [
+        pytest.param(None, True, id="live"),
+        pytest.param(_ARCHIVED, False, id="archived"),
+    ],
+)
 def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, stage: Optional[str], reported: bool
 ) -> None:
     body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
-    graph = _graph_with_contracts(removed=False)
+    graph = _graph_with_contracts(removed=False, stage=stage)
     src = _make_source(
         tmp_path,
         graph=graph,
@@ -1074,9 +1386,12 @@ def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
             "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
         )
     ]
-    assert any(
-        w.title == "Retired ODCS contract still has a data contract on its table"
-        for w in src.report.warnings
+    assert (
+        any(
+            w.title == "Retired ODCS contract still has a data contract on its table"
+            for w in src.report.warnings
+        )
+        is reported
     )
 
 
@@ -1624,10 +1939,12 @@ def _bound_with_graph(
     )
 
 
-def _live_contract(removed: bool = False) -> Dict[str, Any]:
+def _live_contract(
+    removed: bool = False, stage: Optional[str] = None
+) -> Dict[str, Any]:
     return {
         "dataContractProperties": DataContractPropertiesClass(entity=_PHYSICAL_URN),
-        "status": StatusClass(removed=removed),
+        "status": StatusClass(removed=removed, lifecycleStage=stage),
     }
 
 
@@ -1656,6 +1973,9 @@ def test_table_with_another_contract_gets_no_second_one(
         pytest.param(
             {_OTHER_CONTRACT_URN: _live_contract(removed=True)}, id="soft-deleted"
         ),
+        pytest.param(
+            {_OTHER_CONTRACT_URN: _live_contract(stage=_ARCHIVED)}, id="archived"
+        ),
         pytest.param({_OTHER_CONTRACT_URN: {}}, id="hard-deleted"),
         pytest.param({_OWN_CONTRACT_URN: _live_contract()}, id="its-own"),
     ],
@@ -1669,6 +1989,25 @@ def test_table_without_another_live_contract_gets_this_one(
     [props] = _aspects_of(workunits, DataContractPropertiesClass)
     assert props.entity == _PHYSICAL_URN
     assert src.report.data_contracts_skipped_existing_contract == 0
+
+
+def test_archived_contract_from_an_earlier_run_is_not_soft_deleted(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An archived contract the previous run wrote doesn't block the new one,
+    so it isn't soft-deleted as a blocker only to be archived again."""
+    graph = _graph_with_table_contracts(
+        {_OTHER_CONTRACT_URN: _live_contract(stage=_ARCHIVED)}
+    )
+    src = _bound_with_graph(tmp_path, graph)
+    with patch.object(
+        src, "_previous_run_contract_urns", return_value={_OTHER_CONTRACT_URN}
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    [props] = _aspects_of(workunits, DataContractPropertiesClass)
+    assert props.entity == _PHYSICAL_URN
+    assert not [a for a in _aspects_of(workunits, StatusClass) if a.removed]
 
 
 @pytest.mark.parametrize(
@@ -4603,6 +4942,23 @@ def test_resolve_paths_skips_remote_uris(tmp_path: pathlib.Path) -> None:
     assert [str(p) for p in src._resolve_paths()] == [str(local)]
 
 
+def test_an_unparseable_url_is_reported_redacted_and_the_rest_are_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _make_source(
+        tmp_path,
+        path=["https://[::1/contracts/c.odcs.yaml", "https://x.example/a.odcs.yaml"],
+    )
+
+    assert src._resolve_remote_uris() == ["https://x.example/a.odcs.yaml"]
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Glob patterns not supported for HTTP(S) URIs"
+    ]
+    assert list(warning.context) == ["https://<redacted>"]
+
+
 def test_resolve_remote_uris_returns_http_and_s3_singletons(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -4802,25 +5158,129 @@ def _ai_context_aspects(workunits: List[Any]) -> List[AiContextClass]:
     ]
 
 
-def test_ai_context_synonyms_merge_into_existing_aspect(
-    tmp_path: pathlib.Path,
-) -> None:
+def _graph_with_field_ai_context(existing: AiContextClass) -> MagicMock:
     graph = MagicMock()
     graph.exists.return_value = True
     graph.get_aspect.side_effect = lambda urn, cls: (
-        AiContextClass(instructions="keep me", synonyms=["stale"])
-        if cls is AiContextClass
+        existing
+        if cls is AiContextClass and guess_entity_type(urn) == "schemaField"
         else None
     )
-    contract_file = tmp_path / "c.odcs.yaml"
-    contract_file.write_text(_SYNONYM_BODY, encoding="utf-8")
-    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
-    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
-    assert ai.instructions == "keep me"
-    assert ai.synonyms == ["fresh"]
+    return graph
 
 
-def test_ai_context_skipped_when_existing_aspect_cannot_be_read(
+def _col_a_description(workunits: List[Any]) -> Optional[str]:
+    (schema,) = _aspects_of(workunits, SchemaMetadataClass)
+    (field,) = [f for f in schema.fields if f.fieldPath == "col_a"]
+    return field.description
+
+
+def test_column_synonyms_go_to_its_description_when_another_source_wrote_its_ai_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    existing = _ai_context_stated_by(
+        "urn:li:dataPlatform:dbt", instructions="keep me", synonyms=["theirs"]
+    )
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
+    assert src.report.column_synonyms_in_descriptions == 1
+    assert any(
+        w.title == "Column already has AI context from another source"
+        and "stated_by=urn:li:dataPlatform:dbt" in str(w.context)
+        for w in src.report.warnings
+    )
+
+
+def test_column_with_unattributed_ai_context_is_reported_not_warned_about(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Unattributed instructions are someone else's, so the aspect is theirs. As
+    # AI context written before attribution existed, it stays so on every run.
+    existing = AiContextClass(instructions="keep me", synonyms=["stale"])
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
+    assert src.report.column_synonyms_in_descriptions == 1
+    assert not [w for w in src.report.warnings if "AI context" in str(w.title)]
+    assert any(
+        i.title == "Column has unattributed AI context; ODCS synonyms kept in its "
+        "description"
+        for i in src.report.infos
+    )
+
+
+_NESTED_SYNONYM_BODY = """\
+apiVersion: v3.2.0
+kind: DataContract
+id: syn
+version: 1.0.0
+status: active
+schema:
+  - name: t
+    properties:
+      - name: address
+        logicalType: object
+        properties:
+          - name: city
+            description: City name.
+            synonyms:
+              - synonym: town
+"""
+
+
+def test_nested_column_synonyms_follow_its_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    existing = _ai_context_stated_by("urn:li:dataPlatform:dbt", instructions="x")
+    src = _synonym_source(
+        tmp_path, _NESTED_SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert not _ai_context_aspects(workunits)
+    (schema,) = _aspects_of(workunits, SchemaMetadataClass)
+    [city] = [f for f in schema.fields if f.fieldPath.endswith("city")]
+    assert city.description == "City name.\n\n**Synonyms:** town"
+    assert src.report.column_synonyms_in_descriptions == 1
+
+
+def test_dropping_a_columns_synonyms_leaves_another_sources_ai_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Run 1 put the synonyms in the description; run 2 drops them. The AI
+    # context is another source's, so it is not written either time.
+    existing = _ai_context_stated_by(
+        "urn:li:dataPlatform:dbt", instructions="keep me", synonyms=["theirs"]
+    )
+    graph = _graph_with_field_ai_context(existing)
+    first = _synonym_source(tmp_path, _SYNONYM_BODY, graph)
+    assert _col_a_description(list(first.get_workunits_internal())) == (
+        "**Synonyms:** fresh"
+    )
+
+    dropped = _SYNONYM_BODY.replace(
+        "        synonyms:\n          - synonym: fresh\n", "        synonyms: []\n"
+    )
+    src = _synonym_source(tmp_path, dropped, graph)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _ai_context_aspects(workunits)
+    assert not _col_a_description(workunits)
+    assert existing.synonyms == ["theirs"]
+    assert any(
+        i.title == "ODCS synonyms not cleared from AI context another source wrote"
+        for i in src.report.infos
+    )
+
+
+def test_column_synonyms_go_to_its_description_when_its_ai_context_cannot_be_read(
     tmp_path: pathlib.Path,
 ) -> None:
     graph = MagicMock()
@@ -4832,14 +5292,115 @@ def test_ai_context_skipped_when_existing_aspect_cannot_be_read(
         return None
 
     graph.get_aspect.side_effect = get_aspect
-    contract_file = tmp_path / "c.odcs.yaml"
-    contract_file.write_text(_SYNONYM_BODY, encoding="utf-8")
-    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
+    src = _synonym_source(tmp_path, _SYNONYM_BODY, graph)
     workunits = list(src.get_workunits_internal())
     # Never overwrite user-entered AI context blindly.
     assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
     assert src.report.ai_context_merge_skipped == 1
     assert any("AI context" in str(w.title) for w in src.report.warnings)
+
+
+def test_column_synonyms_are_attributed_to_the_contract(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _synonym_source(tmp_path, _SYNONYM_BODY, _graph_without_ai_context())
+    workunits = list(src.get_workunits_internal())
+    (ai,) = _ai_context_aspects(workunits)
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
+    assert ai.attribution.source is not None
+    assert ai.attribution.source.startswith("urn:li:dataContract:")
+    assert ai.attribution.actor == ODCS_ACTOR
+    assert _col_a_description(workunits) is None
+
+
+def _written_column_attribution(tmp_path: pathlib.Path) -> MetadataAttributionClass:
+    src = _synonym_source(tmp_path, _SYNONYM_BODY, _graph_without_ai_context())
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.attribution is not None
+    return ai.attribution
+
+
+def test_the_contracts_column_synonyms_are_replaced(tmp_path: pathlib.Path) -> None:
+    attribution = _written_column_attribution(tmp_path)
+    existing = AiContextClass(synonyms=["old"], attribution=attribution)
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
+    assert ai.attribution.source == attribution.source
+    assert not src.report.warnings
+
+
+def test_removing_the_contracts_column_synonyms_drops_their_attribution(
+    tmp_path: pathlib.Path,
+) -> None:
+    attribution = _written_column_attribution(tmp_path)
+    existing = AiContextClass(synonyms=["old"], attribution=attribution)
+    body = _SYNONYM_BODY.replace(
+        "        synonyms:\n          - synonym: fresh\n", "        synonyms: []\n"
+    )
+    src = _synonym_source(tmp_path, body, _graph_with_field_ai_context(existing))
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.synonyms == []
+    assert ai.attribution is None
+
+
+def test_unattributed_column_synonyms_alone_are_taken_as_the_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Earlier versions wrote synonyms without attribution and replaced them
+    # every run; the replaced values are reported.
+    existing = AiContextClass(synonyms=["stale"])
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    (ai,) = _ai_context_aspects(workunits)
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
+    assert _col_a_description(workunits) is None
+    assert any(
+        "unattributed synonyms" in str(i.title) and "stale" in str(i.context)
+        for i in src.report.infos
+    )
+
+
+@pytest.mark.parametrize(
+    "source, stated_by",
+    [
+        ("urn:li:dataPlatform:dbt", "urn:li:dataPlatform:dbt"),
+        # A person's edit names no source; its actor stated it.
+        (None, "urn:li:corpuser:someone"),
+    ],
+    ids=["another source", "a person"],
+)
+def test_column_synonyms_another_source_stated_are_theirs(
+    tmp_path: pathlib.Path, source: Optional[str], stated_by: str
+) -> None:
+    existing = AiContextClass(
+        synonyms=["theirs"],
+        attribution=MetadataAttributionClass(
+            time=0, actor="urn:li:corpuser:someone", source=source
+        ),
+    )
+    src = _synonym_source(
+        tmp_path, _SYNONYM_BODY, _graph_with_field_ai_context(existing)
+    )
+    workunits = list(src.get_workunits_internal())
+    assert not _ai_context_aspects(workunits)
+    assert _col_a_description(workunits) == "**Synonyms:** fresh"
+    assert any(f"stated_by={stated_by}" in str(w.context) for w in src.report.warnings)
+
+
+def test_column_synonyms_without_graph_are_attributed(tmp_path: pathlib.Path) -> None:
+    src = _synonym_source(tmp_path, _SYNONYM_BODY)
+    (ai,) = _ai_context_aspects(list(src.get_workunits_internal()))
+    assert ai.synonyms == ["fresh"]
+    assert ai.attribution is not None
 
 
 def _synonym_source(
@@ -5547,8 +6108,13 @@ def _external_urls(workunits: List) -> Dict[str, Set[Optional[str]]]:
 
 def _graph_storing_contract_urls(stores: bool = True) -> Any:
     graph = _graph_with_table_contracts({})
-    fields = [{"name": "entityUrn"}] + ([{"name": "externalUrl"}] if stores else [])
-    graph.execute_graphql.return_value = {"__type": {"fields": fields}}
+
+    def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "externalUrl" in query and not stores:
+            raise _field_undefined(query)
+        return {}
+
+    graph.execute_graphql.side_effect = answer
     return graph
 
 
@@ -5575,6 +6141,7 @@ def _git_run(
     tmp_path: pathlib.Path,
     repo_dir: pathlib.Path,
     graph: Optional[Any] = None,
+    branch: Optional[str] = None,
     **overrides: Any,
 ) -> Tuple[ODCSSource, List]:
     """Runs the source with `git_info`, the clone returning `repo_dir`."""
@@ -5586,6 +6153,7 @@ def _git_run(
             "url_template": "{repo_url}/blob/{branch}/{file_path}",
             "repo_ssh_locator": "git@github.com:acme/contracts.git",
             "deploy_key": "k",
+            **({"branch": branch} if branch else {}),
         },
         **overrides,
     )
@@ -5833,6 +6401,403 @@ def test_bound_rules_without_id_differ_per_table(tmp_path: pathlib.Path) -> None
 
 
 @pytest.mark.parametrize(
+    "head, branch, link_branch",
+    [
+        pytest.param("ref: refs/heads/master\n", None, "master", id="checkout-branch"),
+        pytest.param("ref: refs/heads/master\n", "release", "release", id="set-branch"),
+        pytest.param("3f2a9c0\n", None, "main", id="detached-head"),
+        pytest.param(
+            "ref: refs/heads/fix/a b#1\n", None, "fix/a%20b%231", id="encoded-branch"
+        ),
+    ],
+)
+def test_git_links_use_the_branch_the_checkout_used(
+    tmp_path: pathlib.Path, head: str, branch: Optional[str], link_branch: str
+) -> None:
+    """Without `branch`, the clone checks out the repository's default branch,
+    which may not be `main`."""
+    repo = tmp_path / "repo"
+    _write(repo / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(repo / ".git" / "HEAD", head)
+
+    src, workunits = _git_run(tmp_path, repo, branch=branch, path="contracts/")
+
+    assert _external_urls(workunits)["AssertionInfoClass"] == {
+        f"https://github.com/acme/contracts/blob/{link_branch}/contracts/c.odcs.yaml"
+    }
+    assert any(
+        w.title == "ODCS contract links may point at the wrong branch"
+        for w in src.report.warnings
+    ) is (head.startswith("3f2a"))
+
+
+def test_a_repo_url_that_cant_be_cleaned_gives_no_links_and_no_crash(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Without `branch` the checkout's branch is read for the links, but a repo
+    URL rejected for its credentials gives no links to update."""
+    repo = tmp_path / "repo"
+    _write(repo / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    _write(repo / ".git" / "HEAD", "ref: refs/heads/master\n")
+    src = _make_source(
+        tmp_path,
+        path="contracts/",
+        git_info={
+            "repo": "https://bot:p?ss@github.com/acme/contracts",
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+    )
+
+    with patch.object(GitInfo, "clone", return_value=repo):
+        workunits = list(src.get_workunits_internal())
+
+    assert _external_urls(workunits)["AssertionInfoClass"] == {None}
+    assert any(
+        w.title == "Could not link ODCS contracts to their files on the git host"
+        for w in src.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "error, unknown",
+    [
+        pytest.param(
+            GraphError(
+                "Validation error (FieldUndefined@[entity]) : Field is undefined"
+            ),
+            True,
+            id="field",
+        ),
+        pytest.param(
+            GraphError("Validation error (UnknownType) : Unknown type 'StageType'"),
+            True,
+            id="type",
+        ),
+        pytest.param(GraphError("Unauthorized"), False, id="other-graph-error"),
+        pytest.param(RuntimeError("FieldUndefined"), False, id="not-from-graphql"),
+    ],
+)
+def test_only_a_missing_field_or_type_counts_as_unknown(
+    error: Exception, unknown: bool
+) -> None:
+    assert odcs_source._is_unknown_field(error) is unknown
+
+
+def test_server_checks_need_no_introspection(tmp_path: pathlib.Path) -> None:
+    """Servers can turn introspection off; the checks ask for the fields."""
+    _write(tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    graph = _graph_storing_contract_urls()
+
+    _git_run(tmp_path, tmp_path / "repo", graph=graph, path="contracts/")
+
+    queries = [c.args[0] for c in graph.execute_graphql.call_args_list]
+    assert any("externalUrl" in q and "@skip(if: true)" in q for q in queries)
+    assert not any("__type" in q or "__schema" in q for q in queries)
+
+
+@pytest.mark.parametrize(
+    "uri, shown",
+    [
+        (
+            # The parser ends the userinfo at the first `@`; the rest stays masked.
+            "https://user:p@ss/w@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # Fetched from host `tok`, which fails.
+            "https://tok/en@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # Fetched from host `user`, port 1234, which fails.
+            "https://user:1234/ss@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://token@contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # An `@` in the query: what follows it is part of the query.
+            "https://contracts.example.com/c.odcs.yaml?sig=abc@s3cr3t",
+            "https://<redacted>",
+        ),
+        (
+            # Unparseable: where its host ends can't be told.
+            "https://contracts.example.com]/c.odcs.yaml",
+            "https://<redacted>",
+        ),
+        # Nothing to hide: the library's error is kept.
+        (
+            "https://contracts.example.com/c.odcs.yaml",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+    ],
+)
+def _processing_bug(*args: Any, **kwargs: Any) -> Iterable[MetadataWorkUnit]:
+    """A bug while processing a contract, whose message repeats its URL."""
+    raise KeyError(f"no server for {kwargs['source_uri']}")
+
+
+# Each way a remote contract file is skipped: the warning's title, and how the
+# read fails. Each failure's text names the URL wherever a library's would.
+_REMOTE_SKIPS = {
+    "fetch": "Failed to read remote ODCS file",
+    "size-cap": "ODCS file exceeds max_input_file_bytes",
+    "yaml": "Failed to read ODCS file",
+    "not-a-mapping": "ODCS file is not a YAML object",
+    "unhandled": "Unhandled error processing ODCS file",
+}
+
+
+def _skip_remote_file(src: ODCSSource, uri: str, skip: str) -> None:
+    if skip == "fetch":
+        read = patch.object(
+            odcs_source,
+            "read_file_as_bytes",
+            side_effect=OSError(f"404 Client Error: Not Found for url: {uri}"),
+        )
+    elif skip == "size-cap":
+        read = patch.object(
+            odcs_source,
+            "read_file_as_bytes",
+            side_effect=FileSizeExceededError(f"Not Found under the limit: {uri}"),
+        )
+    else:
+        body = {
+            "yaml": "key: [unclosed\n",
+            "not-a-mapping": "- one\n- two\n",
+            "unhandled": _VALID_CONTRACT_BODY,
+        }[skip]
+        read = patch.object(
+            odcs_source, "read_file_as_bytes", return_value=body.encode("utf-8")
+        )
+    with read:
+        if skip != "unhandled":
+            list(src._process_uri(uri))
+            return
+        with (
+            patch.object(src, "_resolve_remote_uris", return_value=[uri]),
+            patch.object(src, "_process_document", side_effect=_processing_bug),
+        ):
+            list(src.get_workunits_internal())
+
+
+@pytest.mark.parametrize("skip", list(_REMOTE_SKIPS))
+@pytest.mark.parametrize(
+    "uri, shown",
+    [
+        (
+            # The parser ends the userinfo at the first `@`; the rest stays masked.
+            "https://user:p@ss/w@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # Fetched from host `tok`, which fails.
+            "https://tok/en@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # Fetched from host `user`, port 1234, which fails.
+            "https://user:1234/ss@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://token@contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://<redacted>@contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            "https://contracts.example.com/c.odcs.yaml?sig=abc",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+        (
+            # An `@` in the query: what follows it is part of the query.
+            "https://contracts.example.com/c.odcs.yaml?sig=abc@s3cr3t",
+            "https://<redacted>",
+        ),
+        (
+            # Unparseable: where its host ends can't be told.
+            "https://contracts.example.com]/c.odcs.yaml",
+            "https://<redacted>",
+        ),
+        # Nothing to hide: the library's error is kept.
+        (
+            "https://contracts.example.com/c.odcs.yaml",
+            "https://contracts.example.com/c.odcs.yaml",
+        ),
+    ],
+)
+def test_failed_remote_reads_report_no_credentials(
+    tmp_path: pathlib.Path, uri: str, shown: str, skip: str
+) -> None:
+    """The library's error repeats the URL, so for one with credentials or a
+    query only the error's type is reported, wherever the file is skipped."""
+    src = _make_source(tmp_path)
+
+    _skip_remote_file(src, uri, skip)
+
+    [warning] = [w for w in src.report.warnings if w.title == _REMOTE_SKIPS[skip]]
+    assert [c.split(" ")[0] for c in warning.context] == [shown]
+    assert src.report.files_skipped == [shown]
+    text = " ".join(warning.context)
+    userinfo = uri.partition("://")[2].rpartition("@")[0]
+    assert not userinfo or userinfo not in text
+    assert "sig=abc" not in text
+    assert "s3cr3t" not in text
+    if skip in ("fetch", "size-cap"):
+        assert ("Not Found" in text) is (shown == uri)
+    if skip == "unhandled":
+        # Where the URL's error text can't be shown, where it was raised is.
+        assert ("no server for" in text) is (shown == uri)
+        assert ("odcs_source.py:" in text) is (shown != uri)
+
+
+def _botocore_client_error() -> Exception:
+    from botocore.exceptions import ClientError
+
+    # Only the parts a read failure looks at; Any for botocore's TypedDict.
+    response: Any = {
+        "Error": {"Code": "AccessDenied", "Message": "Access Denied"},
+        "ResponseMetadata": {"HTTPStatusCode": 403},
+    }
+    return ClientError(response, "GetObject")
+
+
+def _requests_http_error() -> Exception:
+    response = requests.Response()
+    response.status_code = 403
+    return requests.HTTPError("403 Client Error: Forbidden", response=response)
+
+
+@pytest.mark.parametrize(
+    "error, kind",
+    [
+        pytest.param(_requests_http_error, "HTTPError status=403", id="http"),
+        pytest.param(_botocore_client_error, "ClientError status=403", id="s3"),
+        pytest.param(lambda: OSError("refused"), "OSError", id="no-status"),
+    ],
+)
+def test_a_hidden_read_error_still_gives_its_http_status(
+    tmp_path: pathlib.Path, error: Any, kind: str
+) -> None:
+    src = _make_source(tmp_path)
+
+    with patch.object(odcs_source, "read_file_as_bytes", side_effect=error()):
+        list(src._process_uri("https://token@contracts.example.com/c.odcs.yaml"))
+
+    [warning] = [
+        w for w in src.report.warnings if w.title == "Failed to read remote ODCS file"
+    ]
+    assert list(warning.context) == [
+        f"https://<redacted>@contracts.example.com/c.odcs.yaml ({kind})"
+    ]
+
+
+def test_report_contexts_show_a_remote_contract_without_its_credentials(
+    tmp_path: pathlib.Path,
+) -> None:
+    uri = "https://reader:hunter-two@contracts.example.com/c.odcs.yaml?sig=abc"
+    src = _make_source(tmp_path)
+    body = _VALID_CONTRACT_BODY.replace("apiVersion: v3.1.0", "apiVersion: v9.9.9")
+
+    with patch.object(
+        odcs_source, "read_file_as_bytes", return_value=body.encode("utf-8")
+    ):
+        list(src._process_uri(uri))
+
+    [warning] = [
+        w for w in src.report.warnings if w.title == "Unsupported ODCS apiVersion"
+    ]
+    [context] = warning.context
+    assert context.startswith("https://<redacted>@contracts.example.com/c.odcs.yaml:")
+    assert "hunter-two" not in context and "sig=abc" not in context
+
+
+def test_an_http_glob_is_named_without_credentials_among_unread_inputs(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _make_source(
+        tmp_path, path="https://reader:hunter-two@x.example/contracts/*.odcs.yaml"
+    )
+
+    assert src._resolve_remote_uris() == []
+    assert src._unread_inputs == ["https://<redacted>@x.example/contracts/"]
+
+
+@pytest.mark.parametrize("setting", ["path", "git_info.repo", "git_info.url_template"])
+def test_url_credentials_are_registered_for_masking(
+    tmp_path: pathlib.Path, setting: str
+) -> None:
+    """Credentials in a contract URL or the git repo reach strings this source
+    doesn't build, such as an HTTP library's error, so the config registers
+    them and the masking layer hides them wherever they surface. Each setting
+    gets its own password, never registered before, so each registration is
+    checked on its own."""
+    password = f"pw-{uuid.uuid4().hex}"
+    signature = f"sig-{uuid.uuid4().hex}"
+    url = (
+        f"https://reader:{password}@contracts.example.com/c.odcs.yaml"
+        f"?X-Amz-Signature={signature}"
+    )
+    git_info = {
+        "repo": "https://github.com/acme/contracts",
+        "url_template": "{repo_url}/blob/{branch}/{file_path}",
+        "repo_ssh_locator": "git@github.com:acme/contracts.git",
+        "deploy_key": "k",
+    }
+    if setting == "git_info.repo":
+        git_info["repo"] = f"https://bot:{password}@github.com/acme/contracts"
+    elif setting == "git_info.url_template":
+        git_info["url_template"] = (
+            f"https://bot:{password}@git.example.com/acme/contracts"
+            "/blob/{branch}/{file_path}"
+        )
+    _make_source(
+        tmp_path,
+        path=[url] if setting == "path" else str(tmp_path),
+        git_info=git_info,
+    )
+    library_error = f"404 Client Error: Not Found for url: {url}"
+
+    masked = SecretMaskingFilter(SecretRegistry.get_instance()).mask_text(library_error)
+
+    assert "contracts.example.com/c.odcs.yaml" in masked
+    assert password not in masked
+    assert (signature in masked) is (setting != "path")
+
+
+def test_a_token_given_as_the_user_name_is_registered_for_masking(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A token in place of the user name (https://<token>@host/...), as git
+    hosts accept, reaches a failed clone's error, so it is masked too."""
+    token = f"ghp_{uuid.uuid4().hex}"
+    repo = f"https://{token}@github.com/acme/contracts"
+    _make_source(
+        tmp_path,
+        path=str(tmp_path),
+        git_info={
+            "repo": repo,
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+    )
+    clone_error = f"Cmd('git') failed due to: exit code(128) cmdline: git clone {repo}"
+
+    masked = SecretMaskingFilter(SecretRegistry.get_instance()).mask_text(clone_error)
+
+    assert "github.com/acme/contracts" in masked
+    assert token not in masked
+
+
+@pytest.mark.parametrize(
     "graph_kind", ["none", "without-field", "error"], ids=lambda kind: kind
 )
 def test_contract_link_is_only_sent_to_a_server_that_stores_it(
@@ -5853,10 +6818,11 @@ def test_contract_link_is_only_sent_to_a_server_that_stores_it(
     urls = _external_urls(workunits)
     assert urls["DataContractPropertiesClass"] == {None}
     assert urls["AssertionInfoClass"] == {_CONTRACT_LINK}
+    # A failed check doesn't say the server lacks the field: it isn't known.
     assert any(
         i.title == "ODCS data contracts written without a link to their file"
         for i in src.report.infos
-    )
+    ) is (graph_kind != "error")
     assert any(
         w.title == "Could not read DataHub's data contract fields"
         for w in src.report.warnings
@@ -5921,8 +6887,8 @@ _LINK = "https://git.example.com/acme/contracts/blob/main/contracts/c%20d.odcs.y
                 "url_template": "{repo_url}/blob/{branch}/{file_path}",
                 "url_subdir": "@types",
             },
-            "https://git.example.com/acme/contracts/blob/main/@types/contracts/c%20d.odcs.yaml",
-            id="at-in-url-subdir-kept",
+            _LINK,
+            id="url-subdir-not-repeated",
         ),
         pytest.param(
             {
@@ -5977,17 +6943,16 @@ def test_git_links_carry_no_credentials_or_repo_query(
 @pytest.mark.parametrize(
     "uri, masked",
     [
-        (
-            "https://user:to#ken@contracts.example.com/c.odcs.yaml",
-            "https://***@contracts.example.com/c.odcs.yaml",
-        ),
+        # Whether the `@` ends a password or sits in the query or fragment
+        # can't be told, so nothing after the scheme is shown.
+        ("https://user:to#ken@contracts.example.com/c.odcs.yaml", "https://<redacted>"),
         (
             "https://user:p?w@contracts.example.com/c.odcs.yaml?sig=s3cr3t",
-            "https://***@contracts.example.com/c.odcs.yaml",
+            "https://<redacted>",
         ),
         (
-            "https://contracts.example.com?x=@evil.example&tok=s3cr3t",
-            "https://***@evil.example",
+            "https://contracts.example.com?x=@s3cr3t&tok=more",
+            "https://<redacted>",
         ),
     ],
 )
@@ -6132,13 +7097,15 @@ def test_bound_table_without_a_description_clears_the_contracts_entry(
             "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
             "https://bucket.s3.amazonaws.com/c.odcs.yaml",
         ),
+        # Credentials with no host after them never come back.
+        ("https://user:pw@/c.odcs.yaml", "https:///c.odcs.yaml"),
         # An `@` in a query is not userinfo: the host stays.
         ("https://host.example.com?x=@evil.example", "https://host.example.com"),
         ("acme/contracts", "acme/contracts"),
     ],
 )
-def test_locator_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
-    assert odcs_source._locator_url(url) == expected
+def test_public_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
+    assert odcs_source._public_url(url) == expected
 
 
 def test_checkpoint_from_before_descriptions_reads_as_term_targets() -> None:
@@ -6151,3 +7118,904 @@ def test_checkpoint_from_before_descriptions_reads_as_term_targets() -> None:
     )
 
     assert [target.aspect for target in state.targets] == ["glossaryTerms"]
+
+
+# ---------------------------------------------------------------------------
+# v3.2 `context` as the dataset's AI context
+# ---------------------------------------------------------------------------
+
+_CONTEXT_BODY = """\
+apiVersion: v3.2.0
+kind: DataContract
+id: test-contract-1
+version: 1.0.0
+status: active
+context:
+  instructions: Use for revenue analysis.
+  constraints:
+    - constraint: Do not join without tenant_id.
+  verifiedStatements:
+    - question: How is revenue defined?
+      answer: SUM(amount) of shipped orders.
+servers:
+  - server: prod-postgres
+    type: postgres
+    host: postgres.example.internal
+    port: 5432
+    database: appdb
+    schema: public
+schema:
+  - name: t
+    physicalName: t
+    description: One row per order.
+    context: Prefer the daily view.
+    properties:
+      - name: id
+        logicalType: number
+"""
+
+_NO_CONTEXT_BODY = "\n".join(
+    line
+    for line in _CONTEXT_BODY.splitlines()
+    if not line.startswith(("context:", "  instructions:", "    context:"))
+    and "constraint" not in line
+    and "verifiedStatements" not in line
+    and "question:" not in line
+    and "answer:" not in line
+)
+
+_CONTRACT_AI_CONTEXT = AiContextClass(
+    instructions="Use for revenue analysis.\n\nPrefer the daily view.",
+    customInstructions="- Do not join without tenant_id.",
+    examples=["Q: How is revenue defined? A: SUM(amount) of shipped orders."],
+)
+_CONTEXT_ATTRIBUTION = "urn:li:dataContract:test-contract-1/t"
+_CONTEXT_LOGICAL_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
+)
+_PHYSICAL_AI_TARGET = TermTarget(
+    entity_urn=_PHYSICAL_URN, attribution=_CONTEXT_ATTRIBUTION, aspect="aiContext"
+)
+_GUIDANCE = "**Guidance for AI and analysts:**"
+
+
+def _ai_context_graph(
+    existing: Optional[AiContextClass] = None,
+    supported: bool = True,
+    read_error: bool = False,
+    probe_error: bool = False,
+) -> MagicMock:
+    """A graph whose tables exist, holding `existing` as every dataset's AI
+    context, on a server that does or doesn't store AI context on datasets
+    (or fails when asked)."""
+    graph = _graph_with_table_contracts({})
+
+    def answer(query: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        if "aiContext" in query and probe_error:
+            raise RuntimeError("gms hiccup")
+        if "aiContext" in query and not supported:
+            raise _field_undefined(query)
+        return {}
+
+    def get_aspect(urn: str, cls: type) -> Any:
+        if cls is not AiContextClass:
+            return None
+        if read_error:
+            raise RuntimeError("gms hiccup")
+        return AiContextClass.from_obj(existing.to_obj()) if existing else None
+
+    def get_entities(entity_name: str, urns: List[str], aspects: List[str]) -> Any:
+        if aspects == ["datasetKey"]:
+            return {u: {"datasetKey": (None, None)} for u in urns}
+        return {}
+
+    graph.execute_graphql.side_effect = answer
+    graph.get_aspect.side_effect = get_aspect
+    graph.get_entities.side_effect = get_entities
+    return graph
+
+
+def _context_run(
+    tmp_path: pathlib.Path,
+    graph: Optional[Any],
+    body: Union[str, List[str]] = _CONTEXT_BODY,
+    bound: bool = True,
+    previous: Optional[List[TermTarget]] = None,
+) -> Tuple[ODCSSource, List]:
+    """One run over `body` (several contracts, read in order, for a list);
+    stateful when `previous` (the earlier run's targets) is given."""
+    bodies = body if isinstance(body, list) else [body]
+    files = [
+        str(_write(tmp_path / f"c{n}.odcs.yaml", text)) for n, text in enumerate(bodies)
+    ]
+    config: Dict[str, Any] = {
+        "path": files if isinstance(body, list) else files[0],
+        "data_contract_urn": "id",
+    }
+    if bound:
+        config["bind_to_physical_dataset"] = True
+    if previous is not None:
+        config["stateful_ingestion"] = {
+            "enabled": True,
+            "remove_stale_metadata": True,
+        }
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    if graph is not None:
+        ctx.graph = graph
+    src = ODCSSource(config=ODCSSourceConfig.model_validate(config), ctx=ctx)
+    if previous is None:
+        return src, list(src.get_workunits_internal())
+
+    def last_checkpoint(job_id: Any, state_class: Any) -> Any:
+        if state_class is not ODCSTermCheckpointState:
+            return None
+        return Checkpoint(
+            job_name=job_id,
+            pipeline_name="odcs-test",
+            run_id="earlier",
+            state=ODCSTermCheckpointState(targets=previous),
+        )
+
+    with patch.object(
+        src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
+    ):
+        workunits = list(src.get_workunits_internal())
+    return src, workunits
+
+
+def _dataset_ai_contexts(workunits: List) -> Dict[str, List[MetadataWorkUnit]]:
+    found: Dict[str, List[MetadataWorkUnit]] = {}
+    for wu in workunits:
+        meta = wu.metadata
+        if (
+            isinstance(meta, MetadataChangeProposalWrapper)
+            and isinstance(meta.aspect, AiContextClass)
+            and guess_entity_type(meta.entityUrn or "") == "dataset"
+        ):
+            found.setdefault(meta.entityUrn or "", []).append(wu)
+    return found
+
+
+def _ai_context_of(wu: MetadataWorkUnit) -> AiContextClass:
+    assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+    assert isinstance(wu.metadata.aspect, AiContextClass)
+    return wu.metadata.aspect
+
+
+def _unattributed(ai: AiContextClass) -> AiContextClass:
+    copy = AiContextClass.from_obj(ai.to_obj())
+    copy.attribution = None
+    return copy
+
+
+def _stated_by(ai: AiContextClass) -> Optional[str]:
+    return ai.attribution.source if ai.attribution else None
+
+
+def _ai_context_stated_by(source: str, **fields: Any) -> AiContextClass:
+    return AiContextClass(
+        **fields,
+        attribution=MetadataAttributionClass(
+            time=0, actor="urn:li:corpuser:datahub", source=source
+        ),
+    )
+
+
+def _ai_context_a_person_edited(**fields: Any) -> AiContextClass:
+    """As a person's edit leaves it: an actor and no source."""
+    return AiContextClass(
+        **fields,
+        attribution=MetadataAttributionClass(time=0, actor="urn:li:corpuser:someone"),
+    )
+
+
+_RESTATED = {
+    "another contract": lambda: _ai_context_stated_by(
+        "urn:li:dataContract:other/t", instructions="Theirs."
+    ),
+    "a person": lambda: _ai_context_a_person_edited(instructions="Theirs."),
+}
+
+
+def _added_documentation(workunits: List) -> str:
+    [op] = [op for op in _documentation_ops(workunits) if op["op"] == "add"]
+    return op["value"]["documentation"]
+
+
+def test_context_is_the_logical_datasets_ai_context(tmp_path: pathlib.Path) -> None:
+    src, workunits = _context_run(tmp_path, _ai_context_graph(), bound=False)
+
+    [wu] = _dataset_ai_contexts(workunits)[_CONTEXT_LOGICAL_URN]
+    assert _unattributed(_ai_context_of(wu)) == _CONTRACT_AI_CONTEXT
+    assert _stated_by(_ai_context_of(wu)) == _CONTEXT_ATTRIBUTION
+    assert wu.is_primary_source
+    [props] = _aspects_of(workunits, DatasetPropertiesClass)
+    assert props.description == "One row per order."
+    assert src.report.ai_context_written == 1
+    assert src.report.ai_context_in_descriptions == 0
+
+
+@pytest.mark.parametrize("graph", ["older server", "no server"])
+def test_context_stays_in_the_description_without_dataset_ai_context(
+    tmp_path: pathlib.Path, graph: str
+) -> None:
+    src, workunits = _context_run(
+        tmp_path,
+        _ai_context_graph(supported=False) if graph == "older server" else None,
+        bound=False,
+    )
+
+    assert not _dataset_ai_contexts(workunits)
+    [props] = _aspects_of(workunits, DatasetPropertiesClass)
+    assert props.description is not None
+    assert props.description.startswith("One row per order.\n\n" + _GUIDANCE)
+    [note] = [
+        i for i in src.report.infos if i.title == "ODCS context kept in descriptions"
+    ]
+    assert list(note.context) == [_CONTEXT_LOGICAL_URN]
+    assert src.report.ai_context_in_descriptions == 1
+
+
+def test_context_without_dataset_ai_context_needs_no_probe_or_note(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The run state says no earlier run wrote AI context, so none is looked up.
+    graph = _ai_context_graph()
+    src, workunits = _context_run(
+        tmp_path, graph, body=_NO_CONTEXT_BODY, bound=False, previous=[]
+    )
+
+    assert not _dataset_ai_contexts(workunits)
+    assert not any(
+        "aiContext" in str(call.args[0]) for call in graph.execute_graphql.mock_calls
+    )
+    assert not any(
+        i.title == "ODCS context kept in descriptions" for i in src.report.infos
+    )
+
+
+def test_a_tables_free_ai_context_takes_the_contract_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    src, workunits = _context_run(tmp_path, _ai_context_graph(), previous=[])
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    ai = _ai_context_of(wu)
+    assert _unattributed(ai) == _CONTRACT_AI_CONTEXT
+    # Stated by the contract, like its description entry.
+    assert ai.attribution is not None
+    assert ai.attribution.source == _CONTEXT_ATTRIBUTION
+    assert ai.attribution.actor == "urn:li:corpuser:datahub"
+    assert ai.attribution.sourceDetail
+    # The table belongs to its own source, so stale removal must never touch it.
+    assert not wu.is_primary_source
+    assert _added_documentation(workunits) == "One row per order."
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+    assert src.report.ai_context_written == 1
+
+
+def test_another_sources_synonyms_make_the_tables_ai_context_theirs(
+    tmp_path: pathlib.Path,
+) -> None:
+    # One author per AI context: attributing it to the contract would claim
+    # synonyms the contract never stated.
+    graph = _ai_context_graph(AiContextClass(synonyms=["revenue"]))
+    src, workunits = _context_run(tmp_path, graph)
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert src.report.ai_context_conflicts == 1
+
+
+def test_another_sources_ai_context_is_kept_and_the_context_goes_in_the_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(AiContextClass(instructions="Hand-written."))
+    src, workunits = _context_run(tmp_path, graph, previous=[])
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _added_documentation(workunits).startswith(
+        "One row per order.\n\n" + _GUIDANCE
+    )
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Table already has AI context from another source"
+    ]
+    assert list(warning.context) == [
+        f"entity={_PHYSICAL_URN} attribution={_CONTEXT_ATTRIBUTION} "
+        "stated_by=unattributed"
+    ]
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_conflicts == 1
+
+
+def test_the_contracts_earlier_ai_context_is_replaced(tmp_path: pathlib.Path) -> None:
+    graph = _ai_context_graph(
+        _ai_context_stated_by(
+            _CONTEXT_ATTRIBUTION, instructions="Old guidance.", synonyms=["revenue"]
+        )
+    )
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    ai = _ai_context_of(wu)
+    assert ai.instructions == _CONTRACT_AI_CONTEXT.instructions
+    assert ai.synonyms == ["revenue"]
+    assert _stated_by(ai) == _CONTEXT_ATTRIBUTION
+    assert not src.report.ai_context_conflicts
+
+
+def test_unattributed_ai_context_is_not_the_contracts_despite_the_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Every ODCS write of a table's AI context is attributed, so unattributed
+    # context there was rewritten by someone else, even where the contract
+    # wrote before.
+    graph = _ai_context_graph(
+        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+    )
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_conflicts == 1
+
+
+def test_the_contracts_attributed_ai_context_is_replaced_without_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The attribution, not the run state, says the contract wrote it.
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
+    src, workunits = _context_run(tmp_path, graph)
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _unattributed(_ai_context_of(wu)) == _CONTRACT_AI_CONTEXT
+    assert not src.report.ai_context_conflicts
+
+
+@pytest.mark.parametrize("restated_by", list(_RESTATED))
+def test_ai_context_restated_by_another_source_is_theirs_despite_the_state(
+    tmp_path: pathlib.Path, restated_by: str
+) -> None:
+    graph = _ai_context_graph(_RESTATED[restated_by]())
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert src.report.ai_context_conflicts == 1
+
+
+def test_ai_context_matching_the_contract_is_its_own_without_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(_CONTRACT_AI_CONTEXT)
+    src, workunits = _context_run(tmp_path, graph)
+
+    assert _PHYSICAL_URN in _dataset_ai_contexts(workunits)
+    assert not src.report.ai_context_conflicts
+
+
+def test_unreadable_ai_context_keeps_the_context_in_the_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(read_error=True)
+    src, workunits = _context_run(tmp_path, graph, previous=[_PHYSICAL_AI_TARGET])
+
+    assert not _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert any(
+        w.title == "Could not read a table's AI context; ODCS context kept in "
+        "its description"
+        for w in src.report.warnings
+    )
+    # Still on the table, so a later run can replace or clear it.
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+    assert src.report.ai_context_merge_skipped == 1
+
+
+def test_a_bound_table_without_a_server_keeps_the_context_in_the_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    src, workunits = _context_run(tmp_path, None)
+
+    assert not _dataset_ai_contexts(workunits)
+    assert _GUIDANCE in _added_documentation(workunits)
+    assert src.report.ai_context_in_descriptions == 1
+
+
+def test_removing_the_context_clears_what_the_contract_wrote(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(
+        _ai_context_stated_by(
+            _CONTEXT_ATTRIBUTION, instructions="Old guidance.", synonyms=["revenue"]
+        )
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, body=_NO_CONTEXT_BODY, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _ai_context_of(wu) == AiContextClass(synonyms=["revenue"])
+    assert not wu.is_primary_source
+    assert any(i.title == "ODCS AI context cleared" for i in src.report.infos)
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 1
+
+
+@pytest.mark.parametrize("bound", [True, False], ids=["context removed", "unbound"])
+def test_unattributed_ai_context_is_not_cleared(
+    tmp_path: pathlib.Path, bound: bool
+) -> None:
+    graph = _ai_context_graph(
+        AiContextClass(instructions="Old guidance.", synonyms=["revenue"])
+    )
+    src, workunits = _context_run(
+        tmp_path,
+        graph,
+        body=_NO_CONTEXT_BODY if bound else _CONTEXT_BODY,
+        bound=bound,
+        previous=[_PHYSICAL_AI_TARGET],
+    )
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "ODCS AI context not cleared: it has no attribution now"
+    ]
+    assert list(warning.context) == [
+        f"entity={_PHYSICAL_URN} attribution={_CONTEXT_ATTRIBUTION}"
+    ]
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 0
+
+
+def test_unbinding_a_table_clears_the_contracts_ai_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert not wu.is_primary_source
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 1
+
+
+@pytest.mark.parametrize("restated_by", list(_RESTATED))
+def test_unbinding_leaves_ai_context_another_source_restated(
+    tmp_path: pathlib.Path, restated_by: str
+) -> None:
+    graph = _ai_context_graph(_RESTATED[restated_by]())
+    src, workunits = _context_run(
+        tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert src.report.ai_context_cleared == 0
+    assert any(
+        i.title == "ODCS AI context not cleared: another source states it now"
+        for i in src.report.infos
+    )
+    assert _PHYSICAL_AI_TARGET not in src._term_state.recorded_targets()
+
+
+def test_ai_context_that_cannot_be_read_to_clear_is_retried(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph(read_error=True)
+    src, workunits = _context_run(
+        tmp_path, graph, bound=False, previous=[_PHYSICAL_AI_TARGET]
+    )
+
+    assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+    assert any(
+        w.title == "Could not read AI context to clear it" for w in src.report.warnings
+    )
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+
+
+def test_the_logical_datasets_ai_context_is_cleared_with_the_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    graph = _ai_context_graph()
+    src, _ = _context_run(tmp_path, graph, bound=False, previous=[])
+    [written] = [
+        t for t in src._term_state.recorded_targets() if t.aspect == "aiContext"
+    ]
+    assert written.entity_urn == _CONTEXT_LOGICAL_URN
+
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, body=_NO_CONTEXT_BODY, bound=False, previous=[written]
+    )
+
+    [wu] = _dataset_ai_contexts(workunits)[_CONTEXT_LOGICAL_URN]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert wu.is_primary_source
+    assert written not in src._term_state.recorded_targets()
+
+
+_OTHER_CONTEXT_ATTRIBUTION = "urn:li:dataContract:test-contract-0/t"
+# A contract that wrote the same table before and has no context now.
+_DROPPED_BODY = _NO_CONTEXT_BODY.replace("id: test-contract-1", "id: test-contract-0")
+
+
+def _ai_contexts_in_order(workunits: List, entity: str) -> List[AiContextClass]:
+    return [
+        _ai_context_of(wu) for wu in _dataset_ai_contexts(workunits).get(entity, [])
+    ]
+
+
+def test_a_contract_dropping_its_context_keeps_what_another_wrote_this_run(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The contract with context writes the table first. The other contract's
+    # read then still finds its own context there (the write hasn't landed);
+    # clearing it after that write would erase it.
+    reads = iter(
+        [None, _ai_context_stated_by(_OTHER_CONTEXT_ATTRIBUTION, instructions="Old.")]
+    )
+    graph = _ai_context_graph()
+    graph.get_aspect.side_effect = lambda urn, cls: (
+        next(reads) if cls is AiContextClass else None
+    )
+    dropped_target = TermTarget(
+        entity_urn=_PHYSICAL_URN,
+        attribution=_OTHER_CONTEXT_ATTRIBUTION,
+        aspect="aiContext",
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, body=[_CONTEXT_BODY, _DROPPED_BODY], previous=[dropped_target]
+    )
+
+    [written] = _ai_contexts_in_order(workunits, _PHYSICAL_URN)
+    assert _stated_by(written) == _CONTEXT_ATTRIBUTION
+    assert any(
+        i.title == "ODCS AI context left to the contract that wrote it this run"
+        for i in src.report.infos
+    )
+    assert dropped_target not in src._term_state.recorded_targets()
+    assert src.report.ai_context_cleared == 0
+
+
+def test_a_contract_writes_where_another_cleared_its_context_this_run(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The contract that dropped its context clears the table first; the other
+    # contract then decides on the table as that clear leaves it, not as the
+    # server shows it before the clear lands.
+    graph = _ai_context_graph(
+        _ai_context_stated_by(
+            _OTHER_CONTEXT_ATTRIBUTION, instructions="Old.", synonyms=None
+        )
+    )
+    dropped_target = TermTarget(
+        entity_urn=_PHYSICAL_URN,
+        attribution=_OTHER_CONTEXT_ATTRIBUTION,
+        aspect="aiContext",
+    )
+    src, workunits = _context_run(
+        tmp_path, graph, body=[_DROPPED_BODY, _CONTEXT_BODY], previous=[dropped_target]
+    )
+
+    cleared, written = _ai_contexts_in_order(workunits, _PHYSICAL_URN)
+    assert cleared == AiContextClass()
+    assert _unattributed(written) == _CONTRACT_AI_CONTEXT
+    assert _stated_by(written) == _CONTEXT_ATTRIBUTION
+    assert not src.report.ai_context_conflicts
+
+
+def test_contracts_share_one_dataset_ai_context_probe(tmp_path: pathlib.Path) -> None:
+    graph = _ai_context_graph()
+    bodies = [
+        _CONTEXT_BODY.replace("id: test-contract-1", f"id: test-contract-{n}")
+        for n in (1, 2)
+    ]
+    src, workunits = _context_run(tmp_path, graph, body=bodies, bound=False)
+
+    probes = [
+        c for c in graph.execute_graphql.mock_calls if "aiContext" in str(c.args[0])
+    ]
+    assert len(probes) == 1
+    assert src.report.ai_context_written == 2
+
+
+def test_another_sources_synonyms_survive_context_dropped_and_restored(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Over three runs the contract gives context, drops it, then gives it
+    # again; the table's AI context is another source's synonyms throughout,
+    # so it is never written, and the context goes in and out of the
+    # description.
+    theirs = AiContextClass(synonyms=["revenue"])
+    previous: List[TermTarget] = []
+    for body, has_guidance in [
+        (_CONTEXT_BODY, True),
+        (_NO_CONTEXT_BODY, False),
+        (_CONTEXT_BODY, True),
+    ]:
+        graph = _ai_context_graph(theirs)
+        src, workunits = _context_run(tmp_path, graph, body=body, previous=previous)
+
+        assert _PHYSICAL_URN not in _dataset_ai_contexts(workunits)
+        added = [op for op in _documentation_ops(workunits) if op["op"] == "add"]
+        assert (
+            bool(added and _GUIDANCE in added[0]["value"]["documentation"])
+            is has_guidance
+        )
+        assert theirs == AiContextClass(synonyms=["revenue"])
+        previous = list(src._term_state.recorded_targets())
+        assert _PHYSICAL_AI_TARGET not in previous
+
+
+_WHERE_CONTEXT_GOES = pytest.mark.parametrize(
+    "bound, entity",
+    [(False, _CONTEXT_LOGICAL_URN), (True, _PHYSICAL_URN)],
+    ids=["logical dataset", "bound table"],
+)
+
+
+@_WHERE_CONTEXT_GOES
+def test_without_state_removing_the_context_clears_what_the_contract_wrote(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    # No run state says where the earlier run wrote it, so the attribution does.
+    _, workunits = _context_run(tmp_path, _ai_context_graph(), bound=bound)
+    [written] = _dataset_ai_contexts(workunits)[entity]
+
+    graph = _ai_context_graph(_ai_context_of(written))
+    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=bound)
+
+    [wu] = _dataset_ai_contexts(workunits)[entity]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert wu.is_primary_source is not bound
+    [cleared] = [i for i in src.report.infos if i.title == "ODCS AI context cleared"]
+    assert list(cleared.context) == [
+        f"entity={entity} attribution={_CONTEXT_ATTRIBUTION}"
+    ]
+    assert src.report.ai_context_cleared == 1
+
+
+@_WHERE_CONTEXT_GOES
+def test_without_state_unreadable_state_still_clears_what_the_contract_wrote(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    graph = _ai_context_graph(
+        _ai_context_stated_by(_CONTEXT_ATTRIBUTION, instructions="Old guidance.")
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", _NO_CONTEXT_BODY)
+    config: Dict[str, Any] = {
+        "path": str(contract_file),
+        "data_contract_urn": "id",
+        "bind_to_physical_dataset": bound,
+        "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+    }
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = graph
+    src = ODCSSource(config=ODCSSourceConfig.model_validate(config), ctx=ctx)
+    with patch.object(
+        src.state_provider,
+        "get_last_checkpoint",
+        side_effect=RuntimeError("gms hiccup"),
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    [wu] = _dataset_ai_contexts(workunits)[entity]
+    assert _ai_context_of(wu) == AiContextClass()
+    assert src.report.ai_context_cleared == 1
+
+
+_NOT_THE_CONTRACTS = {
+    "no AI context": lambda: None,
+    "another source's synonyms": lambda: AiContextClass(synonyms=["revenue"]),
+    "unattributed": lambda: AiContextClass(instructions="Theirs."),
+    **_RESTATED,
+}
+
+
+@_WHERE_CONTEXT_GOES
+@pytest.mark.parametrize("existing", list(_NOT_THE_CONTRACTS))
+def test_without_state_ai_context_not_attributed_to_the_contract_stays(
+    tmp_path: pathlib.Path, bound: bool, entity: str, existing: str
+) -> None:
+    # Nothing shows the contract wrote it, so nothing is written, not even an
+    # empty aspect, and the many entities it never wrote to aren't reported.
+    graph = _ai_context_graph(_NOT_THE_CONTRACTS[existing]())
+    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=bound)
+
+    assert not _dataset_ai_contexts(workunits)
+    assert not [i for i in src.report.infos if "AI context" in (i.title or "")]
+    assert src.report.ai_context_cleared == 0
+
+
+@_WHERE_CONTEXT_GOES
+def test_without_state_ai_context_that_cannot_be_read_to_clear_is_reported(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    graph = _ai_context_graph(read_error=True)
+    src, workunits = _context_run(tmp_path, graph, body=_NO_CONTEXT_BODY, bound=bound)
+
+    assert not _dataset_ai_contexts(workunits)
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Could not read AI context to check whether to clear it"
+    ]
+    [context] = warning.context
+    assert context.startswith(f"entity={entity} attribution={_CONTEXT_ATTRIBUTION}")
+    assert src.report.ai_context_unread_to_clear == 1
+
+
+def test_without_state_unreadable_ai_context_is_one_warning(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Most such tables never had the contract's context: one warning for all.
+    bodies = [
+        _NO_CONTEXT_BODY.replace("id: test-contract-1", f"id: test-contract-{n}")
+        for n in (1, 2)
+    ]
+    graph = _ai_context_graph(read_error=True)
+    src, _ = _context_run(tmp_path, graph, body=bodies, bound=False)
+
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Could not read AI context to check whether to clear it"
+    ]
+    assert len(warning.context) == 2
+    assert src.report.ai_context_unread_to_clear == 2
+
+
+@pytest.mark.parametrize("graph", ["older server", "no server", "failed probe"])
+def test_without_state_no_ai_context_is_read_where_the_server_has_none(
+    tmp_path: pathlib.Path, graph: str
+) -> None:
+    server = {
+        "older server": lambda: _ai_context_graph(supported=False),
+        "no server": lambda: None,
+        "failed probe": lambda: _ai_context_graph(probe_error=True),
+    }[graph]()
+    src, workunits = _context_run(tmp_path, server, body=_NO_CONTEXT_BODY)
+
+    assert not _dataset_ai_contexts(workunits)
+    if server is not None:
+        assert not [
+            c for c in server.get_aspect.mock_calls if c.args[1] is AiContextClass
+        ]
+    assert src.report.ai_context_cleared == 0
+
+
+@_WHERE_CONTEXT_GOES
+def test_ai_context_an_earlier_run_wrote_is_kept_when_the_server_cant_say(
+    tmp_path: pathlib.Path, bound: bool, entity: str
+) -> None:
+    """A failed probe doesn't clear what an earlier run wrote: the context goes
+    into the description, and the AI context stays until a run can check."""
+    src, _ = _context_run(tmp_path, _ai_context_graph(), bound=bound, previous=[])
+    [written] = [
+        t for t in src._term_state.recorded_targets() if t.aspect == "aiContext"
+    ]
+    assert written.entity_urn == entity
+
+    graph = _ai_context_graph(_CONTRACT_AI_CONTEXT, probe_error=True)
+    src, workunits = _context_run(tmp_path, graph, bound=bound, previous=[written])
+
+    assert not _dataset_ai_contexts(workunits)
+    assert written in src._term_state.recorded_targets()
+    if bound:
+        assert _GUIDANCE in _added_documentation(workunits)
+    else:
+        [props] = _aspects_of(workunits, DatasetPropertiesClass)
+        assert props.description is not None and _GUIDANCE in props.description
+    assert any(
+        w.title == "Could not read DataHub's dataset fields"
+        for w in src.report.warnings
+    )
+    [left] = [i for i in src.report.infos if i.title == "ODCS AI context left as it is"]
+    assert entity in str(left.context)
+    assert src.report.ai_context_cleared == 0
+
+
+def test_a_contract_that_lost_the_table_does_not_clear_the_new_writers_context(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Contract 2 wrote the table's AI context in an earlier run; the table now
+    # has none, so contract 1 (read first) takes it. Contract 2 must not clear it.
+    contracts = tmp_path / "contracts"
+    _write(contracts / "a.odcs.yaml", _CONTEXT_BODY)
+    _write(
+        contracts / "b.odcs.yaml",
+        _CONTEXT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+    second = TermTarget(
+        entity_urn=_PHYSICAL_URN,
+        attribution="urn:li:dataContract:test-contract-2/t",
+        aspect="aiContext",
+    )
+    ctx = PipelineContext(run_id="test", pipeline_name="odcs-test")
+    ctx.graph = _ai_context_graph()
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contracts),
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+            "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
+        }
+    )
+    src = ODCSSource(config=config, ctx=ctx)
+
+    def last_checkpoint(job_id: Any, state_class: Any) -> Any:
+        if state_class is not ODCSTermCheckpointState:
+            return None
+        return Checkpoint(
+            job_name=job_id,
+            pipeline_name="odcs-test",
+            run_id="earlier",
+            state=ODCSTermCheckpointState(targets=[second]),
+        )
+
+    with patch.object(
+        src.state_provider, "get_last_checkpoint", side_effect=last_checkpoint
+    ):
+        workunits = list(src.get_workunits_internal())
+
+    [wu] = _dataset_ai_contexts(workunits)[_PHYSICAL_URN]
+    assert _stated_by(_ai_context_of(wu)) == _CONTEXT_ATTRIBUTION
+    assert src.report.ai_context_cleared == 0
+    assert any(
+        i.title == "ODCS AI context left to the contract that wrote it this run"
+        for i in src.report.infos
+    )
+    assert second not in src._term_state.recorded_targets()
+    assert _PHYSICAL_AI_TARGET in src._term_state.recorded_targets()
+
+
+def test_a_second_contract_on_a_table_keeps_its_context_in_its_description(
+    tmp_path: pathlib.Path,
+) -> None:
+    contracts = tmp_path / "contracts"
+    _write(contracts / "a.odcs.yaml", _CONTEXT_BODY)
+    _write(
+        contracts / "b.odcs.yaml",
+        _CONTEXT_BODY.replace("id: test-contract-1", "id: test-contract-2"),
+    )
+    ctx = PipelineContext(run_id="test")
+    ctx.graph = _ai_context_graph()
+    config = ODCSSourceConfig.model_validate(
+        {
+            "path": str(contracts),
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+        }
+    )
+    src = ODCSSource(config=config, ctx=ctx)
+    workunits = list(src.get_workunits_internal())
+
+    assert len(_dataset_ai_contexts(workunits)[_PHYSICAL_URN]) == 1
+    descriptions = [
+        op["value"]["documentation"]
+        for op in _documentation_ops(workunits)
+        if op["op"] == "add"
+    ]
+    assert sorted(_GUIDANCE in d for d in descriptions) == [False, True]
+    [warning] = [
+        w
+        for w in src.report.warnings
+        if w.title == "Table already has AI context from another source"
+    ]
+    assert list(warning.context) == [
+        f"entity={_PHYSICAL_URN} attribution=urn:li:dataContract:test-contract-2/t"
+    ]

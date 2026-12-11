@@ -220,6 +220,44 @@ class FederationConnectionDetail(ConfigModel):
         return validate_env(v) if v is not None else v
 
 
+class UnityCatalogDataQualityConfig(ConfigModel):
+    enabled: bool = Field(
+        default=False,
+        description="Publish Databricks anomaly-detection results "
+        "(system.data_quality_monitoring.table_results) as DataHub assertions: one "
+        "assertion per table per check (commit freshness, daily row count, total row "
+        "count), with a run event per scan carrying Databricks' own verdict. Requires "
+        "warehouse_id, since the system table is read over SQL. Disabled by default.",
+    )
+    max_window_days: int = Field(
+        default=7,
+        ge=1,
+        description="Only publish anomaly-detection scans whose event_time is within "
+        "this many days before the ingestion end_time, so each run reports the most "
+        "recent scans rather than replaying all history. Defaults to 7 so a daily "
+        "monitor that last scanned a day or two ago still surfaces its latest results. "
+        "The window is counted back from end_time and ignores start_time, so pinning "
+        "end_time (for example to backfill lineage or usage) moves this window too.",
+    )
+
+
+class UnityCatalogPipelineExpectationsConfig(ConfigModel):
+    enabled: bool = Field(
+        default=False,
+        description="Publish pipeline expectation results from Lakeflow pipelines "
+        "(also called Spark Declarative Pipelines, formerly Delta Live Tables) as "
+        "DataHub dataset assertions. Reads the pipeline event log over the REST API, "
+        "so no SQL warehouse is required. An update is published once it has both "
+        "started and finished between start_time and end_time; continuous pipelines "
+        "are not supported. Disabled by default.",
+    )
+    pipeline_pattern: AllowDenyPattern = Field(
+        default=AllowDenyPattern.allow_all(),
+        description="Which pipelines to publish expectation assertions for, matched "
+        "on the pipeline name (not its id).",
+    )
+
+
 class UnityCatalogSourceConfig(
     UnityCatalogConnectionConfig,
     SQLCommonConfig,
@@ -440,7 +478,8 @@ class UnityCatalogSourceConfig(
 
     include_column_lineage: bool = pydantic.Field(
         default=True,
-        description="Option to enable/disable lineage generation. Currently we have to call a rest call per column to get column level lineage due to the Databrick api which can slow down ingestion. ",
+        description="Option to enable/disable lineage generation. Currently we have to call a rest call per column to get column level lineage due to the Databrick api which can slow down ingestion. "
+        "Also controls the column lineage of metric views and their metrics.",
     )
 
     include_federation_lineage: bool = pydantic.Field(
@@ -491,6 +530,25 @@ class UnityCatalogSourceConfig(
             "for columns that are part of the table's partition key. "
             "Partition key information is already present in the tables.list() response "
             "so no additional API calls are made."
+        ),
+    )
+
+    data_quality: UnityCatalogDataQualityConfig = pydantic.Field(
+        default_factory=UnityCatalogDataQualityConfig,
+        description=(
+            "Publish Databricks anomaly-detection results as DataHub assertions. "
+            "Disabled by default; requires warehouse_id since the "
+            "system.data_quality_monitoring.table_results system table is queried "
+            "over SQL."
+        ),
+    )
+
+    pipeline_expectations: UnityCatalogPipelineExpectationsConfig = pydantic.Field(
+        default_factory=UnityCatalogPipelineExpectationsConfig,
+        description=(
+            "Publish expectation results from Lakeflow pipelines (Spark Declarative "
+            "Pipelines, formerly Delta Live Tables) as DataHub assertions. Disabled by "
+            "default; reads the pipeline event log over the REST API."
         ),
     )
 
@@ -656,6 +714,7 @@ class UnityCatalogSourceConfig(
 
     _forced_disable_tag_extraction: bool = pydantic.PrivateAttr(default=False)
     _forced_disable_hive_metastore_extraction = pydantic.PrivateAttr(default=False)
+    _forced_disable_data_quality_extraction = pydantic.PrivateAttr(default=False)
 
     include_hive_metastore: bool = pydantic.Field(
         default=INCLUDE_HIVE_METASTORE_DEFAULT,
@@ -701,10 +760,24 @@ class UnityCatalogSourceConfig(
                 "Set warehouse_id to enable hive metastore extraction."
             )
 
+        forced_disable_data_quality_extraction = False
+        if self.data_quality.enabled and not self.warehouse_id:
+            forced_disable_data_quality_extraction = True
+            self.data_quality.enabled = False
+            logger.warning(
+                "warehouse_id is not set but data_quality.enabled=True. "
+                "Automatically disabling data-quality assertion extraction since it "
+                "requires SQL queries against the anomaly-detection results system "
+                "table. Set warehouse_id to enable it."
+            )
+
         # Set private attributes
         self._forced_disable_tag_extraction = forced_disable_tag_extraction
         self._forced_disable_hive_metastore_extraction = (
             forced_disable_hive_metastore_extraction
+        )
+        self._forced_disable_data_quality_extraction = (
+            forced_disable_data_quality_extraction
         )
 
     def usage_uses_system_tables(self, warehouse_id: Optional[str]) -> bool:

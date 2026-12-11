@@ -1,4 +1,5 @@
-from typing import Any
+import json
+from typing import Any, Dict
 from unittest.mock import Mock, patch
 
 import pytest
@@ -8,7 +9,10 @@ from datahub.ingestion.graph.client import (
     DataHubGraph,
     entity_type_to_graphql,
 )
-from datahub.metadata.schema_classes import CorpUserEditableInfoClass
+from datahub.metadata.schema_classes import (
+    CorpUserEditableInfoClass,
+    DatasetProfileClass,
+)
 
 
 @patch("datahub.emitter.rest_emitter.DataHubRestEmitter.test_connection")
@@ -46,6 +50,7 @@ def test_graphql_entity_types() -> None:
         "dataProduct": "DATA_PRODUCT",
         "dataHubExecutionRequest": "EXECUTION_REQUEST",
         "document": "DOCUMENT",
+        "ownershipType": "CUSTOM_OWNERSHIP_TYPE",
     }
 
     for entity_type, graphql_type in known_mappings.items():
@@ -158,3 +163,45 @@ def test_get_dataset_urns_ignoring_case_dedupes() -> None:
         graph, "get_urns_by_filter", return_value=iter([_STORED, _STORED])
     ):
         assert graph.get_dataset_urns_ignoring_case(_LOWERCASED) == [_STORED]
+
+
+_PROFILED_DATASET = "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.events,PROD)"
+
+
+def _timeseries_response(*values: Dict[str, object]) -> Dict[str, object]:
+    return {"value": {"values": [{"aspect": {"value": json.dumps(v)}} for v in values]}}
+
+
+def test_get_timeseries_values_raw_keeps_fields_the_model_lacks() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    value = {"timestampMillis": 1, "rowCount": 5, "fieldOnlyANewerServerHas": "x"}
+
+    with patch.object(
+        graph, "_post_generic", return_value=_timeseries_response(value)
+    ) as mock_post:
+        raw = graph.get_timeseries_values_raw(
+            _PROFILED_DATASET, "datasetProfile", filter={}, limit=3
+        )
+
+    assert raw == [value]
+    query = mock_post.call_args.args[1]
+    assert query["entity"] == "dataset"
+    assert query["aspect"] == "datasetProfile"
+    assert query["limit"] == 3
+
+
+def test_get_timeseries_values_returns_typed_aspects() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+
+    with patch.object(
+        graph,
+        "_post_generic",
+        return_value=_timeseries_response({"timestampMillis": 1, "rowCount": 5}),
+    ):
+        profiles = graph.get_timeseries_values(
+            _PROFILED_DATASET, DatasetProfileClass, filter={}
+        )
+
+    assert len(profiles) == 1
+    assert isinstance(profiles[0], DatasetProfileClass)
+    assert profiles[0].rowCount == 5

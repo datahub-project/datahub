@@ -571,6 +571,19 @@ fragment entityPreview on Entity {
         documentation { #[since cloud=0.3.4]
             ...documentationFields
         }
+        # Guidance the data's owners wrote for agents, e.g. from a data contract.
+        aiContext { #[since oss=1.11.0]
+            instructions
+            customInstructions
+            examples
+            synonyms
+            attribution {
+                source {
+                    urn
+                    type
+                }
+            }
+        }
         ownership {
             ...ownershipFields
         }
@@ -1642,10 +1655,10 @@ fragment documentationFields on Documentation {
             #   type
             #   ...entityDisplayNameFields
             # }
-            # source {
-            #   urn
-            #   type
-            # }
+            source {
+                urn
+                type
+            }
             sourceDetail {
                 key
                 value
