@@ -37,6 +37,8 @@ on:
       - "scripts/dev/tests/**"
       - "scripts/dev/tests/local_frontend_e2e.sh"
       - "datahub-web-react/devtools/**"
+      # The Vite login and home-page check loads the app source, so a change to it can blank the page.
+      - "datahub-web-react/src/**"
       - "datahub-web-react/vite.config.*"
       - "datahub-web-react/build.gradle"
       - "datahub-web-react/package.json"
