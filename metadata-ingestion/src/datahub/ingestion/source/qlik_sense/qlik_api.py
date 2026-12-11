@@ -1,5 +1,6 @@
+import json
 import logging
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Union
 from urllib.parse import quote
 
 import requests
@@ -21,6 +22,7 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
     QlikTable,
     ReloadStatement,
     Space,
+    UnchangedApp,
 )
 from datahub.ingestion.source.qlik_sense.file_lineage import (
     file_connector_platform,
@@ -49,6 +51,32 @@ from datahub.ingestion.source.qlik_sense.websocket_connection import (
 
 # Logger instance
 logger = logging.getLogger(__name__)
+
+
+_ITEM_FINGERPRINT_FIELDS = (
+    Constant.NAME,
+    Constant.DESCRIPTION,
+    Constant.OWNERID,
+    Constant.SPACEID,
+    Constant.RESOURCESUBTYPE,
+    Constant.RESOURCEUPDATEDAT,
+    Constant.RESOURCERELOADENDTIME,
+    Constant.RESOURCERELOADSTATUS,
+)
+_APP_FINGERPRINT_FIELDS = (
+    Constant.MODIFIEDDATE,
+    Constant.LASTRELOADTIME,
+    Constant.PUBLISHED,
+    Constant.PUBLISHTIME,
+)
+# Private sheets are listed too, as Qlik Cloud apps are read with them.
+_CHANGE_OBJECT_TYPES = (
+    Constant.SHEET,
+    Constant.STORY,
+    Constant.MASTEROBJECT,
+    Constant.MEASURE,
+    Constant.DIMENSION,
+)
 
 
 def _database_labels(graph: LineageGraph) -> Dict[str, str]:
@@ -309,6 +337,42 @@ class QlikAPI(QlikBaseAPI):
             app_id,
             timeout=self.config.timeout_seconds,
         )
+
+    def _app_change_inputs(self, app_id: str, listed: Dict) -> Optional[Dict]:
+        # Qlik Cloud has no REST listing of an app's sheets and master items, so
+        # they are read from the Engine, opened without the app's data.
+        websocket_connection = self._open_engine(app_id)
+        try:
+            self._open_doc(websocket_connection, app_id, with_data=False)
+            objects = websocket_connection.websocket_send_request(
+                method=Constant.GETOBJECTS,
+                params={
+                    Constant.QOPTIONS: {Constant.QTYPES: list(_CHANGE_OBJECT_TYPES)}
+                },
+            )[Constant.QLIST]
+        finally:
+            self._close_engine(websocket_connection, app_id)
+        attributes = listed.get(Constant.RESOURCEATTRIBUTES) or {}
+        return {
+            "item": {key: listed.get(key) for key in _ITEM_FINGERPRINT_FIELDS},
+            "attributes": {key: attributes.get(key) for key in _APP_FINGERPRINT_FIELDS},
+            "objects": sorted(
+                json.dumps(
+                    {
+                        "info": obj.get(Constant.QINFO),
+                        "meta": {
+                            key: value
+                            for key, value in (obj.get(Constant.QMETA) or {}).items()
+                            # What the API key's user may do with the object, not
+                            # the object itself.
+                            if key != Constant.PRIVILEGES
+                        },
+                    },
+                    sort_keys=True,
+                )
+                for obj in objects
+            ),
+        }
 
     def _sheet_meta(self, meta: Dict, sheet_id: str) -> Optional[Dict]:
         # A sheet without an owner is a private sheet.
@@ -666,16 +730,22 @@ class QlikAPI(QlikBaseAPI):
 
     def _load_item(
         self, item: Dict, is_unchanged: Optional[IsUnchanged]
-    ) -> Optional[Item]:
+    ) -> Union[Item, UnchangedApp, None]:
         resource_type = item[Constant.RESOURCETYPE]
         resource_id = item[Constant.RESOURCEID]
         try:
             if resource_type == Constant.APP:
-                return self._get_app(
+                return self._read_or_skip_app(
                     resource_id,
-                    # A script app's node in the lineage graph is a dataprep
-                    # resource; an analytics app's is a sense resource.
-                    script_app=item.get("resourceSubType") == "script",
+                    item,
+                    is_unchanged,
+                    lambda: self._get_app(
+                        resource_id,
+                        # A script app's node in the lineage graph is a dataprep
+                        # resource; an analytics app's is a sense resource.
+                        script_app=item.get(Constant.RESOURCESUBTYPE)
+                        == Constant.SCRIPT_APP_SUBTYPE,
+                    ),
                 )
             if resource_type == Constant.DATASET:
                 return self._get_dataset(resource_id, item[Constant.ID])

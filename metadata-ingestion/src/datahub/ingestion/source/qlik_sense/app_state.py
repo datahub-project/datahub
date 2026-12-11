@@ -111,7 +111,7 @@ class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointS
         # Kept whenever stale entity removal runs, so a partly read app keeps
         # what its last read produced, and for skipping unchanged apps.
         return (
-            self.stale_job_id is not None or self.config.skips_unchanged_apps()
+            self.stale_job_id is not None or self.config.skip_unchanged_apps
         ) and self.state_provider.is_stateful_ingestion_configured()
 
     def is_too_large(self) -> bool:

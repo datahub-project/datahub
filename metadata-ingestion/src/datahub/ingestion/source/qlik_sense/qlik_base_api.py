@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import sys
 from abc import ABC, abstractmethod
@@ -179,7 +181,58 @@ class QlikBaseAPI(ABC):
         """Reads one listed item, recording it as unread when that fails."""
 
     @abstractmethod
+    def _app_change_inputs(self, app_id: str, listed: Dict) -> Optional[Dict]:
+        """What the app's read depends on that is cheap to fetch without reading
+        it, from its listing and lighter API calls. None when it can't be had,
+        after recording why in change_check_failures."""
+
+    def _app_fingerprint(self, app_id: str, listed: Dict) -> Optional[str]:
+        inputs = self._app_change_inputs(app_id, listed)
+        if inputs is None:
+            return None
+        return hashlib.sha256(
+            json.dumps(inputs, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+
+    def _read_or_skip_app(
+        self,
+        app_id: str,
+        listed: Dict,
+        is_unchanged: Optional[IsUnchanged],
+        read_app: Callable[[], Optional[App]],
+    ) -> Union[App, UnchangedApp, None]:
+        fingerprint: Optional[str] = None
+        if is_unchanged:
+            # Dropping the app here would let stale entity removal delete it, so
+            # any error while checking for changes falls back to reading it.
+            try:
+                fingerprint = self._app_fingerprint(app_id, listed)
+                if fingerprint and is_unchanged(app_id, fingerprint):
+                    return UnchangedApp(id=app_id, fingerprint=fingerprint)
+            except Exception as e:
+                logger.warning(
+                    f"Unable to check whether app {app_id} changed, reading it "
+                    f"instead. Exception: {e}"
+                )
+                self.change_check_failures.append(f"{app_id}: {describe_error(e)}")
+        app = read_app()
+        if app is not None:
+            app.fingerprint = fingerprint
+        return app
+
+    @abstractmethod
     def _open_engine(self, app_id: str) -> WebsocketConnection: ...
+
+    @staticmethod
+    def _open_doc(
+        websocket_connection: WebsocketConnection, app_id: str, with_data: bool
+    ) -> None:
+        websocket_connection.websocket_send_request(
+            method=Constant.OPENDOC,
+            # Without its data the app has no data model to read, but it opens
+            # much faster on large sites.
+            params={Constant.QDOCNAME: app_id, Constant.QNODATA: not with_data},
+        )
 
     @abstractmethod
     def _sheet_meta(self, meta: Dict, sheet_id: str) -> Optional[Dict]:
