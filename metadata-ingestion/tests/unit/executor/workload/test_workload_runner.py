@@ -314,6 +314,21 @@ def test_if_idempotent_resolves_by_the_tasks_the_workload_declares(
     assert result.error.retry == retry
 
 
+def test_an_unknown_retry_class_is_reported_as_never_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    exc = WorkloadException("DOWN", "down", retry="safe")
+
+    result = InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(
+        _request(task="idempotent")
+    )
+
+    assert result.error is not None
+    assert result.error.retry == RetryClass.NEVER
+    records = [r for r in _runner_logs(caplog) if r.levelno > logging.DEBUG]
+    assert [r.levelno for r in records] == [logging.WARNING]
+
+
 def test_a_report_the_result_cannot_hold_is_dropped_and_the_error_kept(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

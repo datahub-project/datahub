@@ -42,11 +42,12 @@ class WorkloadRunner(ABC):
     result, also when the run is rejected, fails or is cancelled, or the runner is
     closing. A request whose `exec_id` is already in flight is REJECTED with
     RUNNER_DUPLICATE_RUN, so one `exec_id` names one run. A result's retry class is
-    never IF_IDEMPOTENT: the runner resolves it to SAFE if the request's task is one
-    of `info.idempotent_tasks`, else NEVER. A call raises instead when the workload
-    raises a `BaseException` that is not an `Exception` (other than
-    `asyncio.CancelledError`, which is FAILED), when a logging handler raises, or when
-    it is made on a thread that runs an asyncio event loop.
+    NEVER or SAFE: the runner resolves IF_IDEMPOTENT to SAFE if the request's task is
+    one of `info.idempotent_tasks`, else NEVER, and reports any other value as NEVER,
+    logged at WARNING. A call raises instead when the workload raises a
+    `BaseException` that is not an `Exception` (other than `asyncio.CancelledError`,
+    which is FAILED), when a logging handler raises, or when it is made on a thread
+    that runs an asyncio event loop.
 
     `cancel`, `cancel_all` and `close` are best effort: a run stops only once
     the workload acts on the cancel, and a close can time out while runs are still in
@@ -367,11 +368,20 @@ class InProcessWorkloadRunner(WorkloadRunner):
         source: Union[WorkloadOutput, WorkloadException, None],
     ) -> WorkloadResult:
         output = source if isinstance(source, WorkloadOutput) else None
-        if error is not None and error.retry == RetryClass.IF_IDEMPOTENT:
-            idempotent = request.task in self._info.idempotent_tasks
-            error = error.model_copy(
-                update={"retry": RetryClass.SAFE if idempotent else RetryClass.NEVER}
-            )
+        if error is not None and error.retry not in (RetryClass.NEVER, RetryClass.SAFE):
+            safe = False
+            if error.retry == RetryClass.IF_IDEMPOTENT:
+                safe = request.task in self._info.idempotent_tasks
+            else:
+                logger.warning(
+                    "%s: run %s (%s) raised the unknown retry class %r; reported as NEVER",
+                    self._name,
+                    request.exec_id,
+                    request.task,
+                    error.retry,
+                )
+            retry = RetryClass.SAFE if safe else RetryClass.NEVER
+            error = error.model_copy(update={"retry": retry.value})
         return WorkloadResult(
             exec_id=request.exec_id,
             task=request.task,
