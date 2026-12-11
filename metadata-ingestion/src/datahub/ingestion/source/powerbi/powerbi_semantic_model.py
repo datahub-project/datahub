@@ -1,5 +1,5 @@
 import logging
-from typing import Callable, List
+from typing import Callable, List, Optional, Union
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
@@ -18,6 +18,7 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DialectClass,
     DimensionClass,
+    MetadataChangeProposalClass,
     OwnerClass,
     OwnershipClass,
     OwnershipTypeClass,
@@ -43,6 +44,10 @@ _DAX_DIALECT = DialectClass.OTHER
 # Column dataType values (case-insensitive) that make a dimension a time
 # dimension. Power BI reports the TOM data type name here.
 _TIME_DIMENSION_TYPES = frozenset({"datetime", "date", "time"})
+
+# Metrics need a JSON patch (MetadataChangeProposalClass) on top of their
+# aspects, which a MetadataChangeProposalWrapper can't carry.
+DatasetMcp = Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]
 
 
 class PowerBiSemanticModelMapper:
@@ -86,6 +91,10 @@ class PowerBiSemanticModelMapper:
             [List[MetadataChangeProposalWrapper], str, str, List[str]], None
         ],
         owner_urn: Callable[[str], str],
+        refresh_operation: Callable[
+            [data_classes.PowerBIDataset, str],
+            Optional[MetadataChangeProposalWrapper],
+        ],
     ) -> None:
         self._config = config
         self._report = reporter
@@ -97,12 +106,13 @@ class PowerBiSemanticModelMapper:
         self._workspace_container_urn = workspace_container_urn
         self._append_tag_mcp = append_tag_mcp
         self._owner_urn = owner_urn
+        self._refresh_operation = refresh_operation
 
     def emit(
         self,
         dataset: data_classes.PowerBIDataset,
         workspace: data_classes.Workspace,
-    ) -> List[MetadataChangeProposalWrapper]:
+    ) -> List[DatasetMcp]:
         workspace_part = (
             workspace.id
             if self._config.workspace_id_as_urn_part
@@ -111,7 +121,7 @@ class PowerBiSemanticModelMapper:
         model = self._semantic_model(dataset, workspace, workspace_part)
         model_urn = str(model.urn)
 
-        mcps: List[MetadataChangeProposalWrapper] = list(model.as_mcps())
+        mcps: List[DatasetMcp] = list(model.as_mcps())
         self._report.semantic_models_emitted += 1
 
         for table in dataset.tables:
@@ -121,13 +131,26 @@ class PowerBiSemanticModelMapper:
             )
             # Profiling is anchored on the logical dataset URN (unchanged from the
             # classic path), so honor an enabled `profiling` config here too.
-            self._extract_profile(mcps, workspace, dataset, table, ds_urn)
+            profile_mcps: List[MetadataChangeProposalWrapper] = []
+            self._extract_profile(profile_mcps, workspace, dataset, table, ds_urn)
+            mcps.extend(profile_mcps)
+            operation_mcp = self._refresh_operation(dataset, ds_urn)
+            if operation_mcp is not None:
+                mcps.append(operation_mcp)
             self._report.semantic_model_datasets_emitted += 1
             for measure in table.measures or []:
                 metric = self._metric(
                     dataset, table, measure, ds_urn, model_urn, workspace_part
                 )
-                mcps.extend(metric.as_mcps())
+                # as_workunits, not as_mcps: only it carries the
+                # metricRelationships patch that lists the metric as top-level
+                # in its semantic model.
+                for wu in metric.as_workunits():
+                    assert isinstance(
+                        wu.metadata,
+                        (MetadataChangeProposalWrapper, MetadataChangeProposalClass),
+                    )
+                    mcps.append(wu.metadata)
                 self._report.metrics_emitted += 1
 
         return mcps
@@ -180,7 +203,7 @@ class PowerBiSemanticModelMapper:
                 entityUrn=ds_urn,
                 aspect=DatasetPropertiesClass(
                     name=table.name,
-                    description=dataset.description,
+                    description=table.description or dataset.description,
                     externalUrl=dataset.webUrl,
                     customProperties={Constant.DATASET_ID: dataset.id},
                 ),

@@ -9,9 +9,10 @@ from datahub.ingestion.source.powerbi.config import (
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     ResolvePlatformInstanceFromDatasetTypeMapping,
 )
-from datahub.ingestion.source.powerbi.powerbi import Mapper
+from datahub.ingestion.source.powerbi.powerbi import Mapper, PowerBiDashboardSource
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Column,
+    DatasetRefresh,
     FabricArtifact,
     Measure,
     PowerBIDataset,
@@ -21,9 +22,13 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
 from datahub.metadata.schema_classes import (
     ContainerClass,
     DatasetProfileClass,
+    DatasetPropertiesClass,
+    MetadataChangeProposalClass,
     MetricInfoClass,
+    MetricRelationshipsClass,
     MetricUpstreamsClass,
     NumberTypeClass,
+    OperationClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -283,3 +288,60 @@ def test_profiling_emitted_for_logical_dataset() -> None:
     ]
     assert len(profiles) == 1
     assert profiles[0].rowCount == 42
+
+
+def test_metric_relationships_patch_reaches_the_workunits() -> None:
+    # The patch is what indexes hasParentMetric=false, which lists the metric as
+    # top-level in its semantic model. It is a raw MetadataChangeProposalClass,
+    # so check it survives the conversion to workunits, not only the mapper.
+    mapper = _build_mapper(extract_independent_datasets=True)
+    metric_urn = next(
+        mcp.entityUrn
+        for mcp in mapper.to_datahub_dataset(_dataset(), _workspace())
+        if isinstance(mcp.aspect, MetricInfoClass)
+    )
+    workspace = _workspace()
+    workspace.independent_datasets = {"ds-123": _dataset()}
+    source = PowerBiDashboardSource.__new__(PowerBiDashboardSource)
+    source.source_config = mapper._Mapper__config  # type: ignore[attr-defined]
+    source.mapper = mapper
+    patches = [
+        wu.metadata
+        for wu in source.extract_independent_datasets(workspace)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == MetricRelationshipsClass.ASPECT_NAME
+    ]
+    assert [p.entityUrn for p in patches] == [metric_urn]
+
+
+def test_table_description_preferred_over_dataset_description(mapper: Mapper) -> None:
+    dataset = _dataset()
+    dataset.tables[0].description = "Green taxi trips"
+    mcps = mapper.to_datahub_dataset(dataset, _workspace())
+
+    props = [
+        mcp.aspect
+        for mcp in mcps
+        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, DatasetPropertiesClass)
+    ]
+    assert [p.description for p in props] == ["Green taxi trips"]
+
+
+def test_refresh_operation_emitted_for_logical_dataset() -> None:
+    mapper = _build_mapper(extract_refresh_history=True)
+    dataset = _dataset()
+    dataset.last_refresh = DatasetRefresh(
+        "req",
+        "Scheduled",
+        "Completed",
+        "2022-02-01T20:56:55.927Z",
+        "2022-02-01T20:57:05.053Z",
+    )
+    mcps = mapper.to_datahub_dataset(dataset, _workspace())
+
+    operations = [
+        mcp.aspect
+        for mcp in mcps
+        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, OperationClass)
+    ]
+    assert len(operations) == 1
