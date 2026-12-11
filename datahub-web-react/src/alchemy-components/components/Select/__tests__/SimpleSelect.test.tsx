@@ -102,3 +102,31 @@ describe('SimpleSelect empty state', () => {
         expect(screen.queryByTestId('no-results-found')).not.toBeInTheDocument();
     });
 });
+
+describe('SimpleSelect dropdown width', () => {
+    // jsdom lays nothing out, so give every element a layout width.
+    beforeEach(() => {
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320);
+    });
+
+    it('opens at least as wide as the field when it opens on mount', () => {
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" defaultOpen />
+            </ThemeProvider>,
+        );
+
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '320px' });
+    });
+
+    it('opens at least as wide as the field when clicked open', () => {
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" />
+            </ThemeProvider>,
+        );
+
+        toggle();
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '320px' });
+    });
+});

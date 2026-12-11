@@ -1,5 +1,5 @@
 import isEqual from 'lodash/isEqual';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Dropdown } from '@components/components/Dropdown';
@@ -106,6 +106,15 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
         toggle: toggleDropdown,
     } = useSelectDropdown(defaultOpen, selectRef, dropdownRef, visibilityDeps);
     const [areAllSelected, setAreAllSelected] = useState(false);
+    // The popup would copy the field's on-screen width when it opens, which is too narrow if that
+    // happens mid-animation (a modal zooming in, say). Measure the bordered trigger's layout width,
+    // unaffected by transforms, once it has mounted: on defaultOpen it mounts in the same render.
+    const [triggerWidth, setTriggerWidth] = useState<number>();
+    useLayoutEffect(() => {
+        if (isOpen && isVisible && triggerRef.current) {
+            setTriggerWidth(triggerRef.current.offsetWidth);
+        }
+    }, [isOpen, isVisible]);
     const [openSelectedValues, setOpenSelectedValues] = useState<string[]>([]);
 
     useEffect(() => {
@@ -223,11 +232,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                     dropdownRender={() => (
                         <DropdownContainer
                             ref={dropdownRef}
-                            // The popup copies the field's on-screen width when it opens, which is too
-                            // narrow if that happens mid-animation (a modal zooming in, say). offsetWidth
-                            // is the field's layout width, unaffected by transforms. Read from the
-                            // bordered trigger, not the outer container, which also wraps the label.
-                            style={{ minWidth: triggerRef.current?.offsetWidth }}
+                            style={{ minWidth: triggerWidth }}
                             ignoreMaxHeight={ignoreMaxHeight}
                             data-testid={dataTestId ? `${dataTestId}-dropdown` : undefined}
                         >
