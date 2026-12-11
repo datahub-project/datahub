@@ -30,9 +30,12 @@ class LoggingCallback(WriteCallback):
         failure_metadata: dict,
     ) -> None:
         if failure_metadata.get(FAILURE_REPORTED_AS_WARNING):
+            rejected = failure_metadata.get("rejected")
             logger.warning(
-                f"{self.name} did not write record with workunit "
-                f"{record_envelope.metadata.get('workunit_id')}: {failure_exception}"
+                f"{self.name} did not confirm record {failure_metadata.get('urn')} "
+                f"with workunit {record_envelope.metadata.get('workunit_id')} as "
+                f"written: {getattr(failure_exception, 'message', failure_exception)}"
+                + (f" ({'; '.join(rejected)})" if rejected else "")
             )
             return
         logger.error(

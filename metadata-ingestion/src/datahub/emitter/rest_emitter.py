@@ -482,8 +482,9 @@ class RequestsSessionConfig(ConfigModel):
 class RejectedProposalsError(OperationalError):
     """GMS wrote a Rest.li batch without some of its proposals.
 
-    Raised only when failing on rejected proposals is switched on, after every
-    chunk of the call has been sent.
+    emit_mcps raises it when failing on rejected proposals is switched on, after
+    every chunk of the call has been sent. The datahub-rest sink also uses it to
+    report a record's rejected proposals, with no trace data.
     """
 
     def __init__(
@@ -499,12 +500,61 @@ class RejectedProposalsError(OperationalError):
         self.trace_data = trace_data
 
 
+def resolve_fail_on_rejected_proposals(configured: Optional[bool]) -> bool:
+    """A client's fail_on_rejected_proposals, or the environment variable when unset."""
+    if configured is not None:
+        return configured
+    return get_rest_emitter_fail_on_rejected_proposals()
+
+
+# Start of the 400 GMS answers when it rejects every proposal of a request
+# (Constants.ALL_PROPOSALS_REJECTED_MESSAGE).
+_ALL_PROPOSALS_REJECTED_MESSAGE = "Every proposal was rejected"
+
+
+def is_all_proposals_rejected_error(e: BaseException) -> bool:
+    """Whether e is GMS refusing a request because it rejected every proposal of it."""
+    return (
+        isinstance(e, OperationalError)
+        and e.info.get("status") == 400
+        and _ALL_PROPOSALS_REJECTED_MESSAGE in str(e.info.get("message") or "")
+    )
+
+
+@dataclass
+class RestliBatchResult:
+    trace_data: List[TraceData]
+    # Every proposal GMS rejected, including those of a chunk it refused as a whole.
+    rejected: List[RejectedProposal]
+    # The error of the first chunk GMS refused as a whole, if any.
+    all_rejected_error: Optional[OperationalError] = None
+
+
 def _restli_response_value(response: requests.Response) -> object:
     try:
         body = response.json()
     except ValueError:
-        return None
-    return body.get("value") if isinstance(body, dict) else None
+        body = None
+    value = body.get("value") if isinstance(body, dict) else None
+    if not isinstance(value, str):
+        # Rejected proposals are read from this value; without it none can be seen.
+        logger.warning(
+            "GMS answered a batch with status %s and content type %s but no "
+            "response value; rejected proposals, if any, can't be reported",
+            response.status_code,
+            response.headers.get("Content-Type"),
+        )
+    return value
+
+
+def _log_rejected_before_failure(rejected: List[RejectedProposal]) -> None:
+    # A later chunk failed, so the call raises without returning these; don't lose them.
+    if rejected:
+        logger.warning(
+            "GMS rejected %d proposal(s) of earlier chunks before the batch failed: %s",
+            len(rejected),
+            "; ".join(str(r) for r in rejected),
+        )
 
 
 @dataclass
@@ -692,10 +742,8 @@ class DataHubRestEmitter(Closeable, Emitter):
         # GMS can write a Rest.li batch without the proposals it rejects (for example
         # an invalid urn) and name them in the response. Warn by default for now;
         # DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true raises instead.
-        self._fail_on_rejected_proposals = (
+        self._fail_on_rejected_proposals = resolve_fail_on_rejected_proposals(
             fail_on_rejected_proposals
-            if fail_on_rejected_proposals is not None
-            else get_rest_emitter_fail_on_rejected_proposals()
         )
         self._server_config_refresh_interval = server_config_refresh_interval
         self._server_config: Optional[RestServiceConfig] = None
@@ -1122,13 +1170,47 @@ class DataHubRestEmitter(Closeable, Emitter):
         if _DATAHUB_EMITTER_TRACE:
             logger.debug(f"Attempting to emit MCP batch of size {len(mcps)}")
 
+        result = self._emit_mcps_with_rejections(mcps, emit_mode, wait_timeout)
+        if result.rejected:
+            message = (
+                f"GMS rejected {len(result.rejected)} proposal(s): "
+                f"{'; '.join(str(r) for r in result.rejected)}"
+            )
+            if self._fail_on_rejected_proposals:
+                raise RejectedProposalsError(
+                    message, result.rejected, result.trace_data
+                )
+            logger.warning(
+                "%s. Pass fail_on_rejected_proposals=True or set "
+                "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true to raise an "
+                "error instead.",
+                message,
+            )
+        if result.all_rejected_error is not None:
+            raise result.all_rejected_error
+        return result.trace_data
+
+    def _emit_mcps_with_rejections(
+        self,
+        mcps: Sequence[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]],
+        emit_mode: Optional[EmitMode] = None,
+        wait_timeout: Optional[timedelta] = timedelta(seconds=3600),
+    ) -> RestliBatchResult:
+        """emit_mcps without its rejected-proposal policy: return what GMS rejected.
+
+        For callers that report rejections per proposal (the datahub-rest sink).
+        OpenAPI rejects a batch with an invalid proposal as a whole, so it raises.
+        """
+        if emit_mode is None:
+            emit_mode = self._default_emit_mode
         for mcp in mcps:
             ensure_has_system_metadata(mcp)
-
         if self._openapi_ingestion:
-            return self._emit_openapi_mcps(mcps, emit_mode, wait_timeout)
-        else:
-            return self._emit_restli_mcps(mcps, emit_mode)
+            return RestliBatchResult(
+                trace_data=self._emit_openapi_mcps(mcps, emit_mode, wait_timeout),
+                rejected=[],
+            )
+        return self._emit_restli_mcps(mcps, emit_mode)
 
     def _emit_openapi_mcps(
         self,
@@ -1232,11 +1314,18 @@ class DataHubRestEmitter(Closeable, Emitter):
         self,
         mcps: Sequence[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]],
         emit_mode: EmitMode,
-    ) -> List[TraceData]:
+    ) -> RestliBatchResult:
+        """Send mcps to ingestProposalBatch and collect what GMS rejected.
+
+        Unlike emit_mcps this raises nothing for rejected proposals, so callers that
+        report them per proposal (the datahub-rest sink) apply their own policy. A
+        chunk GMS refuses as a whole has each of its proposals listed as rejected,
+        and the later chunks are still sent.
+        """
         url = f"{self._gms_server}/aspects?action=ingestProposalBatch"
 
         if len(mcps) == 0:
-            return []
+            return RestliBatchResult(trace_data=[], rejected=[])
 
         # As a safety mechanism, we need to make sure we don't exceed the max payload size for GMS.
         # If we will exceed the limit, we need to break it up into chunks.
@@ -1282,6 +1371,7 @@ class DataHubRestEmitter(Closeable, Emitter):
 
         trace_data: List[TraceData] = []
         rejected: List[RejectedProposal] = []
+        all_rejected_error: Optional[OperationalError] = None
         for chunk_index, (mcp_obj_chunk, mcp_chunk) in enumerate(chunks, start=1):
             # TODO: We're calling json.dumps on each MCP object twice, once to estimate
             # the size when chunking, and again for the actual request.
@@ -1293,7 +1383,27 @@ class DataHubRestEmitter(Closeable, Emitter):
             }
 
             payload = json.dumps(payload_dict)
-            response = self._emit_generic(url, payload)
+            try:
+                response = self._emit_generic(url, payload)
+            except OperationalError as e:
+                if not is_all_proposals_rejected_error(e):
+                    _log_rejected_before_failure(rejected)
+                    raise
+                if all_rejected_error is None:
+                    all_rejected_error = e
+                reason = str(e.info.get("message"))
+                rejected.extend(
+                    RejectedProposal(
+                        urn=mcp.entityUrn, aspect_name=mcp.aspectName, reason=reason
+                    )
+                    if mcp.entityUrn is not None and mcp.aspectName is not None
+                    else RejectedProposal(urn=None, aspect_name=None, reason=reason)
+                    for mcp in mcp_chunk
+                )
+                continue
+            except Exception:
+                _log_rejected_before_failure(rejected)
+                raise
             data = (
                 extract_trace_data_from_mcps(
                     response, mcp_chunk, warn_on_missing=self._should_trace(emit_mode)
@@ -1312,23 +1422,9 @@ class DataHubRestEmitter(Closeable, Emitter):
             )
             if data is not None:
                 trace_data.append(data)
-            rejected.extend(
-                parse_rejected_proposals(_restli_response_value(response), mcp_chunk)
-            )
+            rejected.extend(parse_rejected_proposals(_restli_response_value(response)))
 
-        if rejected:
-            message = (
-                f"GMS rejected {len(rejected)} proposal(s) and wrote the rest of the "
-                f"batch: {'; '.join(str(r) for r in rejected)}"
-            )
-            if self._fail_on_rejected_proposals:
-                raise RejectedProposalsError(message, rejected, trace_data)
-            logger.warning(
-                "%s. Set DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true to "
-                "raise an error instead.",
-                message,
-            )
-        return trace_data
+        return RestliBatchResult(trace_data, rejected, all_rejected_error)
 
     @deprecated("Use emit with a datasetUsageStatistics aspect instead")
     def emit_usage(self, usageStats: UsageAggregation) -> None:

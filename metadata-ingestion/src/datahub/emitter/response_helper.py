@@ -5,7 +5,7 @@ import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Union
 
 from requests import Response
 
@@ -253,22 +253,24 @@ _RESTLI_SUCCESS = "success"
 _RESTLI_SKIPPED = re.compile(
     r"success; skipped (\d+) invalid proposal\(s\): (.*)", re.DOTALL
 )
-_RESTLI_SKIPPED_MORE = re.compile(r"; and \d+ more$")
 
 
 @dataclass(frozen=True)
 class RejectedProposal:
-    """A proposal GMS left out of a write that it otherwise accepted."""
+    """A proposal GMS left out of a write that it otherwise accepted.
 
-    # None when the response does not name the proposal, or names one that was not
-    # sent (older servers name at most ten).
+    A rejection names its proposal by urn and aspect, or names none (urn and
+    aspect_name both None) when the response could not be read: then any proposal
+    of the request may be the rejected one.
+    """
+
     urn: Optional[str]
     aspect_name: Optional[str]
     reason: str
-    # For an unnamed rejection: the urns sent in the request it came from, with None
-    # for a proposal sent without one. Any of them may be the rejected one, so none
-    # of them is confirmed as written.
-    request_urns: FrozenSet[Optional[str]] = frozenset()
+
+    def __post_init__(self) -> None:
+        if (self.urn is None) != (self.aspect_name is None):
+            raise ValueError("urn and aspect_name must both be set or both be None")
 
     def __str__(self) -> str:
         if self.urn is None:
@@ -276,68 +278,54 @@ class RejectedProposal:
         return f"{self.urn} {self.aspect_name}: {self.reason}"
 
 
-def parse_rejected_proposals(
-    value: object,
-    mcps: Sequence[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]],
-) -> List[RejectedProposal]:
+def _read_rejection(entry: object) -> Optional[RejectedProposal]:
+    if not isinstance(entry, dict):
+        return None
+    urn, aspect_name, reason = (
+        entry.get("urn"),
+        entry.get("aspectName"),
+        entry.get("reason"),
+    )
+    if not isinstance(urn, str) or not isinstance(aspect_name, str):
+        return None
+    return RejectedProposal(
+        urn=urn,
+        aspect_name=aspect_name,
+        reason=reason if isinstance(reason, str) else "",
+    )
+
+
+def parse_rejected_proposals(value: object) -> List[RejectedProposal]:
     """Read the value of a Rest.li ingestProposal / ingestProposalBatch response.
 
-    GMS answers "success" when it wrote every proposal; servers that predate
-    rejected-proposal reporting always do. When it wrote the batch without some
-    proposals it answers "success; skipped N invalid proposal(s): <urn> <aspect>:
-    <reason>; ...", naming every one; older servers name at most ten and end with
-    "; and K more". Reasons are
-    free text that may contain "; ", so each named proposal is located by the urn
-    and aspect of the proposals that were sent rather than by splitting.
+    GMS answers "success" when it wrote every proposal; released servers that
+    predate rejected-proposal reporting always do. When it wrote the batch without
+    some proposals it answers "success; skipped N invalid proposal(s): <json>",
+    where <json> lists every one as {"urn", "aspectName", "reason"}. A value that
+    can't be read, or that lists fewer than N, gives one rejection naming no
+    proposal.
     """
     if not isinstance(value, str) or value == _RESTLI_SUCCESS:
         return []
-    request_urns = frozenset(mcp.entityUrn for mcp in mcps)
-    unreadable = [
-        RejectedProposal(
-            urn=None, aspect_name=None, reason=value, request_urns=request_urns
-        )
-    ]
+    unreadable = [RejectedProposal(urn=None, aspect_name=None, reason=value)]
     match = _RESTLI_SKIPPED.fullmatch(value)
     if not match:
         return unreadable
-
-    count = int(match.group(1))
-    described = _RESTLI_SKIPPED_MORE.sub("", match.group(2))
-    hits: List[Tuple[int, int, str, str]] = []
-    for urn, aspect_name in {(mcp.entityUrn, mcp.aspectName) for mcp in mcps}:
-        if urn is None or aspect_name is None:
-            continue
-        marker = re.compile(r"(?:^|(?<=; ))" + re.escape(f"{urn} {aspect_name}: "))
-        hits.extend(
-            (found.start(), found.end(), urn, aspect_name)
-            for found in marker.finditer(described)
-        )
-    hits.sort()
-    if len(hits) > count:
-        # A reason quotes another sent proposal, so the entries can't be told apart.
+    try:
+        entries = json.loads(match.group(2))
+    except ValueError:
+        return unreadable
+    if not isinstance(entries, list):
         return unreadable
 
-    rejected = [
-        RejectedProposal(
-            urn=urn,
-            aspect_name=aspect_name,
-            reason=described[
-                end : hits[i + 1][0] - len("; ") if i + 1 < len(hits) else None
-            ],
-        )
-        for i, (_, end, urn, aspect_name) in enumerate(hits)
-    ]
-    unnamed = count - len(rejected)
+    rejected = [r for r in map(_read_rejection, entries) if r is not None]
+    unnamed = int(match.group(1)) - len(rejected)
     if unnamed > 0:
         rejected.append(
             RejectedProposal(
                 urn=None,
                 aspect_name=None,
-                reason=f"{unnamed} more proposal(s) were rejected; see the GMS log"
-                if rejected
-                else value,
-                request_urns=request_urns,
+                reason=f"{unnamed} proposal(s) the response does not name were rejected; see the GMS log",
             )
         )
     return rejected

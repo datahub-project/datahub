@@ -845,16 +845,16 @@ in the ingestion report.
 They are now reported:
 
 - The `datahub-rest` sink adds each rejected write to the ingestion report, against its workunit,
-  and no longer counts it as written. A rejection it cannot match to a record (for example one the
-  server does not name) gets one report entry for its batch, and no record of the request it came
-  from is counted as written.
-- `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes, naming each one the
-  server named.
+  and no longer counts it as written. A rejection it cannot match to a record gets one report entry
+  for its batch, and no record of that batch is counted as written.
+- In the sink's `SYNC` mode, a record that fails to be written is now reported as a failure, as in
+  the other modes, so a run with such failures no longer succeeds.
+- `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes.
 
 For this release they are reported as warnings, so a run that succeeded before still succeeds. To
 report them as failures, and have `emit_mcps` raise `RejectedProposalsError`, set the environment
-variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`. For the `datahub-rest` sink you can
-set `fail_on_rejected_proposals: true` in the sink config instead. A later release will make failure
+variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`, or set
+`fail_on_rejected_proposals: true` in the `datahub-rest` sink config or the client config. A later release will make failure
 the default. Older DataHub servers do not list rejected writes, so nothing changes with them.
 
 ### Rest.li status codes for rejected writes

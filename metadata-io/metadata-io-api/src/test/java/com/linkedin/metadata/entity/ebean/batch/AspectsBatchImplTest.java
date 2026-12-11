@@ -13,6 +13,8 @@ import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
@@ -958,26 +960,34 @@ public class AspectsBatchImplTest {
   }
 
   @Test
-  public void describeRejectedProposalsNamesEveryOneAndBoundsEachReason() {
+  public void rejectedProposalsJsonNamesEveryOneAndDescriptionIsCapped() throws Exception {
     List<Pair<MetadataChangeProposal, Exception>> rejected = new ArrayList<>();
     for (int i = 0; i < 12; i++) {
       rejected.add(
-          Pair.of(datasetStatus("rejected" + i), new IllegalArgumentException("bad " + i)));
+          Pair.of(datasetStatus("rejected" + i), new IllegalArgumentException("bad " + i + "; x")));
     }
     rejected.add(Pair.of(datasetStatus("long"), new IllegalArgumentException("x".repeat(10_000))));
-
-    String described =
+    AspectsBatchImpl batch =
         AspectsBatchImpl.builder()
             .retrieverContext(retrieverContext)
             .rejectedProposals(rejected)
-            .buildWithoutValidation()
-            .describeRejectedProposals();
+            .buildWithoutValidation();
 
+    JsonNode json = new ObjectMapper().readTree(batch.rejectedProposalsJson());
+    assertEquals(json.size(), 13);
     for (int i = 0; i < 12; i++) {
-      assertTrue(described.contains("rejected" + i + ",PROD) status: bad " + i));
+      assertEquals(
+          json.get(i).get("urn").asText(), datasetStatus("rejected" + i).getEntityUrn().toString());
+      assertEquals(json.get(i).get("aspectName").asText(), "status");
+      assertEquals(json.get(i).get("reason").asText(), "bad " + i + "; x");
     }
-    assertTrue(described.contains("long,PROD) status: x"));
-    assertTrue(described.length() < 2_000);
+    assertTrue(json.get(12).get("reason").asText().length() < 1_000);
+
+    // An error message names only the first ten.
+    String described = batch.describeRejectedProposals();
+    assertTrue(described.contains("rejected9,PROD) status: bad 9"));
+    assertFalse(described.contains("rejected10,"));
+    assertTrue(described.endsWith("; and 3 more"));
   }
 
   @Test(expectedExceptions = ValidationException.class)

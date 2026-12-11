@@ -70,7 +70,8 @@ class SinkReport(Report):
 
 
 # Set to True in on_failure's failure_metadata when the sink reported the record as a
-# warning, not an error: the record was not written, but the run does not fail on it.
+# warning, not an error: the record was not written, or not confirmed as written, but
+# the run does not fail on it.
 FAILURE_REPORTED_AS_WARNING = "reported_as_warning"
 
 

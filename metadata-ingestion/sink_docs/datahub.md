@@ -73,21 +73,21 @@ If you are using [UI based ingestion](../../docs/ui-ingestion.md) then where GMS
 
 Note that a `.` is used to denote nested fields in the YAML recipe.
 
-| Field                        | Required | Default              | Description                                                                                                                                                                   |
-| ---------------------------- | -------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server`                     | ✅       |                      | URL of DataHub GMS endpoint.                                                                                                                                                  |
-| `token`                      |          |                      | Bearer token used for authentication.                                                                                                                                         |
-| `timeout_sec`                |          | 30                   | Per-HTTP request timeout.                                                                                                                                                     |
-| `retry_max_times`            |          | 1                    | Maximum times to retry if HTTP request fails. The delay between retries is increased exponentially                                                                            |
-| `retry_status_codes`         |          | [429, 502, 503, 504] | Retry HTTP request also on these status codes                                                                                                                                 |
-| `extra_headers`              |          |                      | Extra headers which will be added to the request.                                                                                                                             |
-| `max_threads`                |          | `15`                 | Max parallelism for REST API calls                                                                                                                                            |
-| `mode`                       |          | `ASYNC_BATCH`        | [Advanced] Mode of operation - `SYNC`, `ASYNC`, or `ASYNC_BATCH`                                                                                                              |
-| `ca_certificate_path`        |          |                      | Path to server's CA certificate for verification of HTTPS communications                                                                                                      |
-| `client_certificate_path`    |          |                      | Path to client's CA certificate for HTTPS communications                                                                                                                      |
-| `disable_ssl_verification`   |          | false                | Disable ssl certificate validation                                                                                                                                            |
-| `respect_mcp_sync_marker`    |          | false                | [Advanced] Upgrade a batch to synchronous when any MCP carries the `emitModeMarker=sync` system-metadata marker. See limitation and requirements below.                       |
-| `fail_on_rejected_proposals` |          | unset                | Report writes the server rejected as failures instead of warnings. When unset, the environment variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS` decides. See below. |
+| Field                        | Required | Default                                                               | Description                                                                                                                                             |
+| ---------------------------- | -------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server`                     | ✅       |                                                                       | URL of DataHub GMS endpoint.                                                                                                                            |
+| `token`                      |          |                                                                       | Bearer token used for authentication.                                                                                                                   |
+| `timeout_sec`                |          | 30                                                                    | Per-HTTP request timeout.                                                                                                                               |
+| `retry_max_times`            |          | 1                                                                     | Maximum times to retry if HTTP request fails. The delay between retries is increased exponentially                                                      |
+| `retry_status_codes`         |          | [429, 502, 503, 504]                                                  | Retry HTTP request also on these status codes                                                                                                           |
+| `extra_headers`              |          |                                                                       | Extra headers which will be added to the request.                                                                                                       |
+| `max_threads`                |          | `15`                                                                  | Max parallelism for REST API calls                                                                                                                      |
+| `mode`                       |          | `ASYNC_BATCH`                                                         | [Advanced] Mode of operation - `SYNC`, `ASYNC`, or `ASYNC_BATCH`                                                                                        |
+| `ca_certificate_path`        |          |                                                                       | Path to server's CA certificate for verification of HTTPS communications                                                                                |
+| `client_certificate_path`    |          |                                                                       | Path to client's CA certificate for HTTPS communications                                                                                                |
+| `disable_ssl_verification`   |          | false                                                                 | Disable ssl certificate validation                                                                                                                      |
+| `respect_mcp_sync_marker`    |          | false                                                                 | [Advanced] Upgrade a batch to synchronous when any MCP carries the `emitModeMarker=sync` system-metadata marker. See limitation and requirements below. |
+| `fail_on_rejected_proposals` |          | false (unless `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`) | Report writes the server rejected as failures instead of warnings. When unset, the environment variable decides. See below.                             |
 
 #### Marker-aware sync routing (`respect_mcp_sync_marker`)
 
@@ -97,9 +97,14 @@ This feature is supported only in specific configurations of DataHub Cloud and o
 
 #### Writes rejected by the server
 
-DataHub can save a batch of writes without the ones it cannot accept, for example a dataset whose environment is not a known value. It then lists the rejected writes in its response. The sink reports each rejected write against its workunit in the ingestion report, and does not count it as written. If the response reports a rejected write that the sink cannot match to one of its records, none of the records sent in that request are counted as written, and the report has one entry for the batch.
+DataHub can save a batch of writes without the ones it cannot accept, for example a dataset whose environment is not a known value. It then lists the rejected writes in its response. When it can accept none of the writes of a request, it refuses the request. The sink reports each rejected write against its workunit in the ingestion report, and does not count it as written. In each mode:
 
-For now, a rejected write is reported as a warning, so it does not fail the run, and the ingestion log shows it as a warning rather than an error. To report it as a failure instead, set `fail_on_rejected_proposals: true` in the sink config, or set the environment variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`. The sink config option, when set, takes precedence over the environment variable. A later release will make failure the default.
+- `ASYNC_BATCH` (the default): records are sent in batches. Each rejected write the response lists is matched to its record by urn and aspect. If the response lists a rejected write the sink cannot match to one of the records it sent, or can't be read, none of the records of that batch are counted as written, and the report has one entry for the batch. Two records with the same urn and aspect in one batch are both reported when the server rejects that urn and aspect, because the sink can't tell which one it was.
+- `ASYNC` and `SYNC`: each record is sent on its own, and a refused request is reported against its record. A metadata change event is sent as one write per aspect, so a rejection of any of its aspects is reported against it.
+
+In `SYNC` mode, a record that fails to be written for another reason is now reported as a failure, as in the other modes.
+
+For now, a rejected write is reported as a warning, so it does not fail the run, and the ingestion log shows it as a warning rather than an error. To report it as a failure instead, set `fail_on_rejected_proposals: true` in the sink config, or set the environment variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`. The sink config option, when set, takes precedence over the environment variable. A workunit that treats errors as warnings reports its rejected writes as warnings either way. A later release will make failure the default.
 
 ```yaml
 sink:
@@ -109,7 +114,7 @@ sink:
     fail_on_rejected_proposals: true
 ```
 
-The same setting applies to the Python SDK: `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes (by urn and aspect where the server names them), or, with the setting on, raises `RejectedProposalsError` after sending the whole batch. The emitter also takes `fail_on_rejected_proposals` as a constructor argument. A write sent on its own, or a batch in which every write is rejected, already fails with an error.
+The same setting applies to the Python SDK: `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes, or, with the setting on, raises `RejectedProposalsError` after sending the whole batch. The emitter takes `fail_on_rejected_proposals` as a constructor argument, and `DatahubClientConfig` (and so the `datahub_api` recipe section) as an option. A graph made from the sink or an emitter keeps its setting. A write sent on its own that is rejected, or a batch in which every write is rejected, fails with an error as before.
 
 This applies to the default Rest.li endpoint, on DataHub servers that list rejected writes. Older servers do not list them, so nothing changes there. With `endpoint: OPENAPI`, a request that contains a rejected write fails as a whole, and none of its writes are saved. A large batch is sent as several requests, and the requests sent before the failing one stay saved.
 
