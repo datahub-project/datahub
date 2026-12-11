@@ -1258,6 +1258,7 @@ class PowerBiAPI:
                 else Constant.COLUMN_TYPE_DATA,
                 expression=column.expression,
                 description=column.description,
+                source_column=column.source_column,
             )
             for column in parsed_table.columns
         ]

@@ -380,6 +380,43 @@ class Mapper:
                 return found
         return None
 
+    def _make_directlake_fine_grained_lineage(
+        self,
+        table: powerbi_data_classes.Table,
+        ds_urn: str,
+        upstream_urns: List[str],
+    ) -> List[FineGrainedLineage]:
+        """Each DirectLake data column reads one OneLake column.
+
+        The model definition names it in sourceColumn. The admin scan does not, so
+        those columns fall back to the Power BI column name. Calculated columns
+        have no source and are skipped. convert_column_urns_to_lowercase applies
+        to the upstream name, which is what a lowercased OneLake schema needs.
+        """
+        fine_grained_lineages: List[FineGrainedLineage] = []
+        for column in table.columns or []:
+            if (
+                column.expression
+                or column.columnType == Constant.COLUMN_TYPE_CALCULATED
+            ):
+                continue
+            source_column = column.source_column or column.name
+            fine_grained_lineages.append(
+                FineGrainedLineage(
+                    downstreamType=FineGrainedLineageDownstreamType.FIELD,
+                    downstreams=[builder.make_schema_field_urn(ds_urn, column.name)],
+                    upstreamType=FineGrainedLineageUpstreamType.FIELD_SET,
+                    upstreams=[
+                        builder.make_schema_field_urn(
+                            upstream_urn,
+                            self.lineage_column_to_lowercase(source_column),
+                        )
+                        for upstream_urn in upstream_urns
+                    ],
+                )
+            )
+        return fine_grained_lineages
+
     def extract_directlake_lineage(
         self,
         table: powerbi_data_classes.Table,
@@ -456,6 +493,7 @@ class Mapper:
             item_ids = [artifact.id]
 
         upstreams: List[UpstreamClass] = []
+        upstream_urns: List[str] = []
         for item_id in item_ids:
             upstream_urn = make_onelake_urn(
                 workspace_id=artifact.workspace_id,
@@ -466,6 +504,7 @@ class Mapper:
                 platform_instance=platform_detail.platform_instance,  # None if not mapped
             )
             upstream_urn = self.lineage_urn_to_lowercase(upstream_urn)
+            upstream_urns.append(upstream_urn)
             upstreams.append(
                 UpstreamClass(
                     dataset=upstream_urn,
@@ -473,7 +512,16 @@ class Mapper:
                 )
             )
 
-        upstream_lineage = UpstreamLineageClass(upstreams=upstreams)
+        fine_grained_lineages: List[FineGrainedLineage] = []
+        if self.__config.extract_column_level_lineage:
+            fine_grained_lineages = self._make_directlake_fine_grained_lineage(
+                table, ds_urn, upstream_urns
+            )
+
+        upstream_lineage = UpstreamLineageClass(
+            upstreams=upstreams,
+            fineGrainedLineages=fine_grained_lineages or None,
+        )
         logger.info(
             "DirectLake lineage: %s -> %s upstream(s) (artifact: %s, type: %s)",
             table.full_name,
@@ -615,7 +663,10 @@ class Mapper:
         cll_lineage: List[FineGrainedLineage] = []
         self._add_model_internal_lineage(table, ds_urn, upstreams, cll_lineage)
         if existing is not None:
-            existing.fineGrainedLineages = cll_lineage or None
+            existing.fineGrainedLineages = [
+                *(existing.fineGrainedLineages or []),
+                *cll_lineage,
+            ] or None
             return mcps
         # A DirectLake table always reads a Fabric item, so a missing OneLake
         # edge means a lookup failed this run (partition source, model
