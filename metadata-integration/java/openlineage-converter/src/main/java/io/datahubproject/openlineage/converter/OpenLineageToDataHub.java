@@ -333,7 +333,7 @@ public class OpenLineageToDataHub {
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
       // A matched key equals a configured one, so it is logged whole. An unmatched key may hold
       // credentials, so the configured keys with its scheme are logged next to it instead.
-      // The raw namespace can carry user:password@, so only its normalized key is logged.
+      // The namespace can carry user:password@, so the dataset is named instead.
       log.debug(
           "Connection-instance lookup: namespace={} -> key={} -> matched={}{}",
           redactedNamespace(namespace),
@@ -353,7 +353,12 @@ public class OpenLineageToDataHub {
     if (registry != null && connectionKey != null) {
       PlatformInstanceResolution.Result resolved =
           PlatformInstanceResolution.resolve(
-              registry, connectionKey, platform, platformInstance, resolvedEnv);
+              registry,
+              connectionKey,
+              platform,
+              platformInstance,
+              resolvedEnv,
+              platform + " dataset " + datasetName);
       platformInstance = resolved.platformInstance();
       env = resolved.env();
     }
