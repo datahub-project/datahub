@@ -43,6 +43,7 @@ import com.linkedin.metadata.graph.LineageDirection;
 import com.linkedin.metadata.query.AutoCompleteResult;
 import com.linkedin.metadata.query.ListResult;
 import com.linkedin.metadata.query.ListUrnsResult;
+import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -934,6 +935,40 @@ public class BaseClientTest {
 
     // Verify
     assertEquals(result.getFrom(), 0);
+    assertEquals(result.getPageSize(), 10);
+    verify(mockRestliClient, times(1)).sendRequest(any(ActionRequest.class));
+  }
+
+  @Test
+  public void testSearchWithUnsetFulltextFlag() throws RemoteInvocationException {
+    SearchResult mockSearchResult = new SearchResult();
+    mockSearchResult.setFrom(0);
+    mockSearchResult.setPageSize(10);
+    mockSearchResult.setNumEntities(100);
+
+    setupMockClientResponse(mockSearchResult);
+
+    testClient =
+        new RestliEntityClient(
+            mockRestliClient,
+            EntityClientConfig.builder()
+                .backoffPolicy(new ExponentialBackoff(1))
+                .retryCount(0)
+                .batchGetV2Size(10)
+                .batchGetV2Concurrency(2)
+                .build(),
+            mockMetricUtils);
+
+    // Callers such as the standalone consumers do not set fulltext on their search flags.
+    SearchResult result =
+        testClient.search(
+            opContext.withSearchFlags(flags -> new SearchFlags()),
+            "dataset",
+            "test query",
+            new HashMap<>(),
+            0,
+            10);
+
     assertEquals(result.getPageSize(), 10);
     verify(mockRestliClient, times(1)).sendRequest(any(ActionRequest.class));
   }

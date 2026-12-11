@@ -1,3 +1,4 @@
+import i18next from 'i18next';
 import get from 'lodash/get';
 import omit from 'lodash/omit';
 
@@ -43,11 +44,19 @@ function getOdcsSourceLocationFromRecipe(recipe: any): string | undefined {
     return ODCS_LOCATION_LOCAL;
 }
 
-function createLocationRequiredValidator(requiredLocation: string, fieldLabel: string, locationLabel: string) {
+// Translation keys, resolved when the rule runs so the message follows the UI language.
+function createLocationRequiredValidator(requiredLocation: string, fieldKey: string, locationKey: string) {
     return ({ getFieldValue }) => ({
         validator(_, value) {
             if (getFieldValue('source_location') === requiredLocation && !value) {
-                return Promise.reject(new Error(`${fieldLabel} is required for ${locationLabel}`));
+                return Promise.reject(
+                    new Error(
+                        i18next.t('ingestion.sourceBuilder:odcs.validation.requiredForLocation', {
+                            field: i18next.t(`ingestion.sourceBuilder:odcs.${fieldKey}.label`),
+                            location: i18next.t(`ingestion.sourceBuilder:odcs.validation.${locationKey}`),
+                        }),
+                    ),
+                );
             }
             return Promise.resolve();
         },
@@ -56,33 +65,49 @@ function createLocationRequiredValidator(requiredLocation: string, fieldLabel: s
 
 export const ODCS_PATH: RecipeField = {
     name: 'path',
-    label: 'Path',
-    helper: 'Local path, object-store URI, or HTTP URL',
-    tooltip:
-        'Location of ODCS YAML: a local file, directory, or glob pattern; an s3:// or gs:// object-store URI (single file or glob); or an http(s):// URL to a single file. To pass multiple paths, switch to the YAML editor. When a Git repository is configured below, non-URI paths are resolved relative to the checkout.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.path.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.path.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.path.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: pathFieldPath,
-    placeholder: '/path/to/contracts or s3://bucket/contracts/*.odcs.yaml',
+    get placeholder() {
+        return i18next.t('ingestion.sourceBuilder:odcs.path.placeholder');
+    },
     rules: null,
     required: true,
 };
 
 export const ODCS_SOURCE_LOCATION: RecipeField = {
     name: 'source_location',
-    label: 'Source Location',
-    helper: 'Where the ODCS contract files live',
-    tooltip:
-        'Where your ODCS YAML lives. Amazon S3 and Google Cloud Storage reveal their object-store credentials, and Git reveals the repository fields; Local and HTTP(S) need no credentials. This selector only controls which fields are shown — the connector infers the location from the Path scheme and Git settings. To read from more than one location at once, use the YAML editor.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.tooltip');
+    },
     type: FieldType.SELECT,
     fieldPath: sourceLocationFieldPath,
-    options: [
-        { label: 'Local file / directory', value: ODCS_LOCATION_LOCAL },
-        { label: 'Amazon S3', value: ODCS_LOCATION_S3 },
-        { label: 'Google Cloud Storage', value: ODCS_LOCATION_GCS },
-        { label: 'HTTP(S) URL', value: ODCS_LOCATION_HTTP },
-        { label: 'Git repository', value: ODCS_LOCATION_GIT },
-    ],
-    placeholder: 'Select a location',
+    get options() {
+        return [
+            { label: i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.local'), value: ODCS_LOCATION_LOCAL },
+            { label: i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.s3'), value: ODCS_LOCATION_S3 },
+            { label: i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.gcs'), value: ODCS_LOCATION_GCS },
+            { label: i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.http'), value: ODCS_LOCATION_HTTP },
+            { label: i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.git'), value: ODCS_LOCATION_GIT },
+        ];
+    },
+    get placeholder() {
+        return i18next.t('ingestion.sourceBuilder:odcs.sourceLocation.placeholder');
+    },
     rules: null,
     required: false,
     setValueOnRecipeOverride: setOdcsSourceLocationOnRecipe,
@@ -91,41 +116,60 @@ export const ODCS_SOURCE_LOCATION: RecipeField = {
 
 export const ODCS_STRICT_VALIDATION: RecipeField = {
     name: 'strict_validation',
-    label: 'Strict Validation',
-    tooltip:
-        'Skip ODCS files that fail JSON-Schema validation. When off, schema violations are reported as warnings but the contract is still ingested.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.strictValidation.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.strictValidation.tooltip');
+    },
     type: FieldType.BOOLEAN,
     fieldPath: 'source.config.strict_validation',
     rules: null,
 };
 
+// For options the connector turns on by default: an absent key shows checked.
+const checkedUnlessFalse = (fieldPath: string) => (recipe: any) => get(recipe, fieldPath) !== false;
+
 export const ODCS_EMIT_ASSERTIONS: RecipeField = {
     name: 'emit_assertions',
-    label: 'Emit Quality Assertions',
-    tooltip: 'Emit Assertion entities derived from the ODCS quality[] rules, targeting the logical dataset.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.emitAssertions.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.emitAssertions.tooltip');
+    },
     type: FieldType.BOOLEAN,
     fieldPath: 'source.config.emit_assertions',
     rules: null,
+    getValueFromRecipeOverride: checkedUnlessFalse('source.config.emit_assertions'),
 };
 
 export const ODCS_EMIT_SCHEMA_ASSERTION: RecipeField = {
     name: 'emit_schema_assertion',
-    label: 'Emit Schema Assertion',
-    tooltip:
-        "Emit one schema assertion per schema[] entry, pinning the contract's declared schema so schema drift is evaluable as a contract violation.",
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.emitSchemaAssertion.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.emitSchemaAssertion.tooltip');
+    },
     type: FieldType.BOOLEAN,
     fieldPath: 'source.config.emit_schema_assertion',
     rules: null,
+    getValueFromRecipeOverride: checkedUnlessFalse('source.config.emit_schema_assertion'),
 };
 
 export const ODCS_EMIT_LOGICAL_PARENT: RecipeField = {
     name: 'emit_logical_parent',
-    label: 'Emit Logical Parent Link',
-    tooltip:
-        'Emit a logicalParent link from each resolved physical dataset to its logical ODCS dataset. Disable to keep ODCS from writing any aspect onto physical datasets.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.emitLogicalParent.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.emitLogicalParent.tooltip');
+    },
     type: FieldType.BOOLEAN,
     fieldPath: 'source.config.emit_logical_parent',
     rules: null,
+    getValueFromRecipeOverride: checkedUnlessFalse('source.config.emit_logical_parent'),
 };
 
 // Remote sourcing: pull contracts from a Git repository. Non-URI `path` entries
@@ -133,23 +177,34 @@ export const ODCS_EMIT_LOGICAL_PARENT: RecipeField = {
 // than a key file so it works in managed ingestion, matching the LookML source.
 export const ODCS_GIT_INFO_REPO: RecipeField = {
     name: 'git_info.repo',
-    label: 'Git Repository',
-    helper: 'Git repo to clone and scan for contracts',
-    tooltip:
-        'Git repository to shallow-clone and scan for ODCS files. Accepts a GitHub shorthand (org/repo) or a full Git URL. Non-URI Path entries are resolved relative to the checkout.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitRepo.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitRepo.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitRepo.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.git_info.repo',
     placeholder: 'my-org/data-contracts',
-    rules: [createLocationRequiredValidator(ODCS_LOCATION_GIT, 'Git Repository', 'a Git repository source')],
+    rules: [createLocationRequiredValidator(ODCS_LOCATION_GIT, 'gitRepo', 'gitSource')],
     dynamicHidden: (values) => values?.source_location !== ODCS_LOCATION_GIT,
     dynamicRequired: (values) => values?.source_location === ODCS_LOCATION_GIT,
 };
 
 export const ODCS_GIT_INFO_BRANCH: RecipeField = {
     name: 'git_info.branch',
-    label: 'Git Branch',
-    helper: 'Branch to check out (defaults to main)',
-    tooltip: 'Branch, tag, or commit to check out from the Git repository. Defaults to the repository default branch.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitBranch.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitBranch.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitBranch.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.git_info.branch',
     placeholder: 'main',
@@ -160,10 +215,15 @@ export const ODCS_GIT_INFO_BRANCH: RecipeField = {
 const odcsDeployKeyFieldPath = 'source.config.git_info.deploy_key';
 export const ODCS_GIT_INFO_DEPLOY_KEY: RecipeField = {
     name: 'git_info.deploy_key',
-    label: 'Git Deploy Key',
-    helper: 'SSH private key for repo access',
-    tooltip:
-        'An SSH private key provisioned for read access to the Git repository. Leave blank for public repositories or HTTP(S) URLs that need no authentication.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitDeployKey.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitDeployKey.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gitDeployKey.tooltip');
+    },
     type: FieldType.SECRET,
     fieldPath: odcsDeployKeyFieldPath,
     placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----\n...',
@@ -180,10 +240,15 @@ export const ODCS_GIT_INFO_DEPLOY_KEY: RecipeField = {
 // or environment); for roles or profiles, complete aws_connection in the YAML.
 export const ODCS_AWS_ACCESS_KEY_ID: RecipeField = {
     name: 'aws_connection.aws_access_key_id',
-    label: 'AWS Access Key ID',
-    helper: 'Leave blank to use ambient AWS credentials',
-    tooltip:
-        'AWS access key ID for reading ODCS files from s3:// URIs in Path. Leave blank to use an instance role, profile, or environment credentials instead.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsAccessKeyId.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsAccessKeyId.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsAccessKeyId.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.aws_connection.aws_access_key_id',
     placeholder: 'AKIA...',
@@ -193,9 +258,15 @@ export const ODCS_AWS_ACCESS_KEY_ID: RecipeField = {
 
 export const ODCS_AWS_SECRET_ACCESS_KEY: RecipeField = {
     name: 'aws_connection.aws_secret_access_key',
-    label: 'AWS Secret Access Key',
-    helper: 'Required when an Access Key ID is set',
-    tooltip: 'AWS secret access key paired with the access key ID for reading s3:// URIs in Path.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsSecretAccessKey.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsSecretAccessKey.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsSecretAccessKey.tooltip');
+    },
     type: FieldType.SECRET,
     fieldPath: 'source.config.aws_connection.aws_secret_access_key',
     placeholder: 'aws-secret-access-key',
@@ -205,40 +276,57 @@ export const ODCS_AWS_SECRET_ACCESS_KEY: RecipeField = {
 
 export const ODCS_AWS_REGION: RecipeField = {
     name: 'aws_connection.aws_region',
-    label: 'AWS Region',
-    helper: 'Required for s3:// paths',
-    tooltip: 'AWS region for reading ODCS files from s3:// URIs in Path. Required when any Path entry is an S3 URI.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsRegion.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsRegion.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.awsRegion.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.aws_connection.aws_region',
     placeholder: 'us-east-1',
-    rules: [createLocationRequiredValidator(ODCS_LOCATION_S3, 'AWS Region', 'an Amazon S3 source')],
+    rules: [createLocationRequiredValidator(ODCS_LOCATION_S3, 'awsRegion', 's3Source')],
     dynamicHidden: (values) => values?.source_location !== ODCS_LOCATION_S3,
     dynamicRequired: (values) => values?.source_location === ODCS_LOCATION_S3,
 };
 
 export const ODCS_GCS_HMAC_KEY_ID: RecipeField = {
     name: 'gcs_connection.credential.hmac_access_id',
-    label: 'GCS HMAC Key ID',
-    helper: 'Required for gs:// paths',
-    tooltip:
-        'GCS HMAC key ID (S3-compatible access) for reading ODCS files from gs:// URIs in Path. Required together with the HMAC secret when any Path entry is a GCS URI.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gcsHmacKeyId.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gcsHmacKeyId.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gcsHmacKeyId.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.gcs_connection.credential.hmac_access_id',
     placeholder: 'GOOG1E...',
-    rules: [createLocationRequiredValidator(ODCS_LOCATION_GCS, 'GCS HMAC Key ID', 'a Google Cloud Storage source')],
+    rules: [createLocationRequiredValidator(ODCS_LOCATION_GCS, 'gcsHmacKeyId', 'gcsSource')],
     dynamicHidden: (values) => values?.source_location !== ODCS_LOCATION_GCS,
     dynamicRequired: (values) => values?.source_location === ODCS_LOCATION_GCS,
 };
 
 export const ODCS_GCS_HMAC_KEY_SECRET: RecipeField = {
     name: 'gcs_connection.credential.hmac_access_secret',
-    label: 'GCS HMAC Key Secret',
-    helper: 'Required for gs:// paths',
-    tooltip: 'GCS HMAC key secret paired with the HMAC key ID for reading gs:// URIs in Path.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gcsHmacKeySecret.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gcsHmacKeySecret.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.gcsHmacKeySecret.tooltip');
+    },
     type: FieldType.SECRET,
     fieldPath: 'source.config.gcs_connection.credential.hmac_access_secret',
     placeholder: 'hmac-secret',
-    rules: [createLocationRequiredValidator(ODCS_LOCATION_GCS, 'GCS HMAC Key Secret', 'a Google Cloud Storage source')],
+    rules: [createLocationRequiredValidator(ODCS_LOCATION_GCS, 'gcsHmacKeySecret', 'gcsSource')],
     dynamicHidden: (values) => values?.source_location !== ODCS_LOCATION_GCS,
     dynamicRequired: (values) => values?.source_location === ODCS_LOCATION_GCS,
 };
@@ -247,10 +335,15 @@ export const ODCS_GCS_HMAC_KEY_SECRET: RecipeField = {
 // HTTP basic auth are mutually exclusive; leave both blank for public URLs.
 export const ODCS_HTTP_TOKEN: RecipeField = {
     name: 'http_connection.token',
-    label: 'HTTP Bearer Token',
-    helper: 'Leave blank for public URLs or basic auth',
-    tooltip:
-        'Bearer token for authenticating http(s):// requests, sent as an "Authorization: Bearer <token>" header. Mutually exclusive with the username/password below.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpToken.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpToken.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpToken.tooltip');
+    },
     type: FieldType.SECRET,
     fieldPath: 'source.config.http_connection.token',
     placeholder: 'my-bearer-token',
@@ -260,10 +353,15 @@ export const ODCS_HTTP_TOKEN: RecipeField = {
 
 export const ODCS_HTTP_USERNAME: RecipeField = {
     name: 'http_connection.username',
-    label: 'HTTP Username',
-    helper: 'Basic auth; pair with a password',
-    tooltip:
-        'Username for HTTP basic authentication of http(s):// requests. Requires a password and is mutually exclusive with the bearer token.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpUsername.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpUsername.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpUsername.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.http_connection.username',
     placeholder: 'username',
@@ -273,9 +371,15 @@ export const ODCS_HTTP_USERNAME: RecipeField = {
 
 export const ODCS_HTTP_PASSWORD: RecipeField = {
     name: 'http_connection.password',
-    label: 'HTTP Password',
-    helper: 'Required when a username is set',
-    tooltip: 'Password for HTTP basic authentication, paired with the username above.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpPassword.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpPassword.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.httpPassword.tooltip');
+    },
     type: FieldType.SECRET,
     fieldPath: 'source.config.http_connection.password',
     placeholder: 'password',
@@ -288,10 +392,15 @@ export const ODCS_HTTP_PASSWORD: RecipeField = {
 const odcsVerifySslFieldPath = 'source.config.http_connection.verify_ssl';
 export const ODCS_HTTP_VERIFY_SSL: RecipeField = {
     name: 'http_connection.disable_ssl_verification',
-    label: 'Disable TLS Verification',
-    helper: 'Skip certificate checks (trusted hosts only)',
-    tooltip:
-        'Disable verification of the server TLS certificate when fetching ODCS files over https://. Only enable for trusted hosts with self-signed certificates.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.disableTlsVerification.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.disableTlsVerification.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.disableTlsVerification.tooltip');
+    },
     type: FieldType.BOOLEAN,
     fieldPath: odcsVerifySslFieldPath,
     rules: null,
@@ -301,4 +410,97 @@ export const ODCS_HTTP_VERIFY_SSL: RecipeField = {
         if (value) return setFieldValueOnRecipe(recipe, false, odcsVerifySslFieldPath);
         return omit({ ...recipe }, [odcsVerifySslFieldPath]);
     },
+};
+
+export const ODCS_DATA_CONTRACT_URN_ENTITY = 'ENTITY';
+export const ODCS_DATA_CONTRACT_URN_ID = 'ID';
+
+// The connector accepts either case; the form shows the connector default when unset.
+const dataContractUrnFieldPath = 'source.config.data_contract_urn';
+const dataContractUrnPrefixFieldPath = 'source.config.data_contract_urn_prefix';
+export const ODCS_DATA_CONTRACT_URN: RecipeField = {
+    name: 'data_contract_urn',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.dataContractUrn.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.dataContractUrn.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.dataContractUrn.tooltip');
+    },
+    type: FieldType.SELECT,
+    fieldPath: dataContractUrnFieldPath,
+    // Always has a value (ENTITY when the recipe has none), so it can't be cleared.
+    required: true,
+    get options() {
+        return [
+            {
+                label: i18next.t('ingestion.sourceBuilder:odcs.dataContractUrn.entity'),
+                value: ODCS_DATA_CONTRACT_URN_ENTITY,
+            },
+            { label: i18next.t('ingestion.sourceBuilder:odcs.dataContractUrn.id'), value: ODCS_DATA_CONTRACT_URN_ID },
+        ];
+    },
+    rules: null,
+    getValueFromRecipeOverride: (recipe: any) => {
+        const value = get(recipe, dataContractUrnFieldPath);
+        return typeof value === 'string' ? value.toUpperCase() : ODCS_DATA_CONTRACT_URN_ENTITY;
+    },
+    // The connector rejects a prefix outside ID mode, so drop the hidden prefix.
+    setValueOnRecipeOverride: (recipe: any, value: string) => {
+        const updated = setFieldValueOnRecipe(recipe, value, dataContractUrnFieldPath);
+        return value === ODCS_DATA_CONTRACT_URN_ID ? updated : omit(updated, [dataContractUrnPrefixFieldPath]);
+    },
+};
+
+export const ODCS_DATA_CONTRACT_URN_PREFIX: RecipeField = {
+    name: 'data_contract_urn_prefix',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.dataContractUrnPrefix.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.dataContractUrnPrefix.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.dataContractUrnPrefix.tooltip');
+    },
+    type: FieldType.TEXT,
+    fieldPath: dataContractUrnPrefixFieldPath,
+    placeholder: 'my-org/data-contracts',
+    rules: null,
+    dynamicHidden: (values) => values?.data_contract_urn !== ODCS_DATA_CONTRACT_URN_ID,
+};
+
+// The connector rejects binding without ID-keyed contracts and the logical parent
+// switch, so the form says so before the recipe is saved.
+export const ODCS_BIND_TO_PHYSICAL_DATASET: RecipeField = {
+    name: 'bind_to_physical_dataset',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:odcs.bindToPhysicalDataset.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:odcs.bindToPhysicalDataset.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:odcs.bindToPhysicalDataset.tooltip');
+    },
+    type: FieldType.BOOLEAN,
+    fieldPath: 'source.config.bind_to_physical_dataset',
+    rules: [
+        ({ getFieldValue }) => ({
+            validator(_, value) {
+                if (
+                    value &&
+                    (getFieldValue('data_contract_urn') !== ODCS_DATA_CONTRACT_URN_ID ||
+                        getFieldValue('emit_logical_parent') === false)
+                ) {
+                    return Promise.reject(
+                        new Error(i18next.t('ingestion.sourceBuilder:odcs.validation.bindNeedsIdUrns')),
+                    );
+                }
+                return Promise.resolve();
+            },
+        }),
+    ],
 };

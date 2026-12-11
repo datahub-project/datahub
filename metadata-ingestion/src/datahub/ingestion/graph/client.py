@@ -17,6 +17,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -100,6 +101,7 @@ from datahub.metadata.urns import (
     MlModelGroupUrn,
     MlModelUrn,
     MlPrimaryKeyUrn,
+    OwnershipTypeUrn,
     Urn,
 )
 from datahub.specific.aspect_helpers.structured_properties import (
@@ -172,6 +174,7 @@ def entity_type_to_graphql(entity_type: str) -> str:
         MlFeatureTableUrn.ENTITY_TYPE: "MLFEATURE_TABLE",
         MlFeatureUrn.ENTITY_TYPE: "MLFEATURE",
         MlPrimaryKeyUrn.ENTITY_TYPE: "MLPRIMARY_KEY",
+        OwnershipTypeUrn.ENTITY_TYPE: "CUSTOM_OWNERSHIP_TYPE",
     }
     if entity_type in special_cases:
         return special_cases[entity_type]
@@ -724,10 +727,29 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         filter: Dict[str, Any],
         limit: int = 10,
     ) -> List[Aspect]:
+        return [
+            aspect_type.from_obj(value, tuples=False)
+            for value in self.get_timeseries_values_raw(
+                entity_urn, aspect_type.ASPECT_NAME, filter, limit
+            )
+        ]
+
+    def get_timeseries_values_raw(
+        self,
+        entity_urn: str,
+        aspect_name: str,
+        filter: Mapping[str, object],
+        limit: int = 10,
+    ) -> List[Dict[str, object]]:
+        """Timeseries values as the server returned them, without typing.
+
+        Unlike get_timeseries_values, fields the SDK's model does not define
+        are kept.
+        """
         query_body = {
             "urn": entity_urn,
             "entity": guess_entity_type(entity_urn),
-            "aspect": aspect_type.ASPECT_NAME,
+            "aspect": aspect_name,
             "limit": limit,
             "filter": filter,
         }
@@ -735,18 +757,16 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         resp: Dict = self._post_generic(end_point, query_body)
 
         values: Optional[List] = resp.get("value", {}).get("values")
-        aspects: List[Aspect] = []
+        raw_values: List[Dict[str, object]] = []
         for value in values or []:
             aspect_json: str = value.get("aspect", {}).get("value")
             if aspect_json:
-                aspects.append(
-                    aspect_type.from_obj(json.loads(aspect_json), tuples=False)
-                )
+                raw_values.append(json.loads(aspect_json))
             else:
                 raise GraphError(
-                    f"Failed to find {aspect_type} in response {aspect_json}"
+                    f"Failed to find {aspect_name} in response {aspect_json}"
                 )
-        return aspects
+        return raw_values
 
     def get_entity_raw(
         self, entity_urn: str, aspects: Optional[List[str]] = None
@@ -1172,7 +1192,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         Note that specifying a platform filter will automatically exclude all entity types that do not have a platform.
         The same goes for the env filter.
 
-        :param entity_types: List of entity types to include. If None, all entity types will be returned.
+        :param entity_types: List of entity types to include. If None, the server's default
+            search entity types are used (elasticsearch.search.defaultEntityTypes), which omit
+            some registered types such as structuredProperty, assertion and ownershipType.
         :param platform: Platform to filter on. If None, all platforms will be returned.
         :param platform_instance: Platform instance to filter on. If None, all platform instances will be returned.
         :param env: Environment (e.g. PROD, DEV) to filter on. If None, all environments will be returned.
@@ -1942,7 +1964,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         return res["removeTag"]
 
     @staticmethod
-    def _is_version_conflict(error: OperationalError) -> bool:
+    def is_version_conflict(error: OperationalError) -> bool:
         """Whether a write failed its If-Version-Match precondition and can be retried.
 
         The OpenAPI ingest path is identified by status, so rewording the server's message
@@ -2073,7 +2095,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
                 return True
             except OperationalError as e:
                 if (
-                    not self._is_version_conflict(e)
+                    not self.is_version_conflict(e)
                     or attempt == _APPEND_MAX_ATTEMPTS - 1
                 ):
                     raise
@@ -2088,15 +2110,25 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     def _get_structured_properties_with_version(
         self, entity_urn: str
     ) -> Tuple[Optional[StructuredPropertiesClass], str]:
-        """Returns the structuredProperties aspect and the version to assert on a write.
+        return self.get_aspect_with_version(entity_urn, StructuredPropertiesClass)
 
-        The version mirrors the server's ``ConditionalWriteValidator.resolveAspectVersion``:
-        ``systemMetadata.version`` when the server stamped one, otherwise ``max(1, aspect
-        version)``. ``"-1"`` is returned only when the aspect is absent, where it asserts
-        that no aspect exists; sending it for an aspect that does exist would make every
-        write conflict.
+    def get_aspect_with_version(
+        self, entity_urn: str, aspect_type: Type[Aspect]
+    ) -> Tuple[Optional[Aspect], str]:
+        """Returns the latest aspect and the version to send as ``If-Version-Match`` on a write.
+
+        A full write of an aspect read moments earlier would otherwise overwrite a change
+        another writer made in between. The version mirrors the server's
+        ``ConditionalWriteValidator.resolveAspectVersion``: ``systemMetadata.version`` when
+        the server stamped one, otherwise ``max(1, aspect version)``. ``"-1"`` is returned
+        only when the aspect is absent, where it asserts that no aspect exists; sending it
+        for an aspect that does exist would make every write conflict.
         """
-        aspect_name = StructuredPropertiesClass.ASPECT_NAME
+        aspect_name = aspect_type.ASPECT_NAME
+        if aspect_name in TIMESERIES_ASPECT_MAP:
+            raise TypeError(
+                'Cannot get a timeseries aspect using "get_aspect_with_version". Use "get_latest_timeseries_value" instead.'
+            )
         try:
             raw = self.get_entity_raw(entity_urn, aspects=[aspect_name])
         except HTTPError as e:
@@ -2109,9 +2141,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         version = (envelope.get("systemMetadata") or {}).get("version")
         if version is None:
             version = str(max(1, envelope.get("version") or 0))
-        aspect = StructuredPropertiesClass.from_obj(
-            post_json_transform(envelope["value"])
-        )
+        aspect = aspect_type.from_obj(post_json_transform(envelope["value"]))
         return aspect, version
 
     def _assertion_result_shared(self) -> str:

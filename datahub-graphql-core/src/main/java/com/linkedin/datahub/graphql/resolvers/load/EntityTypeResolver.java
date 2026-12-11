@@ -5,13 +5,13 @@ import com.google.common.collect.Iterables;
 import com.linkedin.datahub.graphql.AspectLoadContext;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Entity;
+import com.linkedin.datahub.graphql.resolvers.BatchLoadUtils;
 import com.linkedin.datahub.graphql.util.AspectUtils;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 import org.dataloader.DataLoader;
 
 /**
@@ -58,11 +58,13 @@ public class EntityTypeResolver implements DataFetcher<CompletableFuture<Entity>
       return CompletableFuture.completedFuture(javaObject);
     }
 
+    final List<com.linkedin.datahub.graphql.types.EntityType<?, ?>> loadingTypes =
+        BatchLoadUtils.loadingTypes(javaObject, _entityTypes);
+    if (BatchLoadUtils.resolvesWithoutLoading(javaObject, loadingTypes)) {
+      return CompletableFuture.completedFuture(javaObject);
+    }
     final com.linkedin.datahub.graphql.types.EntityType filteredEntity =
-        Iterables.getOnlyElement(
-            _entityTypes.stream()
-                .filter(entity -> javaObject.getClass().isAssignableFrom(entity.objectClass()))
-                .collect(Collectors.toList()));
+        Iterables.getOnlyElement(loadingTypes);
     final DataLoader loader =
         environment.getDataLoaderRegistry().getDataLoader(filteredEntity.name());
     final Object key = filteredEntity.getKeyProvider().apply(resolvedEntity);

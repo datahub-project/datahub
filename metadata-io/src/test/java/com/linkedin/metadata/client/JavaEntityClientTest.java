@@ -3,10 +3,12 @@ package com.linkedin.metadata.client;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Status;
@@ -15,7 +17,10 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.RequiredFieldNotPresentException;
+import com.linkedin.dataset.DatasetProfile;
 import com.linkedin.domain.Domains;
+import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.EntityClientConfig;
 import com.linkedin.events.metadata.ChangeType;
@@ -35,6 +40,7 @@ import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.ebean.batch.AttributedActorHeaders;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.LineageSearchService;
@@ -54,13 +60,17 @@ import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class JavaEntityClientTest {
@@ -93,6 +103,10 @@ public class JavaEntityClientTest {
   }
 
   private JavaEntityClient getJavaEntityClient() {
+    return getJavaEntityClient(EntityClientConfig.builder().batchGetV2Size(1).build());
+  }
+
+  private JavaEntityClient getJavaEntityClient(EntityClientConfig config) {
     return new JavaEntityClient(
         _entityService,
         _deleteEntityService,
@@ -103,8 +117,14 @@ public class JavaEntityClientTest {
         _timeseriesAspectService,
         rollbackService,
         _eventProducer,
-        EntityClientConfig.builder().batchGetV2Size(1).build(),
+        config,
         _metricUtils);
+  }
+
+  /** Each proposal is its own ingest batch. */
+  private JavaEntityClient getJavaEntityClientIngestingOneProposalPerBatch() {
+    return getJavaEntityClient(
+        EntityClientConfig.builder().batchGetV2Size(1).batchIngestSize(1).build());
   }
 
   private JavaEntityClient getJavaEntityClient(HardDeleteService hardDeleteService) {
@@ -597,6 +617,115 @@ public class JavaEntityClientTest {
   }
 
   @Test
+  void batchIngestProposalsReturningWrittenReportsOnlyCommittedAspects() throws Exception {
+    MetadataChangeProposal committed = containerStatus("committed");
+    MetadataChangeProposal notCommitted = containerStatus("notCommitted");
+    Urn committedUrn = committed.getEntityUrn();
+    Urn notCommittedUrn = notCommitted.getEntityUrn();
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(committedUrn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(committed, auditStamp, opContext.getEntityRegistry()))
+                    .result(
+                        UpdateAspectResult.builder()
+                            .urn(committedUrn)
+                            .newValue(new Status().setRemoved(false))
+                            .auditStamp(auditStamp)
+                            .build())
+                    .sqlCommitted(true)
+                    .build()))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(notCommittedUrn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(notCommitted, auditStamp, opContext.getEntityRegistry()))
+                    .sqlCommitted(false)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClientIngestingOneProposalPerBatch()
+            .batchIngestProposalsReturningWritten(opContext, List.of(committed, notCommitted));
+
+    verify(_entityService, times(2))
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), eq(false));
+    assertEquals(written.keySet(), Set.of(committedUrn));
+    EnvelopedAspect status = written.get(committedUrn).getAspects().get("status");
+    assertFalse(new Status(status.getValue().data()).isRemoved());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenKeepsAnAcceptedBatchThatWroteNothingToSql()
+      throws Exception {
+    // The first batch is rejected whole; the second is accepted but reports no SQL-committed value,
+    // as a timeseries aspect does. The call must not fail because `written` is empty.
+    MetadataChangeProposal accepted = containerStatus("timeseriesLike");
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(accepted.getEntityUrn())
+                    .request(
+                        ProposedItem.builder()
+                            .build(accepted, auditStamp, opContext.getEntityRegistry()))
+                    .sqlCommitted(false)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClientIngestingOneProposalPerBatch()
+            .batchIngestProposalsReturningWritten(
+                opContext, List.of(invalidOriginDatasetStatus(), accepted));
+
+    assertTrue(written.isEmpty());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenFailsWhenEveryBatchIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            getJavaEntityClientIngestingOneProposalPerBatch()
+                .batchIngestProposalsReturningWritten(
+                    opContext,
+                    List.of(invalidOriginDatasetStatus(), invalidOriginDatasetStatus())));
+    verify(_entityService, never())
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), anyBoolean());
+  }
+
+  @Test
+  void batchIngestProposalsReturningWrittenSkipsACommittedResultWithoutAValue() throws Exception {
+    MetadataChangeProposal proposal = containerStatus("noValue");
+    Urn urn = proposal.getEntityUrn();
+    AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    when(_entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(
+            List.of(
+                IngestResult.builder()
+                    .urn(urn)
+                    .request(
+                        ProposedItem.builder()
+                            .build(proposal, auditStamp, opContext.getEntityRegistry()))
+                    .result(UpdateAspectResult.builder().urn(urn).auditStamp(auditStamp).build())
+                    .sqlCommitted(true)
+                    .build()));
+
+    Map<Urn, EntityResponse> written =
+        getJavaEntityClient().batchIngestProposalsReturningWritten(opContext, List.of(proposal));
+
+    assertTrue(written.isEmpty());
+  }
+
+  @Test
   void ingestValidProposalsWritesTheValidOnesAndReturnsTheRest() throws Exception {
     MetadataChangeProposal valid = containerStatus("valid");
     MetadataChangeProposal invalid = containerStatus("invalid").setAspectName("notAnAspect");
@@ -626,6 +755,327 @@ public class JavaEntityClientTest {
     assertEquals(rejected.size(), 1);
     verify(_entityService, never())
         .ingestProposal(any(OperationContext.class), any(), anyBoolean());
+  }
+
+  @Test
+  void ingestValidProposalsRejectsOnlyTheProposalThatAddsAnUnknownReference() throws Exception {
+    MetadataChangeProposal first = containerStatus("first");
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal last = containerStatus("last");
+    UnknownReferenceAddedException rejection = rejecting(adding);
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenThrow(rejection)
+        .thenReturn(List.of());
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient().ingestValidProposals(opContext, List.of(first, adding, last));
+
+    assertEquals(rejected.size(), 1);
+    assertSame(rejected.get(0).getFirst(), adding);
+    assertSame(rejected.get(0).getSecond(), rejection);
+    // The rest is written one proposal per write.
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(List.of(first, adding, last), List.of(first), List.of(last)));
+  }
+
+  @Test
+  void ingestValidProposalsWritesTheRestOneAtATimeAfterARejection() throws Exception {
+    // Two proposals add an unknown reference: after the first rejection the group isn't written
+    // again, so the second costs one more single write, not another pass over the group.
+    MetadataChangeProposal p1 = containerStatus("p1");
+    MetadataChangeProposal adding1 = containerStatus("adding1");
+    MetadataChangeProposal p2 = containerStatus("p2");
+    MetadataChangeProposal adding2 = containerStatus("adding2");
+    MetadataChangeProposal p3 = containerStatus("p3");
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              for (MetadataChangeProposal mcp : proposalsOf(invocation.getArgument(1))) {
+                if (mcp.equals(adding1) || mcp.equals(adding2)) {
+                  throw rejecting(mcp);
+                }
+              }
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(opContext, List.of(p1, adding1, p2, adding2, p3));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding1, adding2));
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(
+            List.of(p1, adding1, p2, adding2, p3),
+            List.of(p1),
+            List.of(p2),
+            List.of(adding2),
+            List.of(p3)));
+  }
+
+  @Test
+  void ingestValidProposalsRejectsOnlyTheFailingProposalAfterARejection() throws Exception {
+    // Once proposals are written one at a time, earlier ones are already committed: any failure,
+    // including a reference a derived write adds, rejects only its own proposal.
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal before = containerStatus("before");
+    MetadataChangeProposal failing = containerStatus("failing");
+    MetadataChangeProposal derived = containerStatus("derived");
+    MetadataChangeProposal after = containerStatus("after");
+    IllegalStateException failure = new IllegalStateException("write failed");
+    UnknownReferenceAddedException derivedRejection = rejecting(containerStatus("side-effect"));
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              if (batch.equals(List.of(failing))) {
+                throw failure;
+              }
+              if (batch.equals(List.of(derived))) {
+                throw derivedRejection;
+              }
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(opContext, List.of(adding, before, failing, derived, after));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding, failing, derived));
+    assertSame(rejected.get(1).getSecond(), failure);
+    assertSame(rejected.get(2).getSecond(), derivedRejection);
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(
+            List.of(adding, before, failing, derived, after),
+            List.of(before),
+            List.of(failing),
+            List.of(derived),
+            List.of(after)));
+  }
+
+  @Test
+  void ingestValidProposalsRejectsOnlyTheProposalWhoseSingleWriteFailsToBuild() throws Exception {
+    // Building a single write can fail too (it reads through the retriever context): that failure
+    // rejects only its proposal, since the one before it is already written.
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal before = containerStatus("before");
+    MetadataChangeProposal failing = containerStatus("failing");
+    MetadataChangeProposal after = containerStatus("after");
+    IllegalStateException failure = new IllegalStateException("read failed");
+    OperationContext failingNextBuild = spy(opContext);
+    AtomicBoolean failNextBuild = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (failNextBuild.getAndSet(false)) {
+                throw failure;
+              }
+              return invocation.callRealMethod();
+            })
+        .when(failingNextBuild)
+        .getRetrieverContext();
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              // The build of the next proposal, failing, fails.
+              failNextBuild.set(batch.equals(List.of(before)));
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(failingNextBuild, List.of(adding, before, failing, after));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding, failing));
+    assertSame(rejected.get(1).getSecond(), failure);
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(List.of(adding, before, failing, after), List.of(before), List.of(after)));
+  }
+
+  @DataProvider
+  Object[][] nonRuntimeFailures() {
+    return new Object[][] {
+      {new AssertionError("write failed")}, {new IOException("write failed, thrown sneakily")}
+    };
+  }
+
+  @Test(dataProvider = "nonRuntimeFailures")
+  void ingestValidProposalsRejectsOnlyTheProposalWhoseSingleWriteThrowsANonRuntimeException(
+      Throwable failure) throws Exception {
+    // An Error, or a checked exception thrown sneakily, would otherwise escape to the caller, which
+    // fails the whole group, including the proposal before it that is already written.
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal before = containerStatus("before");
+    MetadataChangeProposal failing = containerStatus("failing");
+    MetadataChangeProposal after = containerStatus("after");
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              if (batch.equals(List.of(failing))) {
+                throw failure;
+              }
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(opContext, List.of(adding, before, failing, after));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding, failing));
+    Exception reported = rejected.get(1).getSecond();
+    assertSame(failure instanceof Exception ? reported : reported.getCause(), failure);
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(
+            List.of(adding, before, failing, after),
+            List.of(before),
+            List.of(failing),
+            List.of(after)));
+  }
+
+  @Test
+  void ingestValidProposalsRethrowsAVirtualMachineErrorAfterARejection() throws Exception {
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal failing = containerStatus("failing");
+    OutOfMemoryError failure = new OutOfMemoryError("out of memory");
+    when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              throw failure;
+            });
+
+    OutOfMemoryError thrown =
+        expectThrows(
+            OutOfMemoryError.class,
+            () -> getJavaEntityClient().ingestValidProposals(opContext, List.of(adding, failing)));
+    assertSame(thrown, failure);
+  }
+
+  @Test
+  void ingestValidProposalsDoesNotRewriteTimeseriesAspectsAfterARejection() throws Exception {
+    MetadataChangeProposal profile =
+        new MetadataChangeProposal()
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,profiled,PROD)"))
+            .setAspectName("datasetProfile")
+            .setEntityType("dataset")
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(
+                GenericRecordUtils.serializeAspect(new DatasetProfile().setTimestampMillis(1L)));
+    MetadataChangeProposal adding = containerStatus("adding");
+    when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
+        .thenThrow(rejecting(adding));
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient().ingestValidProposals(opContext, List.of(profile, adding));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding));
+    verify(_entityService, times(1))
+        .ingestProposal(any(OperationContext.class), any(), anyBoolean());
+  }
+
+  @Test
+  void ingestValidProposalsKeepsALaterProposalForTheSameAspect() throws Exception {
+    MetadataChangeProposal adding = containerStatus("same");
+    MetadataChangeProposal later =
+        containerStatus("same")
+            .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(true)));
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenThrow(rejecting(adding))
+        .thenReturn(List.of());
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient().ingestValidProposals(opContext, List.of(adding, later));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding));
+    assertEquals(
+        written.getAllValues().get(1).getMCPItems().stream()
+            .map(item -> item.getMetadataChangeProposal())
+            .toList(),
+        List.of(later));
+  }
+
+  @Test
+  void ingestValidProposalsKeepsAnEarlierProposalForTheSameAspect() throws Exception {
+    // A valid proposal ahead of the one that adds the reference, for the same urn and aspect: only
+    // the one the rejection names is rejected, and the valid one is written in the retry.
+    MetadataChangeProposal earlier =
+        containerStatus("same")
+            .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(true)));
+    MetadataChangeProposal adding = containerStatus("same");
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenThrow(rejecting(adding))
+        .thenReturn(List.of());
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient().ingestValidProposals(opContext, List.of(earlier, adding));
+
+    assertEquals(rejected.size(), 1);
+    assertSame(rejected.get(0).getFirst(), adding);
+    assertEquals(
+        written.getAllValues().get(1).getMCPItems().stream()
+            .map(item -> item.getMetadataChangeProposal())
+            .toList(),
+        List.of(earlier));
+  }
+
+  @Test
+  void ingestValidProposalsRethrowsWhenADerivedWriteAddsTheReference() {
+    // A side effect of the group wrote the urn and aspect one proposal also writes, and its write
+    // added the reference: the group fails as a whole rather than rejecting that valid proposal.
+    MetadataChangeProposal proposal = containerStatus("same");
+    MetadataChangeProposal derived = containerStatus("same");
+    UnknownReferenceAddedException rejection = rejecting(derived);
+    when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
+        .thenThrow(rejection);
+
+    UnknownReferenceAddedException thrown =
+        expectThrows(
+            UnknownReferenceAddedException.class,
+            () -> getJavaEntityClient().ingestValidProposals(opContext, List.of(proposal)));
+
+    assertSame(thrown, rejection);
+    verify(_entityService, times(1))
+        .ingestProposal(any(OperationContext.class), any(), anyBoolean());
+  }
+
+  @Test
+  void ingestValidProposalsRethrowsAnUnknownReferenceNoProposalAdds() {
+    MetadataChangeProposal proposal = containerStatus("proposal");
+    UnknownReferenceAddedException rejection = rejecting(containerStatus("other"));
+    when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
+        .thenThrow(rejection);
+
+    UnknownReferenceAddedException thrown =
+        expectThrows(
+            UnknownReferenceAddedException.class,
+            () -> getJavaEntityClient().ingestValidProposals(opContext, List.of(proposal)));
+
+    assertSame(thrown, rejection);
   }
 
   @Test
@@ -688,5 +1138,14 @@ public class JavaEntityClientTest {
             .map(item -> item.getMetadataChangeProposal())
             .toList(),
         List.of(valid));
+  }
+
+  private static List<MetadataChangeProposal> proposalsOf(AspectsBatch batch) {
+    return batch.getMCPItems().stream().map(item -> item.getMetadataChangeProposal()).toList();
+  }
+
+  private static UnknownReferenceAddedException rejecting(MetadataChangeProposal adding) {
+    return new UnknownReferenceAddedException(
+        "adds an unknown reference", adding.getEntityUrn(), adding.getAspectName(), adding);
   }
 }

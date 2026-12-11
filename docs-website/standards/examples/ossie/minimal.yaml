@@ -1,0 +1,35 @@
+version: "0.3.0.dev0"
+name: sales
+datasets:
+  - name: orders
+    source: analytics.public.orders
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+        dimension: {}
+    metrics:
+      - name: revenue
+        expression:
+          sql: SUM(source.amount)
+  - name: customers
+    source: analytics.public.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+relationships:
+  - name: orders_to_customers
+    from: orders
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    cardinality: ManyToOne
+metrics:
+  - name: order_count
+    expression:
+      sql: COUNT(orders.order_id)

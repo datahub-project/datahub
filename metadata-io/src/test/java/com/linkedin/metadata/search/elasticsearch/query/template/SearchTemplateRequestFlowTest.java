@@ -1606,9 +1606,10 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     template.setComponent(component);
     store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
 
-    assertTrue(v3Config().getSearch().getV3().isDeferMatchedFieldSource());
+    ElasticSearchConfiguration deferred = v3Config();
+    deferred.getSearch().getV3().setDeferMatchedFieldSource(true);
 
-    TemplateSearch widened = templateSearch(v3Config());
+    TemplateSearch widened = templateSearch(deferred);
     assertEquals(widened.requests().size(), 2, widened.requests().toString());
     SearchRequest window = widened.requests().get(0);
     SearchRequest late = widened.requests().get(1);
@@ -1632,7 +1633,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     component.setConfig(new StringMap(Map.of("window", "0")));
     store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
     expire();
-    TemplateSearch pageSized = templateSearch(v3Config());
+    TemplateSearch pageSized = templateSearch(deferred);
     assertEquals(pageSized.requests().size(), 1, pageSized.requests().toString());
     assertTrue(includes(pageSized.requests().get(0)).contains("name"));
     assertFalse(pageSized.names().isEmpty());

@@ -22,7 +22,7 @@ gms SKIP_CREATE_USAGE_EVENT_INDICES_STEP  # embedded node has no ISM plugin; the
 gms ELASTICSEARCH_IMPLEMENTATION  # compose anchor value; the launcher pins the engine with ELASTICSEARCH_SHIM_ENGINE_TYPE
 gms ES_BULK_FLUSH_PERIOD  # bulk tuning for the shared node
 gms ES_BULK_REQUESTS_LIMIT  # bulk tuning for the shared node
-gms ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS  # quickstart passes it to system-update only
+gms ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS  # Docker sets it on system-update only
 
 # Processes, ports, paths and credentials.
 gms GMS_LITE_INSTANCE  # local stack instance name
