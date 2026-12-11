@@ -53,7 +53,12 @@ from datahub.metadata.urns import (
     VersionSetUrn,
 )
 from datahub.sdk._semantic_shared import AiContextInput, build_ai_context
-from datahub.sdk._utils import DEFAULT_ACTOR_URN, add_list_unique, remove_list_unique
+from datahub.sdk._utils import (
+    DEFAULT_ACTOR_URN,
+    add_list_unique,
+    edges_within,
+    remove_list_unique,
+)
 from datahub.sdk.entity import Entity
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -156,6 +161,17 @@ def merge_ml_jobs(
     return list(
         dict.fromkeys([*(urns or []), *(edge.destinationUrn for edge in edges or [])])
     )
+
+
+def replace_ml_jobs(
+    jobs: Sequence[str], edges: Optional[List[models.EdgeClass]]
+) -> Tuple[List[str], Optional[List[models.EdgeClass]]]:
+    """The URN list and edge list for an ML model's new job list. Edges to jobs still
+    listed are kept, with their audit stamps, and those jobs are left out of the URN
+    list so they are not stored twice."""
+    kept_edges = edges_within(edges, jobs)
+    kept_jobs = {edge.destinationUrn for edge in kept_edges or []}
+    return [job for job in jobs if job not in kept_jobs], kept_edges
 
 
 def make_time_stamp(ts: Optional[datetime]) -> Optional[models.TimeStampClass]:

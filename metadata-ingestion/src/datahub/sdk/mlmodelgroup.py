@@ -28,8 +28,9 @@ from datahub.sdk._shared import (
     make_time_stamp,
     merge_ml_jobs,
     parse_time_stamp,
+    replace_ml_jobs,
 )
-from datahub.sdk._utils import edges_within, edges_without
+from datahub.sdk._utils import edges_without
 from datahub.sdk.entity import Entity, ExtraAspectsType
 
 
@@ -194,9 +195,8 @@ class MLModelGroup(
         self, training_jobs: Sequence[Union[str, DataProcessInstanceUrn]]
     ) -> None:
         props = self._ensure_model_group_props()
-        props.trainingJobs = [str(job) for job in training_jobs]
-        props.trainingJobEdges = edges_within(
-            props.trainingJobEdges, props.trainingJobs
+        props.trainingJobs, props.trainingJobEdges = replace_ml_jobs(
+            [str(job) for job in training_jobs], props.trainingJobEdges
         )
 
     def add_training_job(
@@ -228,9 +228,8 @@ class MLModelGroup(
         self, downstream_jobs: Sequence[Union[str, DataProcessInstanceUrn]]
     ) -> None:
         props = self._ensure_model_group_props()
-        props.downstreamJobs = [str(job) for job in downstream_jobs]
-        props.downstreamJobEdges = edges_within(
-            props.downstreamJobEdges, props.downstreamJobs
+        props.downstreamJobs, props.downstreamJobEdges = replace_ml_jobs(
+            [str(job) for job in downstream_jobs], props.downstreamJobEdges
         )
 
     def add_downstream_job(

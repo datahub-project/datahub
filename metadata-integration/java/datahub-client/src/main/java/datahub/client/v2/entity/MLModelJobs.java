@@ -5,10 +5,10 @@ import com.linkedin.common.EdgeArray;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -49,10 +49,21 @@ final class MLModelJobs {
         || removed;
   }
 
-  /** Drops edges to jobs outside {@code jobs}, in place, so a replaced job list stays replaced. */
-  static void retainEdges(@Nullable EdgeArray edges, @Nonnull Collection<Urn> jobs) {
-    if (edges != null) {
-      edges.removeIf(edge -> !jobs.contains(edge.getDestinationUrn()));
+  /**
+   * Replaces the job list: drops edges to jobs outside {@code jobs}, in place, so a replaced job
+   * list stays replaced, and returns the jobs that have no edge, for the URN list. Jobs kept as
+   * edges keep their audit stamps and are not stored twice.
+   */
+  @Nonnull
+  static UrnArray replace(@Nullable EdgeArray edges, @Nonnull UrnArray jobs) {
+    if (edges == null) {
+      return jobs;
     }
+    edges.removeIf(edge -> !jobs.contains(edge.getDestinationUrn()));
+    final Set<Urn> edgeJobs =
+        edges.stream().map(Edge::getDestinationUrn).collect(Collectors.toSet());
+    final UrnArray urnJobs = new UrnArray();
+    jobs.stream().filter(job -> !edgeJobs.contains(job)).forEach(urnJobs::add);
+    return urnJobs;
   }
 }

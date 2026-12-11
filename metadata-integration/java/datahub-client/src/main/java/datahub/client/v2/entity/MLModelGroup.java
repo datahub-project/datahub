@@ -335,8 +335,8 @@ public class MLModelGroup extends Entity
       }
 
       MLModelGroupProperties props = getOrCreateMLModelGroupProperties();
-      props.setTrainingJobs(jobs, SetMode.IGNORE_NULL);
-      MLModelJobs.retainEdges(props.getTrainingJobEdges(), jobs);
+      props.setTrainingJobs(
+          MLModelJobs.replace(props.getTrainingJobEdges(), jobs), SetMode.IGNORE_NULL);
 
       String aspectName = getAspectName(MLModelGroupProperties.class);
       cache.put(aspectName, props, AspectSource.LOCAL, true);
@@ -435,8 +435,8 @@ public class MLModelGroup extends Entity
       }
 
       MLModelGroupProperties props = getOrCreateMLModelGroupProperties();
-      props.setDownstreamJobs(jobs, SetMode.IGNORE_NULL);
-      MLModelJobs.retainEdges(props.getDownstreamJobEdges(), jobs);
+      props.setDownstreamJobs(
+          MLModelJobs.replace(props.getDownstreamJobEdges(), jobs), SetMode.IGNORE_NULL);
 
       String aspectName = getAspectName(MLModelGroupProperties.class);
       cache.put(aspectName, props, AspectSource.LOCAL, true);

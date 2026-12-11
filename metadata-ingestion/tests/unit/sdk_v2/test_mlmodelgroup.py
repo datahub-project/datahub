@@ -131,6 +131,12 @@ def test_mlmodelgroup_jobs_linked_in_the_ui() -> None:
     entity.remove_training_job(other_ui_job)
     assert entity.training_jobs == [ingested, ui_job]
 
+    entity.set_training_jobs([ingested, ui_job])
+    assert entity.training_jobs == [ingested, ui_job]
+    props = entity._ensure_model_group_props()
+    assert props.trainingJobs == [ingested]
+    assert [edge.destinationUrn for edge in props.trainingJobEdges or []] == [ui_job]
+
     entity.set_training_jobs([ingested])
     assert entity.training_jobs == [ingested]
 

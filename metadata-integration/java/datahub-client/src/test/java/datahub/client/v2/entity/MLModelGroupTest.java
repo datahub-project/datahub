@@ -661,6 +661,12 @@ public class MLModelGroupTest {
     modelGroup.removeDownstreamJob(otherUiJob);
     assertEquals(List.of(ingestedJob, uiJob), modelGroup.getDownstreamJobs());
 
+    modelGroup.setDownstreamJobs(List.of(ingestedJob, uiJob));
+    assertEquals(List.of(ingestedJob, uiJob), modelGroup.getDownstreamJobs());
+    MLModelGroupProperties props = modelGroup.getAspectLazy(MLModelGroupProperties.class);
+    assertEquals(List.of(Urn.createFromString(ingestedJob)), props.getDownstreamJobs());
+    assertEquals(1, props.getDownstreamJobEdges().size());
+
     modelGroup.setDownstreamJobs(List.of(ingestedJob));
     assertEquals(List.of(ingestedJob), modelGroup.getDownstreamJobs());
   }
