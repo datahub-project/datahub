@@ -72,6 +72,7 @@ import com.linkedin.metadata.dataproducts.sideeffects.DataProductAssetsSideEffec
 import com.linkedin.metadata.dataproducts.sideeffects.DataProductUnsetSideEffect;
 import com.linkedin.metadata.domains.sideeffects.DomainReferenceDetachSideEffect;
 import com.linkedin.metadata.entity.AspectSizePayloadValidator;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
@@ -80,6 +81,7 @@ import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValid
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotMarkerMutator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyInfoValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriteValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
 import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
@@ -586,6 +588,26 @@ public class SpringStandardPluginConfiguration {
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
                             .build()))
+                .build());
+  }
+
+  /**
+   * Enabled only with version snapshots on, like the marker mutator: no snapshot can exist before,
+   * and once on, the flag is never turned off.
+   */
+  @Bean
+  public AspectPayloadValidator versionSnapshotWriteValidator(
+      ObjectProvider<VersionSnapshotRules> snapshotRules,
+      ConfigurationProvider configurationProvider) {
+    // Resolved on first use: the rules read through the entity client, built after plugins.
+    return new VersionSnapshotWriteValidator(snapshotRules::getObject)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionSnapshotWriteValidator.class.getName())
+                .enabled(configurationProvider.getFeatureFlags().isEntitySnapshotting())
+                .supportedOperations(
+                    List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE, RESTATE))
+                .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
                 .build());
   }
 

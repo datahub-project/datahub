@@ -53,6 +53,13 @@ public class ConditionalWriteValidator extends AspectPayloadValidator {
 
   @Nonnull private AspectPluginConfig config;
 
+  // Opts in: create-only and If-Version-Match headers are batch mechanics the snapshot create
+  // relies on.
+  @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
+
   private static boolean hasTimePrecondition(ChangeMCP item) {
     return item.getHeader(HttpHeaders.IF_MODIFIED_SINCE).isPresent()
         || item.getHeader(HttpHeaders.IF_UNMODIFIED_SINCE).isPresent();
