@@ -84,8 +84,8 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
 
   private static final Urn REL_PROPERTY_URN =
       UrnUtils.getUrn("urn:li:structuredProperty:governedBy");
-  // The relationshipType (predicate) the property is a veneer over. Post-refactor the edge is keyed
-  // by this URN, not the structured-property URN.
+  // The relationshipType the property points at. Edges are keyed by this URN, not the
+  // structured-property URN.
   private static final Urn REL_TYPE_URN = UrnUtils.getUrn("urn:li:relationshipType:governedBy");
   private static final Urn SHARED_TYPE_PROPERTY_URN =
       UrnUtils.getUrn("urn:li:structuredProperty:alsoGovernedBy");
