@@ -17,6 +17,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
@@ -154,5 +155,45 @@ public class VersionSnapshotMarkersTest {
 
     assertEquals(kept, Set.of(HEAD, second));
     verify(aspectRetriever, times(1)).getLatestSystemAspects(any(), any());
+  }
+
+  @Test
+  public void testStampChangeLogMarksAReplayForASnapshotWithItsOwnUrnAndHead() {
+    SystemMetadata keyRow = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
+    keyRow.getProperties().put(VersionSnapshotMarker.HEAD_KEY, HEAD.toString());
+    storeKeyRow(SNAPSHOT, keyRow);
+    MetadataChangeLog replay = new MetadataChangeLog().setSystemMetadata(new SystemMetadata());
+
+    VersionSnapshotMarkers.stampChangeLog(ctx, SNAPSHOT, replay);
+
+    assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, replay.getSystemMetadata()));
+    assertEquals(VersionSnapshotMarker.headOf(replay.getSystemMetadata()), HEAD);
+  }
+
+  @Test
+  public void testStampChangeLogLeavesLiveEntitiesAlone() {
+    storeKeyRow(TILDE_BUT_LIVE, new SystemMetadata());
+    MetadataChangeLog liveTilde = new MetadataChangeLog();
+    MetadataChangeLog noTilde = new MetadataChangeLog();
+
+    VersionSnapshotMarkers.stampChangeLog(ctx, TILDE_BUT_LIVE, liveTilde);
+    VersionSnapshotMarkers.stampChangeLog(ctx, HEAD, noTilde);
+
+    assertFalse(liveTilde.hasSystemMetadata());
+    assertFalse(noTilde.hasSystemMetadata());
+    // Only the "~" URN is read; the other fails the pre-filter.
+    verify(aspectRetriever, times(1)).getLatestSystemAspects(any(), any());
+  }
+
+  @Test
+  public void testStampChangeLogIgnoresAStaleCachedSnapshot() {
+    // Another pod hard-deleted the snapshot and a live entity now has its URN.
+    VersionSnapshotMarkers.remember(SNAPSHOT, HEAD);
+    storeKeyRow(SNAPSHOT, new SystemMetadata());
+    MetadataChangeLog replay = new MetadataChangeLog();
+
+    VersionSnapshotMarkers.stampChangeLog(ctx, SNAPSHOT, replay);
+
+    assertFalse(replay.hasSystemMetadata());
   }
 }

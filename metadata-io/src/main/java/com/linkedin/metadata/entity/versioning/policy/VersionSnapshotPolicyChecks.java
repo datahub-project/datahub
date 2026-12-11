@@ -2,20 +2,27 @@ package com.linkedin.metadata.entity.versioning.policy;
 
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_OF_RELATIONSHIP_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SNAPSHOT_GLOBAL_POLICY_ID;
 
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.schema.TyperefDataSchema;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.RelationshipFieldSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.versionset.EntitySnapshotPolicy;
 import com.linkedin.versionset.GlobalSnapshotPolicy;
 import com.linkedin.versionset.VersionSnapshotPolicyInfo;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 
@@ -108,6 +115,7 @@ public final class VersionSnapshotPolicyChecks {
                 "writableAspects: %s can't be writable; it defines the snapshot", aspect));
       }
     }
+    checkIncludedRelationships(spec, policy, errors);
     if (policy.hasColumns()) {
       if (!spec.hasAspect(SCHEMA_METADATA_ASPECT_NAME)) {
         errors.add(
@@ -127,6 +135,56 @@ public final class VersionSnapshotPolicyChecks {
         }
       }
     }
+  }
+
+  /**
+   * A snapshot may only keep edges its copied aspects can draw, and never lineage: lineage between
+   * snapshots would mix them into the live lineage graph. VersionOf is always kept, so listing it
+   * is a mistake.
+   */
+  private static void checkIncludedRelationships(
+      @Nonnull EntitySpec spec,
+      @Nonnull EntitySnapshotPolicy policy,
+      @Nonnull List<String> errors) {
+    final Map<String, Boolean> copiedRelationships = copiedRelationships(spec, policy);
+    for (String relationship : policy.getIncludedRelationships()) {
+      final Boolean isLineage = copiedRelationships.get(relationship);
+      if (VERSION_OF_RELATIONSHIP_NAME.equals(relationship)) {
+        errors.add("includedRelationships: VersionOf is always kept; don't list it");
+      } else if (isLineage == null) {
+        errors.add(
+            String.format(
+                "includedRelationships: no aspect %s copies to a snapshot declares %s",
+                spec.getName(), relationship));
+      } else if (isLineage) {
+        errors.add(
+            String.format(
+                "includedRelationships: %s is a lineage relationship, which a snapshot can't keep",
+                relationship));
+      }
+    }
+  }
+
+  /**
+   * The relationships the aspects a snapshot copies declare, each mapped to whether it is lineage.
+   * A name that is lineage on any field counts as lineage.
+   */
+  @Nonnull
+  private static Map<String, Boolean> copiedRelationships(
+      @Nonnull EntitySpec spec, @Nonnull EntitySnapshotPolicy policy) {
+    final Set<String> excluded = new HashSet<>(VersionSnapshotPolicy.IMPLICIT_EXCLUDED_ASPECTS);
+    excluded.addAll(policy.getExcludedAspects());
+    final Map<String, Boolean> relationships = new HashMap<>();
+    for (AspectSpec aspect : spec.getAspectSpecs()) {
+      final boolean isCopied = !aspect.isTimeseries() && !excluded.contains(aspect.getName());
+      if (isCopied) {
+        for (RelationshipFieldSpec field : aspect.getRelationshipFieldSpecs()) {
+          relationships.merge(
+              field.getRelationshipName(), field.isLineageRelationship(), Boolean::logicalOr);
+        }
+      }
+    }
+    return relationships;
   }
 
   private static void checkUrnKeyField(

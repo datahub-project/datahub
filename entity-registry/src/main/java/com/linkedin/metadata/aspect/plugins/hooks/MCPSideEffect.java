@@ -1,15 +1,20 @@
 package com.linkedin.metadata.aspect.plugins.hooks;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.PluginSpec;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.mxe.SystemMetadata;
 import java.util.Collection;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 /** Given an MCP produce additional MCPs to write */
 public abstract class MCPSideEffect extends PluginSpec {
@@ -29,6 +34,7 @@ public abstract class MCPSideEffect extends PluginSpec {
         operationContext,
         changeMCPS.stream()
             .filter(item -> shouldApply(item.getChangeType(), item.getUrn(), item.getAspectName()))
+            .filter(this::appliesToChange)
             .collect(Collectors.toList()),
         retrieverContext);
   }
@@ -49,8 +55,37 @@ public abstract class MCPSideEffect extends PluginSpec {
         operationContext,
         mclItems.stream()
             .filter(item -> shouldApply(item.getChangeType(), item.getUrn(), item.getAspectName()))
+            .filter(this::appliesToChangeLog)
             .collect(Collectors.toList()),
         retrieverContext);
+  }
+
+  /**
+   * Version snapshots are inert: only side effects that keep version-set bookkeeping correct run
+   * for snapshot writes (the versioning side effects). Override to return true for those.
+   */
+  protected boolean appliesToVersionSnapshots() {
+    return false;
+  }
+
+  private boolean appliesToChange(@Nonnull ChangeMCP item) {
+    final SystemAspect previous = item.getPreviousSystemAspect();
+    return appliesTo(
+        item.getUrn(),
+        item.getSystemMetadata(),
+        previous == null ? null : previous.getSystemMetadata());
+  }
+
+  private boolean appliesToChangeLog(@Nonnull MCLItem item) {
+    return appliesTo(item.getUrn(), item.getSystemMetadata(), item.getPreviousSystemMetadata());
+  }
+
+  private boolean appliesTo(
+      @Nonnull Urn urn,
+      @Nullable SystemMetadata systemMetadata,
+      @Nullable SystemMetadata previousSystemMetadata) {
+    return appliesToVersionSnapshots()
+        || !VersionSnapshotMarker.isSnapshotEvent(urn, systemMetadata, previousSystemMetadata);
   }
 
   /**

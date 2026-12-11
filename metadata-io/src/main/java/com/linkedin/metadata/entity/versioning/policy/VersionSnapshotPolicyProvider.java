@@ -13,6 +13,7 @@ import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException.Code;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.r2.RemoteInvocationException;
+import com.linkedin.versionset.EntitySnapshotPolicy;
 import com.linkedin.versionset.VersionSnapshotPolicyInfo;
 import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
@@ -94,7 +95,7 @@ public class VersionSnapshotPolicyProvider implements VersionSnapshotRules {
       throw new VersionSnapshotException(Code.INVALID_SNAPSHOT_POLICY, message);
     }
     if (stored.isPresent() && fallback.isPresent()) {
-      warnIfOverrideCopiesDefaultExclusions(entityType, stored.get(), fallback.get());
+      warnIfOverrideDivergesFromDefault(entityType, stored.get(), fallback.get());
     }
     return Optional.of(VersionSnapshotPolicy.rule(info.getPolicy().getEntitySnapshotPolicy()));
   }
@@ -123,27 +124,34 @@ public class VersionSnapshotPolicyProvider implements VersionSnapshotRules {
   }
 
   /**
-   * A stored policy freezes its type: later default changes don't reach it. The default list is a
-   * deny list, so the change that matters is an aspect the default now excludes and the override
-   * still copies. Reported once per type per pod.
+   * A stored policy freezes its type: later default changes don't reach it. Two changes matter: an
+   * aspect the default excludes and the override still copies (excludes are a deny list), and a
+   * relationship the default keeps and the override drops (includes are an allow list). Reported
+   * once per type per pod, both in one message.
    */
-  private void warnIfOverrideCopiesDefaultExclusions(
+  private void warnIfOverrideDivergesFromDefault(
       @Nonnull String entityType,
       @Nonnull VersionSnapshotPolicyInfo stored,
       @Nonnull VersionSnapshotPolicyInfo fallback) {
     if (!fallback.getPolicy().isEntitySnapshotPolicy() || warnedOverrides.contains(entityType)) {
       return;
     }
-    final Set<String> copied =
-        new TreeSet<>(fallback.getPolicy().getEntitySnapshotPolicy().getExcludedAspects());
-    copied.removeAll(stored.getPolicy().getEntitySnapshotPolicy().getExcludedAspects());
-    if (!copied.isEmpty() && warnedOverrides.add(entityType)) {
+    final EntitySnapshotPolicy storedPolicy = stored.getPolicy().getEntitySnapshotPolicy();
+    final EntitySnapshotPolicy defaultPolicy = fallback.getPolicy().getEntitySnapshotPolicy();
+    final Set<String> copied = new TreeSet<>(defaultPolicy.getExcludedAspects());
+    copied.removeAll(storedPolicy.getExcludedAspects());
+    final Set<String> dropped = new TreeSet<>(defaultPolicy.getIncludedRelationships());
+    dropped.removeAll(storedPolicy.getIncludedRelationships());
+    final boolean diverges = !copied.isEmpty() || !dropped.isEmpty();
+    if (diverges && warnedOverrides.add(entityType)) {
       log.warn(
-          "The stored version snapshot policy {} replaces the default and copies {}, which the"
-              + " default excludes. Add them to its excludedAspects, or delete the stored policy to"
-              + " use the default.",
+          "The stored version snapshot policy {} replaces the default. It copies {}, which the"
+              + " default excludes, and drops {}, which the default keeps in the graph. Update its"
+              + " excludedAspects and includedRelationships, or delete the stored policy to use"
+              + " the default.",
           policyUrn(entityType),
-          copied);
+          copied,
+          dropped);
     }
   }
 }

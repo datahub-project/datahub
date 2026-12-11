@@ -41,6 +41,11 @@ public final class VersionSnapshotPolicy {
       columns.addAll(policy.getColumns().getExcludedAspects());
       columnExcluded = columns;
     }
-    return new SnapshotRule(policy.getUrnKeyField(), excluded, columnExcluded, writable);
+    return new SnapshotRule(
+        policy.getUrnKeyField(),
+        excluded,
+        columnExcluded,
+        writable,
+        new HashSet<>(policy.getIncludedRelationships()));
   }
 }

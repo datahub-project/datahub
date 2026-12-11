@@ -213,7 +213,8 @@ public class VersionSnapshotManagerTest {
                     "name",
                     Set.of("forms", "versionProperties", "status"),
                     Set.of("status", "snapshotProperties"),
-                    Set.of("status"))));
+                    Set.of("status"),
+                    Set.of())));
     when(snapshotRules.rule(argThat(type -> !"dataset".equals(type)))).thenReturn(Optional.empty());
 
     batchCaptor = ArgumentCaptor.forClass(AspectsBatch.class);

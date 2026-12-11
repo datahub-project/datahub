@@ -661,6 +661,7 @@ public class Constants {
   public static final String ENTITY_REF = "entities";
 
   // Version Set
+  public static final String VERSION_OF_RELATIONSHIP_NAME = "VersionOf";
   public static final String VERSION_SET_ENTITY_NAME = "versionSet";
   public static final String VERSION_SET_KEY_ASPECT_NAME = "versionSetKey";
   public static final String VERSION_SET_PROPERTIES_ASPECT_NAME = "versionSetProperties";

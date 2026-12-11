@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.VERSION_OF_RELATIONSHIP_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -8,13 +9,19 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.graph.EdgeDiff;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -83,13 +90,17 @@ public final class VersionSnapshotMarkers {
   @Nonnull
   public static Set<Urn> snapshotsAmong(
       @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
-    return lookup(ctx, urns).keySet();
+    return lookup(ctx, urns, true).keySet();
   }
 
-  /** Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass. */
+  /**
+   * Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass.
+   *
+   * @param useCache false to read every candidate from storage, ignoring the positive cache
+   */
   @Nonnull
   private static Map<Urn, String> lookup(
-      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns, final boolean useCache) {
     final Map<Urn, String> result = new HashMap<>();
     final Map<String, Set<Urn>> toRead = new HashMap<>();
     final EntityRegistry registry = ctx.getEntityRegistry();
@@ -97,7 +108,7 @@ public final class VersionSnapshotMarkers {
       if (!mightBeSnapshot(registry, urn)) {
         continue;
       }
-      final String cached = POSITIVE.getIfPresent(urn);
+      final String cached = useCache ? POSITIVE.getIfPresent(urn) : null;
       if (cached != null) {
         result.put(urn, cached);
       } else {
@@ -150,8 +161,154 @@ public final class VersionSnapshotMarkers {
    */
   @Nonnull
   public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
-    final String head = lookup(ctx, Set.of(urn)).get(urn);
+    final String head = lookup(ctx, Set.of(urn), true).get(urn);
     return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
+  }
+
+  /**
+   * Stamps the snapshot marker, and the HEAD pointer, on a change log for a snapshot URN that
+   * carries no marker on either side. Replays (restore and backfill steps) can emit change logs
+   * with empty or fresh system metadata; without the marker, consumers would treat the snapshot as
+   * a live entity. URNs that fail the pre-filter cost nothing; the others cost one primary key-row
+   * read. The positive cache is not trusted here: another pod may have hard-deleted the snapshot
+   * and a live entity may have taken its URN. A hard delete is not stamped here: its key row is
+   * gone, and its previous system metadata already carries the marker of the deleted row.
+   *
+   * @param ctx context whose aspect retriever reads the key row
+   * @param urn the change log's entity URN
+   * @param changeLog the change log about to be produced; mutated when stamped
+   */
+  public static void stampChangeLog(
+      @Nonnull OperationContext ctx, @Nonnull Urn urn, @Nonnull MetadataChangeLog changeLog) {
+    if (!mightBeSnapshot(ctx.getEntityRegistry(), urn)
+        || VersionSnapshotMarker.isSnapshotEvent(
+            urn, changeLog.getSystemMetadata(), changeLog.getPreviousSystemMetadata())) {
+      return;
+    }
+    final String head = lookup(ctx, Set.of(urn), false).get(urn);
+    if (head == null) {
+      return;
+    }
+    final SystemMetadata target =
+        changeLog.hasSystemMetadata() ? changeLog.getSystemMetadata() : new SystemMetadata();
+    VersionSnapshotMarker.mark(target, urn);
+    if (!head.isEmpty()) {
+      target.getProperties().put(VersionSnapshotMarker.HEAD_KEY, head);
+    }
+    changeLog.setSystemMetadata(target);
+  }
+
+  /**
+   * The edges an event on a version snapshot may draw in the graph: {@code VersionOf} edges
+   * (version-set membership), and edges to another snapshot whose relationship the snapshot's
+   * policy lists in {@code includedRelationships}. Lineage, edges to live entities and unlisted
+   * relationships are dropped. Only the listed edges' destinations are looked up, together, in one
+   * read per entity type.
+   *
+   * @param ctx context whose aspect retriever reads the destinations' key rows
+   * @param edges the edges the event's aspect declares
+   * @param includedRelationships relationships the snapshot's type keeps to other snapshots
+   */
+  @Nonnull
+  public static List<Edge> snapshotEdges(
+      @Nonnull OperationContext ctx,
+      @Nonnull List<Edge> edges,
+      @Nonnull Set<String> includedRelationships) {
+    if (edges.isEmpty()) {
+      return edges;
+    }
+    final Set<Urn> destinations = new HashSet<>();
+    for (Edge edge : edges) {
+      if (isIncluded(edge, includedRelationships)) {
+        destinations.add(edge.getDestination());
+      }
+    }
+    final Set<Urn> snapshots =
+        destinations.isEmpty() ? Set.of() : snapshotsAmong(ctx, destinations);
+    final List<Edge> kept = new ArrayList<>();
+    for (Edge edge : edges) {
+      final boolean isIncludedEdgeToSnapshot =
+          isIncluded(edge, includedRelationships) && snapshots.contains(edge.getDestination());
+      if (isVersionOf(edge) || isIncludedEdgeToSnapshot) {
+        kept.add(edge);
+      }
+    }
+    return kept;
+  }
+
+  /**
+   * {@code diff} limited to the edges a version snapshot may draw ({@link #snapshotEdges}). An
+   * existing edge the snapshot may not draw is removed rather than updated, as it would be if the
+   * aspect no longer declared it.
+   */
+  @Nonnull
+  public static EdgeDiff snapshotEdgeDiff(
+      @Nonnull OperationContext ctx,
+      @Nonnull EdgeDiff diff,
+      @Nonnull Set<String> includedRelationships) {
+    final List<Edge> declared = new ArrayList<>(diff.getEdgesToAdd());
+    declared.addAll(diff.getEdgesToUpdate());
+    final Set<Edge> allowed = new HashSet<>(snapshotEdges(ctx, declared, includedRelationships));
+    final List<Edge> toAdd = new ArrayList<>();
+    for (Edge edge : diff.getEdgesToAdd()) {
+      if (allowed.contains(edge)) {
+        toAdd.add(edge);
+      }
+    }
+    final List<Edge> toRemove = new ArrayList<>(diff.getEdgesToRemove());
+    final List<Edge> toUpdate = new ArrayList<>();
+    for (Edge edge : diff.getEdgesToUpdate()) {
+      (allowed.contains(edge) ? toUpdate : toRemove).add(edge);
+    }
+    return new EdgeDiff(toAdd, toRemove, toUpdate);
+  }
+
+  /**
+   * {@code diff} limited to its VersionOf edges, for a snapshot whose policy can't be read: its
+   * other edges are left as they are rather than removed, since nothing would draw them again.
+   */
+  @Nonnull
+  public static EdgeDiff versionOfChangesOnly(@Nonnull EdgeDiff diff) {
+    return new EdgeDiff(
+        versionOfEdges(diff.getEdgesToAdd()),
+        versionOfEdges(diff.getEdgesToRemove()),
+        versionOfEdges(diff.getEdgesToUpdate()));
+  }
+
+  @Nonnull
+  private static List<Edge> versionOfEdges(@Nonnull List<Edge> edges) {
+    return edges.stream().filter(VersionSnapshotMarkers::isVersionOf).toList();
+  }
+
+  /**
+   * The edge sources a snapshot event may clear by source and relationship type: the snapshot
+   * itself and its own column copies. A snapshot's fine-grained lineage can name HEAD's live
+   * columns as downstreams (a column with no copy keeps its live reference), and a removal by
+   * source would otherwise delete HEAD's own column edges, since it doesn't look at who owns the
+   * edge.
+   *
+   * @param snapshotUrn the snapshot the event is on
+   * @param sources the sources the event's aspect declares edges from
+   */
+  @Nonnull
+  public static Set<Urn> snapshotRemovalSources(
+      @Nonnull Urn snapshotUrn, @Nonnull Collection<Urn> sources) {
+    final Set<Urn> owned = new HashSet<>();
+    for (Urn source : sources) {
+      final boolean isOwnColumn = snapshotUrn.equals(SnapshotColumns.parentOf(source));
+      if (snapshotUrn.equals(source) || isOwnColumn) {
+        owned.add(source);
+      }
+    }
+    return owned;
+  }
+
+  private static boolean isIncluded(@Nonnull Edge edge, @Nonnull Set<String> included) {
+    return included.contains(edge.getRelationshipType());
+  }
+
+  private static boolean isVersionOf(@Nonnull Edge edge) {
+    return VERSION_OF_RELATIONSHIP_NAME.equals(edge.getRelationshipType());
   }
 
   /**

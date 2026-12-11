@@ -1,7 +1,9 @@
 package com.linkedin.gms.factory.entity.update.indices;
 
+import com.linkedin.gms.factory.entity.versioning.VersionSnapshotPolicyFactory;
 import com.linkedin.gms.factory.search.ElasticSearchServiceFactory;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.service.TimeseriesWriteThrottleCache;
@@ -23,7 +25,7 @@ import org.springframework.context.annotation.Import;
 
 @Slf4j
 @Configuration
-@Import(ElasticSearchServiceFactory.class)
+@Import({ElasticSearchServiceFactory.class, VersionSnapshotPolicyFactory.class})
 public class UpdateIndicesServiceFactory {
 
   @Value("${featureFlags.searchServiceDiffModeEnabled}")
@@ -86,7 +88,8 @@ public class UpdateIndicesServiceFactory {
           final List<String> fineGrainedLineageNotAllowedForPlatforms,
       @Qualifier("updateIndicesV2Strategy") @Nullable UpdateIndicesStrategy v2Strategy,
       @Qualifier("updateIndicesV3Strategy") @Nullable UpdateIndicesStrategy v3Strategy,
-      @Qualifier("updateIndicesUpgradeStrategy") @Nullable UpdateIndicesStrategy upgradeStrategy) {
+      @Qualifier("updateIndicesUpgradeStrategy") @Nullable UpdateIndicesStrategy upgradeStrategy,
+      @Qualifier("versionSnapshotRules") final VersionSnapshotRules snapshotRules) {
 
     Collection<UpdateIndicesStrategy> strategies =
         createStrategies(v2Strategy, v3Strategy, upgradeStrategy);
@@ -96,7 +99,8 @@ public class UpdateIndicesServiceFactory {
             graphService,
             graphDiffMode,
             graphStatusEnabled,
-            fineGrainedLineageNotAllowedForPlatforms),
+            fineGrainedLineageNotAllowedForPlatforms,
+            snapshotRules),
         entitySearchService,
         systemMetadataService,
         strategies,
@@ -118,7 +122,8 @@ public class UpdateIndicesServiceFactory {
           final List<String> fineGrainedLineageNotAllowedForPlatforms,
       @Qualifier("updateIndicesV2Strategy") @Nullable UpdateIndicesStrategy v2Strategy,
       @Qualifier("updateIndicesV3Strategy") @Nullable UpdateIndicesStrategy v3Strategy,
-      @Qualifier("updateIndicesUpgradeStrategy") @Nullable UpdateIndicesStrategy upgradeStrategy) {
+      @Qualifier("updateIndicesUpgradeStrategy") @Nullable UpdateIndicesStrategy upgradeStrategy,
+      @Qualifier("versionSnapshotRules") final VersionSnapshotRules snapshotRules) {
 
     Collection<UpdateIndicesStrategy> strategies =
         createStrategies(v2Strategy, v3Strategy, upgradeStrategy);
@@ -129,7 +134,8 @@ public class UpdateIndicesServiceFactory {
                 graphService,
                 graphDiffMode,
                 graphStatusEnabled,
-                fineGrainedLineageNotAllowedForPlatforms),
+                fineGrainedLineageNotAllowedForPlatforms,
+                snapshotRules),
             entitySearchService,
             systemMetadataService,
             strategies,

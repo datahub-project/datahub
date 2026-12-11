@@ -78,6 +78,7 @@ import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
 import com.linkedin.metadata.entity.versioning.validation.SnapshotPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotMarkerMutator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyInfoValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
@@ -1838,5 +1839,14 @@ public class SpringStandardPluginConfiguration {
                             .aspectName(SERVICE_DEFINITION_ASPECT_NAME)
                             .build()))
                 .build());
+  }
+
+  /** Enabled only with version snapshots on; once on, the flag is never turned off. */
+  @Bean
+  public MutationHook versionSnapshotMarkerMutator(ConfigurationProvider configurationProvider) {
+    return new VersionSnapshotMarkerMutator()
+        .setConfig(
+            VersionSnapshotMarkerMutator.config(
+                configurationProvider.getFeatureFlags().isEntitySnapshotting()));
   }
 }
