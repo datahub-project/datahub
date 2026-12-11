@@ -55,9 +55,7 @@ def test_openlineage_ingest_requires_privileges(auth_session):
 
     flow_urn = f"urn:li:dataFlow:(airflow,{job_name},{namespace})"
     job_urn = f"urn:li:dataJob:({flow_urn},{job_name})"
-    dataset_urn = (
-        f"urn:li:dataset:(urn:li:dataPlatform:postgres,{dataset_name},PROD)"
-    )
+    dataset_urn = f"urn:li:dataset:(urn:li:dataPlatform:postgres,{dataset_name},PROD)"
     dpi_urn = f"urn:li:dataProcessInstance:{run_id}"
 
     user_urn, unprivileged_session = make_step_actor_user(auth_session, "ol-authz")
@@ -68,6 +66,17 @@ def test_openlineage_ingest_requires_privileges(auth_session):
         assert denied.status_code == 403, (
             f"an actor without lineage privileges must be refused, got "
             f"{denied.status_code}: {denied.text[:200]}"
+        )
+
+        # An empty job name cannot be converted. The conversion error must not reach an
+        # actor who could not have written the result anyway.
+        unconvertible = {**event, "job": {"namespace": namespace, "name": ""}}
+        denied_unconvertible = unprivileged_session.post(
+            f"{unprivileged_session.gms_url()}{LINEAGE_ENDPOINT}", json=unconvertible
+        )
+        assert denied_unconvertible.status_code == 403, (
+            f"an unprivileged actor must get 403, not the conversion error, got "
+            f"{denied_unconvertible.status_code}: {denied_unconvertible.text[:200]}"
         )
 
         allowed = auth_session.post(

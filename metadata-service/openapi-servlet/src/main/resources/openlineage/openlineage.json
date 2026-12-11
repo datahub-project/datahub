@@ -29,16 +29,16 @@
         },
         "responses": {
           "201": {
-            "description": "Created - the event was accepted and its metadata ingested"
+            "description": "Created - the event was accepted for ingestion"
           },
           "400": {
-            "description": "Bad Request - the payload is not a well-formed OpenLineage event"
+            "description": "Bad Request - the payload is not a well-formed OpenLineage event; body is {\"error\": \"<reason>\"}"
           },
           "403": {
-            "description": "Forbidden - the actor lacks privileges on one or more affected entities"
+            "description": "Forbidden - the actor lacks privileges on one or more affected entities; body is {\"error\": \"<reason>\"}"
           },
           "422": {
-            "description": "Unprocessable Entity - the event is well-formed but cannot be converted"
+            "description": "Unprocessable Entity - the event is well-formed but cannot be converted; body is {\"error\": \"<reason>\"}"
           },
           "500": {
             "description": "Internal Server Error"
