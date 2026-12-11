@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### AWS Glue: dropped Iceberg columns are excluded from the schema
+### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
 after upgrading, previously ingested dropped columns appear as removals in the dataset's
