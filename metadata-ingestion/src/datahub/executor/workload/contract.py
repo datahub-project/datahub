@@ -118,6 +118,8 @@ class ErrorCode(StrEnum):
     """REJECTED: the task is not one of `WorkloadInfo.tasks`. Retry NEVER."""
     RUNNER_UNAVAILABLE = "RUNNER_UNAVAILABLE"
     """REJECTED: the runner is closing or closed. Retry SAFE."""
+    RUNNER_DUPLICATE_RUN = "RUNNER_DUPLICATE_RUN"
+    """REJECTED: a run with the same `exec_id` is in flight. Retry NEVER."""
     RUNNER_CANCELLED = "RUNNER_CANCELLED"
     """CANCELLED: the run raised `WorkloadCancelled`. The error has `cancel_reason`;
     its retry class is the one `WorkloadCancelled` was given, or follows the reason."""
@@ -151,7 +153,7 @@ class WorkloadRequest(BaseModel):
     )
     exec_id: str = Field(
         min_length=1,
-        description="Identifies the run. Several runs may share one id (`WorkloadRunner.cancel`).",
+        description="Identifies the run; a runner refuses a second run with an id in flight.",
     )
     executor_id: str = Field(
         default="default",

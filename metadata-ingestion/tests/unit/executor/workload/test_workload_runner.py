@@ -732,24 +732,47 @@ def test_a_failing_workload_close_is_logged(caplog: pytest.LogCaptureFixture) ->
     assert [r.levelno for r in _runner_logs(caplog)] == [logging.ERROR]
 
 
-def test_cancel_flags_every_run_with_the_exec_id() -> None:
-    gate = _Gate(runs=3)
+def test_a_run_whose_exec_id_is_in_flight_is_rejected_until_that_run_ends() -> None:
+    gate = _Gate()
+    workload = _Workload(gate)
+    runner = InProcessWorkloadRunner(workload)
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(runner.run_sync, _request("exec-1"))
+        gate.entered.wait(TIMEOUT)
+        duplicate = runner.run_sync(_request("exec-1"))
+        gate.release.set()
+        assert first.result(TIMEOUT).succeeded
+        again = pool.submit(runner.run_sync, _request("exec-1"))
+        gate.entered.wait(TIMEOUT)
+        assert again.result(TIMEOUT).succeeded
+
+    assert duplicate.status == WorkloadStatus.REJECTED
+    assert duplicate.error is not None
+    assert (duplicate.error.code, duplicate.error.retry) == (
+        ErrorCode.RUNNER_DUPLICATE_RUN,
+        RetryClass.NEVER,
+    )
+    assert workload.calls == 2
+
+
+def test_cancel_flags_the_run_with_the_exec_id_and_cancel_all_every_run() -> None:
+    gate = _Gate(runs=2)
     runner = InProcessWorkloadRunner(_Workload(gate))
 
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(2) as pool:
         runs = [
             pool.submit(runner.run_sync, _request(exec_id))
-            for exec_id in ("dup", "dup", "other")
+            for exec_id in ("exec-1", "exec-2")
         ]
         gate.entered.wait(TIMEOUT)
-        assert runner.cancel("dup") == 2
-        assert runner.cancel_all() == 3
+        assert runner.cancel("exec-1") == 1
+        assert runner.cancel_all() == 2
         gate.release.set()
         errors = [run.result(TIMEOUT).error for run in runs]
 
     assert [(e.cancel_reason, e.retry) if e else None for e in errors] == [
         (CancelReason.REQUESTED, RetryClass.NEVER),
-        (CancelReason.REQUESTED, RetryClass.NEVER),
         (CancelReason.SHUTDOWN, RetryClass.SAFE),
     ]
-    assert (runner.cancel("dup"), runner.cancel_all()) == (0, 0)
+    assert (runner.cancel("exec-1"), runner.cancel_all()) == (0, 0)

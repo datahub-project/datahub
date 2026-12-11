@@ -40,11 +40,13 @@ class WorkloadRunner(ABC):
     The role a host codes against; an implementation decides where the workload runs,
     for example in this process or in another one. Every `run_sync` call returns one
     result, also when the run is rejected, fails or is cancelled, or the runner is
-    closing. A result's retry class is never IF_IDEMPOTENT: the runner resolves it to
-    SAFE if the request's task is one of `info.idempotent_tasks`, else NEVER. A call
-    raises instead when the workload raises a `BaseException` that is not an
-    `Exception` (other than `asyncio.CancelledError`, which is FAILED), when a logging
-    handler raises, or when it is made on a thread that runs an asyncio event loop.
+    closing. A request whose `exec_id` is already in flight is REJECTED with
+    RUNNER_DUPLICATE_RUN, so one `exec_id` names one run. A result's retry class is
+    never IF_IDEMPOTENT: the runner resolves it to SAFE if the request's task is one
+    of `info.idempotent_tasks`, else NEVER. A call raises instead when the workload
+    raises a `BaseException` that is not an `Exception` (other than
+    `asyncio.CancelledError`, which is FAILED), when a logging handler raises, or when
+    it is made on a thread that runs an asyncio event loop.
 
     `cancel`, `cancel_all` and `close` are best effort: a run stops only once
     the workload acts on the cancel, and a close can time out while runs are still in
@@ -83,9 +85,9 @@ class WorkloadRunner(ABC):
 
     @abstractmethod
     def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> int:
-        """Ask every run in flight with this `exec_id` to stop.
+        """Ask the run in flight with this `exec_id` to stop.
 
-        Returns how many runs were asked.
+        Returns how many runs were asked: 1, or 0 if no run with it is in flight.
         """
 
     @abstractmethod
@@ -114,10 +116,10 @@ class InProcessWorkloadRunner(WorkloadRunner):
     `run_sync` runs the workload on the calling thread, with a copy of the caller's
     context variables.
 
-    Admission: a run on a closing or closed runner, or for a task the workload does
-    not list, is REJECTED at once and never reaches the workload. The runner does not
-    limit how many runs are in flight: a host calls `run_sync` from as many threads as
-    it chooses.
+    Admission: a run on a closing or closed runner, for a task the workload does not
+    list, or with an `exec_id` already in flight is REJECTED at once and never reaches
+    the workload. The runner does not limit how many runs are in flight: a host calls
+    `run_sync` from as many threads as it chooses.
 
     Cancellation is cooperative: `cancel` and `cancel_all` set the run's context flag
     and the workload decides when to stop.
@@ -164,7 +166,7 @@ class InProcessWorkloadRunner(WorkloadRunner):
         self._accepting = True
         self._closed = False
         self._closer: Optional[int] = None
-        self._runs: List[_Run] = []
+        self._runs: Dict[str, _Run] = {}
 
     @property
     def info(self) -> WorkloadInfo:
@@ -205,12 +207,12 @@ class InProcessWorkloadRunner(WorkloadRunner):
 
     def cancel(self, exec_id: str, reason: str = CancelReason.REQUESTED) -> int:
         with self._cond:
-            runs = [run for run in self._runs if run.request.exec_id == exec_id]
+            runs = [self._runs[exec_id]] if exec_id in self._runs else []
             return _flag(runs, reason)
 
     def cancel_all(self, reason: str = CancelReason.SHUTDOWN) -> int:
         with self._cond:
-            return _flag(self._runs, reason)
+            return _flag(list(self._runs.values()), reason)
 
     def close(self, timeout: Optional[float] = None) -> bool:
         """Stop admitting runs, wait for runs in flight, then close the workload once.
@@ -232,7 +234,7 @@ class InProcessWorkloadRunner(WorkloadRunner):
             ready = self._cond.wait_for(
                 lambda: not self._runs and self._closer is None, timeout
             )
-            pending = sorted(run.request.exec_id for run in self._runs)
+            pending = sorted(self._runs)
             close_workload = ready and not self._closed
             if close_workload:
                 self._closed = True
@@ -276,10 +278,15 @@ class InProcessWorkloadRunner(WorkloadRunner):
                 error = _error(
                     ErrorCode.RUNNER_INVALID_REQUEST, f"unknown task {request.task!r}"
                 )
+            elif request.exec_id in self._runs:
+                error = _error(
+                    ErrorCode.RUNNER_DUPLICATE_RUN,
+                    f"a run with exec_id {request.exec_id!r} is already in flight",
+                )
             else:
                 ctx = WorkloadContext(request, on_progress=on_progress)
                 run = _Run(request, ctx, ContextControl(ctx))
-                self._runs.append(run)
+                self._runs[request.exec_id] = run
                 return run
         return self._result(request, 0, WorkloadStatus.REJECTED, error, None)
 
@@ -314,7 +321,7 @@ class InProcessWorkloadRunner(WorkloadRunner):
 
     def _release(self, run: _Run) -> None:
         with self._cond:
-            self._runs.remove(run)
+            del self._runs[run.request.exec_id]
             self._cond.notify_all()
 
     def _finish(
@@ -417,6 +424,7 @@ def _classify(
 _RETRY: Dict[str, str] = {
     ErrorCode.RUNNER_INVALID_REQUEST: RetryClass.NEVER,
     ErrorCode.RUNNER_UNAVAILABLE: RetryClass.SAFE,
+    ErrorCode.RUNNER_DUPLICATE_RUN: RetryClass.NEVER,
     ErrorCode.RUNNER_UNHANDLED_ERROR: RetryClass.IF_IDEMPOTENT,
     ErrorCode.RUNNER_INVALID_OUTPUT: RetryClass.NEVER,
 }

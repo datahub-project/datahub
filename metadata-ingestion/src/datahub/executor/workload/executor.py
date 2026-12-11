@@ -147,10 +147,11 @@ class WorkloadExecutor(Executor):
         return execution_result
 
     def signal(self, request: SignalRequest) -> None:
-        """KILL asks every run with `request.exec_id` to stop; other signals are ignored.
+        """KILL asks the run with `request.exec_id` to stop; other signals are ignored.
 
-        A KILL that comes before the run is admitted, e.g. while the reporter's
-        `started` runs, finds no run and is logged at WARNING.
+        A KILL is not remembered: one that comes before the run is admitted, e.g. while
+        the reporter's `started` runs, finds no run and is only logged at WARNING, and
+        the run then starts. A host sends KILL again until the run has ended.
         """
         if request.signal == "KILL" and not self._runner.cancel(request.exec_id):
             logger.warning(
