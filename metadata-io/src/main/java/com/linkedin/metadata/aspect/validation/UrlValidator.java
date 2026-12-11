@@ -273,7 +273,8 @@ public class UrlValidator extends AspectPayloadValidator {
 
   /**
    * Add/replace values are either a link object ({@code url} field), a full aspect ({@code
-   * elements} array), or a string written to a {@code /url} path.
+   * elements} array), the links of one URL keyed by description, or a string written to a {@code
+   * /url} path.
    */
   private void validateInstitutionalMemoryJson(
       BatchItem item, JsonValue value, String path, ValidationExceptionCollection exceptions) {
@@ -294,6 +295,10 @@ public class UrlValidator extends AspectPayloadValidator {
       }
       if (object.containsKey("elements")) {
         validateInstitutionalMemoryJson(item, object.get("elements"), path, exceptions);
+      } else if (!object.containsKey("url")) {
+        // A write at /elements/<url> carries every link for that URL keyed by description, so
+        // the links sit one level down.
+        object.values().forEach(v -> validateInstitutionalMemoryJson(item, v, path, exceptions));
       }
       return;
     }

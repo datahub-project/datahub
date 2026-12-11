@@ -682,6 +682,23 @@ public class UrlValidatorTest {
         "HTTPS links set via PATCH should be accepted");
   }
 
+  @Test
+  public void testInstitutionalMemoryPatchOfAllLinksForAUrlRejectsDisallowedScheme() {
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/elements/javascript:alert(1)\","
+            + "\"value\":{\"docs\":{\"url\":\"javascript:alert(1)\",\"description\":\"docs\"}}}]";
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(TestPatchMCP.of(TEST_DATASET_URN, INSTITUTIONAL_MEMORY_ASPECT_NAME, ops)),
+                mockRetrieverContext,
+                null)
+            .count(),
+        1,
+        "a link nested under its URL key must be checked like a direct one");
+  }
+
   private long validateInstitutionalMemory(String url) {
     InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
     element.setUrl(new Url(url));
