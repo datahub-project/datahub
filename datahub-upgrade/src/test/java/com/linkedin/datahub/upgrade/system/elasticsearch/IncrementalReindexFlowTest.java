@@ -18,6 +18,7 @@ import com.linkedin.datahub.upgrade.Upgrade;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.system.elasticsearch.steps.IncrementalReindexCatchUpStep;
+import com.linkedin.datahub.upgrade.system.elasticsearch.steps.IncrementalReindexCatchUpStepTest;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
@@ -171,7 +172,8 @@ public class IncrementalReindexFlowTest {
             Set::of,
             UPGRADE_VERSION,
             new BuildIndicesConfiguration(),
-            mock(UpdateIndicesService.class));
+            mock(UpdateIndicesService.class),
+            IncrementalReindexCatchUpStepTest.allEnabledConfig());
 
     UpgradeStepResult catchUpResult = catchUpStep.executable().apply(upgradeContext);
     assertEquals(catchUpResult.result(), DataHubUpgradeState.SUCCEEDED);
@@ -265,7 +267,8 @@ public class IncrementalReindexFlowTest {
             Set::of,
             UPGRADE_VERSION,
             new BuildIndicesConfiguration(),
-            mock(UpdateIndicesService.class));
+            mock(UpdateIndicesService.class),
+            IncrementalReindexCatchUpStepTest.allEnabledConfig());
 
     UpgradeStepResult result = catchUpStep.executable().apply(upgradeContext);
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);

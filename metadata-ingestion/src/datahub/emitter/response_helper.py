@@ -247,3 +247,85 @@ def extract_trace_data_from_mcps(
     except AttributeError as e:
         logger.error(f"Error processing MCPs: {e}")
         return None
+
+
+_RESTLI_SUCCESS = "success"
+_RESTLI_SKIPPED = re.compile(
+    r"success; skipped (\d+) invalid proposal\(s\): (.*)", re.DOTALL
+)
+
+
+@dataclass(frozen=True)
+class RejectedProposal:
+    """A proposal GMS left out of a write that it otherwise accepted.
+
+    A rejection names its proposal by urn and aspect, or names none (urn and
+    aspect_name both None) when the response could not be read: then any proposal
+    of the request may be the rejected one.
+    """
+
+    urn: Optional[str]
+    aspect_name: Optional[str]
+    reason: str
+
+    def __post_init__(self) -> None:
+        if (self.urn is None) != (self.aspect_name is None):
+            raise ValueError("urn and aspect_name must both be set or both be None")
+
+    def __str__(self) -> str:
+        if self.urn is None:
+            return self.reason
+        return f"{self.urn} {self.aspect_name}: {self.reason}"
+
+
+def _read_rejection(entry: object) -> Optional[RejectedProposal]:
+    if not isinstance(entry, dict):
+        return None
+    urn, aspect_name, reason = (
+        entry.get("urn"),
+        entry.get("aspectName"),
+        entry.get("reason"),
+    )
+    if not isinstance(urn, str) or not isinstance(aspect_name, str):
+        return None
+    return RejectedProposal(
+        urn=urn,
+        aspect_name=aspect_name,
+        reason=reason if isinstance(reason, str) else "",
+    )
+
+
+def parse_rejected_proposals(value: object) -> List[RejectedProposal]:
+    """Read the value of a Rest.li ingestProposal / ingestProposalBatch response.
+
+    GMS answers "success" when it wrote every proposal; released servers that
+    predate rejected-proposal reporting always do. When it wrote the batch without
+    some proposals it answers "success; skipped N invalid proposal(s): <json>",
+    where <json> lists every one as {"urn", "aspectName", "reason"}. A value that
+    can't be read, or that lists fewer than N, gives one rejection naming no
+    proposal.
+    """
+    if not isinstance(value, str) or value == _RESTLI_SUCCESS:
+        return []
+    unreadable = [RejectedProposal(urn=None, aspect_name=None, reason=value)]
+    match = _RESTLI_SKIPPED.fullmatch(value)
+    if not match:
+        return unreadable
+    try:
+        entries = json.loads(match.group(2))
+    except ValueError:
+        return unreadable
+    if not isinstance(entries, list):
+        return unreadable
+
+    rejected = [r for r in map(_read_rejection, entries) if r is not None]
+    unnamed = int(match.group(1)) - len(rejected)
+    if unnamed > 0:
+        rejected.append(
+            RejectedProposal(
+                urn=None,
+                aspect_name=None,
+                reason=f"{unnamed} proposal(s) the response does not name were rejected; see the GMS log",
+            )
+        )
+    return rejected

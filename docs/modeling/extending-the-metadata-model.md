@@ -794,6 +794,72 @@ it must follow stricter Urn encoding logic, and it can only be of entity type `d
     valueType: Urn
 ```
 
+#### Referencing a plugin entity from existing URN fields
+
+`@Relationship` and `@UrnValidation` limit a URN field to the entity types they list. A model plugin can let fields of
+existing aspects hold its own entity type by listing them under `referenceableFrom` on that entity in its
+`entity-registry.yml`:
+
+```yaml
+entities:
+  - name: sampleAsset
+    keyAspect: sampleAssetKey
+    aspects:
+      - sampleAssetKey
+      - dataProducts
+    referenceableFrom:
+      - aspect: dataProductProperties
+        path: /assets/*/destinationUrn
+      - aspect: dataJobInputOutput
+        path: /outputDatasetEdges/*/destinationUrn
+```
+
+- `aspect` is the aspect that has the field, and `path` is the field's path inside it, as the annotations name it. An
+  array element is `*`.
+- `sampleAsset` is added to every `@Relationship` and `@UrnValidation` on that field, on every entity that carries the
+  aspect. Writes accept `urn:li:sampleAsset:...` there, graph edges are kept for it and removed when it is deleted, and
+  a lineage relationship (`isLineage: true`) gives `sampleAsset` lineage edges. An `@UrnValidation` with no
+  `entityTypes` already accepts every type and stays as it is.
+- Only an entity the plugin defines can declare `referenceableFrom`; a core entity type cannot.
+
+Whether a field can take the type is read from the model. The plugin fails to load when:
+
+- the aspect or the path does not exist;
+- the field's schema type names one entity type, such as `DatasetUrn` or `GlossaryTermUrn`, or is a union without a
+  `Urn` member. For example `upstreamLineage` `/upstreams/*/dataset` is typed `DatasetUrn` and cannot take another
+  type until the core model changes it to `Urn`;
+- the field has `@SearchableRef`, which indexes a single entity type;
+- the field has neither `@Relationship` nor `@UrnValidation`. It already accepts every entity type, and there is no
+  relationship to extend;
+- adding the type creates a second edge with the same name between the same two entity types;
+- an entry has no `aspect` or no `path`.
+
+A declaration also holds for plugins loaded after it. If a later plugin brings its own copy of the aspect and the field
+there cannot take the type, the later plugin fails to load, and the error names it.
+
+A plugin that fails to load is handled like any other plugin load error. When
+`IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true (the default), the whole plugin version is skipped: its
+entities, aspects, `referenceableFrom` entries, and hooks and validators. The error is logged, and GMS and the other
+services start without it. When it is false, startup fails.
+
+Outside a plugin, these mistakes would fail the build. Because plugins are loaded at runtime, they surface when GMS
+starts, and can also appear after a DataHub upgrade or next to another plugin. If the plugin's entities are critical to
+your deployment, set `IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` to false, or check after every start that
+the plugin loaded: GMS `/config` lists each plugin version under `models` with its load result.
+
+Some behaviour comes from convention, not from the annotations, and stays the plugin's responsibility:
+
+- Side effects that write back onto the referenced entity need that entity to carry the aspect they write. Data
+  product membership is mirrored into the asset's `dataProducts` aspect, so an entity referenced from
+  `dataProductProperties` should list `dataProducts`. Without it, the mirror is skipped.
+- GraphQL fields and UI views typed to a specific entity are unchanged.
+- Lineage edges are read from the registry when the graph service starts. A plugin loaded later, or reloaded, does not
+  change them until a restart.
+- Declarations only add types. Removing a `referenceableFrom` entry, or the plugin entity itself, is not undone by
+  a plugin reload: it takes effect once every plugin version that declares it is removed and GMS restarts. Stored
+  aspects that still hold the plugin entity's URNs are not cleaned up, and the next write of such an aspect fails until
+  those URNs are removed. Plan the removal: remove the URNs first, then the declaration.
+
 #### Annotating Collections & Annotation Overrides
 
 You will not always be able to apply annotations to a primitive field directly. This may be because the field is wrapped

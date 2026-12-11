@@ -1,4 +1,4 @@
-"""Test helper for mocking the Fivetran log reader's SQLAlchemy engine on SA 2.0."""
+"""Test helper for mocking a SQLAlchemy 2.0 engine, as the Fivetran log reader uses it."""
 
 from typing import Any, Callable, Dict, List
 from unittest.mock import MagicMock

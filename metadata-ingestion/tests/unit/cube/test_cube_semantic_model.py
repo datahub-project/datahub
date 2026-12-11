@@ -20,6 +20,7 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
+    MetricUpstreamsClass,
     NumberTypeClass,
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
@@ -223,6 +224,56 @@ def test_view_emits_semantic_model_metrics_and_logical_datasets() -> None:
     assert mapper.report.semantic_models_emitted == 1
     assert mapper.report.metrics_emitted == 2
     assert mapper.report.semantic_model_datasets_emitted == 2
+
+
+def test_metric_reads_its_member_column_on_the_logical_dataset() -> None:
+    mapper = _mapper()
+    cubes = {"orders": _orders_cube(), "customers": _customers_cube()}
+    aspects = _aspects_by_urn(list(mapper.emit(_orders_view(), cubes)))
+
+    orders_logical = (
+        "urn:li:dataset:(urn:li:dataPlatform:cube,demo.orders_view.orders,PROD)"
+    )
+    amount_metric = (
+        "urn:li:metric:(urn:li:dataPlatform:cube,demo.orders_view.orders,total_amount)"
+    )
+    upstreams = aspects[amount_metric]["MetricUpstreamsClass"]
+    assert isinstance(upstreams, MetricUpstreamsClass)
+    assert upstreams.fieldUpstreams is not None
+    assert [edge.destinationUrn for edge in upstreams.fieldUpstreams] == [
+        f"urn:li:schemaField:({orders_logical},total_amount)"
+    ]
+    assert upstreams.datasetUpstreams is not None
+    assert [edge.destinationUrn for edge in upstreams.datasetUpstreams] == [
+        orders_logical
+    ]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"include_column_lineage": False}, {"include_lineage": False}],
+)
+def test_metric_has_no_column_lineage_when_column_lineage_is_off(
+    overrides: Dict[str, bool],
+) -> None:
+    mapper = _mapper(**overrides)
+    cubes = {"orders": _orders_cube(), "customers": _customers_cube()}
+    aspects = _aspects_by_urn(list(mapper.emit(_orders_view(), cubes)))
+
+    metric_upstreams = [
+        by_type["MetricUpstreamsClass"]
+        for urn, by_type in aspects.items()
+        if urn.startswith("urn:li:metric:")
+    ]
+    assert metric_upstreams
+    for upstreams in metric_upstreams:
+        assert isinstance(upstreams, MetricUpstreamsClass)
+        assert upstreams.fieldUpstreams is None
+        # The dataset edge is lineage too: it goes only with include_lineage.
+        if overrides.get("include_lineage") is False:
+            assert upstreams.datasetUpstreams == []
+        else:
+            assert upstreams.datasetUpstreams
 
 
 @pytest.mark.parametrize("platform_instance", [None, "prod_cube"])
