@@ -66,7 +66,6 @@ class _Workload(Workload):
             raise WorkloadException(
                 "DOWN",
                 f"down{suffix}",
-                layer="workload",
                 retry="safe",
                 report={"rows": 3, **note},
                 logs=f"failed{suffix}",

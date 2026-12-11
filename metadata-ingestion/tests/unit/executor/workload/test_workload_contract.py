@@ -16,7 +16,6 @@ from datahub.executor.workload.contract import (
     CancelReason,
     ContextControl,
     ErrorCode,
-    ErrorLayer,
     RetryClass,
     WorkloadCancelled,
     WorkloadConfig,
@@ -34,7 +33,6 @@ from datahub.utilities.str_enum import StrEnum
 V1_ERROR: Dict[str, Any] = {
     "code": "UNHANDLED_ERROR",
     "message": "boom",
-    "layer": "workload",
     "retry": "if_idempotent",
     "details": {"exception_type": "builtins.ValueError"},
 }
@@ -77,7 +75,6 @@ WIRE_STRINGS: Dict[Type[StrEnum], Dict[str, str]] = {
         "CANCELLED": "CANCELLED",
     },
     RetryClass: {"NEVER": "never", "SAFE": "safe", "IF_IDEMPOTENT": "if_idempotent"},
-    ErrorLayer: {"REQUEST": "request", "WORKLOAD": "workload", "PLATFORM": "platform"},
     ErrorCode: {
         "INVALID_REQUEST": "INVALID_REQUEST",
         "RUNTIME_UNAVAILABLE": "RUNTIME_UNAVAILABLE",
@@ -132,7 +129,6 @@ def test_missing_exec_id_is_filled_with_a_new_uuid() -> None:
         (WorkloadRequest, "exec_id", ""),
         (WorkloadRequest, "attempt", 0),
         (WorkloadError, "code", ""),
-        (WorkloadError, "layer", ""),
         (WorkloadError, "retry", ""),
         (WorkloadResult, "exec_id", ""),
         (WorkloadResult, "task", ""),
@@ -154,7 +150,7 @@ from datahub.executor.workload import contract as c
 value = sys.argv[1]
 builds = [
     lambda: c.WorkloadRequest(task="t", exec_id="e", attempt=value),
-    lambda: c.WorkloadError(code="X", message="x", layer="l", retry="r", details=value),
+    lambda: c.WorkloadError(code="X", message="x", retry="r", details=value),
     lambda: c.WorkloadOutput(details=value),
     lambda: c.WorkloadResult(
         exec_id="e", task="t", attempt=value, status="FAILED",
@@ -162,7 +158,7 @@ builds = [
     ),
     lambda: c.WorkloadConfig(executor_id="d", options=value),
     lambda: c.WorkloadInfo(name="n", version="1", tasks=["t"], details=value),
-    lambda: c.WorkloadException("X", "x", layer="l", retry="r", logs=[value]),
+    lambda: c.WorkloadException("X", "x", retry="r", logs=[value]),
 ]
 for build in builds:
     try:
@@ -210,7 +206,7 @@ def test_unknown_status_reads_as_not_succeeded() -> None:
 
 def test_result_has_an_error_iff_it_did_not_succeed() -> None:
     payload = V1_PAYLOADS[WorkloadResult]
-    error = WorkloadError(code="X", message="x", layer="workload", retry="never")
+    error = WorkloadError(code="X", message="x", retry="never")
 
     with pytest.raises(ValidationError):
         WorkloadResult.model_validate(
@@ -227,7 +223,7 @@ def test_result_has_an_error_iff_it_did_not_succeed() -> None:
 
 def test_workload_exception_validates_its_error_when_raised() -> None:
     with pytest.raises(ValidationError):
-        WorkloadException(404, "not found", layer="request", retry="never")  # type: ignore[arg-type]
+        WorkloadException(404, "not found", retry="never")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -239,7 +235,7 @@ def test_a_report_or_logs_that_is_not_valid_is_refused_where_it_is_raised(
     fields: Dict[str, Any],
 ) -> None:
     with pytest.raises(ValidationError):
-        WorkloadException("DOWN", "down", layer="workload", retry="safe", **fields)
+        WorkloadException("DOWN", "down", retry="safe", **fields)
     with pytest.raises(ValidationError):
         WorkloadCancelled(**fields)
 
@@ -248,7 +244,6 @@ def test_workload_exception_carries_its_error() -> None:
     exc = WorkloadException(
         "BAD_CREDENTIALS",
         "token expired",
-        layer=ErrorLayer.WORKLOAD,
         retry=RetryClass.NEVER,
         details={"source": "gms"},
         rejected=True,
@@ -259,22 +254,16 @@ def test_workload_exception_carries_its_error() -> None:
     assert str(exc) == "token expired"
     assert exc.rejected
     assert (exc.report, exc.logs) == ({"rows": 3}, "line 1")
-    assert (exc.code, exc.layer, exc.details) == (
-        "BAD_CREDENTIALS",
-        ErrorLayer.WORKLOAD,
-        {"source": "gms"},
-    )
+    assert (exc.code, exc.details) == ("BAD_CREDENTIALS", {"source": "gms"})
     assert exc.error == WorkloadError(
         code="BAD_CREDENTIALS",
         message="token expired",
-        layer=ErrorLayer.WORKLOAD,
         retry=RetryClass.NEVER,
         details={"source": "gms"},
     )
     assert WorkloadCancelled().error == WorkloadError(
         code=ErrorCode.CANCELLED,
         message="cancelled",
-        layer=ErrorLayer.PLATFORM,
         retry=RetryClass.SAFE,
     )
 
@@ -290,7 +279,6 @@ def test_workload_exception_carries_its_error() -> None:
         WorkloadException(
             "BAD_CREDENTIALS",
             "token expired",
-            layer=ErrorLayer.WORKLOAD,
             retry=RetryClass.NEVER,
             details={"source": "gms"},
             rejected=True,

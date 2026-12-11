@@ -18,7 +18,6 @@ from datahub.executor.workload.contract import (
     CancelReason,
     ContextControl,
     ErrorCode,
-    ErrorLayer,
     RetryClass,
     Workload,
     WorkloadCancelled,
@@ -402,18 +401,17 @@ def _classify(
     return WorkloadStatus.FAILED, error, None
 
 
-_LAYER_AND_RETRY: Dict[str, Tuple[str, str]] = {
-    ErrorCode.INVALID_REQUEST: (ErrorLayer.REQUEST, RetryClass.NEVER),
-    ErrorCode.RUNTIME_UNAVAILABLE: (ErrorLayer.PLATFORM, RetryClass.SAFE),
-    ErrorCode.UNHANDLED_ERROR: (ErrorLayer.WORKLOAD, RetryClass.IF_IDEMPOTENT),
-    ErrorCode.INVALID_OUTPUT: (ErrorLayer.WORKLOAD, RetryClass.NEVER),
+_RETRY: Dict[str, str] = {
+    ErrorCode.INVALID_REQUEST: RetryClass.NEVER,
+    ErrorCode.RUNTIME_UNAVAILABLE: RetryClass.SAFE,
+    ErrorCode.UNHANDLED_ERROR: RetryClass.IF_IDEMPOTENT,
+    ErrorCode.INVALID_OUTPUT: RetryClass.NEVER,
 }
 
 
 def _error(code: str, message: str, **details: str) -> WorkloadError:
-    layer, retry = _LAYER_AND_RETRY[code]
     return WorkloadError(
-        code=code, message=message, layer=layer, retry=retry, details=details
+        code=code, message=message, retry=_RETRY[code], details=details
     )
 
 

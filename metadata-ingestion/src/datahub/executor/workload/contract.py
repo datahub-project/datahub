@@ -30,7 +30,7 @@ Example, run in this process with `InProcessWorkloadRunner`::
     assert result.succeeded and result.details == {"a": 1}
     runner.close()
 
-Status, retry class, error layer and code fields are open strings, so a reader accepts
+Status, retry class and code fields are open strings, so a reader accepts
 values a newer writer adds. The `StrEnum` classes below name the values this version
 produces; the fields stay typed `str`, so a value outside them is still accepted.
 Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields; the types that can
@@ -100,17 +100,6 @@ class RetryClass(StrEnum):
     """May be transient, but writes may have happened: retry only idempotent work."""
 
 
-class ErrorLayer(StrEnum):
-    """Values of `WorkloadError.layer`: who is at fault. A workload may add its own.
-
-    An unknown value means `workload`.
-    """
-
-    REQUEST = "request"
-    WORKLOAD = "workload"
-    PLATFORM = "platform"
-
-
 class ErrorCode(StrEnum):
     """The codes `InProcessWorkloadRunner` and `WorkloadCancelled` produce.
 
@@ -119,18 +108,17 @@ class ErrorCode(StrEnum):
     """
 
     INVALID_REQUEST = "INVALID_REQUEST"
-    """REJECTED: the task is not one of `WorkloadInfo.tasks`. Layer request, retry never."""
+    """REJECTED: the task is not one of `WorkloadInfo.tasks`. Retry never."""
     RUNTIME_UNAVAILABLE = "RUNTIME_UNAVAILABLE"
-    """REJECTED: the runner is closing or closed. Layer platform, retry safe."""
+    """REJECTED: the runner is closing or closed. Retry safe."""
     CANCELLED = "CANCELLED"
-    """CANCELLED: the run stopped because it was cancelled. Layer platform, retry safe."""
+    """CANCELLED: the run stopped because it was cancelled. Retry safe."""
     UNHANDLED_ERROR = "UNHANDLED_ERROR"
     """FAILED: `run` raised an exception that is not a `WorkloadException`.
-    Layer workload, retry if_idempotent. The message is the exception's `str()`, not
+    Retry if_idempotent. The message is the exception's `str()`, not
     truncated and not masked: a host masks it before it stores or shows it."""
     INVALID_OUTPUT = "INVALID_OUTPUT"
-    """FAILED: `run` returned something that is not a `WorkloadOutput`.
-    Layer workload, retry never."""
+    """FAILED: `run` returned something that is not a `WorkloadOutput`. Retry never."""
 
 
 class CancelReason(StrEnum):
@@ -210,10 +198,6 @@ class WorkloadError(BaseModel):
 
     code: str = Field(min_length=1)
     message: str
-    layer: str = Field(
-        min_length=1,
-        description="An `ErrorLayer` value or one the workload defines; each code has one layer.",
-    )
     retry: str = Field(
         min_length=1,
         description="A `RetryClass` value; each code has one retry class.",
@@ -295,7 +279,7 @@ class WorkloadException(Exception):
     is then REJECTED instead of FAILED. `report` and `logs` go on the run's result, as
     a successful output's do. Raises pydantic's `ValidationError` if the fields do not
     make a valid `WorkloadError`, or if `report` or `logs` is not valid. `code`,
-    `message`, `layer`, `retry` and `details` read from `error`.
+    `message`, `retry` and `details` read from `error`.
     """
 
     def __init__(
@@ -303,7 +287,6 @@ class WorkloadException(Exception):
         code: str,
         message: str,
         *,
-        layer: str,
         retry: str,
         details: Optional[Mapping[str, Any]] = None,
         rejected: bool = False,
@@ -314,7 +297,6 @@ class WorkloadException(Exception):
         self.error = WorkloadError(
             code=code,
             message=message,
-            layer=layer,
             retry=retry,
             details=dict(details or {}),
         )
@@ -333,10 +315,6 @@ class WorkloadException(Exception):
     @property
     def message(self) -> str:
         return self.error.message
-
-    @property
-    def layer(self) -> str:
-        return self.error.layer
 
     @property
     def retry(self) -> str:
@@ -380,7 +358,6 @@ class WorkloadCancelled(WorkloadException):
         super().__init__(
             ErrorCode.CANCELLED,
             message,
-            layer=ErrorLayer.PLATFORM,
             retry=RetryClass.SAFE,
             report=report,
             logs=logs,

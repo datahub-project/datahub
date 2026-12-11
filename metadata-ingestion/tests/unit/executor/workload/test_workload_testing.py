@@ -7,7 +7,6 @@ import pytest
 from typing_extensions import Self
 
 from datahub.executor.workload.contract import (
-    ErrorLayer,
     RetryClass,
     Workload,
     WorkloadCancelled,
@@ -76,14 +75,12 @@ class _OneInstanceWorkload(Workload):
             raise WorkloadException(
                 "BAD_INPUT",
                 "bad input",
-                layer=ErrorLayer.REQUEST,
                 retry=RetryClass.NEVER,
             )
         if task == "fail_not_json":
             raise WorkloadException(
                 "BAD_INPUT",
                 "bad input",
-                layer=ErrorLayer.REQUEST,
                 retry=RetryClass.NEVER,
                 details={"value": object()},
             )
@@ -91,7 +88,6 @@ class _OneInstanceWorkload(Workload):
             raise WorkloadException(
                 "BAD_INPUT",
                 "bad input",
-                layer=ErrorLayer.REQUEST,
                 retry=RetryClass.NEVER,
                 report={"value": object()},
             )
@@ -108,9 +104,7 @@ class _OneInstanceWorkload(Workload):
                 poll.wait(0.01)
             if task == "block_then_report_not_json":
                 raise WorkloadCancelled(report={"value": object()})
-            raise WorkloadException(
-                "STOPPED", "stopped", layer=ErrorLayer.WORKLOAD, retry="never"
-            )
+            raise WorkloadException("STOPPED", "stopped", retry="never")
         if task == "second_fails":
             with self._lock:
                 self._runs += 1
