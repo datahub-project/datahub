@@ -507,6 +507,44 @@
       "expected": null
     },
     {
+      "input": "postgresql://svc@pg.internal,x@other.internal/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://first,last@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal;user=svc;serverName=other.internal",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://;serverName=mssql.internal;server=other.internal",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal\\A;instanceName=B",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal:1433;portNumber=1500",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal/app;serverName=other.internal",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal:1433;serverName=MSSQL.internal;portNumber=1433",
+      "platform": "mssql",
+      "expected": "mssql://mssql.internal:1433"
+    },
+    {
       "input": "postgresql://etl_user:test_password@x?etl_pass@pg.internal:5432/app",
       "expected": null
     },

@@ -337,7 +337,12 @@ def uri_authority(scheme: Optional[str], body: str) -> str:
     for start in user_info_ends(body, end_chars):
         end = _first_of(body, scan_end, start)
         if end < len(body) and body[end] == "@":
-            # User info runs on to a later @: that is another reading.
+            # User info runs on to a later @: that is another reading. A host list
+            # before it still names servers here: libpq ends user info at the first @
+            # and connects to h1 in user:pw@h1,x@h2.
+            listed = body[start:end].split(",")[:-1]
+            if any(reading_host(h) not in (None, host) for h in listed):
+                raise UnreadableAddress("user info and host cannot be told apart")
             continue
         other = reading_host(body[start:end])
         if other is not None and other != host:
@@ -412,9 +417,10 @@ def _properties(text: str, start: int) -> Optional[Dict[str, str]]:
 def sql_server_authority(jtds: bool, body: str) -> str:
     """The server of a ``sql-server`` address, with the instance and port its
     properties name folded in, the form a named instance is claimed by:
-    ``host\\instance:port``. Neither grammar has user info, so an ``@`` before the
-    properties is malformed; one in a property value (``user=me@corp.com``,
-    ``serverSpn=MSSQLSvc/host@REALM``) is ordinary."""
+    ``host\\instance:port``. Properties that name another server, instance or port
+    than the URL does make the address unreadable. Neither grammar has user info, so
+    an ``@`` before the properties is malformed; one in a property value
+    (``user=me@corp.com``, ``serverSpn=MSSQLSvc/host@REALM``) is ordinary."""
     server_end = _first_of(body, frozenset(";/") if jtds else frozenset(";"))
     server = body[:server_end]
     if any(c in "@?#/" or c in _NOT_HOST for c in server):
@@ -428,24 +434,44 @@ def sql_server_authority(jtds: bool, body: str) -> str:
         # Such as user:1234;password: the part taken for host and port can be
         # credentials.
         raise UnreadableAddress("malformed properties in a SQL Server address")
-    if not server:
-        server = properties.get("servername") or properties.get("server") or ""
-        if not server:
-            raise UnreadableAddress("no server in a SQL Server address")
-    if is_ipv6(server):
-        server = f"[{server}]"
-    host, instance, port = _server_name(server)
-    instance = instance or properties.get("instancename") or properties.get("instance")
+    # The driver connects to the server, instance and port its properties name, and
+    # which of two spellings wins depends on the driver, so they must agree.
+    servers = [
+        _server_name(f"[{text}]" if is_ipv6(text) else text)
+        for text in (server, properties.get("servername"), properties.get("server"))
+        if text
+    ]
+    if not servers:
+        raise UnreadableAddress("no server in a SQL Server address")
+    host = _one_value(*(h for h, _, _ in servers)) or ""
+    instance = _one_value(
+        *(i for _, i, _ in servers),
+        properties.get("instancename"),
+        properties.get("instance"),
+    )
     if instance and host.startswith("["):
         # Dropping the instance would name another server.
         raise UnreadableAddress("named instance on an IPv6 server")
-    port = port or properties.get("portnumber") or properties.get("port")
+    port = _one_value(
+        *(p for _, _, p in servers),
+        properties.get("portnumber"),
+        properties.get("port"),
+    )
     authority = (
         host + (f"\\{instance}" if instance else "") + (f":{port}" if port else "")
     )
     if any(c in "@?#/;{}" or c in _NOT_HOST for c in authority):
         raise UnreadableAddress("malformed server in a SQL Server address")
     return authority
+
+
+def _one_value(*values: Optional[str]) -> Optional[str]:
+    """The one value the given spellings of a setting name, or None for none. Raises
+    when two name different ones."""
+    named = [v for v in values if v]
+    if len({v.lower() for v in named}) > 1:
+        raise UnreadableAddress("conflicting servers in a SQL Server address")
+    return named[0] if named else None
 
 
 def _server_name(text: str) -> Tuple[str, Optional[str], Optional[str]]:

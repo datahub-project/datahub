@@ -247,6 +247,8 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
         # readings disagree.
         ("postgresql://svc_user:1234?k=v@db.example.com", None),
         ("postgresql://svc_user:hunter#2@db.example.com", None),
+        # libpq ends user info at the first @ and connects to the first listed host.
+        ("postgresql://svc:sec" + "ret@h1.example.com,x@db.example.com/d", None),
         # Every reading that names a host names db.example.com.
         (
             "postgresql://svc:p" + "w@db.example.com/x@db.example.com",
