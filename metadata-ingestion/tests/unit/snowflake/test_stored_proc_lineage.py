@@ -3,12 +3,16 @@
 A procedure's statements are logged as their own query-log rows, with
 ROOT_QUERY_ID pointing at the outermost CALL. These tests drive the queries
 extractor end to end over such rows and assert on the emitted lineage and Query
-entities.
+entities. The golden-file tests at the end pin everything the extractor emits
+for a few procedure shapes, usage and operations included.
 """
 
 import json
+import pathlib
 from datetime import timedelta
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+
+import pytest
 
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -20,6 +24,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.metadata.urns import DatasetUrn
+from datahub.testing import mce_helpers
 from tests.unit.snowflake.conftest import (
     START,
     aspects,
@@ -30,9 +35,14 @@ from tests.unit.snowflake.conftest import (
 
 _CALL_TEXT = "call db.s.etl_proc()"
 _TABLES = ["raw_a", "stage_a", "final_b", "control_tbl", "audit_log"]
+GOLDEN_DIR = pathlib.Path(__file__).parent / "stored_procedure_goldens"
 
 
 def _objects(name: str, columns: Optional[List[dict]] = None) -> str:
+    return _tables_json([name], columns)
+
+
+def _tables_json(names: Sequence[str], columns: Optional[List[dict]] = None) -> str:
     return json.dumps(
         [
             {
@@ -40,6 +50,7 @@ def _objects(name: str, columns: Optional[List[dict]] = None) -> str:
                 "objectDomain": "Table",
                 "columns": columns or [],
             }
+            for name in names
         ]
     )
 
@@ -64,9 +75,20 @@ class _QueryLog:
         return query_id
 
     def call(
-        self, query_text: str = _CALL_TEXT, root_query_id: Optional[str] = None
+        self,
+        query_text: str = _CALL_TEXT,
+        root_query_id: Optional[str] = None,
+        reads: Sequence[str] = (),
+        writes: Sequence[str] = (),
     ) -> str:
-        return self._add("CALL", query_text, ROOT_QUERY_ID=root_query_id)
+        """A CALL row; `reads`/`writes` are tables the row itself lists."""
+        return self._add(
+            "CALL",
+            query_text,
+            ROOT_QUERY_ID=root_query_id,
+            DIRECT_OBJECTS_ACCESSED=_tables_json(reads),
+            OBJECTS_MODIFIED=_tables_json(writes),
+        )
 
     def insert(
         self,
@@ -102,6 +124,14 @@ class _QueryLog:
         )
         return query_text
 
+    def insert_values(self, call_id: Optional[str], target: str) -> None:
+        self._add(
+            "INSERT",
+            f"insert into db.s.{target} values (current_timestamp())",
+            OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
+        )
+
     def create_temp_table(
         self, call_id: Optional[str], source: str, target: str
     ) -> None:
@@ -123,7 +153,9 @@ class _QueryLog:
 
 
 def _run(
-    query_log: _QueryLog, discovered_tables: Sequence[str] = _TABLES
+    query_log: _QueryLog,
+    discovered_tables: Sequence[str] = _TABLES,
+    **config_overrides: object,
 ) -> Tuple[SnowflakeQueriesExtractor, List[MetadataWorkUnit]]:
     extractor = make_queries_extractor(
         dispatch_for(
@@ -134,6 +166,7 @@ def _run(
             }
         ),
         discovered_tables=[f"db.s.{name}" for name in discovered_tables],
+        **config_overrides,  # type: ignore[arg-type]
     )
     try:
         workunits = list(extractor.get_workunits_internal())
@@ -262,3 +295,63 @@ def test_table_only_read_by_a_procedure_is_not_an_upstream_of_its_outputs() -> N
     _, workunits = _run(log)
 
     assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}
+
+
+# --- Golden files ---------------------------------------------------------------
+# Each scenario builds only the rows it needs and has its own golden file, so a
+# new case is a new entry plus its golden, without touching the others.
+
+
+def _temp_table_and_control_table() -> _QueryLog:
+    log = _QueryLog()
+    call_id = log.call()
+    # tmp_stage is temporary, so it is not among the discovered tables.
+    log.create_temp_table(call_id, "raw_a", "tmp_stage")
+    log.select(call_id, "control_tbl")
+    log.insert(call_id, "tmp_stage", "final_b")
+    log.insert_values(call_id, "audit_log")
+    return log
+
+
+def _nested_call() -> _QueryLog:
+    log = _QueryLog()
+    outer_call = log.call()
+    log.call(
+        "call db.s.inner_proc()",
+        root_query_id=outer_call,
+        reads=["raw_a"],
+        writes=["stage_a"],
+    )
+    log.insert(outer_call, "raw_a", "stage_a")
+    log.insert(outer_call, "stage_a", "final_b")
+    return log
+
+
+def _repeated_executions() -> _QueryLog:
+    log = _QueryLog()
+    for _ in range(2):
+        call_id = log.call()
+        log.insert(call_id, "raw_a", "stage_a")
+        log.insert(call_id, "stage_a", "final_b")
+    return log
+
+
+_SCENARIOS: Dict[str, Callable[[], _QueryLog]] = {
+    "temp_table_and_control_table": _temp_table_and_control_table,
+    "nested_call": _nested_call,
+    "repeated_executions": _repeated_executions,
+}
+
+
+@pytest.mark.parametrize("scenario", list(_SCENARIOS))
+def test_stored_procedure_golden(scenario: str) -> None:
+    _, workunits = _run(
+        _SCENARIOS[scenario](),
+        include_usage_statistics=True,
+        include_query_usage_statistics=True,
+        include_operations=True,
+    )
+    mce_helpers.check_goldens_stream(
+        outputs=[wu.metadata for wu in workunits],
+        golden_path=GOLDEN_DIR / f"{scenario}.json",
+    )
