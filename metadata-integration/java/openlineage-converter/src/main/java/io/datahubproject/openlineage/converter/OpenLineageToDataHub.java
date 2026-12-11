@@ -2047,11 +2047,27 @@ public class OpenLineageToDataHub {
    * from OpenLineage alone.
    */
   private static Operation getOperation(OpenLineage.OutputDataset output, ZonedDateTime eventTime) {
-    OpenLineage.OutputStatisticsOutputDatasetFacet statistics =
-        output.getOutputFacets() == null ? null : output.getOutputFacets().getOutputStatistics();
-    OpenLineage.LifecycleStateChangeDatasetFacet lifecycle =
-        output.getFacets() == null ? null : output.getFacets().getLifecycleStateChange();
+    return getOperation(
+        output.getOutputFacets() == null ? null : output.getOutputFacets().getOutputStatistics(),
+        output.getFacets() == null ? null : output.getFacets().getLifecycleStateChange(),
+        eventTime);
+  }
 
+  /**
+   * A DatasetEvent has no output statistics, but a {@code lifecycleStateChange} facet on it still
+   * records a CREATE, DROP or ALTER that the dataset's write history should show.
+   */
+  private static Operation getOperation(OpenLineage.Dataset dataset, ZonedDateTime eventTime) {
+    return getOperation(
+        null,
+        dataset.getFacets() == null ? null : dataset.getFacets().getLifecycleStateChange(),
+        eventTime);
+  }
+
+  private static Operation getOperation(
+      OpenLineage.OutputStatisticsOutputDatasetFacet statistics,
+      OpenLineage.LifecycleStateChangeDatasetFacet lifecycle,
+      ZonedDateTime eventTime) {
     if (statistics == null && lifecycle == null) {
       return null;
     }
@@ -2612,6 +2628,10 @@ public class OpenLineageToDataHub {
     DatasetProfile profile = getDatasetProfile(dataset, event.getEventTime());
     if (profile != null) {
       builder.profile(profile);
+    }
+    Operation operation = getOperation(dataset, event.getEventTime());
+    if (operation != null) {
+      builder.operation(operation);
     }
 
     return DatahubJob.datasetOnlyMcps(builder.build(), datahubConf);
