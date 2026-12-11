@@ -289,12 +289,12 @@ public final class PlatformInstanceRegistryLoader {
         case 401:
         case 403:
           // A definite refusal: the token lost access, so claims it may no longer read stop
-          // resolving. Retried soon, in case access is restored.
+          // resolving. Retried soon, in case access is restored. It says nothing about whether
+          // the server has the registry, so a 404 after it is still a transient error.
           log.warn(
               "DataHub refused the platform instance registry (HTTP {}); continuing without it",
               response.status());
           etag = null;
-          servedSnapshot = false;
           return new Fetched(EMPTY, false);
         default:
           log.warn(
