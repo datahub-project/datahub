@@ -214,7 +214,7 @@ With **Daily** selected:
 The digest does not catch up on missed notifications. Notifications skipped while the setting was **Daily** are not sent after switching back to **Immediate**, and a digest that fails to send, or a day the digest does not run, is not retried later.
 
 :::note
-The **Proposal notifications** setting is available on DataHub Cloud v2.5.0 and later. On-prem deployments need the `acryl-datahub` Helm chart 2.0.180 or later, where admins can turn it off with the Helm value `global.datahub.notifications.proposalCadence.enabled: false`. Where the setting is not available, every proposal notification is sent immediately.
+The **Proposal notifications** setting is available on DataHub Cloud v2.5.0 and later. On-prem, it needs a v2.5.0 image. It is on by default from `acryl-datahub` Helm chart 2.0.180, and admins can turn it off with the Helm value `global.datahub.notifications.proposalCadence.enabled: false`. On charts 2.0.165 to 2.0.179 it is off unless that value is set to `true`. Where the setting is not available, every proposal notification is sent immediately.
 :::
 
 ## Creating Proposals via API
