@@ -1,8 +1,9 @@
-import type { DefinitionNode, DocumentNode, FragmentDefinitionNode } from 'graphql';
+// Import from the `graphql` entry only. Deep paths such as `graphql/language/printer` become extra
+// Vite pre-bundle entries, and esbuild then splits graphql into lazily initialized chunks that
+// Apollo reads before `Kind` is set, which blanks the dev-mode app.
+import { Location, Source, print } from 'graphql';
+import type { DefinitionNode, DocumentNode, FragmentDefinitionNode, Token } from 'graphql';
 import parseGql from 'graphql-tag';
-import { Location, Token } from 'graphql/language/ast';
-import { print } from 'graphql/language/printer';
-import { Source } from 'graphql/language/source';
 
 const isDevelopment = process.env.NODE_ENV !== 'production';
 
