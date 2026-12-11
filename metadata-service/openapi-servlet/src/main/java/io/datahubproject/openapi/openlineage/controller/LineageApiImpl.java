@@ -9,11 +9,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.Constants;
-import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
@@ -285,17 +285,26 @@ public class LineageApiImpl implements LineageApi {
                   .collect(Collectors.joining(", ")));
     }
 
-    // The builder drops a proposal it cannot turn into a batch item and only logs it. Refuse the
-    // event instead of acknowledging it with part of its metadata silently missing.
-    AspectsBatch batch =
+    // Plain mcps() drops a proposal it cannot turn into a batch item and only logs it. Record
+    // those instead and refuse the event rather than acknowledge it with part of its metadata
+    // silently missing. Do not compare proposals.size() with getItems().size(): getItems() also
+    // leaves out exact repeats (a dataset that is both input and output), which are accepted.
+    AspectsBatchImpl batch =
         AspectsBatchImpl.builder()
-            .mcps(proposals, auditStamp, opContext.getRetrieverContext())
+            .mcpsRecordingRejected(
+                proposals, auditStamp, opContext.getRetrieverContext(), false, false)
             .build(opContext);
-    int rejected = proposals.size() - batch.getItems().size();
-    if (rejected != 0) {
+    List<Pair<MetadataChangeProposal, Exception>> rejected = batch.getRejectedProposals();
+    for (Pair<MetadataChangeProposal, Exception> r : rejected) {
+      // Keep the status plain mcps() gave a proposal that fails validation (400).
+      if (r.getSecond() instanceof ValidationException validationException) {
+        throw validationException;
+      }
+    }
+    if (!rejected.isEmpty()) {
       throw new UnprocessableEntityException(
           "OpenLineage event produced "
-              + rejected
+              + rejected.size()
               + " of "
               + proposals.size()
               + " aspects that failed validation; nothing was ingested");
