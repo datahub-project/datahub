@@ -886,7 +886,9 @@ class DbtSemanticModelMapper:
                 index.by_name[key] = location
         return index
 
-    def _metrics_from_measures(self, models: List[_PreparedModel]) -> Dict[str, Metric]:
+    def _metrics_from_measures(
+        self, models: List[_PreparedModel], index: _MeasureIndex
+    ) -> Dict[str, Metric]:
         """One metric per measure that sets `create_metric: true`."""
         metrics: Dict[str, Metric] = {}
         for prepared in models:
@@ -906,8 +908,7 @@ class DbtSemanticModelMapper:
                     continue
                 metrics[key] = self._metric_from_measure(
                     measure=measure,
-                    alias=prepared.alias,
-                    dataset_urn=str(prepared.dataset.urn),
+                    location=index.by_model[prepared.node.dbt_name][key],
                 )
         return metrics
 
@@ -922,7 +923,7 @@ class DbtSemanticModelMapper:
         carries a label, description, type and derivation.
         """
         index = self._index_measures(models)
-        metrics = self._metrics_from_measures(models)
+        metrics = self._metrics_from_measures(models, index)
         self.report.num_metrics_from_measures += len(metrics)
         accepted = self._accepted_metric_definitions(metric_definitions, set(metrics))
 
@@ -935,26 +936,11 @@ class DbtSemanticModelMapper:
         canonical_id_by_name.update(
             {definition.name.casefold(): definition.name for definition in accepted}
         )
-        # The measures each metric aggregates, by folded metric name: a
-        # create_metric measure aggregates itself, and an accepted definition
-        # replaces it.
-        measures_by_metric: Dict[str, Set[str]] = {key: {key} for key in metrics}
-        measures_by_metric.update(
-            {
-                definition.name.casefold(): {
-                    measure_input.name.casefold()
-                    for measure_input in definition.measures
-                }
-                for definition in accepted
-            }
-        )
-
         for metric_definition in accepted:
             metrics[metric_definition.name.casefold()] = self._metric_from_definition(
                 metric_definition=metric_definition,
                 index=index,
                 canonical_id_by_name=canonical_id_by_name,
-                measures_by_metric=measures_by_metric,
             )
 
         return [metrics[key] for key in sorted(metrics)]
@@ -1052,9 +1038,9 @@ class DbtSemanticModelMapper:
         return upstream_fields or None
 
     def _metric_from_measure(
-        self, *, measure: DBTSemanticMeasure, alias: str, dataset_urn: str
+        self, *, measure: DBTSemanticMeasure, location: _MeasureLocation
     ) -> Metric:
-        expression = self._expression(self._measure_expression(measure, alias))
+        expression = self._expression(location.expression)
         return Metric(
             platform=DBT_PLATFORM,
             path=self.path,
@@ -1064,11 +1050,11 @@ class DbtSemanticModelMapper:
             name=measure.name,
             description=measure.description or None,
             expression=expression,
-            upstream_datasets=[dataset_urn],
+            upstream_datasets=[location.dataset_urn],
             # The measure's own column, which the dbt path already emitted on
             # this dataset: `measure` comes from `_AnnotatedFields.measures`.
             upstream_fields=self._column_lineage(
-                [SchemaFieldUrn(dataset_urn, self._column_path(measure.name))]
+                [SchemaFieldUrn(location.dataset_urn, location.field_path)]
             ),
             # A simple metric derives from no metric: [] clears stale edges.
             derived_from=[],
@@ -1084,7 +1070,6 @@ class DbtSemanticModelMapper:
         metric_definition: DBTMetric,
         index: _MeasureIndex,
         canonical_id_by_name: Dict[str, str],
-        measures_by_metric: Dict[str, Set[str]],
     ) -> Metric:
         resolved = self._resolve_metric_inputs(
             metric_definition, index, canonical_id_by_name
@@ -1111,15 +1096,14 @@ class DbtSemanticModelMapper:
             if side is not None
         ]
         measure_names.extend(ratio_side_names)
-        # A side that names a metric reads that metric's measures. A measure
-        # that only shares the metric's name, and that the metric does not
-        # aggregate, gets no column edge.
+        # A side that names a metric is a derivedFrom edge only: the columns it
+        # reads come from dbt's compiled input_measures, as for every side, so
+        # a measure that merely shares the metric's name gets no column edge.
         column_folded = {name.casefold() for name in measure_names} - {
             name.casefold()
             for name in ratio_side_names
             if name.casefold() in canonical_id_by_name
             and name.casefold() not in declared_folded
-            and name.casefold() not in measures_by_metric.get(name.casefold(), set())
         }
         # A dbt 1.6-style ratio over measures lists the same measure both in
         # input_measures and as a ratio side; visit each name once so a missing

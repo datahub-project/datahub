@@ -1002,7 +1002,8 @@ def test_an_unresolvable_measure_is_counted_not_referenced():
 
 
 def test_a_ratio_side_naming_a_metric_is_not_counted_as_unresolved():
-    # The side is a derivedFrom edge, not a measure that failed to resolve.
+    # Each side is a derivedFrom edge, not a measure that failed to resolve;
+    # the columns of both sides come from input_measures.
     mapper = _mapper()
     metrics = _metrics(
         {
@@ -1011,12 +1012,21 @@ def test_a_ratio_side_naming_a_metric_is_not_counted_as_unresolved():
                 "type": "simple",
                 "type_params": {"measure": {"name": "order_total"}},
             },
+            "metric.jaffle_shop.orders": {
+                "name": "orders",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+            },
             "metric.jaffle_shop.revenue_per_order": {
                 "name": "revenue_per_order",
                 "type": "ratio",
                 "type_params": {
                     "numerator": {"name": "revenue"},
-                    "denominator": {"name": "order_count"},
+                    "denominator": {"name": "orders"},
+                    "input_measures": [
+                        {"name": "order_total"},
+                        {"name": "order_count"},
+                    ],
                 },
             },
         }
@@ -1025,7 +1035,10 @@ def test_a_ratio_side_naming_a_metric_is_not_counted_as_unresolved():
     workunits = _emit(mapper, [orders], metrics)
 
     metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue_per_order)"
-    assert _field_upstreams(workunits)[metric] == [_field(orders, "order_count")]
+    assert _field_upstreams(workunits)[metric] == [
+        _field(orders, "order_total"),
+        _field(orders, "order_count"),
+    ]
     assert mapper.report.num_metric_upstream_fields_unresolved == 0
 
 
@@ -1065,9 +1078,10 @@ def test_a_ratio_side_naming_a_metric_skips_a_measure_that_only_shares_its_name(
     ]
 
 
-def test_a_ratio_side_naming_a_metric_over_the_same_named_measure_keeps_its_column():
-    # Older manifests list no input_measures on a ratio; the side's metric
-    # aggregates the measure of its own name, so the ratio reads that column.
+def test_a_ratio_over_metrics_without_input_measures_gets_no_column_lineage():
+    # Columns come from input_measures, which older manifests leave out on a
+    # ratio. A side naming a metric is a derivedFrom edge only, even when a
+    # measure shares the metric's name, so both sides are treated alike.
     mapper = _mapper()
     metrics = _metrics(
         {
@@ -1090,10 +1104,8 @@ def test_a_ratio_side_naming_a_metric_over_the_same_named_measure_keeps_its_colu
     workunits = _emit(mapper, [orders], metrics)
 
     ratio = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,average_order)"
-    assert _field_upstreams(workunits)[ratio] == [
-        _field(orders, "order_count"),
-        _field(orders, "order_total"),
-    ]
+    # `order_count` names no metric, so it is a dbt 1.6-style measure side.
+    assert _field_upstreams(workunits)[ratio] == [_field(orders, "order_count")]
 
 
 def test_no_metric_column_lineage_when_column_lineage_is_disabled():

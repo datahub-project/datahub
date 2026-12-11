@@ -378,7 +378,9 @@ class CubeSemanticModelMapper:
             name=member.title or member.name,
             description=member.description,
             expression=expression,
-            upstream_datasets=[logical_urn],
+            # [] rather than None with lineage off, so the edge an earlier run
+            # wrote is cleared.
+            upstream_datasets=[logical_urn] if self.config.include_lineage else [],
             # The `alias.member` the expression aggregates. The logical
             # dataset's schema is built from these same cube members, so the
             # field always exists there. With column lineage off, None leaves

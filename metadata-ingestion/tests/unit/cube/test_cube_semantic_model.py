@@ -269,7 +269,11 @@ def test_metric_has_no_column_lineage_when_column_lineage_is_off(
     for upstreams in metric_upstreams:
         assert isinstance(upstreams, MetricUpstreamsClass)
         assert upstreams.fieldUpstreams is None
-        assert upstreams.datasetUpstreams
+        # The dataset edge is lineage too: it goes only with include_lineage.
+        if overrides.get("include_lineage") is False:
+            assert upstreams.datasetUpstreams == []
+        else:
+            assert upstreams.datasetUpstreams
 
 
 @pytest.mark.parametrize("platform_instance", [None, "prod_cube"])
