@@ -4,6 +4,8 @@ description: Sizing, resource allocation, storage, and virtual-environment tunin
 ---
 
 import FeatureAvailability from '@site/src/components/FeatureAvailability';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
 
 # Remote Executor best practices
 
@@ -113,16 +115,28 @@ volume as `/tmp/datahub/ingest` with **`UV_CACHE_DIR`**, or keep both on the con
 
 ## Read-only root filesystem
 
-The default cache path (`$HOME/.cache/uv`, i.e. `/home/datahub/.cache/uv`) lives on the container **root**. If you set
-`readOnlyRootFilesystem: true` (Kubernetes) or `readonly_root_filesystem = true` (ECS), uv cannot write its cache there and
-**dynamic venv builds fail outright** — non-bundled runs will not execute at all. This is not about losing the storage
-savings; the runs stop working.
+You can run the Remote Executor with a read-only root filesystem. The executor still writes files: per-run virtual
+environments, logs and health-check files under `/tmp`, and the `uv` cache and the CLI's state under the home directory
+(`~/.cache`, `~/.datahub`). A read-only root therefore needs three things together:
 
-Point **`UV_CACHE_DIR`** at a writable volume. Mounting a single `emptyDir` at `/tmp` and placing the cache under it
-satisfies both the writability and the same-filesystem requirement at once:
+- a writable volume mounted at `/tmp`;
+- `HOME=/tmp`, so everything written under the home directory lands on that volume;
+- `UV_CACHE_DIR=/tmp/uv-cache`, so the `uv` cache sits on the same volume as the virtual environments and
+  [hardlinks keep working](#ingestion-virtual-environments-and-the-uv-cache).
+
+Without them, the executor fails its health check, or it looks healthy while runs fail with `Read-only file system`.
+
+With `HOME=/tmp`, files placed under `/home/datahub` (for example a mounted `~/.aws/config`) are not found through
+`~`. Point the tool at them with its own setting instead, for example `AWS_CONFIG_FILE`.
+
+<Tabs groupId="re-deployment">
+<TabItem value="kubernetes" label="Kubernetes (Helm)" default>
+
+Set these values on the `datahub-executor-worker` chart:
 
 ```yaml
-# Kubernetes (datahub-executor-worker values.yaml)
+securityContext:
+  readOnlyRootFilesystem: true
 extraVolumes:
   - name: ingest-tmp
     emptyDir: {}
@@ -130,8 +144,62 @@ extraVolumeMounts:
   - name: ingest-tmp
     mountPath: /tmp
 extraEnvs:
+  - name: HOME
+    value: /tmp
   - name: UV_CACHE_DIR
-    value: /tmp/uv-cache # same emptyDir as /tmp/datahub/ingest → links work
+    value: /tmp/uv-cache
 ```
 
-Deployments that pin **every** source to the bundled CLI version don't build dynamic venvs and are unaffected.
+If you enable the chart's `persistentVolume` (mounted at `/tmp/datahub` by default), set `UV_CACHE_DIR` to a path on it,
+such as `/tmp/datahub/uv-cache`. The `uv` cache then sits on the same volume as the virtual environments.
+
+</TabItem>
+<TabItem value="terraform" label="ECS (Terraform)">
+
+Set `readonly_root_filesystem` on the
+[`remote-ingestion-executor`](https://github.com/acryldata/datahub-terraform-modules/tree/main/remote-ingestion-executor)
+module, version `v2.4.0` or later:
+
+```hcl
+module "datahub_remote_executor" {
+  source = "git::https://github.com/acryldata/datahub-terraform-modules.git//remote-ingestion-executor?ref=v2.4.0"
+
+  # ... existing inputs ...
+
+  readonly_root_filesystem = true
+}
+```
+
+The module then mounts a writable volume at `/tmp` on the task's ephemeral storage, sets `HOME=/tmp` and
+`UV_CACHE_DIR=/tmp/uv-cache`, and turns ECS Exec off.
+
+</TabItem>
+<TabItem value="cloudformation" label="ECS (CloudFormation)">
+
+Set the template's `ReadonlyRootFilesystem` parameter:
+
+```text
+ReadonlyRootFilesystem=true
+```
+
+The template then mounts a writable volume at `/tmp` on the task's ephemeral storage, sets `HOME=/tmp` and
+`UV_CACHE_DIR=/tmp/uv-cache`, and turns ECS Exec off. A short-lived init container makes `/tmp` writable for the executor
+before it starts. Don't also set `HOME` or `UV_CACHE_DIR` in `OptionalEnvVars`.
+
+</TabItem>
+</Tabs>
+
+### Limitations
+
+- **ECS Exec.** AWS does not support ECS Exec with a read-only root filesystem, so the Terraform module and the
+  CloudFormation template turn it off.
+- **Extra packages at startup.** `DATAHUB_EXECUTOR_EXTRA_PACKAGES` installs into the executor's own Python environment,
+  which is read-only. The packages are skipped with a warning, or the executor exits if
+  `DATAHUB_EXECUTOR_EXTRA_PACKAGES_STRICT=true`. Build them into your own image instead.
+- **Inference v2.** Keep inference v2 off (Helm `global.datahub.observability.inference.use_inference_v2`, Terraform
+  `datahub.executor_use_inference_v2`, CloudFormation `InferenceV2Enabled`). Its models write a cache outside `/tmp`, so
+  [Anomaly Detection](../observe/anomaly-detection.md) assertions fail when it is on.
+- **Disk space.** Everything the executor writes goes to the writable volumes: virtual environments, the `uv` cache, and
+  connector state and caches. Size them for all of it (see [Storage](#storage)).
+- **Keep `HOME` and `UV_CACHE_DIR` as set above.** Other values can put writes back on the read-only root, or move the
+  `uv` cache off the volume that holds the virtual environments, where `uv` copies files instead of linking them.

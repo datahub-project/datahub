@@ -47,16 +47,25 @@ public class DeleteEntityServiceFactory {
   @Value("${entityService.deleteReferenceWriteLimit:3}")
   private int _deleteReferenceWriteLimit;
 
+  @Value("${hardDelete.dependents-in-request-limit:100}")
+  private int _dependentsInRequestLimit;
+
+  @Value("${hardDelete.delete-dependents-enabled:true}")
+  private boolean _deleteDependentsEnabled;
+
   @Bean(name = "deleteEntityService")
   @Nonnull
   protected DeleteEntityService createDeleteEntityService() {
-    return new DeleteEntityService(
-        _entityService,
-        _graphService,
-        _entitySearchService,
-        _objectStorageClient,
-        _metricUtils,
-        _configurationProvider.getFeatureFlags().isReliableHardDelete(),
-        _deleteReferenceWriteLimit);
+    return DeleteEntityService.builder()
+        .entityService(_entityService)
+        .graphService(_graphService)
+        .searchService(_entitySearchService)
+        .objectStorageClient(_objectStorageClient)
+        .metricUtils(_metricUtils)
+        .conditionalReferenceWrites(_configurationProvider.getFeatureFlags().isReliableHardDelete())
+        .conditionalWriteLimit(_deleteReferenceWriteLimit)
+        .dependentDeleteLimit(_dependentsInRequestLimit)
+        .deleteDependentsEnabled(_deleteDependentsEnabled)
+        .build();
   }
 }

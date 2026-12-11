@@ -1,14 +1,16 @@
 from typing import Mapping, Sequence
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from fastmcp import Client, FastMCP
 from pydantic import JsonValue
 
+from datahub_core_mcp_tools import graphql_helpers
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
 from datahub_core_mcp_tools.mcp_server import ToolType, register_tool
 from datahub_core_mcp_tools.openapi_client import RawVersionedBatch, VersionedAspectPair
 from datahub_core_mcp_tools.read_backend import (
     GraphQLReadBackend,
+    JsonObject,
     ReadBackendBinding,
     get_read_backend,
 )
@@ -54,6 +56,30 @@ class _Policy:
 
 def _results(*urns: str) -> list[dict]:
     return [{"entity": {"urn": urn}} for urn in urns]
+
+
+def test_structured_property_definitions_are_keyed_by_urn_and_skip_missing_ones() -> (
+    None
+):
+    prop = "urn:li:structuredProperty:retention"
+    gone = "urn:li:structuredProperty:gone"
+    response = {
+        "entities": [
+            {"urn": prop, "definition": {"displayName": "Retention"}},
+            {"urn": gone, "definition": None},
+            None,
+        ]
+    }
+
+    with patch.object(
+        graphql_helpers, "execute_graphql", return_value=response
+    ) as execute:
+        found = GraphQLReadBackend(MagicMock()).structured_property_definitions(
+            [prop, gone]
+        )
+
+    assert found == {prop: {"displayName": "Retention"}}
+    assert execute.call_args.kwargs["variables"] == {"urns": [prop, gone]}
 
 
 def test_without_a_policy_results_are_untouched() -> None:
@@ -193,6 +219,11 @@ def test_a_bound_backend_replaces_graphql_reads() -> None:
         def tags_named(self, name: str, count: int) -> list:
             return []
 
+        def structured_property_definitions(
+            self, urns: list[str]
+        ) -> dict[str, JsonObject]:
+            return {}
+
         def structured_property(self, urn: str) -> dict | None:
             return None
 
@@ -210,9 +241,6 @@ def test_a_bound_backend_replaces_graphql_reads() -> None:
 
         def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
             return []
-
-        def dataset_assertions(self, variables: dict) -> dict | None:
-            return None
 
         def lifecycle_stages(self, entity_type: str) -> list | None:
             return None

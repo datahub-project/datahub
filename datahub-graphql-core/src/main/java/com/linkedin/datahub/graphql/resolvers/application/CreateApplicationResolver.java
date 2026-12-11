@@ -8,16 +8,19 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.Application;
 import com.linkedin.datahub.graphql.generated.CreateApplicationInput;
 import com.linkedin.datahub.graphql.generated.OwnerEntityType;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.util.OwnerUtils;
 import com.linkedin.datahub.graphql.types.application.mappers.ApplicationMapper;
-import com.linkedin.entity.EntityResponse;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.ApplicationService;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +28,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @RequiredArgsConstructor
 public class CreateApplicationResolver implements DataFetcher<CompletableFuture<Application>> {
+
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.APPLICATION_PROPERTIES_ASPECT_NAME);
 
   private final ApplicationService applicationService;
   private final EntityService entityService;
@@ -62,15 +68,16 @@ public class CreateApplicationResolver implements DataFetcher<CompletableFuture<
               OwnerUtils.addCreatorAsOwner(
                   context, applicationUrn.toString(), OwnerEntityType.CORP_USER, entityService);
             }
-            EntityResponse response =
-                applicationService.getApplicationEntityResponse(
-                    context.getOperationContext(), applicationUrn);
-            if (response != null) {
-              return ApplicationMapper.map(context, response);
-            }
-            // should never happen
-            log.error(String.format("Unable to find application with urn %s", applicationUrn));
-            return null;
+            return ApplicationMapper.map(
+                context,
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    WrittenEntity.withoutAspects(applicationUrn),
+                    REQUIRED_ASPECTS,
+                    REQUIRED_ASPECTS,
+                    applicationService::getApplicationEntityResponse));
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to create a new Application from input %s", input), e);

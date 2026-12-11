@@ -828,6 +828,7 @@ class OracleConfig(BasicSQLAlchemyConfig, BaseUsageConfig):
         # whole V$ family (V$SQL, V$SQLTEXT hold executed SQL). Qualifying with
         # `sys.` is refused too, since permitting the SYS schema would reach both.
         return CatalogScope(
+            unquoted_case="upper",
             schemas=frozenset(),
             relations=frozenset(
                 {
@@ -1540,6 +1541,7 @@ class OracleSourceReport(SQLSourceReport):
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class OracleSource(SQLAlchemySource):
     """
     This plugin extracts the following:

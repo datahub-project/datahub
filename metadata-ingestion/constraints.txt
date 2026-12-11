@@ -374,7 +374,7 @@ feast==0.47.0 ; python_full_version >= '3.11' and python_full_version < '3.13'
     # via acryl-datahub
 feast==0.67.0 ; python_full_version == '3.13.*'
     # via acryl-datahub
-filelock==4.2.10 ; python_full_version >= '3.11' and python_full_version < '3.14'
+filelock==4.3.3 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
     #   acryl-datahub
     #   huggingface-hub
@@ -1132,7 +1132,7 @@ pyparsing==3.3.2 ; python_full_version >= '3.11' and python_full_version < '3.14
     #   httplib2
     #   pyiceberg
     #   rdflib
-pypdf==6.19.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+pypdf==7.2.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via unstructured-client
 pypdfium2==5.6.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via unstructured-client
@@ -1475,7 +1475,7 @@ sqlglot==30.22.0 ; python_full_version >= '3.11' and python_full_version < '3.14
     #   sqlglotc
 sqlglotc==30.22.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via sqlglot
-sqlparse==0.6.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+sqlparse==0.6.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
     #   acryl-datahub
     #   mlflow-skinny

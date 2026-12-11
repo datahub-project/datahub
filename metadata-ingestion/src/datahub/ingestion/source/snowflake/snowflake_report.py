@@ -4,6 +4,9 @@ from typing import TYPE_CHECKING, Dict, List, MutableSet, Optional
 
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.glossary.classification_mixin import ClassificationReportMixin
+from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+)
 from datahub.ingestion.source.snowflake.constants import SnowflakeEdition
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.state.stateful_ingestion_base import (
@@ -98,6 +101,7 @@ class SnowflakeV2Report(
     SnowflakeUsageReport,
     StatefulIngestionReport,
     ClassificationReportMixin,
+    SemanticModelEmissionReport,
 ):
     account_locator: Optional[str] = None
     region: Optional[str] = None
@@ -154,6 +158,17 @@ class SnowflakeV2Report(
     # sqlglot parse failures while resolving metric-to-metric derivedFrom refs;
     # best-effort, the metric is still emitted without those edges.
     num_semantic_view_metric_expr_parse_failures: int = 0
+    # Metric-expression column refs (deduplicated per metric, summed over metrics)
+    # whose logical table has no Semantic Model Dataset (no base table, or
+    # collided onto another table's dataset), so neither a dataset nor a column
+    # upstream could be emitted for them. Counted only with
+    # semantic_views.column_lineage, like the counter below.
+    num_semantic_view_metric_field_refs_without_logical_dataset: int = 0
+    # Metric-expression column refs (deduplicated per metric, summed over metrics)
+    # that are neither a fact, a dimension nor a metric of their logical table,
+    # i.e. read the base-table column directly: the dataset upstream is kept, no
+    # column edge is emitted.
+    num_semantic_view_metric_field_refs_to_base_table_columns: int = 0
 
     marketplace_listings_scanned: int = 0
     marketplace_listings_filtered: int = 0
@@ -185,11 +200,6 @@ class SnowflakeV2Report(
 
     edition: Optional[SnowflakeEdition] = None
 
-    # Server-aware resolution of semantic_views.emit_semantic_model_entities.
-    semantic_model_emission_effective: Optional[bool] = None
-    semantic_model_emission_reason: Optional[str] = None
-    semantic_model_emission_is_saas: Optional[bool] = None
-    semantic_model_emission_metrics_enabled: Optional[bool] = None
     # Whether the server can accept semanticModel/metric in structured-property
     # entityTypes (managed server: version only; OSS: recipe). Gates the tag extractor's
     # entityTypes list independently of the emit decision, so it never flaps.

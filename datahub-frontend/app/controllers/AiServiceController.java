@@ -84,8 +84,10 @@ public class AiServiceController extends Controller {
           "transfer-encoding",
           "content-encoding");
 
-  // A token in the URL ends up in proxy and access logs.
-  private static final String TOKEN_QUERY_PARAM_BODY =
+  // A token in the URL ends up in proxy and access logs. McpTokenQueryParamFilter refuses these
+  // requests before they reach here and uses the same constants.
+  public static final String TOKEN_QUERY_PARAM = "token";
+  public static final String TOKEN_QUERY_PARAM_BODY =
       "{\"error\":\"invalid_request\",\"error_description\":\"Send the token in the"
           + " 'Authorization: Bearer <token>' header, not in the URL.\"}";
 
@@ -151,7 +153,7 @@ public class AiServiceController extends Controller {
     if (baseUri == null) {
       return CompletableFuture.completedFuture(notFound());
     }
-    if (request.queryString().containsKey("token")) {
+    if (request.queryString().containsKey(TOKEN_QUERY_PARAM)) {
       return CompletableFuture.completedFuture(
           badRequest(TOKEN_QUERY_PARAM_BODY).as(Http.MimeTypes.JSON));
     }

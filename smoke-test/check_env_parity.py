@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compare the smoke-test service env of the Docker quickstart with the Docker-free stack's.
 
-Docker side: `docker compose config` for the smoke profile, with the inline env of
-`quickstart_compose()` in run-quickstart.sh and its env-file slots, plus the CI GMS overlay that
-docker-unified.yml appends, when there is one. Needs the Docker CLI, not a running daemon.
+Docker side: `docker compose config` for the smoke profile, with the exports and inline env of
+`quickstart_compose()` in run-quickstart.sh, in CI mode. Compose reads the smoke job layer
+(smoke-test/env) through its job slot. Needs the Docker CLI, not a running daemon.
 Docker-free side: `gms-lite-stack.py --print-env --job smoke-test --mode ci`.
 
 Every difference must match a line in env-parity-allowlist.txt (`service KEY-GLOB  # reason`), and
@@ -23,7 +23,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,8 +31,6 @@ REPO_ROOT = SMOKE_DIR.parent
 LAUNCHER = REPO_ROOT / "metadata-service/gms-lite/bin/gms-lite-stack.py"
 JOB_DIR = SMOKE_DIR / "env"
 ALLOWLIST = SMOKE_DIR / "env-parity-allowlist.txt"
-CI_GMS_OVERLAY = SMOKE_DIR / "env/ci/gms.env"
-DOCKER_WORKFLOW = REPO_ROOT / ".github/workflows/docker-unified.yml"
 # Docker-free service -> the compose service that runs it in the quickstart-consumers profile.
 SERVICES = {
     "gms": "datahub-gms-quickstart-consumers",
@@ -72,33 +69,23 @@ def docker_envs() -> dict[str, dict[str, str]]:
     exports = "\n".join(
         line for line in script.splitlines() if line.startswith("export ")
     )
-    with tempfile.TemporaryDirectory() as tmp:
-        # docker-unified.yml appends the CI GMS values to smoke.gms.env before quickstart.
-        gms_env = Path(tmp) / "smoke.gms.env"
-        gms_env.write_text(
-            "\n".join(
-                path.read_text()
-                for path in (SMOKE_DIR / "smoke.gms.env", CI_GMS_OVERLAY)
-                if path.exists()
-            )
-        )
-        bash = "\n".join(
-            [
-                "set -euo pipefail",
-                f'DIR="{SMOKE_DIR}"',
-                exports,
-                f'export DATAHUB_LOCAL_GMS_ENV="{gms_env}"',
-                function[0],
-                "quickstart_compose config --format json",
-            ]
-        )
-        result = subprocess.run(
-            ["bash", "-c", bash],
-            cwd=SMOKE_DIR,
-            env={**_minimal_env(), **_SHELL_PLACEHOLDERS},
-            capture_output=True,
-            text=True,
-        )
+    bash = "\n".join(
+        [
+            "set -euo pipefail",
+            f'DIR="{SMOKE_DIR}"',
+            exports,
+            function[0],
+            "quickstart_compose config --format json",
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", bash],
+        cwd=SMOKE_DIR,
+        # CI mode, like the Docker-free side; run-quickstart.sh exports it unchanged.
+        env={**_minimal_env(), **_SHELL_PLACEHOLDERS, "DATAHUB_ENV_MODE": "ci"},
+        capture_output=True,
+        text=True,
+    )
     if result.returncode != 0:
         raise SystemExit(f"docker compose config failed:\n{result.stderr}")
     services = json.loads(result.stdout)["services"]
@@ -170,22 +157,6 @@ def job_sets_pinned(
     ]
 
 
-def ci_overlay_drift() -> list[str]:
-    """CI GMS values that docker-unified.yml does not append to smoke.gms.env as written."""
-    if not CI_GMS_OVERLAY.exists():
-        return []
-    workflow = DOCKER_WORKFLOW.read_text()
-    missing = []
-    for raw in CI_GMS_OVERLAY.read_text().splitlines():
-        line = raw.strip()
-        if line and not line.startswith("#") and f'echo "{line}"' not in workflow:
-            missing.append(
-                f"gms {line}: in {CI_GMS_OVERLAY.relative_to(REPO_ROOT)} but not appended "
-                f"by {DOCKER_WORKFLOW.relative_to(REPO_ROOT)}"
-            )
-    return missing
-
-
 def read_allowlist(path: Path) -> list[AllowEntry]:
     entries = []
     for number, raw in enumerate(path.read_text().splitlines(), start=1):
@@ -251,7 +222,7 @@ def main() -> int:
     unlisted, allowed, stale, pins = compare(
         docker_envs(), docker_free, read_allowlist(ALLOWLIST), pinned
     )
-    unlisted = ci_overlay_drift() + job_sets_pinned(job_keys(), pinned) + unlisted
+    unlisted = job_sets_pinned(job_keys(), pinned) + unlisted
     lines = [
         f"Env parity: {len(unlisted)} unlisted difference(s), {len(stale)} stale allowlist "
         f"line(s), {len(allowed)} allowed difference(s), {len(pins)} pinned by the launcher.",

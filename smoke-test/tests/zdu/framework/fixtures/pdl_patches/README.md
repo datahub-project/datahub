@@ -33,7 +33,7 @@ git apply        smoke-test/tests/zdu/framework/fixtures/pdl-patches/test-fixtur
 
 # Run the ZDU E2E
 cd smoke-test
-DATAHUB_LOCAL_COMMON_ENV=zdu-test.env venv/bin/python -m tests.zdu.framework
+venv/bin/python -m tests.zdu.framework
 ```
 
 ## Revert after a local run

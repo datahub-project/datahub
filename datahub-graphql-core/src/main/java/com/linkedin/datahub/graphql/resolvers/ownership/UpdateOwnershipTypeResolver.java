@@ -7,13 +7,16 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.OwnershipTypeEntity;
 import com.linkedin.datahub.graphql.generated.UpdateOwnershipTypeInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.ownership.OwnershipTypeMapper;
-import com.linkedin.entity.EntityResponse;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.OwnershipTypeService;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -24,6 +27,9 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class UpdateOwnershipTypeResolver
     implements DataFetcher<CompletableFuture<OwnershipTypeEntity>> {
+
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.OWNERSHIP_TYPE_INFO_ASPECT_NAME);
 
   private final OwnershipTypeService _ownershipTypeService;
 
@@ -52,7 +58,7 @@ public class UpdateOwnershipTypeResolver
                 System.currentTimeMillis());
             log.info(String.format("Successfully updated Ownership Type %s with urn", urn));
             return getOwnershipType(context, urn);
-          } catch (AuthorizationException e) {
+          } catch (DataHubGraphQLException e) {
             throw e;
           } catch (Exception e) {
             throw new RuntimeException(
@@ -65,15 +71,13 @@ public class UpdateOwnershipTypeResolver
 
   private OwnershipTypeEntity getOwnershipType(
       @Nullable QueryContext context, @Nonnull final Urn urn) {
-    final EntityResponse maybeResponse =
-        _ownershipTypeService.getOwnershipTypeEntityResponse(context.getOperationContext(), urn);
-    // If there is no response, there is a problem.
-    if (maybeResponse == null) {
-      throw new RuntimeException(
-          String.format(
-              "Failed to perform update to Ownership Type with urn %s. Failed to find Ownership Type in GMS.",
-              urn));
-    }
-    return OwnershipTypeMapper.map(context, maybeResponse);
+    return OwnershipTypeMapper.map(
+        context,
+        ReadAfterWriteUtils.resolveAfterWrite(
+            context,
+            WrittenEntity.withoutAspects(urn),
+            REQUIRED_ASPECTS,
+            REQUIRED_ASPECTS,
+            _ownershipTypeService::getOwnershipTypeEntityResponse));
   }
 }

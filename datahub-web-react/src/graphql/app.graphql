@@ -95,11 +95,13 @@ query appConfig {
             showAutoCompleteResults
             entityVersioningEnabled
             showHasSiblingsFilter
+            showIngestionSourceLastRunControls
             showSearchBarAutocompleteRedesign
             showManageTags
             showIntroducePage
             showLineageExpandMore
             showLineageFilterNodes
+            lineageToolbarEnabled
             showStatsTabRedesign
             showHomePageRedesign
             showDefaultExternalLinks
@@ -122,6 +124,7 @@ query appConfig {
             browserTracingEnabled
             browserWebVitalsEnabled
             showGithubStarPrompt
+            customFabricTypesEnabled
             createMcpServersEnabled
         }
         chromeExtensionConfig {

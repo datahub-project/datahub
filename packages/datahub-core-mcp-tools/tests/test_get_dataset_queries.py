@@ -5,7 +5,8 @@ from typing import Any, Dict, List, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ToolError, ValidationError
+from fastmcp.tools import Tool
 
 from datahub_core_mcp_tools.graphql_helpers import (
     CUSTOM_PROPERTY_VALUE_HARD_LIMIT,
@@ -82,6 +83,9 @@ class FakeBackend:
     def tags_named(self, name: str, count: int) -> list[JsonObject]:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
         return None
 
@@ -99,9 +103,6 @@ class FakeBackend:
 
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
-
-    def dataset_assertions(self, variables: dict) -> dict | None:
-        return None
 
     def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
@@ -245,3 +246,14 @@ def test_graphql_backend_sends_list_queries() -> None:
     assert execute.call_args.kwargs["operation_name"] == "listQueries"
     assert execute.call_args.kwargs["variables"]["input"]["source"] == "SYSTEM"
     assert result["queries"][0]["urn"] == "urn:li:query:q1"
+
+
+@pytest.mark.parametrize("invalid", [{"start": -1}, {"count": 0}])
+async def test_out_of_range_paging_is_rejected(invalid: dict) -> None:
+    with pytest.raises(ValidationError):
+        await Tool.from_function(get_dataset_queries).run(
+            {
+                "urn": "urn:li:dataset:(urn:li:dataPlatform:hive,db.events,PROD)",
+                **invalid,
+            }
+        )
