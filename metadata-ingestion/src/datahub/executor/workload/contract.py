@@ -505,7 +505,12 @@ class ContextControl:
         self._ctx = ctx
 
     def cancel(self, reason: str = CancelReason.REQUESTED) -> None:
-        """Flag the context as cancelled; see `WorkloadContext.cancel_reason`."""
+        """Flag the context as cancelled; see `WorkloadContext.cancel_reason`.
+
+        Raises ValueError if `reason` is empty.
+        """
+        if not reason:
+            raise ValueError("a cancel reason must not be empty")
         self._ctx._cancel(reason)
 
     def end(self) -> None:

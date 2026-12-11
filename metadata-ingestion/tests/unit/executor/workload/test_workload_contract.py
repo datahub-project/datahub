@@ -361,6 +361,15 @@ def test_context_reports_its_run_and_a_request_outranks_a_shutdown(
     )
 
 
+def test_an_empty_cancel_reason_is_refused() -> None:
+    ctx = WorkloadContext(WorkloadRequest(task="t", exec_id="exec-1"))
+
+    with pytest.raises(ValueError):
+        ContextControl(ctx).cancel("")
+
+    assert not ctx.is_cancelled()
+
+
 def test_wait_cancelled_returns_once_the_run_is_cancelled() -> None:
     ctx = WorkloadContext(WorkloadRequest(task="t", exec_id="exec-1"))
     assert not ctx.wait_cancelled(0.01)
