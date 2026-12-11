@@ -180,6 +180,9 @@ class Column:
     expression: Optional[str] = None
     description: Optional[str] = None
     measure_profile: Optional[MeasureProfile] = None
+    # Source column name in the upstream table (TMDL `sourceColumn`). Only set for
+    # DirectLake columns parsed from the model definition.
+    source_column: Optional[str] = None
 
 
 @dataclass(frozen=True)
