@@ -503,6 +503,15 @@
       "expected": null
     },
     {
+      "input": "jtd\u017f:sqlserver://db.example.com/app",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "sqlserver://;serverName={::\uff11}",
+      "expected": null
+    },
+    {
       "input": "postgresql://pg.internal/x@other.internal/y@pg.internal",
       "expected": null
     },

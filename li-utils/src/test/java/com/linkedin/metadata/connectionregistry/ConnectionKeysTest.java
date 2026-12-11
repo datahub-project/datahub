@@ -113,4 +113,14 @@ public class ConnectionKeysTest {
   private static JsonNode readJson(Path path) throws IOException {
     return new ObjectMapper().readTree(Files.readString(path));
   }
+
+  /** Addresses reach GMS in OpenLineage events, so a long one must not cost quadratic time. */
+  @Test(timeOut = 5000)
+  public void testLongAddressesAreReadInLinearTime() {
+    assertNull(ConnectionKeys.normalizeNamespace("mysql://" + "@".repeat(1_000_000), "mysql"));
+    assertEquals(
+        ConnectionKeys.normalizeNamespace(
+            "db.example.com;" + "/user=".repeat(200_000) + "@", "postgres"),
+        "postgres://db.example.com:5432");
+  }
 }
