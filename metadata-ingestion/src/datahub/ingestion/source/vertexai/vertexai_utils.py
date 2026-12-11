@@ -1,6 +1,5 @@
 import functools
 import logging
-import threading
 import time
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -13,7 +12,6 @@ from typing import (
     List,
     NamedTuple,
     Optional,
-    Set,
     Tuple,
     Type,
     TypeVar,
@@ -47,6 +45,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     VertexAIResourceCategoryKey,
 )
 from datahub.metadata.schema_classes import BrowsePathEntryClass, BrowsePathsV2Class
+from datahub.utilities.guarded_collections import GuardedSet
 from datahub.utilities.ratelimiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -66,29 +65,13 @@ class QuotaKey(NamedTuple):
     region: str
 
 
-class QuotaRetryBudget:
-    """One 429 retry per call kind, project and region for a whole run, so a
-    quota that stays exhausted costs one minute of waiting, not one per call."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._taken: Set[QuotaKey] = set()
-
-    def take(self, key: QuotaKey) -> bool:
-        with self._lock:
-            if key in self._taken:
-                return False
-            self._taken.add(key)
-            return True
-
-    def waited(self) -> Set[QuotaKey]:
-        """The keys that were granted their wait, whether or not the retry worked."""
-        with self._lock:
-            return set(self._taken)
+# The keys granted their one 429 wait in the run, whether or not the retry
+# worked, so a quota that stays exhausted costs one minute, not one per call.
+QuotaRetryBudget = GuardedSet[QuotaKey]
 
 
 # 429 errors are left out: a 429 gets the single quota-minute retry in
-# _run_with_quota_retry, not the exponential backoff. GatewayTimeout covers
+# call_vertex, not the exponential backoff. GatewayTimeout covers
 # DeadlineExceeded, its subclass.
 DEFAULT_VERTEX_RETRY = api_retry.Retry(
     predicate=api_retry.if_exception_type(
@@ -104,23 +87,6 @@ DEFAULT_VERTEX_RETRY = api_retry.Retry(
     # allows only know `deadline`, and newer ones take it as an alias.
     deadline=120.0,
 )
-
-
-def _run_with_quota_retry(
-    attempt: Callable[[], T],
-    quota: QuotaKey,
-    budget: QuotaRetryBudget,
-) -> T:
-    # Retry wraps the whole attempt, limiter included, so a retried call takes a
-    # new token; the GAPIC method itself never retries (retry=None below).
-    run = DEFAULT_VERTEX_RETRY(attempt)
-    try:
-        return run()
-    except TooManyRequests:
-        if not budget.take(quota):
-            raise
-    _sleep(QUOTA_RETRY_WAIT_SECS)
-    return run()
 
 
 def call_vertex(
@@ -139,7 +105,16 @@ def call_vertex(
         with rate_limiter:
             return fn(**call_kwargs)
 
-    return _run_with_quota_retry(attempt, quota, budget)
+    # Retry wraps the whole attempt, limiter included, so a retried call takes a
+    # new token.
+    run = DEFAULT_VERTEX_RETRY(attempt)
+    try:
+        return run()
+    except TooManyRequests:
+        if not budget.check_and_add(quota):
+            raise
+    _sleep(QUOTA_RETRY_WAIT_SECS)
+    return run()
 
 
 def rate_limited_paged_call(

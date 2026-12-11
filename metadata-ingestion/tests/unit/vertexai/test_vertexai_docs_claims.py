@@ -108,15 +108,15 @@ def test_pre_doc_says_turn_on_rate_limit_when_report_shows_quota_waits() -> None
     assert "rate_limit" in advice
 
 
-def test_breaking_changes_next_section_has_the_vertex_ai_rate_limit_entry() -> None:
-    next_section = BREAKING_CHANGES.read_text().split("\n## ")[1]
-    assert next_section.startswith("Next")
-    entries = [
-        part
-        for part in next_section.split("\n### ")
-        if part.startswith("Vertex AI") and "rate_limit" in part
+def test_breaking_changes_has_the_vertex_ai_rate_limit_entry() -> None:
+    # Found by its heading anywhere in the file, so it holds after a release
+    # renames the "Next" section.
+    headings = [
+        line
+        for line in BREAKING_CHANGES.read_text().splitlines()
+        if line.startswith("### Vertex AI: `rate_limit` paces every request")
     ]
-    assert entries
+    assert len(headings) == 1
 
 
 def test_pre_doc_permissions_table_lists_no_unused_permission() -> None:

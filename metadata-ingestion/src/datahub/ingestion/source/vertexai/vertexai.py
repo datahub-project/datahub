@@ -647,7 +647,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             self._report_quota_waits()
 
     def _report_quota_waits(self) -> None:
-        waited = sorted(self._quota_budget.waited())
+        waited = sorted(self._quota_budget)
         if not waited:
             return
         self.report.quota_retry_waits = {
