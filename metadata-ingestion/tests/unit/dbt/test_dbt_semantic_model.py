@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Set, Tuple, Type, TypeVar
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, TypeVar
 from unittest import mock
 
 import pytest
@@ -56,6 +56,10 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.sdk.semantic_model import SemanticModel, SemanticModelDataset
+from tests.unit.dbt.test_helpers import (  # type: ignore[import-untyped]
+    run_stateful_dbt_source,
+    soft_deleted_urns,
+)
 
 _A = TypeVar("_A")
 
@@ -1654,6 +1658,108 @@ def test_a_derived_metric_has_no_edge_to_a_skipped_metric() -> None:
     assert _destinations(rels[discounted].derivedFrom) == []
     # Only the skip itself is reported, not an "unknown metric" reference.
     assert len(mapper.report.warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "previous_run_had_the_metric, keeps_it",
+    [(True, True), (False, False)],
+    ids=["kept", "unmatched"],
+)
+def test_a_metric_skipped_by_a_failed_patch_merge_is_kept_for_stale_removal(
+    previous_run_had_the_metric: bool,
+    keeps_it: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_datahub_graph: mock.MagicMock,
+) -> None:
+    removed_urn = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,removed)"
+    first_run_metrics = {
+        "metric.jaffle_shop.orders_placed": {
+            "name": "orders_placed",
+            "type": "simple",
+            "type_params": {"measure": {"name": "order_count"}},
+        },
+        "metric.jaffle_shop.removed": {
+            "name": "removed",
+            "type": "simple",
+            "type_params": {"measure": {"name": "order_count"}},
+        },
+    }
+    revenue = {
+        "name": "revenue",
+        "type": "simple",
+        "type_params": {"measure": {"name": "order_count"}},
+    }
+    if previous_run_had_the_metric:
+        first_run_metrics["metric.jaffle_shop.revenue"] = revenue
+    second_run_metrics = {
+        "metric.jaffle_shop.orders_placed": first_run_metrics[
+            "metric.jaffle_shop.orders_placed"
+        ],
+        "metric.jaffle_shop.revenue": revenue,
+    }
+    config = DBTCoreConfig(
+        manifest_path="temp/",
+        catalog_path="temp/",
+        target_platform="bigquery",
+        write_semantics="PATCH",
+        emit_semantic_model_entities=True,
+        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
+    )
+
+    def new_source(run_id: str, raw_metrics: Dict[str, Any]) -> DBTCoreSource:
+        source = DBTCoreSource(
+            config,
+            PipelineContext(
+                run_id=run_id, pipeline_name="dbt", graph=mock_datahub_graph
+            ),
+        )
+
+        def load_projects() -> Iterator[DBTProject]:
+            yield DBTProject(
+                nodes=[_sm_node("orders", _ORDERS)],
+                exposures=[],
+                metrics=extract_dbt_metrics(
+                    manifest_metrics=raw_metrics, tag_prefix="dbt:"
+                ),
+                platform_instance=None,
+                project_name=_PROJECT,
+                manifest_path=None,
+                artifact_props={},
+                catalog_generated_at=None,
+                manifest_generated_at=None,
+            )
+
+        def merge(urn: str, aspects: List[Any]) -> None:
+            if run_id == "second" and urn == _REVENUE_URN:
+                raise RuntimeError("503 from GMS")
+
+        monkeypatch.setattr(source, "load_projects", load_projects)
+        monkeypatch.setattr(source, "_merge_with_server_aspects", merge)
+        monkeypatch.setattr(source, "_emit_semantic_model_entities", lambda: True)
+        return source
+
+    first_source = new_source("first", first_run_metrics)
+    _, previous = run_stateful_dbt_source(first_source, None)
+    assert not first_source.report.failures
+    assert removed_urn in previous.state.urns
+    assert (_REVENUE_URN in previous.state.urns) is previous_run_had_the_metric
+
+    second_source = new_source("second", second_run_metrics)
+    workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
+
+    assert _REVENUE_URN not in _metric_info_urns(workunits)
+    assert second_source.report.node_emission_failures == 1
+    failure_title = "Failed to read existing dbt metric metadata from DataHub"
+    if keeps_it:
+        assert _REVENUE_URN in checkpoint.state.urns
+        assert soft_deleted_urns(workunits) == {removed_urn}
+        assert not second_source.report.failures
+        assert failure_title in {w.title for w in second_source.report.warnings}
+    else:
+        # Not matched to the previous run, so the skip fails the run and
+        # nothing is soft-deleted.
+        assert not soft_deleted_urns(workunits)
+        assert [f.title for f in second_source.report.failures] == [failure_title]
 
 
 @pytest.mark.parametrize(

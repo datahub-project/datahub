@@ -4190,6 +4190,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                 if self.config.write_semantics == "PATCH"
                 else None
             ),
+            keep_previous_urns=lambda urns: (
+                self._keep_previous_node_urns(urns) or self._previous_urns is None
+            ),
         )
         yield from mapper.emit(
             semantic_model_nodes=semantic_model_nodes,

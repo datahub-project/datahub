@@ -24,7 +24,7 @@ the one you are on and the one you are moving to, not just the target.
 **Now:**
 
 - A failed dbt Cloud node-type query, a missing catalog when `only_include_if_in_catalog` is set, and a failure to emit a model's data contract are reported as failures. The run exits non-zero and nothing is soft-deleted in that run. The next complete run deletes as normal.
-- Other per-node parse and emission failures stay warnings. That node's entities from the previous run are kept, and other stale entities are still removed. If the node's entities can't be matched to the previous run, the failure is reported as a failure instead.
+- Other per-node parse and emission failures stay warnings, as does a dbt metric skipped because its tags, owners or meta_mapping metadata can't be built or merged. That node's or metric's entities from the previous run are kept, and other stale entities are still removed. If they can't be matched to the previous run, the failure is reported as a failure instead.
 
 **After upgrading:** runs that reported success with these warnings before may now report failure. Check the run report for the failed node type, catalog or node.
 
