@@ -68,6 +68,29 @@ public final class ConnectionKeys {
       Pattern.compile("\\.snowflakecomputing\\.(?:com|cn)$");
   private static final Pattern AUTHORITY_END = Pattern.compile("[/?#;]");
   private static final Pattern QUERY_START = Pattern.compile("[?#;]");
+  private static final Pattern URL_NETLOC_END = Pattern.compile("[/?#]");
+
+  // SQL Server JDBC URLs, as the Python normalizer reads them. A property name is an identifier;
+  // its value may be braced to hold a ;, with a } inside the braces written }}.
+  private static final String PROPERTY_NAME = "\\s*[A-Za-z][A-Za-z0-9_.]*\\s*";
+  private static final String PROPERTY_VALUE = "(\\{(?:[^}]|\\}\\})*\\}|[^;{}]*)";
+  private static final String PROPERTY = ";" + PROPERTY_NAME + "=" + PROPERTY_VALUE;
+  private static final Pattern SQL_SERVER_SERVER_END = Pattern.compile(";");
+  private static final Pattern JTDS_SERVER_END = Pattern.compile("[;/]");
+  private static final Pattern SQL_SERVER_TAIL =
+      Pattern.compile("(?:" + PROPERTY + ")*;?", Pattern.UNICODE_CHARACTER_CLASS);
+  private static final Pattern JTDS_TAIL =
+      Pattern.compile("(?:/[^;/?#@]*)?(?:" + PROPERTY + ")*;?", Pattern.UNICODE_CHARACTER_CLASS);
+  private static final Pattern PROPERTY_PAIR =
+      Pattern.compile(
+          ";(" + PROPERTY_NAME + ")=" + PROPERTY_VALUE, Pattern.UNICODE_CHARACTER_CLASS);
+  private static final Pattern SQL_SERVER_NAME =
+      Pattern.compile(
+          "(?<host>\\[[^\\]]*\\]|[^:\\\\\\[\\]]+)(?:\\\\(?<instance>[^:\\\\]+))?(?::(?<port>[0-9]+))?");
+  private static final Pattern SQL_SERVER_BAD_SERVER =
+      Pattern.compile("[@?#/\\s]", Pattern.UNICODE_CHARACTER_CLASS);
+  private static final Pattern SQL_SERVER_BAD_AUTHORITY =
+      Pattern.compile("[@?#/\\s;{}]", Pattern.UNICODE_CHARACTER_CLASS);
   // Oracle's thin driver URL, jdbc:oracle:thin:..., has no :// before the address.
   private static final String ORACLE_THIN_PREFIX = "oracle:thin:";
   private static final Pattern ORACLE_THIN_HOST_PORT = Pattern.compile("([^:/?#;@]+)(?::(\\d+))?");
@@ -185,11 +208,12 @@ public final class ConnectionKeys {
       return oracle + "://" + authority;
     }
 
+    String scheme = null;
     String schemePlatform = null;
     String rest = raw;
     int separator = raw.indexOf("://");
     if (separator >= 0) {
-      String scheme = raw.substring(0, separator).toLowerCase(Locale.ROOT);
+      scheme = raw.substring(0, separator).toLowerCase(Locale.ROOT);
       rest = raw.substring(separator + 3);
       if (!platforms().transportSchemes().contains(scheme)) {
         schemePlatform = platformId(scheme);
@@ -201,18 +225,20 @@ public final class ConnectionKeys {
       return null;
     }
 
-    boolean stripped = false;
-    if (!resolved.equals("abs")) {
+    String authority;
+    if (resolved.equals("abs")) {
       // Azure storage writes {container}@{account}; elsewhere @ ends user:password.
-      int cut = userinfoEnd(rest);
-      stripped = cut > 0;
-      rest = rest.substring(cut);
-    }
-    Matcher end = AUTHORITY_END.matcher(rest);
-    String authority = rest;
-    if (end.find()) {
-      authority = rest.substring(0, end.start());
-      if (unexplainedAt(rest.substring(end.start()), stripped)) {
+      Matcher end = AUTHORITY_END.matcher(rest);
+      authority = rest;
+      if (end.find()) {
+        authority = rest.substring(0, end.start());
+        if (unexplainedAt(rest.substring(end.start()), false)) {
+          return null;
+        }
+      }
+    } else {
+      authority = authority(scheme, rest);
+      if (authority == null) {
         return null;
       }
     }
@@ -221,6 +247,171 @@ public final class ConnectionKeys {
       return null;
     }
     return resolved + "://" + authority;
+  }
+
+  /**
+   * The server an address names, with any user info taken off, or null when it cannot be read: as
+   * the Python normalizer's {@code read_authority}, whose docstrings give the cases.
+   */
+  @Nullable
+  private static String authority(@Nullable String scheme, String rest) {
+    if ("sqlserver".equals(scheme) || "jtds:sqlserver".equals(scheme)) {
+      return sqlServerAuthority("jtds:sqlserver".equals(scheme), rest);
+    }
+    int cut = userinfoEnd(rest);
+    String after = rest.substring(cut);
+    Matcher end = AUTHORITY_END.matcher(after);
+    String authority = after;
+    String tail = "";
+    if (end.find()) {
+      authority = after.substring(0, end.start());
+      tail = after.substring(end.start());
+    }
+    if (unexplainedAt(tail, cut > 0)) {
+      return null;
+    }
+    if (rest.indexOf('@') >= 0) {
+      // A URL parser ends the server at the first /, ? or # and the user info at the last @ before
+      // it; the cut above ends the user info at the last @ before ?, # or ;. Both must name one
+      // host. Without a scheme, ; starts the properties, which a URL parser would not know.
+      String second = urlHostname(scheme != null ? rest : rest.split(";", 2)[0]);
+      if (second != null && !second.equals(hostOfAuthority(authority))) {
+        return null;
+      }
+    }
+    return authority;
+  }
+
+  /**
+   * The host a URL parser reads from the part of a URL after {@code //}, lowercased; null when
+   * there is none, or when the port it would read is not a number.
+   */
+  @Nullable
+  private static String urlHostname(String rest) {
+    String netloc = URL_NETLOC_END.split(rest, 2)[0];
+    String host = netloc.substring(netloc.lastIndexOf('@') + 1);
+    String port;
+    if (host.startsWith("[")) {
+      int close = host.indexOf(']');
+      if (close == -1) {
+        host = "";
+        port = "";
+      } else {
+        port = host.substring(close + 1);
+        host = host.substring(1, close);
+        if (port.startsWith(":")) {
+          port = port.substring(1);
+        }
+      }
+    } else {
+      int colon = host.indexOf(':');
+      port = colon < 0 ? "" : host.substring(colon + 1);
+      host = colon < 0 ? host : host.substring(0, colon);
+    }
+    if (!port.isEmpty() && !isDigits(port)) {
+      return null;
+    }
+    host = host.toLowerCase(Locale.ROOT);
+    return host.isEmpty() ? null : host;
+  }
+
+  private static String hostOfAuthority(String authority) {
+    if (authority.startsWith("[")) {
+      int close = authority.indexOf(']');
+      // Like a Python slice [1:-1] when the bracket is unclosed.
+      int stop = close == -1 ? Math.max(1, authority.length() - 1) : close;
+      return authority.substring(1, stop).toLowerCase(Locale.ROOT);
+    }
+    if (authority.chars().filter(c -> c == ':').count() > 1) {
+      return authority.toLowerCase(Locale.ROOT);
+    }
+    int colon = authority.indexOf(':');
+    return (colon < 0 ? authority : authority.substring(0, colon)).toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * The server of a SQL Server JDBC URL, by Microsoft's grammar ({@code
+   * sqlserver://[serverName[\instanceName][:portNumber]][;property=value]...}) or jTDS's ({@code
+   * jtds:sqlserver://server[:port][/database][;property=value]...}), with the {@code instanceName}
+   * (jTDS {@code instance}), {@code portNumber} and, for an empty server, {@code serverName}
+   * properties folded into {@code host\instance:port}. Null when it cannot be read.
+   */
+  @Nullable
+  private static String sqlServerAuthority(boolean jtds, String rest) {
+    Matcher end = (jtds ? JTDS_SERVER_END : SQL_SERVER_SERVER_END).matcher(rest);
+    String authority = rest;
+    String tail = "";
+    if (end.find()) {
+      authority = rest.substring(0, end.start());
+      tail = rest.substring(end.start());
+    }
+    if (SQL_SERVER_BAD_SERVER.matcher(authority).find()
+        || !(jtds ? JTDS_TAIL : SQL_SERVER_TAIL).matcher(tail).matches()) {
+      return null;
+    }
+    Map<String, String> properties = new HashMap<>();
+    Matcher pair = PROPERTY_PAIR.matcher(tail);
+    while (pair.find()) {
+      properties.put(pair.group(1).strip().toLowerCase(Locale.ROOT), unbrace(pair.group(2)));
+    }
+    if (authority.isEmpty()) {
+      authority = firstNonEmpty(properties.get("servername"), properties.get("server"));
+      if (authority == null) {
+        return null;
+      }
+    }
+    String instanceProperty =
+        firstNonEmpty(properties.get("instancename"), properties.get("instance"));
+    if (isIpv6(authority)) {
+      authority = "[" + authority + "]";
+    }
+    Matcher name = SQL_SERVER_NAME.matcher(authority);
+    if (!name.matches()) {
+      return null;
+    }
+    String instance = firstNonEmpty(name.group("instance"), instanceProperty);
+    if (instance != null && name.group("host").startsWith("[")) {
+      // An IPv6 server with a named instance has no key; dropping the instance would name
+      // another server.
+      return null;
+    }
+    String port =
+        firstNonEmpty(name.group("port"), properties.get("portnumber"), properties.get("port"));
+    authority =
+        name.group("host")
+            + (instance != null ? "\\" + instance : "")
+            + (port != null ? ":" + port : "");
+    return SQL_SERVER_BAD_AUTHORITY.matcher(authority).find() ? null : authority;
+  }
+
+  private static String unbrace(String value) {
+    if (value.length() >= 2 && value.startsWith("{") && value.endsWith("}")) {
+      return value.substring(1, value.length() - 1).replace("}}", "}");
+    }
+    return value;
+  }
+
+  @Nullable
+  private static String firstNonEmpty(String... values) {
+    for (String value : values) {
+      if (value != null && !value.isEmpty()) {
+        return value;
+      }
+    }
+    return null;
+  }
+
+  private static boolean isIpv6(String text) {
+    if (text.indexOf(':') < 0) {
+      return false;
+    }
+    try {
+      // Parses the literal only; it never resolves a name.
+      InetAddresses.forString(text);
+      return true;
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
   }
 
   private static boolean isPlainAuthority(String platform, String authority) {
