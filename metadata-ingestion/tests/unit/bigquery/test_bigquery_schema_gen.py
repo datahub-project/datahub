@@ -600,6 +600,51 @@ class TestDatasetWorkunits:
         assert sorted(tags) == ["urn:li:tag:flag", "urn:li:tag:team:data"]
         assert len(aspects_of(wus, PlatformResourceInfoClass)) == 2
 
+    def test_shared_label_platform_resource_is_emitted_once(self) -> None:
+        schema_gen = make_schema_gen(
+            capture_dataset_label_as_tag=True,
+            capture_table_label_as_tag=True,
+            capture_view_label_as_tag=True,
+        )
+        labels = {"team": "data"}
+        resource_mcps: List[MetadataChangeProposalWrapper] = []
+        for dataset_name in ("first_ds", "second_ds"):
+            view = BigqueryView(
+                name="v1",
+                comment=None,
+                created=NOW,
+                last_altered=NOW,
+                view_definition="SELECT 1",
+                labels=labels,
+            )
+            entity_workunits = (
+                schema_gen.gen_dataset_containers(dataset_name, PROJECT, tags=labels),
+                schema_gen.gen_table_dataset_workunits(
+                    make_table("t1", labels=labels), [], PROJECT, dataset_name
+                ),
+                schema_gen.gen_view_dataset_workunits(view, [], PROJECT, dataset_name),
+            )
+            for workunits in entity_workunits:
+                wus = list(workunits)
+                assert [
+                    tag.tag
+                    for aspect in aspects_of(wus, GlobalTagsClass)
+                    for tag in aspect.tags
+                ] == ["urn:li:tag:team:data"]
+                resource_mcps.extend(
+                    wu.metadata
+                    for wu in wus
+                    if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+                    and wu.metadata.entityType == "platformResource"
+                )
+
+        assert [mcp.aspectName for mcp in resource_mcps] == [
+            "platformResourceInfo",
+            "dataPlatformInstance",
+            "status",
+        ]
+        assert len({mcp.entityUrn for mcp in resource_mcps}) == 1
+
     def test_label_platform_resource_conflict_keeps_original_tag(self) -> None:
         """A label already mapped to a different tag in DataHub is still emitted
         as the tag BigQuery says, just without a (conflicting) platform
