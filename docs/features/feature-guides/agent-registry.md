@@ -7,9 +7,9 @@ import ProductTour from '@site/src/components/ProductTour';
 
 # About the DataHub Agent Registry
 
-<FeatureAvailability saasOnly />
+<FeatureAvailability saasOnly stage="public-beta"/>
 
-Introduced in DataHub Cloud v2.1, the **Agent Registry** catalogs AI agents, the skills they adopt,
+The **Agent Registry** catalogs AI agents, the skills they adopt,
 and the tools they invoke as first-class, governed, versioned metadata entities, in the same lineage
 graph as the data they consume. This lets you answer questions like how many agents are running,
 what data each one touches, and who owns them — from the catalog you already use for your data.
