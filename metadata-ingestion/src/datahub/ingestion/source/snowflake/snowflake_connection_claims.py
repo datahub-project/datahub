@@ -92,16 +92,20 @@ def _locator_identifier(locator: str, region: str) -> Optional[str]:
     return f"{locator}.{name.replace('_', '-')}.{cloud}"
 
 
-def _openlineage_account(account: str) -> str:
-    """The account as the Airflow OpenLineage provider writes it in a namespace.
+def _openlineage_account(account: str) -> Optional[str]:
+    """The account as the Airflow OpenLineage provider writes it in a namespace, or
+    None when that spelling is not this account's to claim.
 
     Mirrors ``fix_account_name`` in ``airflow.providers.snowflake.utils.openlineage``,
-    quirks included: a bare locator becomes ``{locator}.us-west-1.aws`` although
-    Snowflake's default region is us-west-2, and a name that contains a cloud name is
-    split around it. Events carry these spellings, so the account claims them too.
+    quirks included: a name that contains a cloud name is split around it. Events
+    carry these spellings, so the account claims them too. The provider also writes a
+    bare locator as ``{locator}.us-west-1.aws``, although Snowflake's default region is
+    us-west-2. That is not claimed: locators are unique only within a region, so it
+    is also the real key of a us-west-1 account with the same locator, and claiming it
+    would resolve that account's datasets to this one's instance.
     """
     if not any(c in account for c in "-_"):
-        return f"{account}.us-west-1.aws"
+        return None
     if "." in account:
         parts = account.split(".")
         if len(parts) == 2:
@@ -153,7 +157,10 @@ def build_snowflake_connection_claims(
             continue
         keys.setdefault(key.id, key)
         account = key.namespace.split("://", 1)[1]
-        ol_key = make_connection_key(_openlineage_account(account), platform=_PLATFORM)
+        ol_account = _openlineage_account(account)
+        ol_key = (
+            make_connection_key(ol_account, platform=_PLATFORM) if ol_account else None
+        )
         if ol_key is not None:
             keys.setdefault(ol_key.id, ol_key)
 

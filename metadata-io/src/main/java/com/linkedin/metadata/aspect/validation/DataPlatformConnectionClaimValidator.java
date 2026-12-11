@@ -84,6 +84,17 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
               actualId, expectedId));
     }
 
+    if (proposed.hasInstance() && !isInstanceOfPlatform(proposed)) {
+      // The registry reads the instance id out of this URN; any other shape would make it
+      // unreadable for every client.
+      return AspectValidationException.forItem(
+          item,
+          String.format(
+              "The claim's instance must be a dataPlatformInstance URN on the claim's platform,"
+                  + " urn:li:dataPlatformInstance:(%s,<instance>)",
+              proposed.getPlatform()));
+    }
+
     if (item.getPreviousRecordTemplate() == null) {
       return null;
     }
@@ -151,6 +162,14 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
         && !previous.getClaimedBy().isEmpty()
         && proposed.hasClaimedBy()
         && proposed.getClaimedBy().containsAll(previous.getClaimedBy());
+  }
+
+  private static boolean isInstanceOfPlatform(@Nonnull DataPlatformConnectionInfo info) {
+    Urn instance = info.getInstance();
+    return "dataPlatformInstance".equals(instance.getEntityType())
+        && instance.getEntityKey().getParts().size() == 2
+        && info.getPlatform().toString().equals(instance.getEntityKey().get(0))
+        && !instance.getEntityKey().get(1).isEmpty();
   }
 
   private static boolean sameInstance(

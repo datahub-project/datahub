@@ -750,7 +750,6 @@
       },
       "claims": [
         "snowflake://xy12345",
-        "snowflake://xy12345.us-west-1.aws",
         "snowflake://acme-prod"
       ],
       "seen": [
@@ -758,7 +757,6 @@
         "acme-prod.snowflakecomputing.com",
         "https://ACME-PROD.privatelink.snowflakecomputing.com/",
         "snowflake://acme-prod",
-        "snowflake://xy12345.us-west-1.aws",
         "xy12345.us-west-2.aws",
         "ACME_PROD",
         "XY12345",

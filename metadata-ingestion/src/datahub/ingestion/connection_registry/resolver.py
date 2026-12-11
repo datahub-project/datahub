@@ -20,7 +20,7 @@ from datahub.ingestion.connection_registry.namespace import (
 from datahub.utilities.lossy_collections import LossyList, LossySet
 
 if TYPE_CHECKING:
-    from datahub.ingestion.graph.client import DataHubGraph
+    from datahub.ingestion.graph.client import DataHubGraph, PlatformInstanceSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +131,7 @@ class PlatformInstanceResolver:
     @classmethod
     def from_snapshot(
         cls,
-        snapshot: dict,
+        snapshot: "PlatformInstanceSnapshot",
         report: Optional[PlatformInstanceRegistryReport] = None,
         registry_overrides_config: bool = False,
     ) -> "PlatformInstanceResolver":
@@ -150,6 +150,10 @@ class PlatformInstanceResolver:
         other_versions: Set[int] = set()
         for raw in snapshot.get("entries") or []:
             platform, key = raw.get("platform"), raw.get("key")
+            if raw.get("state") == "RETIRED" and raw.get("instance") is None:
+                # Withdrawn: the recipe that claimed it dropped its instance. It
+                # resolves like no claim, so it neither fills an instance nor drifts.
+                continue
             if platform and key:
                 entries[(platform, key)] = RegistryEntry(
                     instance=raw.get("instance"), env=raw.get("env")
