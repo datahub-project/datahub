@@ -423,6 +423,28 @@ def test_column_lineage_limit_reports_each_truncated_connector(tmp_path):
     wide_jobs = _table_jobs_io(records, WIDE_CONNECTOR)
     assert len(wide_jobs) == 60
     assert _fine_grained_count(wide_jobs) == 1000
+    # Only the column limit cut this connector, so only it is named.
+    assert "max_table_lineage_per_connector" not in context
+
+
+def test_column_warning_names_the_table_limit_when_both_limits_truncate(tmp_path):
+    """Column pairs are emitted only for table pairs that survive the table
+    limit: here the query keeps 1000 column pairs of tables 41-60 but only
+    tables 51-60 survive, so 500 are emitted, and the column warning points
+    at the table limit as well."""
+    connectors = [WIDE_CONNECTOR]
+    records, report = run_pipeline(
+        create_log(connectors),
+        tmp_path / "out.json",
+        connectors,
+        extra_config={"max_table_lineage_per_connector": 10},
+    )
+
+    [context] = _warned_contexts(report, COLUMN_LINEAGE_TRUNCATED_TITLE)
+    assert WIDE_CONNECTOR.connection_id in context
+    assert "max_table_lineage_per_connector" in context
+    assert report.num_column_lineage_entries_dropped_by_limit == 2000
+    assert _fine_grained_count(_table_jobs_io(records, WIDE_CONNECTOR)) == 500
 
 
 def test_no_truncation_warning_when_connectors_fit_the_limits(tmp_path):
