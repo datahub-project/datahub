@@ -20,8 +20,6 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.versionset.VersionSetProperties;
-import io.datahubproject.metadata.context.OperationContext;
-import io.datahubproject.metadata.context.ValidationContext;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -59,8 +57,9 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
    * Rejects deleting the versionSetProperties of a set that has a HEAD on its own. HEAD is decided
    * from this aspect, so without it a later delete of HEAD's versionProperties would pass, and the
    * set's snapshots would be left in a key-only set. Such a set is deleted as a whole. The snapshot
-   * service and the version set delete (both exempt), system-update, ingestion rollback and
-   * remediation deletes may still remove it. Sets without a HEAD stay deletable as before.
+   * service and the version set delete (both exempt) and system-update may still remove it ({@link
+   * VersionSnapshotWriters#mayUnlinkSnapshotSet}); an ingestion rollback or remediation delete is
+   * refused like any other. Sets without a HEAD stay deletable as before.
    *
    * @param operationFingerprint the write's context
    * @param mcpItems the batch's proposed items; only versionSetProperties deletes are checked
@@ -73,9 +72,6 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    if (mayDeleteAnySetProperties(operationFingerprint)) {
-      return exceptions.streamAllExceptions();
-    }
     for (BatchItem item : mcpItems) {
       if (isRefusedSetDelete(operationFingerprint, item, retrieverContext)) {
         exceptions.addException(
@@ -97,23 +93,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
     if (!isSetDelete) {
       return false;
     }
-    final boolean isSystemUpdate =
-        VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
-    return !isSystemUpdate
+    return !VersionSnapshotWriters.mayUnlinkSnapshotSet(operationFingerprint, item)
         && storedSetHasHead(operationFingerprint, item.getUrn(), retrieverContext);
-  }
-
-  private static boolean mayDeleteAnySetProperties(
-      @Nullable OperationFingerprint operationFingerprint) {
-    if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
-      return true;
-    }
-    if (!(operationFingerprint instanceof OperationContext opContext)) {
-      return false;
-    }
-    final ValidationContext validationContext = opContext.getValidationContext();
-    return validationContext != null
-        && (validationContext.isRollbackDeletion() || validationContext.isRemediationDeletion());
   }
 
   private static boolean storedSetHasHead(

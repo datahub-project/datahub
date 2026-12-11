@@ -409,7 +409,7 @@ public class VersionSetPropertiesValidatorTest {
   }
 
   @Test
-  public void testExemptSystemUpdateAndRollbackMayDeleteSetPropertiesOfASetWithAHead()
+  public void testOnlyExemptAndSystemUpdateWritersMayDeleteSetPropertiesOfASetWithAHead()
       throws Exception {
     OperationContext system = TestOperationContexts.systemContextNoSearchAuthorization();
     Assert.assertFalse(
@@ -420,7 +420,8 @@ public class VersionSetPropertiesValidatorTest {
             .validationContext(
                 system.getValidationContext().toBuilder().isRollbackDeletion(true).build())
             .build(system.getSessionActorContext(), false);
-    Assert.assertFalse(deleteRejected(rollback, setPropertiesDelete(SET)));
+    // A rollback would leave a key-only set with orphaned snapshots.
+    Assert.assertTrue(deleteRejected(rollback, setPropertiesDelete(SET)));
 
     BatchItem systemUpdate = setPropertiesDelete(SET);
     SystemMetadata sm = new SystemMetadata();
