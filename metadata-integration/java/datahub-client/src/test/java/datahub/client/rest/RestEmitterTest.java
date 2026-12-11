@@ -51,6 +51,59 @@ import org.mockserver.verify.VerificationTimes;
 public class RestEmitterTest {
 
   @Test
+  public void testConditionalGetSendsTheEtagAndReadsANotModified() throws Exception {
+    TestDataHubServer testDataHubServer = new TestDataHubServer();
+    Integer port = testDataHubServer.getMockServer().getPort();
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things").withHeader("If-None-Match", "\"v1\""))
+        .respond(HttpResponse.response().withStatusCode(304).withHeader("ETag", "\"v1\""));
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things"))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(200)
+                .withHeader("ETag", "\"v1\"")
+                .withBody("{\"a\":1}"));
+    RestEmitter emitter =
+        RestEmitter.create(b -> b.server("http://localhost:" + port + "/").token("secret"));
+
+    RestEmitter.ConditionalGetResponse first = emitter.conditionalGet("/things", null, 5_000);
+    RestEmitter.ConditionalGetResponse second =
+        emitter.conditionalGet("/things", first.etag(), 5_000);
+
+    Assert.assertEquals(200, first.status());
+    Assert.assertEquals("{\"a\":1}", first.body());
+    Assert.assertEquals("\"v1\"", first.etag());
+    Assert.assertEquals(304, second.status());
+    Assert.assertNull(second.body());
+    testDataHubServer
+        .getMockServer()
+        .verify(
+            request().withPath("/things").withHeader("Authorization", "Bearer secret"),
+            VerificationTimes.exactly(2));
+    emitter.close();
+  }
+
+  @Test
+  public void testConditionalGetReturnsAnErrorBody() throws Exception {
+    TestDataHubServer testDataHubServer = new TestDataHubServer();
+    Integer port = testDataHubServer.getMockServer().getPort();
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things"))
+        .respond(HttpResponse.response().withStatusCode(403).withBody("{\"error\":\"denied\"}"));
+    RestEmitter emitter = RestEmitter.create(b -> b.server("http://localhost:" + port));
+
+    RestEmitter.ConditionalGetResponse response = emitter.conditionalGet("/things", null, 5_000);
+
+    Assert.assertEquals(403, response.status());
+    Assert.assertEquals("{\"error\":\"denied\"}", response.body());
+    emitter.close();
+  }
+
+  @Test
   public void testPost()
       throws URISyntaxException, IOException, ExecutionException, InterruptedException {
     TestDataHubServer testDataHubServer = new TestDataHubServer();

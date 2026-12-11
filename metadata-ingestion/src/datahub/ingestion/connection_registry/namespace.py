@@ -6,6 +6,8 @@ OpenLineage naming spec where it defines one, but the scheme is always the DataH
 platform id. Every client must build the same key from whatever it has (a Tableau
 hostname, a Looker connection, an OpenLineage namespace, a recipe's ``account_id``),
 so all normalization lives here and is pinned by ``namespace_test_vectors.json``.
+The Java clients (Spark, the GMS OpenLineage endpoint) use a port of these rules,
+li-utils' ``ConnectionKeys``, tested against the same vectors: change both together.
 """
 
 import hashlib
