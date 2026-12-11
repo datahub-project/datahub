@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 import pytest
+import requests
 from datahub.configuration.common import OperationalError
 from datahub.ingestion.graph.client import get_default_graph
 from fastmcp import Client
@@ -155,6 +156,8 @@ def test_the_local_client_never_replays_a_request_gms_may_have_run(
 
 
 class _FakeGraph:
+    session = requests.Session()
+
     def execute_graphql(self, query: str, **_: Any) -> Any:
         return _ME["data"]
 

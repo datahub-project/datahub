@@ -18,6 +18,7 @@ from datahub.cli.docker_check import (
 from datahub.cli.docker_cli import (
     _check_upgrade_and_show_instructions,
     _docker_compose_v2,
+    _ensure_upgrade_image,
     _keep_existing_opensearch2_install,
     _opensearch2_overrides,
     _quickstart_honors_search_env,
@@ -773,3 +774,39 @@ def test_keep_existing_opensearch2_does_not_pin_when_listing_fails(
         _keep_existing_opensearch2_install(client, "head")
         assert "DATAHUB_SEARCH_TAG" not in os.environ
         mock_click.secho.assert_not_called()
+
+
+def _completed(returncode: int) -> MagicMock:
+    return MagicMock(returncode=returncode)
+
+
+@pytest.mark.parametrize(
+    "tag, pull_rc, inspect_rc, expected_rc, expected_calls",
+    [
+        # Pull succeeds: no local lookup, whatever the tag.
+        ("quickstart", 0, None, 0, 1),
+        # Source-built tag (PR CI): pull fails, local image is used.
+        ("sha-abc1234", 1, 0, 0, 2),
+        # Source-built tag that is not local either: surface the pull failure.
+        ("sha-abc1234", 1, 1, 1, 2),
+        # Floating and release tags never fall back to a possibly stale local copy.
+        ("quickstart", 1, None, 1, 1),
+        ("v1.9.0", 1, None, 1, 1),
+    ],
+)
+def test_ensure_upgrade_image(
+    tag: str,
+    pull_rc: int,
+    inspect_rc: Optional[int],
+    expected_rc: int,
+    expected_calls: int,
+) -> None:
+    results = [_completed(pull_rc)]
+    if inspect_rc is not None:
+        results.append(_completed(inspect_rc))
+    with patch(
+        "datahub.cli.docker_cli.subprocess.run", side_effect=results
+    ) as mock_run:
+        rc = _ensure_upgrade_image(tag, f"docker pull acryldata/datahub-upgrade:{tag}")
+    assert rc == expected_rc
+    assert mock_run.call_count == expected_calls

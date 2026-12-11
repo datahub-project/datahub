@@ -3191,9 +3191,14 @@ public class ESIndexBuilder {
   }
 
   /**
-   * Drops the embedding profiles of removed models from a V3 reindex. The destination is built from
-   * the target mappings, so a profile the source maps and the destination does not is retired. A
-   * reindex that does not run leaves those vectors in the live index until one does. Semantic
+   * Drops stored embedding data that the destination must not keep. A V2 base entity index never
+   * holds the semantic-only fields: the semantic sidecar does, and a base index that maps them
+   * dynamically rejects multi-chunk vectors on Elasticsearch 8. So a reindex from a V2 base index
+   * removes them from every copied document.
+   *
+   * <p>For a V3 reindex it drops the embedding profiles of removed models. The destination is built
+   * from the target mappings, so a profile the source maps and the destination does not is retired.
+   * A reindex that does not run leaves those vectors in the live index until one does. Semantic
    * search off leaves {@code embeddings} out of the target, which is not a removed model: those
    * stored profiles stay in the copy.
    */
@@ -3203,6 +3208,9 @@ public class ESIndexBuilder {
       @Nonnull String[] sourceIndices,
       @Nonnull String destinationIndex)
       throws IOException {
+    if (applyV2BaseSemanticFieldRemoval(opContext, reindexRequest, sourceIndices)) {
+      return;
+    }
     IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
     List<String> v3Sources = new ArrayList<>();
     for (String sourceIndex : sourceIndices) {
@@ -3247,6 +3255,42 @@ public class ESIndexBuilder {
           retired);
       reindexRequest.setScript(removal);
     }
+  }
+
+  /**
+   * Returns true when the sources are V2 base entity indices, which the V3 profile logic must not
+   * touch. The script is attached only when a source declares one of the semantic-only fields, so a
+   * reindex of an index without them copies documents unchanged. Semantic sidecar names never match
+   * {@link EntityIndexVersion#V2}.
+   */
+  private boolean applyV2BaseSemanticFieldRemoval(
+      @Nonnull OperationContext opContext,
+      @Nonnull ReindexRequest reindexRequest,
+      @Nonnull String[] sourceIndices)
+      throws IOException {
+    List<String> v2Sources = new ArrayList<>();
+    for (String sourceIndex : sourceIndices) {
+      if (EntityIndexVersion.V2.matches(sourceIndex)) {
+        v2Sources.add(sourceIndex);
+      }
+    }
+    if (v2Sources.isEmpty()) {
+      return false;
+    }
+    Set<String> declared = new TreeSet<>();
+    for (String sourceIndex : v2Sources) {
+      declared.addAll(
+          RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(
+              indexMappings(opContext, sourceIndex)));
+    }
+    if (!declared.isEmpty()) {
+      log.info(
+          "Reindex {} drops semantic-only fields {} that the V2 base index must not hold",
+          v2Sources,
+          declared);
+      reindexRequest.setScript(RetiredEmbeddingProfiles.v2BaseFieldRemovalScript());
+    }
+    return true;
   }
 
   private boolean semanticSearchEnabled() {

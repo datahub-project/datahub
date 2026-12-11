@@ -31,6 +31,7 @@ on:
       - "metadata model generate"
       - "Metadata Models Custom CI"
       - "metadata-io"
+      - "MFE runtime"
       - "Nightly Docker Test"
       - "OAuth Smoke Test"
       - "PR Title Check"
@@ -42,6 +43,7 @@ on:
       - "Release Tests"
       - "Release Validation"
       - "spark smoke test"
+      - "Standards docs"
       - "Vercel Preview Cleanup"
       - "Verify Quickstart Compose"
     types:
@@ -95,7 +97,7 @@ jobs:
         github.event.workflow_run.head_branch == github.event.repository.default_branch ||
         startsWith(github.event.workflow_run.head_branch, 'releases/')
       )
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-slim
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

@@ -1,0 +1,84 @@
+[
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,petshop.public.pet_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pet_orders",
+        "description": "Orders placed at the pet shop",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,petshop.public.pet_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+      "json": {
+        "schemaName": "petshop.public.pet_orders",
+        "platform": "urn:li:dataPlatform:postgres",
+        "version": 0,
+        "created": {
+          "time": 1581407189000,
+          "actor": "urn:li:corpuser:jdoe"
+        },
+        "lastModified": {
+          "time": 0,
+          "actor": "urn:li:corpuser:unknown"
+        },
+        "hash": "",
+        "platformSchema": {
+          "com.linkedin.schema.OtherSchema": {
+            "rawSchema": ""
+          }
+        },
+        "fields": [
+          {
+            "fieldPath": "order_id",
+            "nullable": false,
+            "description": "Order identifier",
+            "type": {
+              "type": {
+                "com.linkedin.schema.StringType": {}
+              }
+            },
+            "nativeDataType": "varchar",
+            "recursive": false,
+            "isPartOfKey": false
+          },
+          {
+            "fieldPath": "pet_name",
+            "nullable": false,
+            "description": "Name of the pet ordered",
+            "type": {
+              "type": {
+                "com.linkedin.schema.StringType": {}
+              }
+            },
+            "nativeDataType": "varchar",
+            "recursive": false,
+            "isPartOfKey": false
+          },
+          {
+            "fieldPath": "quantity",
+            "nullable": false,
+            "description": "How many were ordered",
+            "type": {
+              "type": {
+                "com.linkedin.schema.NumberType": {}
+              }
+            },
+            "nativeDataType": "integer",
+            "recursive": false,
+            "isPartOfKey": false
+          }
+        ]
+      }
+    }
+  }
+]

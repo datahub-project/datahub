@@ -1,219 +1,223 @@
 [
   {
     "testId": "tests.e2e.actions.doc_propagation.test_propagation::test_col_col_propagation_cycles",
-    "duration": "8.329s"
+    "duration": "6.427s"
   },
   {
     "testId": "tests.e2e.actions.doc_propagation.test_propagation::test_col_col_propagation_depth_1",
-    "duration": "5.780s"
+    "duration": "4.944s"
   },
   {
     "testId": "tests.e2e.actions.doc_propagation.test_propagation::test_col_col_propagation_depth_6",
-    "duration": "9.000s"
+    "duration": "6.554s"
   },
   {
     "testId": "tests.e2e.actions.doc_propagation.test_propagation::test_col_col_propagation_large_fanout",
-    "duration": "72.245s"
+    "duration": "71.922s"
   },
   {
     "testId": "tests.e2e.actions.term_propagation.test_term_propagation::test_column_level_term_propagates_to_downstream_dataset",
-    "duration": "22.554s"
+    "duration": "4.658s"
   },
   {
     "testId": "tests.e2e.actions.term_propagation.test_term_propagation::test_column_level_term_removal_propagates_to_downstream_dataset",
-    "duration": "21.174s"
+    "duration": "6.707s"
   },
   {
     "testId": "tests.e2e.actions.term_propagation.test_term_propagation::test_dataset_level_term_propagates_to_downstream_dataset",
-    "duration": "23.412s"
+    "duration": "5.142s"
   },
   {
     "testId": "tests.e2e.actions.term_propagation.test_term_propagation::test_propagated_removal_keeps_user_applied_downstream_term",
-    "duration": "7.455s"
-  },
-  {
-    "testId": "tests.e2e.actions.test_actions_shutdown::test_actions_entrypoint_execs_so_python_is_pid_1",
-    "duration": "0.090s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_analytics::test_analytics_charts_have_data",
-    "duration": "2.419s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_analytics::test_tab_views_by_entity_type_chart",
-    "duration": "1.414s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_analytics::test_top_searches_chart",
-    "duration": "1.437s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_analytics::test_top_viewed_datasets_chart",
-    "duration": "1.241s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_analytics::test_weekly_active_users_chart",
-    "duration": "1.372s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlight_body_shape",
-    "duration": "1.035s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlight_facets_are_populated",
-    "duration": "1.308s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlight_percentages_are_within_bounds",
-    "duration": "1.043s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlights_are_present",
-    "duration": "1.452s"
-  },
-  {
-    "testId": "tests.e2e.analytics.test_highlights::test_highlights_resolver_completes",
-    "duration": "4.080s"
-  },
-  {
-    "testId": "tests.e2e.assertions.assertions_test::test_assertion_info_patch_preserves_note",
-    "duration": "5.768s"
-  },
-  {
-    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_assertion_info",
-    "duration": "0.007s"
-  },
-  {
-    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_assertions_on_dataset",
-    "duration": "0.021s"
-  },
-  {
-    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_assertions_on_dataset_field",
-    "duration": "0.009s"
-  },
-  {
-    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_latest_assertions_results_by_partition",
-    "duration": "4.752s"
-  },
-  {
-    "testId": "tests.e2e.assertions.custom_assertions_test::test_create_update_delete_dataset_custom_assertion",
-    "duration": "4.457s"
-  },
-  {
-    "testId": "tests.e2e.assertions.dbt_test_results_test::test_dbt_ingestion_emits_only_latest_test_result",
-    "duration": "3.841s"
-  },
-  {
-    "testId": "tests.e2e.audit_events.audit_events_test::test_audit_token_events",
-    "duration": "15.745s"
-  },
-  {
-    "testId": "tests.e2e.audit_events.audit_events_test::test_failed_login_events",
-    "duration": "10.156s"
-  },
-  {
-    "testId": "tests.e2e.audit_events.audit_events_test::test_ingestion_source_events",
-    "duration": "7.278s"
-  },
-  {
-    "testId": "tests.e2e.audit_events.audit_events_test::test_login_events",
-    "duration": "11.608s"
-  },
-  {
-    "testId": "tests.e2e.audit_events.audit_events_test::test_policy_create_delete",
-    "duration": "11.276s"
-  },
-  {
-    "testId": "tests.e2e.audit_events.audit_events_test::test_policy_events",
-    "duration": "9.867s"
-  },
-  {
-    "testId": "tests.e2e.audit_events.audit_events_test::test_user_events",
-    "duration": "11.855s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_add_to_data_products_allowed_with_asset_side_privilege_only",
-    "duration": "4.079s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_remove_from_data_products_allowed_with_asset_side_privilege_only",
-    "duration": "6.272s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_set_data_product_allowed_cross_domain_with_manage_on_product_domain",
-    "duration": "3.941s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_set_data_product_allowed_with_manage_data_products_on_domain",
-    "duration": "4.347s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_set_data_product_denied_with_asset_side_privilege_only",
-    "duration": "4.060s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_unset_data_product_allowed_with_asset_side_privilege_only",
-    "duration": "5.899s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_create_data_product_allowed_with_manage_data_products_on_domain",
-    "duration": "3.890s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_create_data_product_in_domain_allowed_with_manage_all_data_products",
-    "duration": "3.886s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_data_product_domain_changes_with_manage_all_data_products",
-    "duration": "9.247s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_allowed_with_edit_entity_on_target_and_parent",
-    "duration": "8.351s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_denied_without_edit_entity_on_parent",
-    "duration": "3.831s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_denied_without_edit_entity_on_target",
-    "duration": "9.852s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_schema_field_allowed_via_dataset_policies_only",
-    "duration": "7.094s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_schema_field_allowed_with_mixed_dataset_and_field_grants",
     "duration": "7.447s"
   },
   {
+    "testId": "tests.e2e.actions.test_actions_shutdown::test_actions_entrypoint_execs_so_python_is_pid_1",
+    "duration": "0.066s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_analytics::test_analytics_charts_have_data",
+    "duration": "2.391s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_analytics::test_tab_views_by_entity_type_chart",
+    "duration": "1.789s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_analytics::test_top_searches_chart",
+    "duration": "1.415s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_analytics::test_top_viewed_datasets_chart",
+    "duration": "1.528s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_analytics::test_weekly_active_users_chart",
+    "duration": "1.215s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlight_body_shape",
+    "duration": "1.294s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlight_facets_are_populated",
+    "duration": "1.041s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlight_percentages_are_within_bounds",
+    "duration": "1.062s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_highlights::test_entity_highlights_are_present",
+    "duration": "1.049s"
+  },
+  {
+    "testId": "tests.e2e.analytics.test_highlights::test_highlights_resolver_completes",
+    "duration": "3.792s"
+  },
+  {
+    "testId": "tests.e2e.assertions.assertions_test::test_assertion_info_patch_preserves_note",
+    "duration": "4.582s"
+  },
+  {
+    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_assertion_info",
+    "duration": "0.006s"
+  },
+  {
+    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_assertions_on_dataset",
+    "duration": "0.011s"
+  },
+  {
+    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_assertions_on_dataset_field",
+    "duration": "0.008s"
+  },
+  {
+    "testId": "tests.e2e.assertions.assertions_test::test_gms_get_latest_assertions_results_by_partition",
+    "duration": "3.398s"
+  },
+  {
+    "testId": "tests.e2e.assertions.custom_assertions_test::test_create_update_delete_dataset_custom_assertion",
+    "duration": "4.487s"
+  },
+  {
+    "testId": "tests.e2e.assertions.dbt_test_results_test::test_dbt_ingestion_emits_only_latest_test_result",
+    "duration": "3.349s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_audit_search_requires_get_analytics",
+    "duration": "11.617s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_audit_token_events",
+    "duration": "26.138s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_failed_login_events",
+    "duration": "9.481s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_ingestion_source_events",
+    "duration": "7.177s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_login_events",
+    "duration": "14.417s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_policy_create_delete",
+    "duration": "10.255s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_policy_events",
+    "duration": "10.300s"
+  },
+  {
+    "testId": "tests.e2e.audit_events.audit_events_test::test_user_events",
+    "duration": "11.501s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_add_to_data_products_allowed_with_asset_side_privilege_only",
+    "duration": "3.911s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_remove_from_data_products_allowed_with_asset_side_privilege_only",
+    "duration": "5.468s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_set_data_product_allowed_cross_domain_with_manage_on_product_domain",
+    "duration": "3.915s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_set_data_product_allowed_with_manage_data_products_on_domain",
+    "duration": "4.161s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_set_data_product_denied_with_asset_side_privilege_only",
+    "duration": "3.883s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_batch_unset_data_product_allowed_with_asset_side_privilege_only",
+    "duration": "5.525s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_create_data_product_allowed_with_manage_data_products_on_domain",
+    "duration": "3.946s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_create_data_product_in_domain_allowed_with_manage_all_data_products",
+    "duration": "3.958s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_data_product_domain_changes_with_manage_all_data_products",
+    "duration": "8.285s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_allowed_with_edit_entity_on_target_and_parent",
+    "duration": "8.000s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_denied_without_edit_entity_on_parent",
+    "duration": "3.921s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_denied_without_edit_entity_on_target",
+    "duration": "10.077s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_schema_field_allowed_via_dataset_policies_only",
+    "duration": "7.037s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_schema_field_allowed_with_mixed_dataset_and_field_grants",
+    "duration": "8.038s"
+  },
+  {
     "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_schema_field_denied_without_edit_entity_on_logical_dataset",
-    "duration": "5.018s"
+    "duration": "4.967s"
   },
   {
     "testId": "tests.e2e.authorization.test_aspect_write_auth::test_set_logical_parent_schema_field_denied_without_edit_entity_on_physical_dataset",
-    "duration": "5.021s"
+    "duration": "4.941s"
   },
   {
     "testId": "tests.e2e.authorization.test_aspect_write_auth::test_update_data_product_name_allowed_with_edit_entity_on_data_product",
-    "duration": "4.044s"
+    "duration": "3.902s"
   },
   {
     "testId": "tests.e2e.authorization.test_aspect_write_auth::test_update_data_product_name_allowed_with_manage_data_products_on_domain",
-    "duration": "5.088s"
+    "duration": "4.145s"
   },
   {
     "testId": "tests.e2e.authorization.test_aspect_write_auth::test_update_data_product_name_denied_with_asset_side_privilege_only",
-    "duration": "3.797s"
+    "duration": "3.905s"
   },
   {
     "testId": "tests.e2e.authorization.test_aspect_write_auth::test_update_data_product_name_denied_without_privilege",
-    "duration": "1.142s"
+    "duration": "1.112s"
   },
   {
     "testId": "tests.e2e.authorization.test_container_view_auth::test_container_field_stripped_without_view",
-    "duration": "0.065s"
+    "duration": "0.068s"
   },
   {
     "testId": "tests.e2e.authorization.test_container_view_auth::test_container_visible_with_view",
@@ -221,115 +225,123 @@
   },
   {
     "testId": "tests.e2e.authorization.test_container_view_auth::test_parent_containers_visible_with_view_on_parent",
-    "duration": "0.026s"
+    "duration": "0.030s"
   },
   {
     "testId": "tests.e2e.authorization.test_credential_aspect_read_auth::test_graphql_raw_aspects_hide_credentials_from_regular_user",
-    "duration": "6.630s"
+    "duration": "7.499s"
   },
   {
     "testId": "tests.e2e.authorization.test_credential_aspect_read_auth::test_openapi_credentials_aspect_forbidden_for_regular_user",
-    "duration": "0.018s"
+    "duration": "0.020s"
   },
   {
     "testId": "tests.e2e.authorization.test_credential_aspect_read_auth::test_openapi_credentials_aspect_visible_to_admin",
-    "duration": "3.225s"
+    "duration": "2.952s"
   },
   {
     "testId": "tests.e2e.authorization.test_credential_aspect_read_auth::test_restli_credentials_aspect_forbidden_for_regular_user",
-    "duration": "0.005s"
+    "duration": "0.006s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_entity_only_cannot_overwrite_existing[openapi-async]",
-    "duration": "7.646s"
+    "duration": "6.584s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_entity_only_cannot_overwrite_existing[openapi-sync]",
-    "duration": "8.149s"
+    "duration": "6.453s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_entity_only_cannot_overwrite_existing[restli-sync]",
-    "duration": "11.955s"
+    "duration": "12.437s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_entity_only_succeeds_in_allowed_domain[openapi-async]",
-    "duration": "6.050s"
+    "duration": "6.022s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_entity_only_succeeds_in_allowed_domain[openapi-sync]",
-    "duration": "5.584s"
+    "duration": "6.271s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_entity_only_succeeds_in_allowed_domain[restli-sync]",
-    "duration": "5.445s"
+    "duration": "5.435s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_in_allowed_domain_succeeds[openapi-async]",
-    "duration": "5.625s"
+    "duration": "5.400s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_in_allowed_domain_succeeds[openapi-sync]",
-    "duration": "12.495s"
+    "duration": "12.144s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_in_allowed_domain_succeeds[restli-sync]",
-    "duration": "5.246s"
+    "duration": "5.015s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_in_other_domain_denied[openapi-async]",
-    "duration": "6.066s"
+    "duration": "5.825s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_in_other_domain_denied[openapi-sync]",
-    "duration": "4.573s"
+    "duration": "5.546s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_in_other_domain_denied[restli-sync]",
-    "duration": "5.759s"
+    "duration": "5.245s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_without_domains_denied[openapi-async]",
-    "duration": "6.096s"
+    "duration": "6.020s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_without_domains_denied[openapi-sync]",
-    "duration": "5.361s"
+    "duration": "6.126s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth.TestDomainScopedCreateEntityAuth::test_create_without_domains_denied[restli-sync]",
-    "duration": "5.703s"
+    "duration": "5.457s"
   },
   {
     "testId": "tests.e2e.authorization.test_domain_scoped_create_entity_auth::test_first_domain_on_instance_scoped_container_succeeds",
-    "duration": "17.210s"
+    "duration": "15.829s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_column_properties_on_parent_dataset",
-    "duration": "0.069s"
+    "duration": "0.053s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_constrained_user_limited_to_allowed_property[openapi_patch]",
-    "duration": "0.102s"
+    "duration": "0.075s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_constrained_user_limited_to_allowed_property[restli]",
-    "duration": "0.088s"
+    "duration": "0.054s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_create_entity_new_dataset_with_properties_and_tags[openapi]",
-    "duration": "0.051s"
+    "duration": "0.097s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_create_entity_new_dataset_with_properties_and_tags[restli]",
-    "duration": "0.043s"
+    "duration": "0.076s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_create_entity_status_patch_creates_but_does_not_edit[openapi]",
+    "duration": "0.117s"
+  },
+  {
+    "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_create_entity_status_patch_creates_but_does_not_edit[restli]",
+    "duration": "0.094s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_delete_entity_openapi_delete_aspect",
-    "duration": "0.065s"
+    "duration": "0.141s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_edit_entity_properties_allows_any_property",
-    "duration": "0.103s"
+    "duration": "0.064s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_form_assignee_without_edit_privilege_can_answer",
@@ -337,223 +349,223 @@
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_form_prompt_allowed_for_property_editor",
-    "duration": "0.076s"
+    "duration": "0.066s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_form_prompt_denied_for_property_the_prompt_does_not_ask_for",
-    "duration": "0.026s"
+    "duration": "0.024s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_form_prompt_denied_for_unassigned_user",
-    "duration": "0.052s"
+    "duration": "0.044s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_manage_documents_openapi_patch",
-    "duration": "0.056s"
+    "duration": "0.046s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_manage_documents_restli_create_document",
-    "duration": "0.049s"
+    "duration": "0.036s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_manage_documents_restli_tag_patch",
-    "duration": "0.040s"
+    "duration": "0.030s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_manage_documents_restli_upsert",
-    "duration": "18.375s"
+    "duration": "24.676s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_manage_groups_openapi_upsert",
-    "duration": "0.040s"
+    "duration": "0.036s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_manage_users_restli_tag_patch",
-    "duration": "0.041s"
+    "duration": "0.058s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_constraints_writes::test_tag_list_does_not_allow_property_writes_and_allows_the_tag",
-    "duration": "2.965s"
+    "duration": "3.334s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_grant_auth::test_admin_can_assign_role_to_self",
-    "duration": "7.455s"
+    "duration": "4.730s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_grant_auth::test_group_owner_can_add_another_member",
-    "duration": "0.111s"
+    "duration": "0.158s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_grant_auth::test_group_owner_cannot_add_self_to_owned_group",
-    "duration": "2.522s"
+    "duration": "2.838s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_grant_auth::test_group_owner_cannot_grant_admin_role_to_owned_group",
-    "duration": "13.567s"
+    "duration": "10.792s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_grant_auth::test_invite_accept_still_assigns_role",
-    "duration": "9.261s"
+    "duration": "12.020s"
   },
   {
     "testId": "tests.e2e.authorization.test_privilege_grant_auth::test_user_cannot_grant_admin_role_to_self",
-    "duration": "1.048s"
+    "duration": "1.075s"
   },
   {
     "testId": "tests.e2e.authorization.test_query_entity_read_auth::test_query_entity_hidden_without_subject_view",
-    "duration": "1.924s"
-  },
-  {
-    "testId": "tests.e2e.authorization.test_query_entity_read_auth::test_query_entity_visible_with_edit_queries_on_subject",
-    "duration": "0.020s"
+    "duration": "0.136s"
   },
   {
     "testId": "tests.e2e.authorization.test_self_entity_auth::test_user_can_edit_own_profile",
-    "duration": "6.402s"
+    "duration": "6.063s"
   },
   {
     "testId": "tests.e2e.authorization.test_self_entity_auth::test_user_cannot_edit_another_users_profile",
-    "duration": "0.032s"
+    "duration": "0.027s"
   },
   {
     "testId": "tests.e2e.authorization.test_self_entity_auth::test_user_cannot_patch_own_role_membership",
-    "duration": "4.438s"
+    "duration": "4.450s"
   },
   {
     "testId": "tests.e2e.authorization.test_view_entity_queries_privilege::test_no_privilege_hides_queries_and_top_sql",
-    "duration": "9.345s"
+    "duration": "10.041s"
   },
   {
     "testId": "tests.e2e.authorization.test_view_entity_queries_privilege::test_scoped_privilege_follows_compat_contract",
-    "duration": "3.173s"
+    "duration": "4.792s"
   },
   {
     "testId": "tests.e2e.authorization.test_view_entity_queries_privilege::test_view_all_queries_grants_orphan",
-    "duration": "8.581s"
+    "duration": "10.508s"
   },
   {
     "testId": "tests.e2e.browse.browse_test::test_get_browse_paths",
-    "duration": "1.678s"
+    "duration": "1.986s"
   },
   {
     "testId": "tests.e2e.cli.dataset_cmd.test_dataset_command::test_dataset_sync_bidirectional",
-    "duration": "5.094s"
+    "duration": "4.877s"
   },
   {
     "testId": "tests.e2e.cli.dataset_cmd.test_dataset_command::test_dataset_sync_from_datahub",
-    "duration": "2.573s"
+    "duration": "2.393s"
   },
   {
     "testId": "tests.e2e.cli.dataset_cmd.test_dataset_command::test_dataset_sync_to_datahub",
-    "duration": "1.757s"
+    "duration": "1.662s"
   },
   {
     "testId": "tests.e2e.cli.dataset_cmd.test_dataset_command::test_dataset_sync_validation",
-    "duration": "1.351s"
+    "duration": "1.366s"
   },
   {
     "testId": "tests.e2e.cli.delete_cmd.test_timeseries_delete::test_timeseries_delete",
-    "duration": "8.753s"
+    "duration": "9.620s"
+  },
+  {
+    "testId": "tests.e2e.cli.domain_cmd.test_domain_cmd::test_domain_hierarchy_from_yaml",
+    "duration": "3.025s"
   },
   {
     "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_agent_context_flag_exits_zero",
-    "duration": "0.069s"
+    "duration": "0.228s"
   },
   {
     "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_describe_me_returns_operation_details",
-    "duration": "0.105s"
+    "duration": "0.202s"
   },
   {
     "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_dry_run_with_operation_resolves_via_introspection",
-    "duration": "0.438s"
+    "duration": "0.256s"
   },
   {
     "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_dry_run_with_raw_query_returns_json",
-    "duration": "0.070s"
+    "duration": "0.022s"
   },
   {
     "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_execute_me_query_returns_current_user",
-    "duration": "0.068s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_list_operations_returns_real_schema",
-    "duration": "0.142s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_no_args_exits_with_usage_code",
-    "duration": "0.013s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_non_tty_help_includes_agent_context",
-    "duration": "0.007s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIFileHandling::test_json_file_detection",
-    "duration": "0.016s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIFileHandling::test_relative_path_resolution",
-    "duration": "0.204s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_error_handling",
-    "duration": "0.033s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_json_output_format",
-    "duration": "0.062s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_list_operations",
-    "duration": "0.183s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_query_from_file",
-    "duration": "0.080s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_schema_introspection",
-    "duration": "0.439s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_simple_query_execution",
-    "duration": "0.102s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIStandalone::test_graphql_file_path_handling",
-    "duration": "0.042s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIStandalone::test_graphql_help",
-    "duration": "0.008s"
-  },
-  {
-    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIStandalone::test_graphql_relative_path_handling",
     "duration": "0.040s"
   },
   {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_list_operations_returns_real_schema",
+    "duration": "0.424s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_no_args_exits_with_usage_code",
+    "duration": "0.007s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestAgentFriendlyFeatures::test_non_tty_help_includes_agent_context",
+    "duration": "0.003s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIFileHandling::test_json_file_detection",
+    "duration": "0.035s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIFileHandling::test_relative_path_resolution",
+    "duration": "0.078s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_error_handling",
+    "duration": "0.024s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_json_output_format",
+    "duration": "0.158s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_list_operations",
+    "duration": "0.373s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_query_from_file",
+    "duration": "0.052s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_schema_introspection",
+    "duration": "0.119s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIIntegration::test_graphql_simple_query_execution",
+    "duration": "0.058s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIStandalone::test_graphql_file_path_handling",
+    "duration": "0.045s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIStandalone::test_graphql_help",
+    "duration": "0.005s"
+  },
+  {
+    "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIStandalone::test_graphql_relative_path_handling",
+    "duration": "0.041s"
+  },
+  {
     "testId": "tests.e2e.cli.graphql_cmd.test_graphql_cli_smoke.TestGraphQLCLIStandalone::test_graphql_schema_discovery",
-    "duration": "0.091s"
+    "duration": "0.094s"
   },
   {
     "testId": "tests.e2e.cli.ingest_cmd.test_timeseries_rollback::test_timeseries_rollback",
-    "duration": "4.657s"
+    "duration": "4.840s"
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_instance2instance_smoke::test_incoming_references_are_rewritten",
-    "duration": "4.521s"
+    "duration": "4.245s"
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_instance2instance_smoke::test_instance2instance_rewrites_lineage_and_migrates_aspects",
-    "duration": "4.280s"
+    "duration": "4.553s"
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_instance2instance_smoke::test_merge_mode_carries_and_rewrites_fine_grained_lineage",
-    "duration": "9.451s"
+    "duration": "9.102s"
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_scenarios_smoke::test_assertion_reference_is_rewritten",
-    "duration": "5.902s"
+    "duration": "6.504s"
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_scenarios_smoke::test_container_migration_regenerates_instance",
@@ -561,67 +573,67 @@
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_scenarios_smoke::test_dataplatform2instance_assigns_instance_and_carries_aspects",
-    "duration": "6.379s"
+    "duration": "5.950s"
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_scenarios_smoke::test_preserve_leaves_existing_target_untouched",
-    "duration": "5.593s"
+    "duration": "6.019s"
   },
   {
     "testId": "tests.e2e.cli.migrate_cmd.test_migrate_scenarios_smoke::test_urns_mapping_full_scenario",
-    "duration": "10.804s"
+    "duration": "13.991s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchBasic::test_facets_only",
-    "duration": "0.261s"
+    "duration": "0.629s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchBasic::test_json_result_structure",
-    "duration": "0.406s"
+    "duration": "0.575s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchBasic::test_limit_respected",
-    "duration": "2.001s"
+    "duration": "1.969s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchBasic::test_table_format",
-    "duration": "0.405s"
+    "duration": "0.377s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchBasic::test_urns_only_format",
-    "duration": "0.279s"
+    "duration": "0.234s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchBasic::test_wildcard_returns_json",
-    "duration": "10.139s"
+    "duration": "2.759s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchDiagnose::test_diagnose_json_structure",
-    "duration": "0.157s"
+    "duration": "0.455s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchDiagnose::test_diagnose_keyword_connected",
-    "duration": "0.182s"
+    "duration": "0.434s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchDiagnose::test_diagnose_semantic_section_has_expected_keys",
-    "duration": "1.326s"
+    "duration": "1.553s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchDiagnose::test_diagnose_text_exits_cleanly",
-    "duration": "2.190s"
+    "duration": "2.293s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchDryRun::test_dry_run_offline",
-    "duration": "2.231s"
+    "duration": "2.065s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchDryRun::test_dry_run_shows_compiled_filter",
-    "duration": "0.044s"
+    "duration": "0.147s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchDryRun::test_dry_run_with_projection_shows_query",
-    "duration": "1.095s"
+    "duration": "1.300s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchErrorHandling::test_conflicting_filters_exit_code_2",
@@ -629,11 +641,11 @@
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchErrorHandling::test_describe_filter_subcommand",
-    "duration": "1.336s"
+    "duration": "1.030s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchErrorHandling::test_invalid_limit_exit_code_2",
-    "duration": "5.604s"
+    "duration": "2.103s"
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchErrorHandling::test_invalid_offset_exit_code_2",
@@ -645,107 +657,107 @@
   },
   {
     "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchErrorHandling::test_list_filters_subcommand",
-    "duration": "0.003s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFilterCombinations::test_comma_or_logic_returns_union",
-    "duration": "0.603s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFilterCombinations::test_complex_filters_json_and",
-    "duration": "0.627s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFilterCombinations::test_multiple_filters_are_anded",
-    "duration": "2.421s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_entity_type_filter_narrows_results",
-    "duration": "1.716s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_chart_returns_only_charts",
-    "duration": "0.375s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_corpuser_returns_only_corpusers",
-    "duration": "0.136s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_dashboard_returns_only_dashboards",
-    "duration": "0.143s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_dataset_returns_only_datasets",
-    "duration": "2.053s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByPlatform::test_filter_bigquery_returns_bigquery_datasets",
-    "duration": "0.369s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByPlatform::test_filter_snowflake_excludes_bigquery",
-    "duration": "1.178s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByPlatform::test_filter_snowflake_returns_snowflake_datasets",
-    "duration": "2.271s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchPagination::test_offset_returns_different_results",
-    "duration": "2.727s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchPagination::test_total_is_consistent_across_pages",
-    "duration": "1.740s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchProjectionLive::test_minimal_projection_urn_only",
-    "duration": "2.059s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchProjectionLive::test_projection_reduces_payload",
-    "duration": "1.489s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchWhereFilter::test_where_and_narrows_results",
-    "duration": "0.259s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchWhereFilter::test_where_in_list",
-    "duration": "1.741s"
-  },
-  {
-    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchWhereFilter::test_where_platform_eq",
-    "duration": "1.629s"
-  },
-  {
-    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_duplicate_user",
-    "duration": "3.103s"
-  },
-  {
-    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_id_different_from_email",
-    "duration": "2.740s"
-  },
-  {
-    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_with_admin_role",
-    "duration": "3.834s"
-  },
-  {
-    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_with_both_id_and_flag",
     "duration": "0.002s"
   },
   {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFilterCombinations::test_comma_or_logic_returns_union",
+    "duration": "0.273s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFilterCombinations::test_complex_filters_json_and",
+    "duration": "1.425s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFilterCombinations::test_multiple_filters_are_anded",
+    "duration": "2.345s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_entity_type_filter_narrows_results",
+    "duration": "1.545s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_chart_returns_only_charts",
+    "duration": "0.295s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_corpuser_returns_only_corpusers",
+    "duration": "0.118s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_dashboard_returns_only_dashboards",
+    "duration": "0.119s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByEntityType::test_filter_dataset_returns_only_datasets",
+    "duration": "2.985s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByPlatform::test_filter_bigquery_returns_bigquery_datasets",
+    "duration": "0.176s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByPlatform::test_filter_snowflake_excludes_bigquery",
+    "duration": "1.168s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchFiltersByPlatform::test_filter_snowflake_returns_snowflake_datasets",
+    "duration": "2.223s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchPagination::test_offset_returns_different_results",
+    "duration": "2.832s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchPagination::test_total_is_consistent_across_pages",
+    "duration": "1.954s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchProjectionLive::test_minimal_projection_urn_only",
+    "duration": "2.199s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchProjectionLive::test_projection_reduces_payload",
+    "duration": "1.367s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchWhereFilter::test_where_and_narrows_results",
+    "duration": "0.418s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchWhereFilter::test_where_in_list",
+    "duration": "1.967s"
+  },
+  {
+    "testId": "tests.e2e.cli.search_cmd.test_search_cmd.TestSearchWhereFilter::test_where_platform_eq",
+    "duration": "2.338s"
+  },
+  {
+    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_duplicate_user",
+    "duration": "3.239s"
+  },
+  {
+    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_id_different_from_email",
+    "duration": "3.357s"
+  },
+  {
+    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_with_admin_role",
+    "duration": "3.567s"
+  },
+  {
+    "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_with_both_id_and_flag",
+    "duration": "0.003s"
+  },
+  {
     "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_with_editor_role",
-    "duration": "4.632s"
+    "duration": "3.623s"
   },
   {
     "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_with_explicit_id",
-    "duration": "3.128s"
+    "duration": "2.657s"
   },
   {
     "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_with_reader_role",
-    "duration": "6.909s"
+    "duration": "3.417s"
   },
   {
     "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_without_id_or_flag",
@@ -757,159 +769,175 @@
   },
   {
     "testId": "tests.e2e.cli.user_cmd.test_user_add::test_user_add_without_role",
-    "duration": "13.954s"
+    "duration": "6.505s"
   },
   {
     "testId": "tests.e2e.cli.user_groups_cmd.test_group_cmd::test_group_upsert",
-    "duration": "3.580s"
+    "duration": "3.346s"
   },
   {
     "testId": "tests.e2e.cli.user_groups_cmd.test_group_cmd::test_long_name_group",
-    "duration": "0.123s"
+    "duration": "0.168s"
   },
   {
     "testId": "tests.e2e.cli.user_groups_cmd.test_user_cmd::test_user_upsert",
-    "duration": "2.939s"
+    "duration": "2.947s"
   },
   {
     "testId": "tests.e2e.containers.container_entities_batching_test::test_container_entities_counts_are_batched_and_correct",
-    "duration": "3.695s"
+    "duration": "11.227s"
   },
   {
     "testId": "tests.e2e.containers.container_entities_batching_test::test_container_entities_counts_correct_across_chunk_boundary",
-    "duration": "1.071s"
+    "duration": "1.077s"
   },
   {
     "testId": "tests.e2e.containers.container_entities_batching_test::test_container_entities_direct_path_matches_batched_total",
-    "duration": "1.081s"
+    "duration": "1.103s"
   },
   {
     "testId": "tests.e2e.containers.container_entities_batching_test::test_container_entities_filters_are_applied",
-    "duration": "1.060s"
+    "duration": "1.056s"
   },
   {
     "testId": "tests.e2e.containers.container_entities_batching_test::test_container_entities_survives_large_query_normalization",
-    "duration": "1.331s"
+    "duration": "1.574s"
   },
   {
     "testId": "tests.e2e.containers.containers_test::test_get_full_container",
-    "duration": "3.267s"
+    "duration": "3.912s"
   },
   {
     "testId": "tests.e2e.containers.containers_test::test_get_parent_container",
-    "duration": "1.308s"
-  },
-  {
-    "testId": "tests.e2e.containers.containers_test::test_update_container",
-    "duration": "2.600s"
-  },
-  {
-    "testId": "tests.e2e.data_process_instance.test_data_process_instance::test_search_dpi",
-    "duration": "2.931s"
-  },
-  {
-    "testId": "tests.e2e.database.test_database::test_mysql_deadlock_gap_locking",
-    "duration": "8.055s"
-  },
-  {
-    "testId": "tests.e2e.datapack.test_datapack_smoke.TestDatapackCLI::test_datapack_info",
-    "duration": "0.011s"
-  },
-  {
-    "testId": "tests.e2e.datapack.test_datapack_smoke.TestDatapackCLI::test_datapack_list",
-    "duration": "0.038s"
-  },
-  {
-    "testId": "tests.e2e.datapack.test_datapack_smoke.TestDemoDataBootstrap::test_load_and_unload_isolation_pack",
-    "duration": "7.620s"
-  },
-  {
-    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_dashboards",
-    "duration": "1.449s"
-  },
-  {
-    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_datasets",
-    "duration": "31.652s"
-  },
-  {
-    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_glossary_terms",
-    "duration": "1.620s"
-  },
-  {
-    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_structured_properties",
-    "duration": "18.236s"
-  },
-  {
-    "testId": "tests.e2e.dataproduct.test_dataproduct::test_batch_add_to_data_products",
-    "duration": "1.807s"
-  },
-  {
-    "testId": "tests.e2e.dataproduct.test_dataproduct::test_batch_remove_from_data_products",
-    "duration": "3.548s"
-  },
-  {
-    "testId": "tests.e2e.dataproduct.test_dataproduct::test_create_data_product",
-    "duration": "6.909s"
-  },
-  {
-    "testId": "tests.e2e.dataproduct.test_dataproduct::test_delete_domain_with_associated_data_product",
-    "duration": "4.484s"
-  },
-  {
-    "testId": "tests.e2e.dataproduct.test_dataproduct_hierarchy_delete::test_parent_delete_is_refused_until_child_is_released",
-    "duration": "5.965s"
-  },
-  {
-    "testId": "tests.e2e.delete.delete_test::test_delete_reference",
-    "duration": "4.722s"
-  },
-  {
-    "testId": "tests.e2e.delete.delete_test::test_hard_delete_role_detaches_access",
-    "duration": "3.173s"
-  },
-  {
-    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_batched_matches_one_per_request",
-    "duration": "11.923s"
-  },
-  {
-    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_batched_mixed_present_and_absent",
-    "duration": "4.626s"
-  },
-  {
-    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_duplicate_urns_in_one_request",
-    "duration": "1.032s"
-  },
-  {
-    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_large_batch_all_present",
-    "duration": "1.033s"
-  },
-  {
-    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_soft_deleted_entity_still_exists",
     "duration": "1.034s"
   },
   {
+    "testId": "tests.e2e.containers.containers_test::test_update_container",
+    "duration": "2.861s"
+  },
+  {
+    "testId": "tests.e2e.data_process_instance.test_data_process_instance::test_search_dpi",
+    "duration": "2.772s"
+  },
+  {
+    "testId": "tests.e2e.database.test_database::test_mysql_deadlock_gap_locking",
+    "duration": "10.717s"
+  },
+  {
+    "testId": "tests.e2e.datapack.test_datapack_smoke.TestDatapackCLI::test_datapack_info",
+    "duration": "0.016s"
+  },
+  {
+    "testId": "tests.e2e.datapack.test_datapack_smoke.TestDatapackCLI::test_datapack_list",
+    "duration": "0.034s"
+  },
+  {
+    "testId": "tests.e2e.datapack.test_datapack_smoke.TestDemoDataBootstrap::test_load_and_unload_isolation_pack",
+    "duration": "10.995s"
+  },
+  {
+    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_dashboards",
+    "duration": "1.575s"
+  },
+  {
+    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_datasets",
+    "duration": "31.303s"
+  },
+  {
+    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_glossary_terms",
+    "duration": "1.527s"
+  },
+  {
+    "testId": "tests.e2e.datapack.test_datapack_smoke.TestShowcaseData::test_showcase_has_structured_properties",
+    "duration": "13.094s"
+  },
+  {
+    "testId": "tests.e2e.dataproduct.test_dataproduct::test_batch_add_to_data_products",
+    "duration": "9.308s"
+  },
+  {
+    "testId": "tests.e2e.dataproduct.test_dataproduct::test_batch_remove_from_data_products",
+    "duration": "30.747s"
+  },
+  {
+    "testId": "tests.e2e.dataproduct.test_dataproduct::test_create_data_product",
+    "duration": "18.725s"
+  },
+  {
+    "testId": "tests.e2e.dataproduct.test_dataproduct::test_delete_domain_with_associated_data_product",
+    "duration": "5.351s"
+  },
+  {
+    "testId": "tests.e2e.dataproduct.test_dataproduct_hierarchy_delete::test_parent_delete_is_refused_until_child_is_released",
+    "duration": "7.380s"
+  },
+  {
+    "testId": "tests.e2e.delete.delete_assertion_cascade_test::test_delete_entity_privilege_alone_hard_deletes_dataset_with_assertion",
+    "duration": "16.911s"
+  },
+  {
+    "testId": "tests.e2e.delete.delete_assertion_cascade_test::test_hard_delete_dataset_deletes_its_dbt_assertion",
+    "duration": "2.227s"
+  },
+  {
+    "testId": "tests.e2e.delete.delete_assertion_cascade_test::test_hard_delete_keeps_assertion_that_targets_another_dataset",
+    "duration": "1.215s"
+  },
+  {
+    "testId": "tests.e2e.delete.delete_assertion_cascade_test::test_openapi_hard_delete_dataset_deletes_only_its_assertion",
+    "duration": "10.433s"
+  },
+  {
+    "testId": "tests.e2e.delete.delete_test::test_delete_reference",
+    "duration": "4.976s"
+  },
+  {
+    "testId": "tests.e2e.delete.delete_test::test_hard_delete_role_detaches_access",
+    "duration": "4.848s"
+  },
+  {
+    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_batched_matches_one_per_request",
+    "duration": "10.284s"
+  },
+  {
+    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_batched_mixed_present_and_absent",
+    "duration": "5.385s"
+  },
+  {
+    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_duplicate_urns_in_one_request",
+    "duration": "1.035s"
+  },
+  {
+    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_large_batch_all_present",
+    "duration": "1.303s"
+  },
+  {
+    "testId": "tests.e2e.delete.entity_exists_batching_test::test_exists_soft_deleted_entity_still_exists",
+    "duration": "1.188s"
+  },
+  {
     "testId": "tests.e2e.deprecation.deprecation_test::test_update_deprecation_all_fields",
-    "duration": "5.667s"
+    "duration": "5.346s"
   },
   {
     "testId": "tests.e2e.deprecation.deprecation_test::test_update_deprecation_partial_fields",
-    "duration": "2.911s"
+    "duration": "2.382s"
   },
   {
     "testId": "tests.e2e.dev_tooling.test_dev_tooling::test_dev_feature_flag_single_lookup",
-    "duration": "0.009s"
+    "duration": "0.015s"
   },
   {
     "testId": "tests.e2e.dev_tooling.test_dev_tooling::test_dev_feature_flag_unknown_name_returns_404",
-    "duration": "0.011s"
+    "duration": "0.013s"
   },
   {
     "testId": "tests.e2e.dev_tooling.test_dev_tooling::test_dev_feature_flags_accessible_without_auth",
-    "duration": "0.011s"
+    "duration": "0.009s"
   },
   {
     "testId": "tests.e2e.dev_tooling.test_dev_tooling::test_dev_feature_flags_contain_stable_keys",
-    "duration": "0.007s"
+    "duration": "0.009s"
   },
   {
     "testId": "tests.e2e.dev_tooling.test_dev_tooling::test_dev_feature_flags_endpoint_is_active",
@@ -917,27 +945,27 @@
   },
   {
     "testId": "tests.e2e.domains.domain_entities_batching_test::test_domain_entities_counts_are_batched_and_correct",
-    "duration": "3.403s"
+    "duration": "2.916s"
   },
   {
     "testId": "tests.e2e.domains.domains_test::test_create_list_get_domain",
-    "duration": "3.753s"
+    "duration": "3.999s"
   },
   {
     "testId": "tests.e2e.domains.domains_test::test_delete_parent_domain_immediately_after_child_deletion",
-    "duration": "4.067s"
+    "duration": "4.417s"
   },
   {
     "testId": "tests.e2e.domains.domains_test::test_set_unset_domain",
-    "duration": "4.036s"
+    "duration": "4.391s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestContainer::test_container_parent_containers_hierarchy",
-    "duration": "2.669s"
+    "duration": "2.886s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestContainer::test_container_relationships_direct_children",
-    "duration": "1.470s"
+    "duration": "1.514s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestDomain::test_domain_cache_metrics_when_isolated",
@@ -945,111 +973,111 @@
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestDomain::test_domain_parent_domains_hierarchy",
-    "duration": "30.101s"
+    "duration": "7.150s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestDomain::test_domain_sync_move_reflects_in_parent_domains",
-    "duration": "9.994s"
+    "duration": "9.673s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestGlossary::test_glossary_cache_metrics_when_isolated",
-    "duration": "0.003s"
+    "duration": "0.001s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestGlossary::test_glossary_deep_hierarchy_within_bundled_max_depth",
-    "duration": "3.059s"
+    "duration": "2.932s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestGlossary::test_glossary_parent_nodes_hierarchy",
-    "duration": "2.729s"
+    "duration": "2.896s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestGlossary::test_glossary_sync_reparent_reflects_in_parent_nodes",
-    "duration": "25.876s"
+    "duration": "16.674s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestMembership::test_add_group_members_adds_every_user_in_one_mutation",
-    "duration": "12.678s"
+    "duration": "14.578s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestMembership::test_corp_group_incoming_members_after_native_add",
-    "duration": "8.587s"
+    "duration": "9.034s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestMembership::test_corp_group_incoming_members_immediately_after_add_second_member",
-    "duration": "5.602s"
+    "duration": "5.819s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestMembership::test_membership_relationships_idempotent_for_isolated_user",
-    "duration": "18.008s"
+    "duration": "18.678s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestMembership::test_migration_converts_existing_members_when_group_becomes_native",
-    "duration": "15.429s"
+    "duration": "15.184s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestMembership::test_remove_group_members_revokes_legacy_membership",
-    "duration": "12.928s"
+    "duration": "13.795s"
   },
   {
     "testId": "tests.e2e.entity_graph_cache.test_entity_graph_cache.TestMembership::test_session_user_dual_group_types_labeled_correctly",
-    "duration": "16.310s"
+    "duration": "15.263s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_all_versions_hidden_no_effective_latest",
-    "duration": "5.923s"
+    "duration": "6.207s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_all_versions_hidden_then_one_returns",
-    "duration": "7.471s"
+    "duration": "7.649s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_draft_returning_when_newer_version_exists",
-    "duration": "7.558s"
+    "duration": "7.727s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_latest_going_draft_promotes_sibling",
-    "duration": "10.131s"
+    "duration": "7.504s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_new_version_created_while_latest_hidden",
-    "duration": "6.639s"
+    "duration": "12.612s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_returning_from_draft_repromotes_and_demotes_sibling",
-    "duration": "6.421s"
+    "duration": "12.855s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_search_visibility_tracks_effective_latest",
-    "duration": "6.646s"
+    "duration": "9.734s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_single_version_goes_draft_is_demoted",
-    "duration": "13.983s"
+    "duration": "3.445s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_effective_latest_versioning.TestEffectiveLatestVersioning::test_single_version_returns_from_draft_is_repromoted",
-    "duration": "5.669s"
+    "duration": "8.132s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_glossary_term_new_version::test_new_version_inherits_metadata_and_starts_as_draft",
-    "duration": "30.879s"
+    "duration": "20.592s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_glossary_versioning::test_glossary_term_point_in_time_retrieval",
-    "duration": "3.037s"
+    "duration": "3.018s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_glossary_versioning::test_glossary_term_v1_is_initial_latest",
-    "duration": "1.575s"
+    "duration": "1.562s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_glossary_versioning::test_glossary_term_version_history_via_graphql",
-    "duration": "3.202s"
+    "duration": "3.005s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_glossary_versioning::test_glossary_term_version_promotion",
-    "duration": "3.325s"
+    "duration": "2.963s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning::test_link_unlink_three_versions_unlink_and_relink",
@@ -1061,607 +1089,635 @@
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_ingest::test_ingest_many_versions",
-    "duration": "2.685s"
+    "duration": "7.746s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_ingest::test_ingest_version_properties",
-    "duration": "0.232s"
+    "duration": "0.332s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_ingest::test_ingest_version_properties_alphanumeric",
-    "duration": "0.189s"
+    "duration": "0.473s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_ingest::test_ingest_version_properties_version_set_new_latest",
-    "duration": "0.167s"
+    "duration": "0.538s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_ingest::test_ingest_version_properties_version_set_not_latest",
-    "duration": "0.166s"
+    "duration": "0.412s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_timeline::test_get_timeline_version_set_superset_of_single_entity",
-    "duration": "0.181s"
+    "duration": "0.113s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_timeline::test_get_timeline_with_version_set_returns_all_versions",
-    "duration": "0.035s"
+    "duration": "0.026s"
   },
   {
     "testId": "tests.e2e.entity_versioning.test_versioning_timeline::test_get_timeline_without_version_set",
-    "duration": "1.742s"
+    "duration": "1.790s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_assign_and_remove_form",
-    "duration": "16.483s"
+    "duration": "23.943s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_assign_form_across_entity_types",
-    "duration": "8.208s"
+    "duration": "7.488s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_assign_form_is_idempotent",
-    "duration": "7.346s"
+    "duration": "7.117s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_assign_form_rejects_batch_with_missing_entity",
-    "duration": "4.588s"
+    "duration": "4.931s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_assign_form_reports_every_missing_entity",
-    "duration": "3.891s"
+    "duration": "3.643s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_assign_form_tolerates_duplicate_urns",
-    "duration": "5.045s"
+    "duration": "5.356s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_remove_form_never_assigned_is_noop",
-    "duration": "4.568s"
+    "duration": "5.102s"
   },
   {
     "testId": "tests.e2e.forms.forms_test::test_batch_remove_form_only_affects_named_form",
-    "duration": "10.739s"
+    "duration": "11.061s"
   },
   {
     "testId": "tests.e2e.frontend.test_static_asset_encodings::test_hashed_js_asset_encodings_prefer_brotli_then_gzip",
-    "duration": "0.092s"
+    "duration": "0.098s"
   },
   {
     "testId": "tests.e2e.glossary.glossary_children_count_test::test_children_count_is_correct_for_a_batch_of_sibling_nodes",
-    "duration": "8.663s"
+    "duration": "3.220s"
   },
   {
     "testId": "tests.e2e.glossary.parent_nodes_batching_test::test_parent_nodes_batched_chains_stay_with_their_term",
-    "duration": "3.116s"
+    "duration": "3.298s"
   },
   {
     "testId": "tests.e2e.glossary.parent_nodes_batching_test::test_parent_nodes_batched_matches_one_per_request",
-    "duration": "10.852s"
+    "duration": "9.952s"
   },
   {
     "testId": "tests.e2e.glossary.parent_nodes_batching_test::test_parent_nodes_duplicate_terms_in_one_request",
-    "duration": "1.099s"
+    "duration": "1.319s"
   },
   {
     "testId": "tests.e2e.glossary.parent_nodes_batching_test::test_parent_nodes_full_depth_resolved",
-    "duration": "1.059s"
+    "duration": "1.233s"
   },
   {
     "testId": "tests.e2e.graph.test_graph_client::test_get_aspect_v2",
-    "duration": "1.721s"
+    "duration": "2.130s"
   },
   {
     "testId": "tests.e2e.graph.test_graph_client::test_get_entities_v3",
-    "duration": "0.016s"
+    "duration": "0.020s"
   },
   {
     "testId": "tests.e2e.graph.test_graph_client::test_get_entity_aspect_specs",
-    "duration": "0.312s"
+    "duration": "0.486s"
   },
   {
     "testId": "tests.e2e.graph.test_graph_client::test_graph_relationships",
-    "duration": "3.534s"
+    "duration": "3.721s"
   },
   {
     "testId": "tests.e2e.identity.test_group_membership_lifecycle::test_membership_converges_after_group_delete_and_recreate",
-    "duration": "17.105s"
+    "duration": "17.191s"
   },
   {
     "testId": "tests.e2e.incidents.health_batch_test::test_batched_incident_health",
-    "duration": "2.103s"
+    "duration": "2.110s"
   },
   {
     "testId": "tests.e2e.incidents.health_batch_test::test_incident_health_survives_soft_deleted_asset",
-    "duration": "9.116s"
+    "duration": "8.357s"
   },
   {
     "testId": "tests.e2e.incidents.incidents_test::test_list_dataset_incidents",
-    "duration": "5.559s"
+    "duration": "5.215s"
   },
   {
     "testId": "tests.e2e.incidents.incidents_test::test_raise_resolve_incident",
-    "duration": "7.535s"
+    "duration": "7.283s"
   },
   {
     "testId": "tests.e2e.institutional_memory.institutional_memory_test::test_add_institutional_memory",
-    "duration": "4.205s"
+    "duration": "4.091s"
   },
   {
     "testId": "tests.e2e.institutional_memory.institutional_memory_test::test_get_institutional_memory",
-    "duration": "3.605s"
+    "duration": "4.595s"
   },
   {
     "testId": "tests.e2e.institutional_memory.institutional_memory_test::test_remove_institutional_memory",
-    "duration": "4.259s"
+    "duration": "5.011s"
   },
   {
     "testId": "tests.e2e.institutional_memory.institutional_memory_test::test_update_institutional_memory",
-    "duration": "4.713s"
+    "duration": "4.004s"
   },
   {
     "testId": "tests.e2e.institutional_memory.institutional_memory_test::test_upsert_institutional_memory",
-    "duration": "4.505s"
+    "duration": "3.915s"
   },
   {
     "testId": "tests.e2e.knowledge.document_change_history_test::test_document_change_history",
-    "duration": "3.614s"
+    "duration": "3.500s"
   },
   {
     "testId": "tests.e2e.knowledge.document_change_history_test::test_document_change_history_empty",
-    "duration": "3.634s"
+    "duration": "3.615s"
   },
   {
     "testId": "tests.e2e.knowledge.document_change_history_test::test_document_change_history_with_time_range",
-    "duration": "3.391s"
+    "duration": "3.506s"
   },
   {
     "testId": "tests.e2e.knowledge.document_search_filter_test::test_related_documents_shows_context_only_documents",
-    "duration": "4.550s"
+    "duration": "14.856s"
   },
   {
     "testId": "tests.e2e.knowledge.document_search_filter_test::test_search_across_entities_filters_documents",
-    "duration": "8.375s"
+    "duration": "7.929s"
   },
   {
     "testId": "tests.e2e.knowledge.document_search_filter_test::test_search_documents_filters_hidden_context_documents",
-    "duration": "8.092s"
+    "duration": "8.080s"
   },
   {
     "testId": "tests.e2e.knowledge.document_search_filter_test::test_search_documents_shows_owned_unpublished",
-    "duration": "8.896s"
+    "duration": "8.401s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_create_document",
-    "duration": "12.389s"
+    "duration": "6.630s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_create_document_with_owners",
-    "duration": "5.989s"
+    "duration": "4.265s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_get_document",
-    "duration": "12.352s"
+    "duration": "5.234s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_move_document",
-    "duration": "11.639s"
+    "duration": "6.703s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_search_documents",
-    "duration": "8.207s"
+    "duration": "5.504s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_update_document_contents",
-    "duration": "10.762s"
+    "duration": "4.353s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_update_document_status",
-    "duration": "13.997s"
+    "duration": "8.663s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_update_document_subtype",
-    "duration": "7.714s"
+    "duration": "4.537s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_crud.TestDocumentCrudAndMutations::test_update_related_entities",
-    "duration": "8.894s"
+    "duration": "3.958s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_hierarchy_settings.TestDocumentHierarchyAndSettings::test_context_documents_for_dataset",
-    "duration": "8.918s"
+    "duration": "9.219s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_hierarchy_settings.TestDocumentHierarchyAndSettings::test_document_settings",
-    "duration": "10.920s"
+    "duration": "11.172s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_hierarchy_settings.TestDocumentHierarchyAndSettings::test_parent_documents_hierarchy",
-    "duration": "4.310s"
+    "duration": "4.853s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_hierarchy_settings.TestDocumentHierarchyAndSettings::test_search_ownership_filtering",
-    "duration": "9.774s"
+    "duration": "9.834s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_search_history.TestDocumentSearchAndHistory::test_change_history",
-    "duration": "5.749s"
+    "duration": "5.724s"
   },
   {
     "testId": "tests.e2e.knowledge.test_document_search_history.TestDocumentSearchAndHistory::test_search_documents_with_filters",
-    "duration": "6.221s"
+    "duration": "7.384s"
   },
   {
     "testId": "tests.e2e.knowledge.test_okf_reimport::test_okf_reimport_preserves_datahub_edits",
-    "duration": "0.516s"
+    "duration": "0.862s"
+  },
+  {
+    "testId": "tests.e2e.knowledge.test_okf_search::test_okf_description_is_full_text_searchable",
+    "duration": "0.727s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[application_create.py]",
-    "duration": "2.906s"
+    "duration": "3.713s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[application_query_rest_api.py]",
-    "duration": "0.834s"
+    "duration": "0.642s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[assertion_create_field_uniqueness.py]",
-    "duration": "0.854s"
+    "duration": "0.671s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[assertion_create_freshness.py]",
-    "duration": "0.858s"
+    "duration": "0.698s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[assertion_create_schema.py]",
-    "duration": "1.060s"
+    "duration": "0.605s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[assertion_create_sql_metric.py]",
-    "duration": "0.968s"
+    "duration": "0.735s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[assertion_create_volume_rows.py]",
-    "duration": "0.710s"
+    "duration": "0.527s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[business_attribute_create.py]",
-    "duration": "1.089s"
+    "duration": "0.678s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[business_attribute_query.py]",
-    "duration": "0.842s"
+    "duration": "0.850s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[chart_create_simple.py]",
-    "duration": "1.087s"
+    "duration": "0.601s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[chart_read.py]",
-    "duration": "0.686s"
+    "duration": "0.582s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[container_create.py]",
-    "duration": "1.068s"
+    "duration": "0.758s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[container_create_database.py]",
-    "duration": "0.938s"
+    "duration": "0.633s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[container_create_schema.py]",
-    "duration": "1.251s"
+    "duration": "0.653s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[corpgroup_create.py]",
-    "duration": "1.006s"
+    "duration": "0.550s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[corpgroup_query_rest_api.py]",
-    "duration": "0.677s"
+    "duration": "0.535s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[corpuser_create_basic.py]",
-    "duration": "0.676s"
+    "duration": "0.703s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dashboard_create_simple.py]",
-    "duration": "0.840s"
+    "duration": "0.605s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dashboard_read.py]",
-    "duration": "0.693s"
+    "duration": "0.569s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[data_platform_create.py]",
-    "duration": "0.618s"
+    "duration": "0.463s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[data_process_instance_create_simple.py]",
-    "duration": "3.050s"
+    "duration": "2.993s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[datacontract_create_basic.py]",
-    "duration": "0.759s"
+    "duration": "0.673s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dataflow_create.py]",
-    "duration": "0.449s"
+    "duration": "0.471s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dataflow_query_rest.py]",
-    "duration": "0.385s"
+    "duration": "0.656s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dataflow_read.py]",
-    "duration": "0.513s"
+    "duration": "0.381s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[datajob_create_basic.py]",
-    "duration": "0.389s"
+    "duration": "0.509s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[datajob_create_full.py]",
-    "duration": "0.452s"
+    "duration": "0.572s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[datajob_query_rest.py]",
-    "duration": "0.405s"
+    "duration": "0.484s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[datajob_read.py]",
-    "duration": "0.340s"
+    "duration": "0.450s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dataproduct_create.py]",
-    "duration": "0.620s"
+    "duration": "0.692s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dataproduct_query_rest.py]",
-    "duration": "0.330s"
+    "duration": "0.376s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[dataset_create_with_structured_properties.py]",
-    "duration": "0.534s"
+    "duration": "0.496s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[domain_create.py]",
-    "duration": "0.436s"
+    "duration": "0.440s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[domain_create_nested.py]",
-    "duration": "0.386s"
+    "duration": "0.551s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[ermodelrelationship_create_basic.py]",
-    "duration": "0.460s"
+    "duration": "0.754s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[glossary_node_create.py]",
-    "duration": "0.384s"
+    "duration": "0.761s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[glossary_term_create.py]",
-    "duration": "0.444s"
+    "duration": "0.687s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[glossary_term_create_simple.py]",
-    "duration": "0.379s"
+    "duration": "0.596s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[incident_create.py]",
-    "duration": "0.375s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_create.py]",
-    "duration": "0.360s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_read.py]",
-    "duration": "0.348s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_table_create.py]",
-    "duration": "0.356s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_table_read.py]",
-    "duration": "0.330s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_create.py]",
-    "duration": "0.397s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_create_full.py]",
-    "duration": "0.469s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_deployment_create.py]",
-    "duration": "0.351s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_group_create.py]",
-    "duration": "0.379s"
-  },
-  {
-    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_group_read.py]",
     "duration": "0.413s"
   },
   {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_create.py]",
+    "duration": "0.355s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_read.py]",
+    "duration": "0.454s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_table_create.py]",
+    "duration": "0.434s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlfeature_table_read.py]",
+    "duration": "0.371s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_create.py]",
+    "duration": "0.439s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_create_full.py]",
+    "duration": "0.399s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_deployment_create.py]",
+    "duration": "0.385s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_group_create.py]",
+    "duration": "0.478s"
+  },
+  {
+    "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_group_read.py]",
+    "duration": "0.385s"
+  },
+  {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_query_rest_api.py]",
-    "duration": "0.427s"
+    "duration": "0.440s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlmodel_read.py]",
-    "duration": "0.419s"
+    "duration": "0.448s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlprimarykey_create.py]",
-    "duration": "0.323s"
+    "duration": "0.358s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlprimarykey_query_rest.py]",
-    "duration": "0.362s"
+    "duration": "0.409s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[mlprimarykey_read.py]",
-    "duration": "0.336s"
+    "duration": "0.389s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[notebook_create.py]",
-    "duration": "0.325s"
+    "duration": "0.384s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[ownership_type_create_custom.py]",
-    "duration": "0.350s"
+    "duration": "0.356s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[ownership_type_query_rest.py]",
-    "duration": "0.322s"
+    "duration": "0.355s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[platform_instance_create.py]",
-    "duration": "0.315s"
+    "duration": "0.340s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[query_create.py]",
-    "duration": "0.327s"
+    "duration": "0.406s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[role_create.py]",
-    "duration": "0.361s"
+    "duration": "0.337s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[role_query.py]",
-    "duration": "0.374s"
+    "duration": "0.325s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[search_filter_by_domain.py]",
-    "duration": "0.380s"
+    "duration": "0.545s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[structured_property_create_basic.py]",
-    "duration": "1.023s"
+    "duration": "0.763s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[tag_create_basic.py]",
-    "duration": "0.584s"
+    "duration": "0.529s"
   },
   {
     "testId": "tests.e2e.library_examples.test_library_examples::test_library_example[tag_query_rest.py]",
-    "duration": "0.430s"
+    "duration": "0.377s"
   },
   {
     "testId": "tests.e2e.lineage.test_datajob_lineage_patch::test_procedure_lineage_patch_preserves_manual_edges",
-    "duration": "4.592s"
+    "duration": "4.475s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage::test_lineage_via_node[1-LineageStyle.DATASET_JOB_DATASET]",
-    "duration": "7.528s"
+    "duration": "3.465s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage::test_lineage_via_node[1-LineageStyle.DATASET_QUERY_DATASET]",
-    "duration": "6.050s"
+    "duration": "3.577s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage::test_lineage_via_node[2-LineageStyle.DATASET_JOB_DATASET]",
-    "duration": "7.319s"
+    "duration": "4.671s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage::test_lineage_via_node[2-LineageStyle.DATASET_QUERY_DATASET]",
-    "duration": "6.672s"
+    "duration": "4.696s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage::test_lineage_via_node[3-LineageStyle.DATASET_JOB_DATASET]",
-    "duration": "9.756s"
+    "duration": "6.284s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage::test_lineage_via_node[3-LineageStyle.DATASET_QUERY_DATASET]",
-    "duration": "10.200s"
+    "duration": "5.779s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_counts_by_materialization",
-    "duration": "1.901s"
+    "duration": "1.838s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_counts_filter_by_parent",
-    "duration": "0.038s"
+    "duration": "0.029s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_counts_filter_by_platform",
-    "duration": "0.017s"
+    "duration": "0.020s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_counts_ignore_as_hops_for_schema_fields",
-    "duration": "1.839s"
+    "duration": "1.782s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_counts_reject_unservable_graph_query",
-    "duration": "0.012s"
+    "duration": "0.011s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_counts_with_lineage_time_window",
-    "duration": "0.030s"
+    "duration": "0.027s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_include_soft_deleted_is_ignored_off_the_graph",
-    "duration": "0.410s"
+    "duration": "0.348s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_counts::test_validation_drops_columns_whose_parent_has_no_schema",
-    "duration": "0.092s"
+    "duration": "0.038s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_sdk::test_column_level_lineage",
-    "duration": "0.075s"
+    "duration": "0.040s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_sdk::test_column_level_lineage_from_schema_field",
-    "duration": "0.208s"
+    "duration": "0.171s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_sdk::test_filtered_column_level_lineage",
-    "duration": "0.045s"
+    "duration": "0.037s"
   },
   {
     "testId": "tests.e2e.lineage.test_lineage_sdk::test_table_level_lineage",
-    "duration": "2.368s"
+    "duration": "27.444s"
+  },
+  {
+    "testId": "tests.e2e.managed_ingestion.ingestion_source_run_events_test::test_list_filters_by_last_run_status",
+    "duration": "8.087s"
+  },
+  {
+    "testId": "tests.e2e.managed_ingestion.ingestion_source_run_events_test::test_list_sorts_by_last_run",
+    "duration": "9.739s"
+  },
+  {
+    "testId": "tests.e2e.managed_ingestion.ingestion_source_run_events_test::test_older_run_finishing_late_keeps_the_latest_run",
+    "duration": "7.047s"
+  },
+  {
+    "testId": "tests.e2e.managed_ingestion.ingestion_source_run_events_test::test_rollback_of_the_last_success_restores_the_previous_one",
+    "duration": "14.176s"
+  },
+  {
+    "testId": "tests.e2e.managed_ingestion.ingestion_source_run_events_test::test_run_event_does_not_create_missing_source",
+    "duration": "0.011s"
+  },
+  {
+    "testId": "tests.e2e.managed_ingestion.ingestion_source_run_events_test::test_run_summary_does_not_create_missing_source",
+    "duration": "0.007s"
   },
   {
     "testId": "tests.e2e.managed_ingestion.managed_ingestion_test::test_create_list_get_ingestion_execution_request",
-    "duration": "11.913s"
+    "duration": "12.143s"
   },
   {
     "testId": "tests.e2e.managed_ingestion.managed_ingestion_test::test_create_list_get_remove_ingestion_source",
-    "duration": "6.023s"
+    "duration": "5.947s"
   },
   {
     "testId": "tests.e2e.managed_ingestion.managed_ingestion_test::test_create_list_get_remove_secret",
-    "duration": "16.354s"
+    "duration": "17.797s"
   },
   {
     "testId": "tests.e2e.managed_ingestion.managed_ingestion_test::test_secret_roundtrip_preserves_json_credentials_with_newlines_and_slashes",
-    "duration": "3.171s"
+    "duration": "3.579s"
   },
   {
     "testId": "tests.e2e.managed_ingestion.managed_ingestion_test::test_secret_roundtrip_preserves_passwords_and_connection_strings_with_special_chars",
-    "duration": "2.921s"
+    "duration": "2.961s"
   },
   {
     "testId": "tests.e2e.mcp.mcp_test::test_garbage_token_rejected",
-    "duration": "0.034s"
+    "duration": "0.019s"
   },
   {
     "testId": "tests.e2e.mcp.mcp_test::test_get_me_through_frontend[legacy]",
-    "duration": "1.944s"
+    "duration": "1.843s"
   },
   {
     "testId": "tests.e2e.mcp.mcp_test::test_get_me_through_frontend[modern]",
-    "duration": "0.099s"
+    "duration": "0.060s"
   },
   {
     "testId": "tests.e2e.mcp.mcp_test::test_no_token",
-    "duration": "0.018s"
+    "duration": "0.016s"
   },
   {
     "testId": "tests.e2e.mcp.mcp_test::test_rebinding_request_rejected",
@@ -1669,235 +1725,235 @@
   },
   {
     "testId": "tests.e2e.metrics.test_metrics::test_usage_aggregation_micrometer_export",
-    "duration": "19.886s"
+    "duration": "22.559s"
   },
   {
     "testId": "tests.e2e.metrics.test_queue_ingest_usage::test_queue_ingest_metadata_ingest_metric_on_mce",
-    "duration": "23.212s"
+    "duration": "23.250s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationActiveIdentities::test_usage_aggregation_admin_active_identities",
-    "duration": "1.087s"
+    "duration": "4.136s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationActiveIdentities::test_usage_aggregation_regular_user_active_identities",
-    "duration": "22.919s"
+    "duration": "34.045s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationAdminSessions::test_usage_aggregation_admin_actor_class_and_tags",
-    "duration": "7.470s"
+    "duration": "8.901s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationAdminSessions::test_usage_aggregation_configured_admin_actor_class",
-    "duration": "8.328s"
+    "duration": "6.790s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationAdminSessions::test_usage_aggregation_fresh_admin_session_login",
-    "duration": "8.674s"
+    "duration": "10.273s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationByteMetrics::test_usage_aggregation_graphql_output_bytes",
-    "duration": "7.114s"
+    "duration": "10.137s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationByteMetrics::test_usage_aggregation_openapi_read_and_search",
-    "duration": "5.215s"
+    "duration": "11.525s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationByteMetrics::test_usage_aggregation_openapi_search_output_bytes",
-    "duration": "9.163s"
+    "duration": "9.178s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationGraphqlOutputDedup::test_usage_aggregation_graphql_output_bytes_not_double_counted",
-    "duration": "24.828s"
+    "duration": "20.696s"
   },
   {
     "testId": "tests.e2e.metrics.test_usage_aggregation_audit.TestUsageAggregationPatTraffic::test_usage_aggregation_pat_authenticated_traffic",
-    "duration": "19.557s"
+    "duration": "17.181s"
   },
   {
     "testId": "tests.e2e.ml_models.test_ml_models::test_create_ml_models",
-    "duration": "1.999s"
+    "duration": "1.829s"
   },
   {
     "testId": "tests.e2e.object_storage.test_object_storage::test_documentation_file_upload_gated_without_presigned_urls",
-    "duration": "1.041s"
+    "duration": "1.033s"
   },
   {
     "testId": "tests.e2e.object_storage.test_object_storage::test_get_presigned_upload_url_rejects_local_provider",
-    "duration": "2.625s"
+    "duration": "2.550s"
   },
   {
     "testId": "tests.e2e.object_storage.test_object_storage::test_object_storage_config_exposed_in_system_info",
-    "duration": "0.106s"
-  },
-  {
-    "testId": "tests.e2e.odcs.test_odcs_ingestion::test_odcs_v32_contract_end_to_end",
-    "duration": "7.696s"
-  },
-  {
-    "testId": "tests.e2e.openapi.test_openapi::test_openapi",
-    "duration": "30.853s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_elasticsearch",
-    "duration": "1.559s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_kafka",
-    "duration": "3.671s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_mixpanel",
-    "duration": "0.001s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_pgqueue",
-    "duration": "0.005s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v2.test_timeseries_scroll::test_timeseries_scroll_no_scrollid_on_last_page",
-    "duration": "5.572s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v2.test_timeseries_scroll::test_timeseries_scroll_pagination_no_duplicates",
-    "duration": "5.839s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v2.test_timeseries_scroll::test_timeseries_scroll_returns_scrollid",
-    "duration": "5.567s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_aspects_empty_returns_all_aspects",
-    "duration": "0.227s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_aspects_none_returns_urns_only",
-    "duration": "0.060s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_aspects_single_returns_only_that_aspect",
-    "duration": "0.040s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_basic",
-    "duration": "6.955s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_by_entity_type",
-    "duration": "0.106s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_by_multiple_entity_types",
-    "duration": "0.057s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_filter_is_applied",
-    "duration": "0.042s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_pagination",
-    "duration": "0.089s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_parallel_slicing",
-    "duration": "0.114s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_with_query",
-    "duration": "0.101s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_with_sort_criteria",
-    "duration": "0.048s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_with_system_metadata",
-    "duration": "0.056s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_all_edges_around_urn",
-    "duration": "2.146s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_datajob_directions",
-    "duration": "0.050s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_downstream_of_upstream_node",
     "duration": "0.065s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_feature_directions",
-    "duration": "0.050s"
+    "testId": "tests.e2e.odcs.test_odcs_ingestion::test_odcs_v32_contract_end_to_end",
+    "duration": "7.466s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_no_urns_returns_lineage_edges",
-    "duration": "0.037s"
+    "testId": "tests.e2e.openapi.test_openapi::test_openapi",
+    "duration": "29.517s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_pagination",
-    "duration": "0.123s"
+    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_elasticsearch",
+    "duration": "4.617s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_produces_source_is_upstream",
+    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_kafka",
+    "duration": "4.444s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_mixpanel",
+    "duration": "0.002s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v1.test_tracking::test_tracking_api_pgqueue",
+    "duration": "0.004s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v2.test_timeseries_scroll::test_timeseries_scroll_no_scrollid_on_last_page",
+    "duration": "5.489s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v2.test_timeseries_scroll::test_timeseries_scroll_pagination_no_duplicates",
+    "duration": "5.682s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v2.test_timeseries_scroll::test_timeseries_scroll_returns_scrollid",
+    "duration": "5.670s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_aspects_empty_returns_all_aspects",
+    "duration": "0.307s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_aspects_none_returns_urns_only",
+    "duration": "0.070s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_aspects_single_returns_only_that_aspect",
+    "duration": "0.047s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_basic",
+    "duration": "6.495s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_by_entity_type",
+    "duration": "0.092s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_by_multiple_entity_types",
+    "duration": "0.072s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_filter_is_applied",
+    "duration": "0.035s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_pagination",
+    "duration": "0.078s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_parallel_slicing",
+    "duration": "0.122s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_with_query",
+    "duration": "0.125s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_with_sort_criteria",
+    "duration": "0.055s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_entities::test_scroll_entities_with_system_metadata",
     "duration": "0.051s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_relationship_types_filter",
-    "duration": "0.026s"
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_all_edges_around_urn",
+    "duration": "2.155s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_basic",
-    "duration": "6.977s"
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_datajob_directions",
+    "duration": "0.073s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_by_type_consumes",
-    "duration": "0.027s"
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_downstream_of_upstream_node",
+    "duration": "0.083s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_by_type_derived_from",
-    "duration": "0.043s"
-  },
-  {
-    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_by_type_downstream",
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_feature_directions",
     "duration": "0.060s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_destination_urns_and_filter_equivalent",
-    "duration": "0.052s"
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_no_urns_returns_lineage_edges",
+    "duration": "0.032s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_pagination",
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_pagination",
+    "duration": "0.120s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_produces_source_is_upstream",
+    "duration": "0.065s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_lineage::test_scroll_lineage_relationship_types_filter",
+    "duration": "0.037s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_basic",
+    "duration": "9.816s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_by_type_consumes",
     "duration": "0.050s"
   },
   {
-    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_source_urns_and_filter_equivalent",
+    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_by_type_derived_from",
+    "duration": "0.044s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_by_type_downstream",
+    "duration": "0.065s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_destination_urns_and_filter_equivalent",
+    "duration": "0.056s"
+  },
+  {
+    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_pagination",
     "duration": "0.052s"
   },
   {
+    "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_source_urns_and_filter_equivalent",
+    "duration": "0.063s"
+  },
+  {
     "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_with_destination_types",
-    "duration": "0.039s"
+    "duration": "0.073s"
   },
   {
     "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_with_destination_urns",
-    "duration": "0.025s"
+    "duration": "0.036s"
   },
   {
     "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_with_direction_incoming",
-    "duration": "0.048s"
+    "duration": "0.037s"
   },
   {
     "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_with_direction_outgoing",
-    "duration": "0.027s"
+    "duration": "0.031s"
   },
   {
     "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_with_edge_filter",
-    "duration": "0.027s"
+    "duration": "0.046s"
   },
   {
     "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_with_source_types",
-    "duration": "0.044s"
+    "duration": "0.053s"
   },
   {
     "testId": "tests.e2e.openapi.v3.test_scroll_relationships::test_scroll_relationships_with_source_urns",
@@ -1909,167 +1965,167 @@
   },
   {
     "testId": "tests.e2e.patch.test_datajob_patches::test_custom_properties_patch[openapi_graph_client]",
-    "duration": "0.287s"
+    "duration": "0.447s"
   },
   {
     "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_add_fine_grained_lineage[graph_client]",
-    "duration": "0.126s"
+    "duration": "0.111s"
   },
   {
     "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_add_fine_grained_lineage[openapi_graph_client]",
-    "duration": "0.108s"
+    "duration": "0.140s"
   },
   {
     "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_inputoutput_dataset_patch[graph_client]",
-    "duration": "0.174s"
+    "duration": "0.239s"
   },
   {
     "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_inputoutput_dataset_patch[openapi_graph_client]",
-    "duration": "0.261s"
+    "duration": "0.244s"
   },
   {
     "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_multiple_inputoutput_dataset_patch[graph_client]",
-    "duration": "0.155s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_multiple_inputoutput_dataset_patch[openapi_graph_client]",
-    "duration": "0.151s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_ownership_patch[graph_client]",
-    "duration": "3.127s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_ownership_patch[openapi_graph_client]",
-    "duration": "0.516s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_set_fine_grained_lineages[graph_client]",
-    "duration": "0.127s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_set_fine_grained_lineages[openapi_graph_client]",
-    "duration": "0.158s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_tags_patch[graph_client]",
-    "duration": "0.285s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_tags_patch[openapi_graph_client]",
-    "duration": "0.221s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_dataset_terms_patch[graph_client]",
-    "duration": "0.242s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_datajob_patches::test_dataset_terms_patch[openapi_graph_client]",
-    "duration": "0.208s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_add_attributed_tag_is_idempotent[graph_client]",
-    "duration": "0.326s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_add_attributed_tag_is_idempotent[openapi_graph_client]",
-    "duration": "0.202s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_attributed_duplicates_survive_unrelated_tag_patch[graph_client]",
-    "duration": "0.558s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_attributed_duplicates_survive_unrelated_tag_patch[openapi_graph_client]",
-    "duration": "0.634s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_attribution_based_tag_patch[graph_client]",
-    "duration": "0.485s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_attribution_based_tag_patch[openapi_graph_client]",
-    "duration": "0.529s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_custom_properties_patch[graph_client]",
-    "duration": "0.496s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_custom_properties_patch[openapi_graph_client]",
-    "duration": "0.401s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_add_fine_grained_lineage[graph_client]",
-    "duration": "0.360s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_add_fine_grained_lineage[openapi_graph_client]",
-    "duration": "0.353s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_ownership_patch[graph_client]",
-    "duration": "3.004s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_ownership_patch[openapi_graph_client]",
-    "duration": "0.642s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_set_fine_grained_lineages[graph_client]",
-    "duration": "0.431s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_set_fine_grained_lineages[openapi_graph_client]",
-    "duration": "0.381s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_tags_patch[graph_client]",
-    "duration": "0.617s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_tags_patch[openapi_graph_client]",
-    "duration": "0.458s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_terms_patch[graph_client]",
-    "duration": "0.541s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_terms_patch[openapi_graph_client]",
-    "duration": "0.414s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_upstream_lineage_patch[graph_client]",
-    "duration": "0.449s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_upstream_lineage_patch[openapi_graph_client]",
-    "duration": "0.468s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_documentation_patch[graph_client]",
-    "duration": "0.243s"
-  },
-  {
-    "testId": "tests.e2e.patch.test_dataset_patches::test_documentation_patch[openapi_graph_client]",
     "duration": "0.201s"
   },
   {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_multiple_inputoutput_dataset_patch[openapi_graph_client]",
+    "duration": "0.241s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_ownership_patch[graph_client]",
+    "duration": "3.509s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_ownership_patch[openapi_graph_client]",
+    "duration": "0.338s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_set_fine_grained_lineages[graph_client]",
+    "duration": "0.132s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_set_fine_grained_lineages[openapi_graph_client]",
+    "duration": "0.130s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_tags_patch[graph_client]",
+    "duration": "0.265s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_datajob_tags_patch[openapi_graph_client]",
+    "duration": "0.263s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_dataset_terms_patch[graph_client]",
+    "duration": "0.361s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_datajob_patches::test_dataset_terms_patch[openapi_graph_client]",
+    "duration": "0.441s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_add_attributed_tag_is_idempotent[graph_client]",
+    "duration": "0.120s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_add_attributed_tag_is_idempotent[openapi_graph_client]",
+    "duration": "0.128s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_attributed_duplicates_survive_unrelated_tag_patch[graph_client]",
+    "duration": "0.215s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_attributed_duplicates_survive_unrelated_tag_patch[openapi_graph_client]",
+    "duration": "0.199s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_attribution_based_tag_patch[graph_client]",
+    "duration": "0.152s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_attribution_based_tag_patch[openapi_graph_client]",
+    "duration": "0.136s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_custom_properties_patch[graph_client]",
+    "duration": "0.325s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_custom_properties_patch[openapi_graph_client]",
+    "duration": "0.325s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_add_fine_grained_lineage[graph_client]",
+    "duration": "0.191s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_add_fine_grained_lineage[openapi_graph_client]",
+    "duration": "0.152s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_ownership_patch[graph_client]",
+    "duration": "3.215s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_ownership_patch[openapi_graph_client]",
+    "duration": "0.443s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_set_fine_grained_lineages[graph_client]",
+    "duration": "0.151s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_set_fine_grained_lineages[openapi_graph_client]",
+    "duration": "0.130s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_tags_patch[graph_client]",
+    "duration": "0.328s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_tags_patch[openapi_graph_client]",
+    "duration": "0.265s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_terms_patch[graph_client]",
+    "duration": "0.255s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_terms_patch[openapi_graph_client]",
+    "duration": "0.197s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_upstream_lineage_patch[graph_client]",
+    "duration": "0.228s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_dataset_upstream_lineage_patch[openapi_graph_client]",
+    "duration": "0.232s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_documentation_patch[graph_client]",
+    "duration": "0.173s"
+  },
+  {
+    "testId": "tests.e2e.patch.test_dataset_patches::test_documentation_patch[openapi_graph_client]",
+    "duration": "0.173s"
+  },
+  {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_patch_multiple_new_fields_merges_with_existing[graph_client]",
-    "duration": "0.269s"
+    "duration": "0.178s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_patch_multiple_new_fields_merges_with_existing[openapi_graph_client]",
-    "duration": "0.479s"
+    "duration": "0.208s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_tag_patch_on_new_field_preserves_fieldpath[graph_client]",
-    "duration": "0.347s"
+    "duration": "0.163s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_tag_patch_on_new_field_preserves_fieldpath[openapi_graph_client]",
-    "duration": "0.177s"
+    "duration": "0.159s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_tags_attribution_patch[graph_client]",
@@ -2081,19 +2137,19 @@
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_tags_patch[graph_client]",
-    "duration": "0.543s"
+    "duration": "0.241s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_tags_patch[openapi_graph_client]",
-    "duration": "0.803s"
+    "duration": "0.243s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_term_patch_on_new_field_preserves_fieldpath[graph_client]",
-    "duration": "0.212s"
+    "duration": "0.142s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_term_patch_on_new_field_preserves_fieldpath[openapi_graph_client]",
-    "duration": "0.153s"
+    "duration": "0.123s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_terms_attribution_patch[openapi_graph_client]",
@@ -2101,119 +2157,119 @@
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_terms_patch[graph_client]",
-    "duration": "0.734s"
+    "duration": "0.255s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_field_terms_patch[openapi_graph_client]",
-    "duration": "0.636s"
+    "duration": "0.298s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_ownership_multi_type_urn_patch[graph_client]",
-    "duration": "0.383s"
+    "duration": "0.210s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_ownership_multi_type_urn_patch[openapi_graph_client]",
-    "duration": "0.384s"
+    "duration": "0.226s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_remove_all_documentation[graph_client]",
-    "duration": "0.204s"
+    "duration": "0.149s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_remove_all_documentation[openapi_graph_client]",
-    "duration": "0.176s"
+    "duration": "0.185s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_remove_without_attribution_deletes_all_entries[graph_client]",
-    "duration": "0.154s"
+    "duration": "0.211s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_remove_without_attribution_deletes_all_entries[openapi_graph_client]",
-    "duration": "0.265s"
+    "duration": "0.182s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_unattributed_and_attributed_tag_coexist[graph_client]",
-    "duration": "0.306s"
+    "duration": "0.177s"
   },
   {
     "testId": "tests.e2e.patch.test_dataset_patches::test_unattributed_and_attributed_tag_coexist[openapi_graph_client]",
-    "duration": "0.215s"
+    "duration": "0.219s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_add_remove_via_domain_associations_patch_updates_domains[graph_client]",
-    "duration": "0.399s"
+    "duration": "0.760s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_add_remove_via_domain_associations_patch_updates_domains[openapi_graph_client]",
-    "duration": "0.314s"
+    "duration": "0.316s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_add_remove_via_domain_associations_upsert_updates_domains[graph_client]",
-    "duration": "0.302s"
+    "duration": "0.276s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_add_remove_via_domain_associations_upsert_updates_domains[openapi_graph_client]",
-    "duration": "0.324s"
+    "duration": "0.269s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_add_remove_via_domains_updates_domain_associations[graph_client]",
-    "duration": "3.740s"
+    "duration": "3.994s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_add_remove_via_domains_updates_domain_associations[openapi_graph_client]",
-    "duration": "0.441s"
+    "duration": "0.632s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_propagated_domains_ordered_after_manual[graph_client]",
-    "duration": "0.132s"
+    "duration": "0.225s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_propagated_domains_ordered_after_manual[openapi_graph_client]",
-    "duration": "0.144s"
+    "duration": "0.194s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_read_modify_write_associations_updates_domains[graph_client]",
-    "duration": "0.174s"
+    "duration": "0.250s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_read_modify_write_associations_updates_domains[openapi_graph_client]",
-    "duration": "0.212s"
+    "duration": "0.263s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_read_modify_write_domains_updates_associations[graph_client]",
-    "duration": "0.235s"
+    "duration": "0.290s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_read_modify_write_domains_updates_associations[openapi_graph_client]",
-    "duration": "0.181s"
+    "duration": "0.230s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_updating_both_domains_and_domain_associations_errors[graph_client]",
-    "duration": "0.176s"
+    "duration": "0.191s"
   },
   {
     "testId": "tests.e2e.patch.test_domain_patches::test_updating_both_domains_and_domain_associations_errors[openapi_graph_client]",
-    "duration": "0.140s"
+    "duration": "0.206s"
   },
   {
     "testId": "tests.e2e.pgqueue.test_messaging_operations::test_consumer_registration_lifecycle",
-    "duration": "0.005s"
+    "duration": "0.004s"
   },
   {
     "testId": "tests.e2e.pgqueue.test_messaging_operations::test_list_registered_consumers",
-    "duration": "0.006s"
+    "duration": "0.004s"
   },
   {
     "testId": "tests.e2e.pgqueue.test_messaging_operations::test_mcl_timeseries_consumer_lag_detailed",
-    "duration": "0.006s"
+    "duration": "0.005s"
   },
   {
     "testId": "tests.e2e.pgqueue.test_messaging_operations::test_mcl_versioned_consumer_lag_detailed",
-    "duration": "0.007s"
+    "duration": "0.004s"
   },
   {
     "testId": "tests.e2e.pgqueue.test_messaging_operations::test_mcp_consumer_lag_detailed",
-    "duration": "0.007s"
+    "duration": "0.004s"
   },
   {
     "testId": "tests.e2e.pgqueue.test_messaging_operations::test_messaging_transport_reports_pgqueue",
@@ -2221,191 +2277,191 @@
   },
   {
     "testId": "tests.e2e.pgqueue.test_messaging_operations::test_reset_stuck_ahead_consumer_offsets",
-    "duration": "0.005s"
+    "duration": "0.004s"
   },
   {
     "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_listing_by_resource_type",
-    "duration": "2.138s"
+    "duration": "1.578s"
   },
   {
     "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_listing_complex_queries",
-    "duration": "1.758s"
+    "duration": "1.578s"
   },
   {
     "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_non_existent",
-    "duration": "0.026s"
-  },
-  {
-    "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_read_write",
-    "duration": "1.550s"
-  },
-  {
-    "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_search",
-    "duration": "1.728s"
-  },
-  {
-    "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_urn_secondary_key",
-    "duration": "1.540s"
-  },
-  {
-    "testId": "tests.e2e.policies.test_policies::test_frontend_policy_operations",
-    "duration": "9.176s"
-  },
-  {
-    "testId": "tests.e2e.policies.test_policy_eval_perf::test_domains_page_perf_with_domain_scoped_policies[10-20]",
-    "duration": "26.238s"
-  },
-  {
-    "testId": "tests.e2e.policies.test_policy_eval_perf::test_domains_page_perf_with_domain_scoped_policies[100-50]",
-    "duration": "38.289s"
-  },
-  {
-    "testId": "tests.e2e.privileges.test_privileges::test_privilege_from_group_role_can_create_and_manage_secret",
-    "duration": "40.889s"
-  },
-  {
-    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_manage_ingestion_source",
-    "duration": "4.874s"
-  },
-  {
-    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_manage_policies",
-    "duration": "6.074s"
-  },
-  {
-    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_manage_secrets",
-    "duration": "9.237s"
-  },
-  {
-    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_revoke_personal_access_tokens",
-    "duration": "6.643s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_multiple_unknown_fragments_and_fields",
-    "duration": "0.062s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_nonexistent_type_fragment_stripped",
-    "duration": "0.102s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_query_with_variables_and_operation_name",
-    "duration": "0.100s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_schema_cached_across_calls",
-    "duration": "0.048s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_search_query_with_known_entity_types",
-    "duration": "0.174s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_simple_query_passes_through",
-    "duration": "4.640s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_strip_false_still_works",
-    "duration": "0.033s"
-  },
-  {
-    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_strip_false_with_bad_field_fails",
     "duration": "0.036s"
   },
   {
+    "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_read_write",
+    "duration": "1.565s"
+  },
+  {
+    "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_search",
+    "duration": "1.508s"
+  },
+  {
+    "testId": "tests.e2e.platform_resources.test_platform_resource::test_platform_resource_urn_secondary_key",
+    "duration": "1.469s"
+  },
+  {
+    "testId": "tests.e2e.policies.test_policies::test_frontend_policy_operations",
+    "duration": "8.989s"
+  },
+  {
+    "testId": "tests.e2e.policies.test_policy_eval_perf::test_domains_page_perf_with_domain_scoped_policies[10-20]",
+    "duration": "24.252s"
+  },
+  {
+    "testId": "tests.e2e.policies.test_policy_eval_perf::test_domains_page_perf_with_domain_scoped_policies[100-50]",
+    "duration": "33.578s"
+  },
+  {
+    "testId": "tests.e2e.privileges.test_privileges::test_privilege_from_group_role_can_create_and_manage_secret",
+    "duration": "40.653s"
+  },
+  {
+    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_manage_ingestion_source",
+    "duration": "5.995s"
+  },
+  {
+    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_manage_policies",
+    "duration": "4.553s"
+  },
+  {
+    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_manage_secrets",
+    "duration": "12.162s"
+  },
+  {
+    "testId": "tests.e2e.privileges.test_privileges::test_privilege_to_create_and_revoke_personal_access_tokens",
+    "duration": "7.518s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_multiple_unknown_fragments_and_fields",
+    "duration": "0.039s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_nonexistent_type_fragment_stripped",
+    "duration": "0.033s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_query_with_variables_and_operation_name",
+    "duration": "0.050s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_schema_cached_across_calls",
+    "duration": "0.027s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_search_query_with_known_entity_types",
+    "duration": "0.082s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_simple_query_passes_through",
+    "duration": "0.462s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_strip_false_still_works",
+    "duration": "0.012s"
+  },
+  {
+    "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_strip_false_with_bad_field_fails",
+    "duration": "0.024s"
+  },
+  {
     "testId": "tests.e2e.query_projection.test_query_projection_smoke::test_unknown_field_on_known_type_stripped",
-    "duration": "0.067s"
+    "duration": "0.035s"
   },
   {
     "testId": "tests.e2e.read_only.test_analytics::test_analytics_chart_is_accessible",
-    "duration": "2.122s"
+    "duration": "1.263s"
   },
   {
     "testId": "tests.e2e.read_only.test_analytics::test_highlights_is_accessible",
-    "duration": "1.381s"
+    "duration": "1.081s"
   },
   {
     "testId": "tests.e2e.read_only.test_analytics::test_metadata_analytics_chart_is_accessible",
-    "duration": "1.333s"
+    "duration": "1.230s"
   },
   {
     "testId": "tests.e2e.read_only.test_dataproduct::test_dataproduct_search_works",
-    "duration": "1.101s"
+    "duration": "1.215s"
   },
   {
     "testId": "tests.e2e.read_only.test_ingestion_list::test_policies_are_accessible",
-    "duration": "1.716s"
+    "duration": "1.104s"
   },
   {
     "testId": "tests.e2e.read_only.test_lineage_apis::test_scroll_across_lineage_api",
-    "duration": "2.148s"
+    "duration": "2.290s"
   },
   {
     "testId": "tests.e2e.read_only.test_lineage_apis::test_search_across_lineage_api",
-    "duration": "2.475s"
+    "duration": "2.457s"
   },
   {
     "testId": "tests.e2e.read_only.test_policies::test_policies_are_accessible",
-    "duration": "1.176s"
+    "duration": "1.202s"
   },
   {
     "testId": "tests.e2e.read_only.test_search::test_openapi_v3_entity",
-    "duration": "89.195s"
+    "duration": "47.168s"
   },
   {
     "testId": "tests.e2e.read_only.test_search::test_search_works",
-    "duration": "5.843s"
+    "duration": "8.064s"
   },
   {
     "testId": "tests.e2e.read_only.test_services_up::test_gms_config_accessible",
-    "duration": "0.035s"
+    "duration": "0.048s"
   },
   {
     "testId": "tests.e2e.restli.restli_test::test_gms_delete_mcp",
-    "duration": "0.071s"
+    "duration": "0.112s"
   },
   {
     "testId": "tests.e2e.restli.restli_test::test_gms_ignore_unknown_dashboard_info",
-    "duration": "0.035s"
+    "duration": "0.043s"
   },
   {
     "testId": "tests.e2e.restli.test_restli_batch_ingestion::test_async_ingest_attributes_caller",
-    "duration": "1.315s"
+    "duration": "1.611s"
   },
   {
     "testId": "tests.e2e.restli.test_restli_batch_ingestion::test_restli_batch_ingestion_async",
-    "duration": "1.597s"
+    "duration": "1.633s"
   },
   {
     "testId": "tests.e2e.restli.test_restli_batch_ingestion::test_restli_batch_ingestion_exception_async",
-    "duration": "0.288s"
+    "duration": "0.383s"
   },
   {
     "testId": "tests.e2e.restli.test_restli_batch_ingestion::test_restli_batch_ingestion_exception_sync",
-    "duration": "0.010s"
+    "duration": "0.030s"
   },
   {
     "testId": "tests.e2e.restli.test_restli_batch_ingestion::test_restli_batch_ingestion_sync",
-    "duration": "0.088s"
+    "duration": "0.095s"
   },
   {
     "testId": "tests.e2e.schema_fields.test_schemafields::test_schema_field_gql_mapper_for_charts",
-    "duration": "1.836s"
+    "duration": "1.803s"
   },
   {
     "testId": "tests.e2e.search.test_lineage_search_index_fields::test_lineage_search_index_fields_with_lineage",
-    "duration": "2.792s"
+    "duration": "3.029s"
   },
   {
     "testId": "tests.e2e.search.test_lineage_search_index_fields::test_lineage_search_index_fields_without_lineage",
-    "duration": "1.262s"
+    "duration": "1.133s"
   },
   {
     "testId": "tests.e2e.search.test_lineage_search_index_fields::test_upstream_dataset_search_index_fields",
-    "duration": "1.392s"
+    "duration": "1.115s"
   },
   {
     "testId": "tests.e2e.search.test_search_projection.TestSearchProjection::test_dataset_properties_projection",
-    "duration": "0.229s"
+    "duration": "0.231s"
   },
   {
     "testId": "tests.e2e.search.test_search_projection.TestSearchProjection::test_default_query_no_projection",
@@ -2413,39 +2469,43 @@
   },
   {
     "testId": "tests.e2e.search.test_search_projection.TestSearchProjection::test_facets_always_present",
-    "duration": "0.214s"
+    "duration": "0.153s"
   },
   {
     "testId": "tests.e2e.search.test_search_projection.TestSearchProjection::test_minimal_projection",
-    "duration": "0.516s"
+    "duration": "0.556s"
   },
   {
     "testId": "tests.e2e.search.test_search_projection.TestSearchProjection::test_platform_fields_fragment_projection",
-    "duration": "0.146s"
+    "duration": "0.177s"
   },
   {
     "testId": "tests.e2e.search.test_search_projection.TestSearchProjection::test_projection_reduces_payload",
-    "duration": "2.106s"
+    "duration": "1.585s"
   },
   {
     "testId": "tests.e2e.semantic.test_classical_embedding_provider.TestClassicalEmbeddingProvider::test_classical_embeddings_generated_with_expected_model_key",
-    "duration": "26.850s"
+    "duration": "0.001s"
   },
   {
     "testId": "tests.e2e.semantic.test_classical_embedding_provider.TestClassicalEmbeddingProvider::test_embedding_provider_type_is_classical",
-    "duration": "14.372s"
+    "duration": "0.002s"
   },
   {
     "testId": "tests.e2e.semantic.test_classical_embedding_provider.TestClassicalEmbeddingProvider::test_end_to_end_semantic_search_with_classical_provider",
-    "duration": "49.936s"
+    "duration": "49.957s"
   },
   {
     "testId": "tests.e2e.semantic.test_classical_embedding_provider.TestClassicalEmbeddingProvider::test_semantic_template_serves_document_search",
-    "duration": "60.004s"
+    "duration": "59.899s"
   },
   {
     "testId": "tests.e2e.semantic.test_classical_embedding_provider.TestClassicalEmbeddingProvider::test_similarity_template_finds_documents_similar_to_a_urn",
-    "duration": "60.049s"
+    "duration": "30.135s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_config_fingerprint.TestConfigFingerprint::test_chunking_max_characters_change_triggers_reprocessing",
+    "duration": "0.001s"
   },
   {
     "testId": "tests.e2e.semantic.test_config_fingerprint.TestConfigFingerprint::test_chunking_strategy_change_triggers_reprocessing",
@@ -2453,211 +2513,227 @@
   },
   {
     "testId": "tests.e2e.semantic.test_current_offset_api::test_get_current_offset_no_params",
-    "duration": "2.011s"
+    "duration": "1.330s"
   },
   {
     "testId": "tests.e2e.semantic.test_current_offset_api::test_offset_behavior_without_lookback",
-    "duration": "1.008s"
+    "duration": "2.094s"
   },
   {
     "testId": "tests.e2e.semantic.test_current_offset_api::test_poll_with_retrieved_offset",
-    "duration": "0.360s"
+    "duration": "2.036s"
   },
   {
     "testId": "tests.e2e.semantic.test_event_driven_docs.TestEventDrivenDocumentIngestion::test_event_driven_document_update",
     "duration": "0.001s"
   },
   {
-    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_embedding_provider_type_is_local",
-    "duration": "3.094s"
-  },
-  {
-    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_end_to_end_semantic_search_with_local_provider",
-    "duration": "80.029s"
-  },
-  {
-    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_local_embedding_server_reachable",
-    "duration": "12.667s"
-  },
-  {
-    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_local_embeddings_generated_with_correct_model_key",
-    "duration": "56.787s"
-  },
-  {
-    "testId": "tests.e2e.semantic.test_semantic_search.TestSemanticSearchWithIngestion::test_end_to_end_ingestion_and_semantic_search",
-    "duration": "0.029s"
-  },
-  {
-    "testId": "tests.e2e.service_accounts.test_service_accounts::test_create_access_token_for_service_account",
-    "duration": "6.841s"
-  },
-  {
-    "testId": "tests.e2e.service_accounts.test_service_accounts::test_create_list_get_delete_service_account",
-    "duration": "8.045s"
-  },
-  {
-    "testId": "tests.e2e.service_accounts.test_service_accounts::test_delete_nonexistent_service_account",
-    "duration": "1.316s"
-  },
-  {
-    "testId": "tests.e2e.service_accounts.test_service_accounts::test_get_nonexistent_service_account",
-    "duration": "1.285s"
-  },
-  {
-    "testId": "tests.e2e.service_accounts.test_service_accounts::test_list_service_accounts_with_query",
-    "duration": "5.380s"
-  },
-  {
-    "testId": "tests.e2e.service_accounts.test_service_accounts::test_service_account_default_view",
-    "duration": "16.218s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_cursor_from_first_page_continues_on_the_unbatched_path",
-    "duration": "4.786s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_full_page_returns_a_cursor_and_short_page_does_not",
-    "duration": "6.451s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_paging_by_cursor_yields_every_sibling_exactly_once",
-    "duration": "6.869s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_sibling_hit_order_is_stable_across_identical_requests",
-    "duration": "5.676s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_batched_results_attributed_to_own_dataset",
-    "duration": "4.891s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_correct_across_chunk_boundary",
-    "duration": "1.158s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_finds_asymmetric_siblings",
-    "duration": "1.629s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_reports_zero_for_dataset_without_siblings",
-    "duration": "1.143s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_same_urn_with_different_input_not_shared",
-    "duration": "1.617s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_symmetric_pair_resolves_from_both_sides",
-    "duration": "1.123s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_total_counts_all_siblings_while_results_respect_count",
-    "duration": "1.070s"
-  },
-  {
-    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_zero_count_returns_total_only",
-    "duration": "1.091s"
-  },
-  {
-    "testId": "tests.e2e.status.test_glossary_lifecycle_stages.TestGlossaryTermLifecycleStages::test_explicit_stage_filter_bypasses_hidden_exclusion",
-    "duration": "2.946s"
-  },
-  {
-    "testId": "tests.e2e.status.test_glossary_lifecycle_stages.TestGlossaryTermLifecycleStages::test_full_governance_flow",
-    "duration": "10.292s"
-  },
-  {
-    "testId": "tests.e2e.status.test_glossary_lifecycle_stages.TestGlossaryTermLifecycleStages::test_rejection_and_resubmit",
-    "duration": "9.527s"
-  },
-  {
-    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_draft_stage_hidden_from_owner_in_doc_search",
-    "duration": "8.655s"
-  },
-  {
-    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_glossary_term_stage_change_respects_transition_rules",
-    "duration": "11.610s"
-  },
-  {
-    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_hidden_stage_excludes_from_cross_entity_search",
-    "duration": "13.710s"
-  },
-  {
-    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_hidden_stage_visible_to_owner_in_doc_search",
-    "duration": "10.069s"
-  },
-  {
-    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_list_lifecycle_stages_includes_ingested",
-    "duration": "3.938s"
-  },
-  {
-    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_set_lifecycle_stage_mutation",
-    "duration": "10.504s"
-  },
-  {
-    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_visible_stage_remains_in_search",
-    "duration": "8.812s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_delete",
-    "duration": "18.354s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_patch",
-    "duration": "14.269s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_soft_delete_read_mutation",
-    "duration": "8.448s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_soft_delete_search_filter_validation",
-    "duration": "8.537s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_soft_delete_validation",
-    "duration": "5.649s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_yaml_loader",
-    "duration": "15.795s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_properties_list",
-    "duration": "13.681s"
-  },
-  {
-    "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_properties_yaml_load_with_bad_entity_type",
+    "testId": "tests.e2e.semantic.test_event_mode_fallback.TestEventModeFallback::test_fallback_when_no_offsets_first_run",
     "duration": "0.002s"
   },
   {
+    "testId": "tests.e2e.semantic.test_event_mode_fallback.TestEventModeFallback::test_fallback_with_document_urns_specified",
+    "duration": "0.001s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_embedding_provider_type_is_local",
+    "duration": "3.091s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_end_to_end_semantic_search_with_local_provider",
+    "duration": "40.000s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_local_embedding_server_reachable",
+    "duration": "6.755s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_local_embedding_provider.TestLocalEmbeddingProvider::test_local_embeddings_generated_with_correct_model_key",
+    "duration": "61.874s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_semantic_search.TestSemanticSearchWithIngestion::test_end_to_end_ingestion_and_semantic_search",
+    "duration": "0.034s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_stateful_ingestion.TestStatefulIngestion::test_first_run_processes_all_documents",
+    "duration": "0.001s"
+  },
+  {
+    "testId": "tests.e2e.semantic.test_stateful_ingestion.TestStatefulIngestion::test_state_persistence_across_runs",
+    "duration": "0.001s"
+  },
+  {
+    "testId": "tests.e2e.service_accounts.test_service_accounts::test_create_access_token_for_service_account",
+    "duration": "7.063s"
+  },
+  {
+    "testId": "tests.e2e.service_accounts.test_service_accounts::test_create_list_get_delete_service_account",
+    "duration": "8.033s"
+  },
+  {
+    "testId": "tests.e2e.service_accounts.test_service_accounts::test_delete_nonexistent_service_account",
+    "duration": "1.493s"
+  },
+  {
+    "testId": "tests.e2e.service_accounts.test_service_accounts::test_get_nonexistent_service_account",
+    "duration": "1.048s"
+  },
+  {
+    "testId": "tests.e2e.service_accounts.test_service_accounts::test_list_service_accounts_with_query",
+    "duration": "5.575s"
+  },
+  {
+    "testId": "tests.e2e.service_accounts.test_service_accounts::test_service_account_default_view",
+    "duration": "12.741s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_cursor_from_first_page_continues_on_the_unbatched_path",
+    "duration": "2.157s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_full_page_returns_a_cursor_and_short_page_does_not",
+    "duration": "5.160s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_paging_by_cursor_yields_every_sibling_exactly_once",
+    "duration": "5.890s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_sibling_hit_order_is_stable_across_identical_requests",
+    "duration": "6.510s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_batched_results_attributed_to_own_dataset",
+    "duration": "14.933s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_correct_across_chunk_boundary",
+    "duration": "1.270s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_finds_asymmetric_siblings",
+    "duration": "1.737s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_reports_zero_for_dataset_without_siblings",
+    "duration": "1.146s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_same_urn_with_different_input_not_shared",
+    "duration": "1.121s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_symmetric_pair_resolves_from_both_sides",
+    "duration": "1.729s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_total_counts_all_siblings_while_results_respect_count",
+    "duration": "1.429s"
+  },
+  {
+    "testId": "tests.e2e.siblings.siblings_search_batching_test::test_siblings_search_zero_count_returns_total_only",
+    "duration": "1.372s"
+  },
+  {
+    "testId": "tests.e2e.status.test_glossary_lifecycle_stages.TestGlossaryTermLifecycleStages::test_explicit_stage_filter_bypasses_hidden_exclusion",
+    "duration": "3.102s"
+  },
+  {
+    "testId": "tests.e2e.status.test_glossary_lifecycle_stages.TestGlossaryTermLifecycleStages::test_full_governance_flow",
+    "duration": "10.577s"
+  },
+  {
+    "testId": "tests.e2e.status.test_glossary_lifecycle_stages.TestGlossaryTermLifecycleStages::test_rejection_and_resubmit",
+    "duration": "9.194s"
+  },
+  {
+    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_draft_stage_hidden_from_owner_in_doc_search",
+    "duration": "9.629s"
+  },
+  {
+    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_glossary_term_stage_change_respects_transition_rules",
+    "duration": "11.293s"
+  },
+  {
+    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_hidden_stage_excludes_from_cross_entity_search",
+    "duration": "11.925s"
+  },
+  {
+    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_hidden_stage_visible_to_owner_in_doc_search",
+    "duration": "10.325s"
+  },
+  {
+    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_list_lifecycle_stages_includes_ingested",
+    "duration": "3.983s"
+  },
+  {
+    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_set_lifecycle_stage_mutation",
+    "duration": "13.812s"
+  },
+  {
+    "testId": "tests.e2e.status.test_lifecycle_state.TestLifecycleStageAPIs::test_visible_stage_remains_in_search",
+    "duration": "8.954s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_delete",
+    "duration": "17.007s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_patch",
+    "duration": "14.245s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_soft_delete_read_mutation",
+    "duration": "8.043s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_soft_delete_search_filter_validation",
+    "duration": "7.967s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_structured_property_soft_delete_validation",
+    "duration": "5.366s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_dataset_yaml_loader",
+    "duration": "15.731s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_properties_list",
+    "duration": "13.715s"
+  },
+  {
+    "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_properties_yaml_load_with_bad_entity_type",
+    "duration": "0.003s"
+  },
+  {
     "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_property_definition_evolution",
-    "duration": "5.287s"
+    "duration": "5.165s"
   },
   {
     "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_property_double",
-    "duration": "7.098s"
+    "duration": "6.697s"
   },
   {
     "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_property_double_multiple",
-    "duration": "7.175s"
+    "duration": "7.400s"
   },
   {
     "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_property_schema_field",
-    "duration": "6.614s"
+    "duration": "6.482s"
   },
   {
     "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_property_search",
-    "duration": "12.817s"
+    "duration": "12.930s"
   },
   {
     "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_property_string",
-    "duration": "17.591s"
+    "duration": "19.190s"
   },
   {
     "testId": "tests.e2e.structured_properties.test_structured_properties::test_structured_property_string_allowed_values",
-    "duration": "7.421s"
+    "duration": "6.512s"
   },
   {
     "testId": "tests.e2e.structured_properties.test_validator_error_messages::test_validator_rejection_message_propagates_cleanly",
@@ -2665,27 +2741,27 @@
   },
   {
     "testId": "tests.e2e.structured_properties.test_validator_error_messages::test_validator_rejection_over_graphql_is_400_with_validation_source",
-    "duration": "2.426s"
+    "duration": "2.205s"
   },
   {
     "testId": "tests.e2e.tags_and_terms.tags_and_terms_test::test_add_tag",
-    "duration": "11.974s"
+    "duration": "9.122s"
   },
   {
     "testId": "tests.e2e.tags_and_terms.tags_and_terms_test::test_add_tag_to_chart",
-    "duration": "16.117s"
+    "duration": "5.916s"
   },
   {
     "testId": "tests.e2e.tags_and_terms.tags_and_terms_test::test_add_term",
-    "duration": "29.884s"
+    "duration": "6.447s"
   },
   {
     "testId": "tests.e2e.tags_and_terms.tags_and_terms_test::test_update_schemafield",
-    "duration": "36.016s"
+    "duration": "15.758s"
   },
   {
     "testId": "tests.e2e.telemetry.telemetry_test::test_no_client_id",
-    "duration": "0.005s"
+    "duration": "0.006s"
   },
   {
     "testId": "tests.e2e.telemetry.telemetry_test::test_no_telemetry_client_id",
@@ -2693,35 +2769,35 @@
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_actuator_prometheus_no_auth",
-    "duration": "0.067s"
+    "duration": "0.042s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_admin_endpoints_require_privileges",
-    "duration": "11.777s"
+    "duration": "5.338s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_api_token_authentication",
-    "duration": "10.703s"
+    "duration": "6.923s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_authentication_behavior_summary",
-    "duration": "1.431s"
+    "duration": "1.353s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_authentication_priority_and_fallback",
-    "duration": "0.024s"
+    "duration": "0.019s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_config_progressive_disclosure",
-    "duration": "0.105s"
+    "duration": "0.071s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_cross_service_authentication_consistency",
-    "duration": "5.511s"
+    "duration": "2.144s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_excluded_paths_no_auth[/config/search/export]",
-    "duration": "0.007s"
+    "duration": "0.006s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_excluded_paths_no_auth[/config]",
@@ -2729,111 +2805,111 @@
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_excluded_paths_no_auth[/public-iceberg/health]",
-    "duration": "0.033s"
+    "duration": "0.030s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_excluded_paths_no_auth[/schema-registry/subjects]",
-    "duration": "0.022s"
+    "duration": "0.024s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_graphql_endpoint_invalid_token",
-    "duration": "0.028s"
+    "duration": "0.041s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_graphql_endpoint_no_auth",
-    "duration": "0.021s"
+    "duration": "0.024s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_graphql_endpoint_valid_token",
-    "duration": "2.404s"
+    "duration": "2.667s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_graphql_endpoint_via_frontend_uses_gzip",
-    "duration": "1.475s"
+    "duration": "6.523s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_health_endpoint_no_auth",
-    "duration": "3.052s"
+    "duration": "2.973s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_health_endpoint_with_invalid_token",
-    "duration": "0.012s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[Basic dXNlcjpwYXNz]",
-    "duration": "0.015s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[Bearer ]",
-    "duration": "0.017s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[Bearer]",
-    "duration": "0.014s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[InvalidPrefix token]",
-    "duration": "0.013s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[bearer invalid-token]",
-    "duration": "0.018s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/aspects?action=getAspect-GET]",
-    "duration": "0.007s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/entities?action=search-POST]",
-    "duration": "0.013s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/openapi/operations/throttle/requests-GET]",
-    "duration": "0.009s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/openapi/v2/entity/dataset-GET]",
-    "duration": "0.010s"
-  },
-  {
-    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_no_auth[/aspects?action=getAspect-GET]",
     "duration": "0.011s"
   },
   {
-    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_no_auth[/entities?action=search-POST]",
+    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[Basic dXNlcjpwYXNz]",
+    "duration": "0.011s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[Bearer ]",
+    "duration": "0.013s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[Bearer]",
+    "duration": "0.013s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[InvalidPrefix token]",
+    "duration": "0.011s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_malformed_auth_headers[bearer invalid-token]",
+    "duration": "0.011s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/aspects?action=getAspect-GET]",
+    "duration": "0.015s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/entities?action=search-POST]",
+    "duration": "0.017s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/openapi/operations/throttle/requests-GET]",
+    "duration": "0.028s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_invalid_token[/openapi/v2/entity/dataset-GET]",
+    "duration": "0.021s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_no_auth[/aspects?action=getAspect-GET]",
     "duration": "0.019s"
+  },
+  {
+    "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_no_auth[/entities?action=search-POST]",
+    "duration": "0.013s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_no_auth[/openapi/operations/throttle/requests-GET]",
-    "duration": "0.019s"
+    "duration": "0.018s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_no_auth[/openapi/v1/system-info-GET]",
-    "duration": "0.069s"
+    "duration": "0.011s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_protected_endpoints_no_auth[/openapi/v2/entity/dataset-GET]",
-    "duration": "0.010s"
+    "duration": "0.014s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_restli_endpoints_with_valid_auth",
-    "duration": "5.216s"
+    "duration": "2.314s"
   },
   {
     "testId": "tests.e2e.test_authentication_e2e::test_session_vs_token_authentication",
-    "duration": "7.245s"
+    "duration": "3.866s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_add_remove_members_from_group",
-    "duration": "7.096s"
+    "duration": "7.118s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_create_group",
-    "duration": "2.627s"
+    "duration": "2.393s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_frontend_app_config",
-    "duration": "1.069s"
+    "duration": "1.064s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_frontend_auth",
@@ -2841,466 +2917,466 @@
   },
   {
     "testId": "tests.e2e.test_e2e::test_frontend_browse_datasets",
-    "duration": "1.542s"
+    "duration": "1.765s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_frontend_datasets[urn:li:dataPlatform:bigquery-bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times-PROD]",
-    "duration": "5.390s"
+    "duration": "1.043s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_frontend_datasets[urn:li:dataPlatform:kafka-SampleKafkaDataset-PROD]",
-    "duration": "1.329s"
+    "duration": "1.199s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_frontend_me_query",
-    "duration": "1.036s"
+    "duration": "1.193s"
   },
   {
     "testId": "tests.e2e.test_e2e::test_frontend_search_across_entities[-1]",
-    "duration": "1.202s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_frontend_search_across_entities[covid-1]",
-    "duration": "1.632s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_frontend_search_across_entities[sample-3]",
-    "duration": "1.217s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_frontend_search_datasets[-1]",
-    "duration": "1.365s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_frontend_search_datasets[covid-1]",
-    "duration": "1.533s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_frontend_search_datasets[sample-3]",
-    "duration": "1.387s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_frontend_user_info",
-    "duration": "1.314s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_generate_personal_access_token",
-    "duration": "1.060s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_batch_get_v2",
-    "duration": "0.032s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_get_dataset[urn:li:dataPlatform:bigquery-bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times-PROD]",
-    "duration": "0.027s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_get_dataset[urn:li:dataPlatform:kafka-SampleKafkaDataset-PROD]",
-    "duration": "0.049s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_get_user",
-    "duration": "18.125s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_search_across_entities[covid-1]",
-    "duration": "1.745s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_search_across_entities[sample-3]",
-    "duration": "1.271s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_search_dataset[covid-1]",
-    "duration": "1.649s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_search_dataset[sample-3]",
-    "duration": "2.622s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_gms_usage_fetch",
-    "duration": "1.139s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_home_page_recommendations",
-    "duration": "1.352s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_home_page_recommendations_with_module_filter",
-    "duration": "2.579s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_ingest_with_blank_system_metadata",
-    "duration": "1.576s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_ingest_with_system_metadata",
-    "duration": "3.153s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_ingest_without_system_metadata",
-    "duration": "1.025s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_list_groups",
-    "duration": "1.325s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_list_users",
-    "duration": "1.075s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_native_user_endpoints",
-    "duration": "0.252s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_remove_group",
-    "duration": "5.005s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_remove_user",
-    "duration": "3.520s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_search_results_recommendations",
-    "duration": "1.228s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_update_corp_group_description",
-    "duration": "3.944s"
-  },
-  {
-    "testId": "tests.e2e.test_e2e::test_update_corp_group_properties",
-    "duration": "4.241s"
-  },
-  {
-    "testId": "tests.e2e.test_kafka_default_sink::test_default_sink_ingests_end_to_end[kafka-datahub-kafka]",
-    "duration": "3.553s"
-  },
-  {
-    "testId": "tests.e2e.test_kafka_default_sink::test_default_sink_ingests_end_to_end[rest-datahub-rest]",
-    "duration": "3.615s"
-  },
-  {
-    "testId": "tests.e2e.test_kafka_default_sink::test_pgqueue_sink_ingests_end_to_end",
-    "duration": "1.074s"
-  },
-  {
-    "testId": "tests.e2e.test_rapid::test_ingestion_via_rest_rapid",
-    "duration": "4.956s"
-  },
-  {
-    "testId": "tests.e2e.test_stateful_ingestion::test_stateful_ingestion",
-    "duration": "0.571s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_authenticated_non_admin_user_returns_403",
-    "duration": "4.817s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_endpoint_separation",
-    "duration": "0.223s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_main_endpoint",
-    "duration": "0.103s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_properties_endpoint",
-    "duration": "0.097s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_properties_structure",
-    "duration": "0.093s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_sensitive_data_redaction",
-    "duration": "0.100s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_simple_properties_endpoint",
-    "duration": "0.097s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_spring_components_endpoint",
-    "duration": "0.079s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_spring_components_structure",
-    "duration": "0.073s"
-  },
-  {
-    "testId": "tests.e2e.test_system_info::test_system_info_unauthorized_access_returns_403",
-    "duration": "0.033s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_authorized_user_succeeds",
-    "duration": "1.037s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_rest_v2_unauthorized_user_is_denied",
-    "duration": "2.950s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_unauthorized_user_is_denied[Dataset]",
-    "duration": "7.246s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_unauthorized_user_is_denied[Domain]",
-    "duration": "0.034s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_all_categories",
-    "duration": "1.050s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_application_changes",
-    "duration": "8.550s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_asset_membership_changes",
-    "duration": "8.158s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_documentation_changes",
-    "duration": "4.471s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_domain_changes",
-    "duration": "11.211s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_glossary_term_changes",
-    "duration": "8.671s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_ownership_changes",
-    "duration": "20.409s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_structured_property_changes",
-    "duration": "11.856s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_tag_changes",
-    "duration": "7.431s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_timeline_structure",
-    "duration": "4.455s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_all_categories",
-    "duration": "1.491s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_application_changes",
-    "duration": "4.733s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_deprecation_toggle",
-    "duration": "4.192s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_documentation_changes",
-    "duration": "4.931s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_domain_changes",
-    "duration": "4.983s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_glossary_term_changes",
-    "duration": "3.925s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_ownership_changes",
-    "duration": "12.458s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_schema_changes",
-    "duration": "3.902s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_structured_property_changes",
-    "duration": "5.774s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_tag_changes",
-    "duration": "3.950s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_all_categories",
-    "duration": "1.486s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_documentation_changes",
-    "duration": "2.333s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_ownership_changes",
-    "duration": "10.701s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_structured_property_changes",
-    "duration": "4.278s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryNodeTimeline::test_glossary_node_rename_and_move",
-    "duration": "16.332s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_all_categories",
-    "duration": "1.564s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_application_changes",
-    "duration": "3.984s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_documentation_changes",
-    "duration": "2.414s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_domain_changes",
-    "duration": "4.404s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_ownership_changes",
-    "duration": "16.643s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_related_terms_changes",
-    "duration": "4.238s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_structured_property_changes",
-    "duration": "3.976s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_test::test_all",
-    "duration": "5.662s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_test::test_documentation",
-    "duration": "4.566s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_test::test_glossary",
-    "duration": "4.471s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_test::test_ownership",
-    "duration": "4.436s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_test::test_schema",
-    "duration": "4.653s"
-  },
-  {
-    "testId": "tests.e2e.timeline.timeline_test::test_tags",
-    "duration": "4.502s"
-  },
-  {
-    "testId": "tests.e2e.timeseries.test_dashboard_usage_stats_graphql::test_dashboard_usage_stats_batched",
-    "duration": "6.122s"
-  },
-  {
-    "testId": "tests.e2e.timeseries.test_dashboard_usage_stats_graphql::test_dashboard_usage_stats_single_urn",
-    "duration": "1.294s"
-  },
-  {
-    "testId": "tests.e2e.timeseries.test_dataset_profiles_graphql::test_dataset_profiles_graphql",
-    "duration": "2.947s"
-  },
-  {
-    "testId": "tests.e2e.timeseries.test_stats_summary_graphql::test_dashboard_stats_summary",
-    "duration": "7.188s"
-  },
-  {
-    "testId": "tests.e2e.timeseries.test_stats_summary_graphql::test_dataset_stats_summary",
-    "duration": "1.264s"
-  },
-  {
-    "testId": "tests.e2e.timeseries.test_stats_summary_graphql::test_dataset_stats_summary_duplicate_urn_in_request",
     "duration": "1.151s"
   },
   {
+    "testId": "tests.e2e.test_e2e::test_frontend_search_across_entities[covid-1]",
+    "duration": "1.284s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_frontend_search_across_entities[sample-3]",
+    "duration": "1.238s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_frontend_search_datasets[-1]",
+    "duration": "1.079s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_frontend_search_datasets[covid-1]",
+    "duration": "1.229s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_frontend_search_datasets[sample-3]",
+    "duration": "1.580s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_frontend_user_info",
+    "duration": "1.058s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_generate_personal_access_token",
+    "duration": "1.052s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_batch_get_v2",
+    "duration": "0.014s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_get_dataset[urn:li:dataPlatform:bigquery-bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times-PROD]",
+    "duration": "0.009s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_get_dataset[urn:li:dataPlatform:kafka-SampleKafkaDataset-PROD]",
+    "duration": "0.020s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_get_user",
+    "duration": "15.549s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_search_across_entities[covid-1]",
+    "duration": "2.045s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_search_across_entities[sample-3]",
+    "duration": "1.553s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_search_dataset[covid-1]",
+    "duration": "1.091s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_search_dataset[sample-3]",
+    "duration": "1.498s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_gms_usage_fetch",
+    "duration": "1.221s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_home_page_recommendations",
+    "duration": "1.731s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_home_page_recommendations_with_module_filter",
+    "duration": "2.380s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_ingest_with_blank_system_metadata",
+    "duration": "1.043s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_ingest_with_system_metadata",
+    "duration": "1.635s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_ingest_without_system_metadata",
+    "duration": "1.191s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_list_groups",
+    "duration": "1.070s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_list_users",
+    "duration": "1.478s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_native_user_endpoints",
+    "duration": "0.295s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_remove_group",
+    "duration": "2.719s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_remove_user",
+    "duration": "3.378s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_search_results_recommendations",
+    "duration": "1.191s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_update_corp_group_description",
+    "duration": "4.611s"
+  },
+  {
+    "testId": "tests.e2e.test_e2e::test_update_corp_group_properties",
+    "duration": "4.484s"
+  },
+  {
+    "testId": "tests.e2e.test_kafka_default_sink::test_default_sink_ingests_end_to_end[kafka-datahub-kafka]",
+    "duration": "3.601s"
+  },
+  {
+    "testId": "tests.e2e.test_kafka_default_sink::test_default_sink_ingests_end_to_end[rest-datahub-rest]",
+    "duration": "3.412s"
+  },
+  {
+    "testId": "tests.e2e.test_kafka_default_sink::test_pgqueue_sink_ingests_end_to_end",
+    "duration": "1.089s"
+  },
+  {
+    "testId": "tests.e2e.test_rapid::test_ingestion_via_rest_rapid",
+    "duration": "4.779s"
+  },
+  {
+    "testId": "tests.e2e.test_stateful_ingestion::test_stateful_ingestion",
+    "duration": "1.058s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_authenticated_non_admin_user_returns_403",
+    "duration": "5.299s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_endpoint_separation",
+    "duration": "0.714s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_main_endpoint",
+    "duration": "3.129s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_properties_endpoint",
+    "duration": "0.292s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_properties_structure",
+    "duration": "0.357s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_sensitive_data_redaction",
+    "duration": "0.169s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_simple_properties_endpoint",
+    "duration": "0.209s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_spring_components_endpoint",
+    "duration": "0.312s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_spring_components_structure",
+    "duration": "0.169s"
+  },
+  {
+    "testId": "tests.e2e.test_system_info::test_system_info_unauthorized_access_returns_403",
+    "duration": "0.018s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_authorized_user_succeeds",
+    "duration": "1.087s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_rest_v2_unauthorized_user_is_denied",
+    "duration": "3.089s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_unauthorized_user_is_denied[Dataset]",
+    "duration": "5.702s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_auth_test::test_get_timeline_unauthorized_user_is_denied[Domain]",
+    "duration": "0.032s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_all_categories",
+    "duration": "1.066s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_application_changes",
+    "duration": "10.902s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_asset_membership_changes",
+    "duration": "7.843s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_documentation_changes",
+    "duration": "2.736s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_domain_changes",
+    "duration": "7.851s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_glossary_term_changes",
+    "duration": "6.470s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_ownership_changes",
+    "duration": "24.512s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_structured_property_changes",
+    "duration": "16.780s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_tag_changes",
+    "duration": "7.460s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDataProductTimeline::test_data_product_timeline_structure",
+    "duration": "5.275s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_all_categories",
+    "duration": "2.117s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_application_changes",
+    "duration": "8.513s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_deprecation_toggle",
+    "duration": "7.335s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_documentation_changes",
+    "duration": "7.506s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_domain_changes",
+    "duration": "7.836s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_glossary_term_changes",
+    "duration": "6.489s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_ownership_changes",
+    "duration": "19.908s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_schema_changes",
+    "duration": "6.775s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_structured_property_changes",
+    "duration": "20.451s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDatasetTimeline::test_dataset_tag_changes",
+    "duration": "7.592s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_all_categories",
+    "duration": "1.366s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_documentation_changes",
+    "duration": "2.619s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_ownership_changes",
+    "duration": "11.182s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestDomainTimeline::test_domain_structured_property_changes",
+    "duration": "4.145s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryNodeTimeline::test_glossary_node_rename_and_move",
+    "duration": "15.361s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_all_categories",
+    "duration": "1.651s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_application_changes",
+    "duration": "4.588s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_documentation_changes",
+    "duration": "2.476s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_domain_changes",
+    "duration": "3.932s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_ownership_changes",
+    "duration": "11.692s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_related_terms_changes",
+    "duration": "4.093s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_change_history_test.TestGlossaryTermTimeline::test_glossary_term_structured_property_changes",
+    "duration": "4.627s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_test::test_all",
+    "duration": "0.271s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_test::test_documentation",
+    "duration": "4.639s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_test::test_glossary",
+    "duration": "4.412s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_test::test_ownership",
+    "duration": "4.482s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_test::test_schema",
+    "duration": "4.388s"
+  },
+  {
+    "testId": "tests.e2e.timeline.timeline_test::test_tags",
+    "duration": "4.503s"
+  },
+  {
+    "testId": "tests.e2e.timeseries.test_dashboard_usage_stats_graphql::test_dashboard_usage_stats_batched",
+    "duration": "5.668s"
+  },
+  {
+    "testId": "tests.e2e.timeseries.test_dashboard_usage_stats_graphql::test_dashboard_usage_stats_single_urn",
+    "duration": "1.092s"
+  },
+  {
+    "testId": "tests.e2e.timeseries.test_dataset_profiles_graphql::test_dataset_profiles_graphql",
+    "duration": "2.827s"
+  },
+  {
+    "testId": "tests.e2e.timeseries.test_stats_summary_graphql::test_dashboard_stats_summary",
+    "duration": "6.211s"
+  },
+  {
+    "testId": "tests.e2e.timeseries.test_stats_summary_graphql::test_dataset_stats_summary",
+    "duration": "1.046s"
+  },
+  {
+    "testId": "tests.e2e.timeseries.test_stats_summary_graphql::test_dataset_stats_summary_duplicate_urn_in_request",
+    "duration": "2.194s"
+  },
+  {
     "testId": "tests.e2e.timeseries.test_stats_summary_graphql::test_dataset_stats_summary_out_of_window_only",
-    "duration": "1.040s"
+    "duration": "1.035s"
   },
   {
     "testId": "tests.e2e.tokens.revokable_access_token_test::test_admin_can_create_and_revoke_tokens_for_other_user",
-    "duration": "10.215s"
+    "duration": "17.505s"
   },
   {
     "testId": "tests.e2e.tokens.revokable_access_token_test::test_admin_can_create_list_and_revoke_tokens",
-    "duration": "19.391s"
+    "duration": "23.166s"
   },
   {
     "testId": "tests.e2e.tokens.revokable_access_token_test::test_admin_can_manage_tokens_generated_by_other_user",
-    "duration": "9.585s"
+    "duration": "56.927s"
   },
   {
     "testId": "tests.e2e.tokens.revokable_access_token_test::test_non_admin_can_create_list_revoke_tokens",
-    "duration": "3.801s"
+    "duration": "4.120s"
   },
   {
     "testId": "tests.e2e.tokens.revokable_access_token_test::test_non_admin_can_not_generate_tokens_for_others",
-    "duration": "11.992s"
+    "duration": "10.981s"
   },
   {
     "testId": "tests.e2e.tokens.session_access_token_test::test_01_soft_delete",
-    "duration": "14.031s"
+    "duration": "14.438s"
   },
   {
     "testId": "tests.e2e.tokens.session_access_token_test::test_02_suspend",
-    "duration": "18.500s"
+    "duration": "17.671s"
   },
   {
     "testId": "tests.e2e.tokens.session_access_token_test::test_03_hard_delete",
-    "duration": "22.132s"
+    "duration": "12.333s"
   },
   {
     "testId": "tests.e2e.trace.test_api_trace::test_mcp_fail_aspect_async_write",
-    "duration": "3.939s"
+    "duration": "3.629s"
   },
   {
     "testId": "tests.e2e.trace.test_api_trace::test_missing_elasticsearch_async_write",
-    "duration": "11.430s"
+    "duration": "10.573s"
   },
   {
     "testId": "tests.e2e.trace.test_api_trace::test_noop_async_write",
-    "duration": "7.064s"
+    "duration": "8.187s"
   },
   {
     "testId": "tests.e2e.trace.test_api_trace::test_noop_with_fmcp_async_write",
-    "duration": "9.369s"
+    "duration": "9.068s"
   },
   {
     "testId": "tests.e2e.trace.test_api_trace::test_overwritten_async_write",
-    "duration": "9.156s"
+    "duration": "9.723s"
   },
   {
     "testId": "tests.e2e.trace.test_api_trace::test_successful_async_write",
-    "duration": "5.723s"
+    "duration": "5.573s"
   },
   {
     "testId": "tests.e2e.trace.test_api_trace::test_timeseries_async_write",
-    "duration": "3.754s"
+    "duration": "4.152s"
   },
   {
     "testId": "tests.e2e.views.views_test::test_create_list_delete_global_view",
-    "duration": "6.168s"
+    "duration": "6.086s"
   },
   {
     "testId": "tests.e2e.views.views_test::test_create_list_delete_personal_view",
-    "duration": "6.187s"
+    "duration": "6.941s"
   },
   {
     "testId": "tests.e2e.views.views_test::test_update_global_view",
-    "duration": "0.090s"
+    "duration": "0.089s"
   }
 ]

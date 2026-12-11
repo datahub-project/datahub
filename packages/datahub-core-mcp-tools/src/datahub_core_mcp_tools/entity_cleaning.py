@@ -12,6 +12,7 @@ from typing import Callable, Iterator, List, Optional, Sequence
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from loguru import logger
 
+from .document_card import with_document_cards
 from .freshness import with_last_modified_dates
 from .graphql_helpers import (
     CUSTOM_PROPERTY_VALUE_HARD_LIMIT,
@@ -250,8 +251,14 @@ def cap_assertion_key_values(assertion: dict) -> None:
 
 
 def _contract_member_rank(member: object) -> int:
-    """Members that decide a contract's verdict first: failing, erroring, passing."""
+    """Members that decide a contract's verdict first: failing, erroring, passing.
+
+    Classified as the verdict is: by ``assertionStatus`` when DataHub Cloud reports
+    it, else by the latest completed run."""
     assertion = member.get("assertion") if isinstance(member, dict) else None
+    status = (assertion or {}).get("assertionStatus")
+    if status:
+        return {"FAILING": 0, "ERROR": 1, "PASSING": 2}.get(status, 3)
     runs = ((assertion or {}).get("runEvents") or {}).get("runEvents") or []
     result_type = ((runs[0] or {}).get("result") or {}).get("type") if runs else None
     return {"FAILURE": 0, "ERROR": 1, "SUCCESS": 2}.get(result_type or "", 3)
@@ -287,11 +294,16 @@ _DOCUMENTATION_ORIGINS = (
     ("extracted", "document_extracted"),
     ("inferred", "ai_generated"),
 )
+# An entry with no flag but a source entity was stated by that source, e.g. a data
+# contract, so the agent can name who said it. A writer that sets a source for
+# anything but a declaration must also set one of the flags above, or its entries
+# read as declared.
+_DECLARED_DOCUMENTATION_ORIGIN = "declared"
 # Ingested docs and anything written before attribution existed carry no flag.
 _UNKNOWN_DOCUMENTATION_ORIGIN = "unknown"
 
 
-def _documentation_origin(attribution: object) -> str:
+def _documentation_origin(attribution: object, source: Optional[str]) -> str:
     source_detail = (
         (attribution.get("sourceDetail") or []) if isinstance(attribution, dict) else []
     )
@@ -302,8 +314,52 @@ def _documentation_origin(attribution: object) -> str:
     }
     return next(
         (origin for flag, origin in _DOCUMENTATION_ORIGINS if flag in flagged),
-        _UNKNOWN_DOCUMENTATION_ORIGIN,
+        _DECLARED_DOCUMENTATION_ORIGIN if source else _UNKNOWN_DOCUMENTATION_ORIGIN,
     )
+
+
+# Propagation names its own action as the source. Run with
+# omit_attribution_is_propagated, as the logical-models guide recommends, it sets
+# no propagated flag, so the action would read as the entry's declarer. The entity
+# the text was copied from, sourceDetail's "origin", is the one that stated it.
+_ACTION_URN_PREFIX = "urn:li:dataHubAction:"
+
+
+def _documentation_source(attribution: object) -> Optional[str]:
+    if not isinstance(attribution, dict):
+        return None
+    source = attribution.get("source")
+    urn = source.get("urn") if isinstance(source, dict) else None
+    if not isinstance(urn, str) or not urn:
+        return None
+    if not urn.startswith(_ACTION_URN_PREFIX):
+        return urn
+    origin = next(
+        (
+            entry.get("value")
+            for entry in attribution.get("sourceDetail") or []
+            if isinstance(entry, dict) and entry.get("key") == "origin"
+        ),
+        None,
+    )
+    if isinstance(origin, str) and origin.startswith("urn:li:"):
+        return origin
+    return None
+
+
+def _documentation_entry(entry: dict, max_length: int, dropped_count: bool) -> dict:
+    attribution = entry.get("attribution")
+    source = _documentation_source(attribution)
+    origin = _documentation_origin(attribution, source)
+    projected = {
+        "text": sanitize_and_truncate_description(
+            entry["documentation"], max_length, dropped_count=dropped_count
+        ),
+        "origin": origin,
+    }
+    if origin == _DECLARED_DOCUMENTATION_ORIGIN and source:
+        projected["source"] = source
+    return projected
 
 
 def documentation_entries(
@@ -312,7 +368,8 @@ def documentation_entries(
     """One ``{"text", "origin"}`` per entry of a ``documentation`` aspect.
 
     That aspect is the only home of a propagated or AI-generated description, and
-    the origin travels with the text because the two are not equally reliable.
+    the origin travels with the text because the two are not equally reliable. A
+    ``declared`` entry also carries the ``source`` that stated it.
     """
     entries = (
         (documentation.get("documentations") or [])
@@ -320,12 +377,7 @@ def documentation_entries(
         else []
     )
     return [
-        {
-            "text": sanitize_and_truncate_description(
-                entry["documentation"], max_length, dropped_count=dropped_count
-            ),
-            "origin": _documentation_origin(entry.get("attribution")),
-        }
+        _documentation_entry(entry, max_length, dropped_count)
         for entry in entries
         if isinstance(entry, dict) and entry.get("documentation")
     ]
@@ -737,8 +789,9 @@ def clean_get_entities_response(
     ``edited*`` keys; selects fields by ``sort_fn`` order, ``offset``, ``limit``
     and the schema token budget (``schemaFieldsTruncated`` says when that cut);
     caps view SQL, semantic-model and metric expressions, document contents,
-    assertion key/value lists and data contract members; and turns lastModified
-    stamps into dates.
+    assertion key/value lists and data contract members; turns lastModified
+    stamps into dates; and turns ``okfProperties`` into a card
+    (``with_document_cards``).
 
     ``selected_columns`` (``get_entities(schema_columns=...)``) keeps only the
     columns those names match, chosen from the whole schema before the budget,
@@ -746,15 +799,17 @@ def clean_get_entities_response(
     record the table's width and the matches. ``column_matcher`` scores them
     (lexical matching by default).
     """
-    response = clean_gql_response(raw_response)
+    response = with_document_cards(clean_gql_response(raw_response))
     if not response:
         return response
 
     if str(response.get("urn", "")).startswith("urn:li:schemaField:"):
-        # A schemaField read by its own URN is a targeted lookup: full-length text.
+        # A schemaField read by its own URN is a targeted lookup: full-length text,
+        # and its structured properties, which the opt-in withholds only to save
+        # tokens on every column of a whole schema.
         compacted = _compact_schema_field_entity_attrs(
             response,
-            include_structured_properties=include_schema_field_entity_attrs,
+            include_structured_properties=True,
             text_max_length=DESCRIPTION_LENGTH_HARD_LIMIT,
             dropped_count=True,
         )

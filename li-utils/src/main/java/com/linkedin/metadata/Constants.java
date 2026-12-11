@@ -174,6 +174,7 @@ public class Constants {
   public static final Urn DEFAULT_OWNERSHIP_TYPE_URN =
       UrnUtils.getUrn("urn:li:ownershipType:__system__none");
   public static final String STRUCTURED_PROPERTY_ENTITY_NAME = "structuredProperty";
+  public static final String CUSTOM_FABRIC_TYPE_ENTITY_NAME = "customFabricType";
   public static final String DATA_TYPE_ENTITY_NAME = "dataType";
   public static final String ENTITY_TYPE_ENTITY_NAME = "entityType";
   public static final String FORM_ENTITY_NAME = "form";
@@ -475,6 +476,10 @@ public class Constants {
   public static final String OWNERSHIP_TYPE_KEY_ASPECT_NAME = "ownershipTypeKey";
   public static final String OWNERSHIP_TYPE_INFO_ASPECT_NAME = "ownershipTypeInfo";
 
+  // Custom Fabric Type
+  public static final String CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME = "customFabricTypeKey";
+  public static final String CUSTOM_FABRIC_TYPE_INFO_ASPECT_NAME = "customFabricTypeInfo";
+
   // Structured Property
   public static final String STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME = "propertyDefinition";
   public static final String STRUCTURED_PROPERTY_KEY_ASPECT_NAME = "structuredPropertyKey";
@@ -699,7 +704,17 @@ public class Constants {
   public static final String READ_ONLY_LOG =
       "DataHub is currently in read only mode and this write will be dropped.";
 
+  /**
+   * Rest.li ingest response. A batch that was written without some of its proposals answers {@code
+   * "success; skipped N invalid proposal(s): ..."}, so clients match on the prefix.
+   */
   public static final String RESTLI_SUCCESS = "success";
+
+  /**
+   * Start of the error (a 400 over Rest.li and OpenAPI) when no proposal of a write could be
+   * accepted. Rest.li clients match on it to tell a rejected batch from other bad requests.
+   */
+  public static final String ALL_PROPOSALS_REJECTED_MESSAGE = "Every proposal was rejected";
 
   // The emit-mode marker is the same system-metadata key/value convention already
   // published by the Python REST emitter (EMIT_MODE_MARKER_KEY /
