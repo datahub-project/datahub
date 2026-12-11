@@ -43,7 +43,6 @@ import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyDefinition;
-import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
@@ -267,24 +266,11 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
         updateStructuredPropertyGraphEdges(opContext, urn, previousAspect, aspect, systemMetadata);
       }
 
-      if (STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(aspectSpec.getName())
-          && relationshipDisabled(previousAspect, aspect)) {
-        graphService.removeEdgesByLifecycleOwner(opContext, urn);
-      } else if (STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectSpec.getName())
+      if (STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectSpec.getName())
           && valueTypeChangedAwayFromUrn(previousAspect, aspect)) {
         graphService.removeEdgesByLifecycleOwner(opContext, urn);
       }
     }
-  }
-
-  private static boolean relationshipDisabled(
-      @Nullable final RecordTemplate previousAspect, @Nullable final RecordTemplate newAspect) {
-    final boolean wasRelationship =
-        previousAspect != null
-            && new StructuredPropertySettings(previousAspect.data()).isIsRelationship();
-    final boolean isRelationship =
-        newAspect != null && new StructuredPropertySettings(newAspect.data()).isIsRelationship();
-    return wasRelationship && !isRelationship;
   }
 
   private static boolean valueTypeChangedAwayFromUrn(

@@ -975,41 +975,14 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
-  public void testReapOnIsRelationshipDisabled() {
-    GraphService mockGraph = mock(GraphService.class);
-    handleRelationshipPropertyEvent(
-        UpdateGraphIndicesService.withService(mockGraph),
-        ChangeType.UPSERT,
-        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
-        new StructuredPropertySettings().setIsRelationship(true),
-        new StructuredPropertySettings().setIsRelationship(false));
-
-    verify(mockGraph, times(1))
-        .removeEdgesByLifecycleOwner(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
-  }
-
-  @Test
-  public void testNoReapWhenIsRelationshipStaysOn() {
-    GraphService mockGraph = mock(GraphService.class);
-    handleRelationshipPropertyEvent(
-        UpdateGraphIndicesService.withService(mockGraph),
-        ChangeType.UPSERT,
-        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
-        new StructuredPropertySettings().setIsRelationship(true),
-        new StructuredPropertySettings().setIsRelationship(true));
-
-    verify(mockGraph, never()).removeEdgesByLifecycleOwner(any(), any());
-  }
-
-  @Test
   public void testNoReapWhenFlagDisabled() {
     GraphService mockGraph = mock(GraphService.class);
     handleRelationshipPropertyEvent(
         new UpdateGraphIndicesService(mockGraph, true, true, false, Collections.emptyList()),
         ChangeType.UPSERT,
-        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
-        new StructuredPropertySettings().setIsRelationship(true),
-        new StructuredPropertySettings().setIsRelationship(false));
+        Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        urnDefinition(),
+        urnDefinition().setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
 
     verify(mockGraph, never()).removeEdgesByLifecycleOwner(any(), any());
   }
@@ -1017,22 +990,22 @@ public class UpdateGraphIndicesServiceTest {
   @Test
   public void testReapOnValueTypeChangedAwayFromUrn() {
     GraphService mockGraph = mock(GraphService.class);
-    UrnArray entityTypes = new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset"));
     handleRelationshipPropertyEvent(
         UpdateGraphIndicesService.withService(mockGraph),
         ChangeType.UPSERT,
         Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
-        new StructuredPropertyDefinition()
-            .setQualifiedName("governedBy")
-            .setEntityTypes(entityTypes)
-            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn")),
-        new StructuredPropertyDefinition()
-            .setQualifiedName("governedBy")
-            .setEntityTypes(entityTypes)
-            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
+        urnDefinition(),
+        urnDefinition().setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
 
     verify(mockGraph, times(1))
         .removeEdgesByLifecycleOwner(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
+  }
+
+  private static StructuredPropertyDefinition urnDefinition() {
+    return new StructuredPropertyDefinition()
+        .setQualifiedName("governedBy")
+        .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")))
+        .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn"));
   }
 
   @Test

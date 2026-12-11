@@ -65,7 +65,7 @@ record StructuredPropertySettings {
   /**
    * Whether this structured property represents a relationship between entities. URN-valued
    * assignments of a relationship property are materialized as graph edges, keyed by
-   * relationshipType.
+   * relationshipType. Cannot be changed once the property has settings.
    */
   @Searchable = {
     "fieldType": "BOOLEAN"
@@ -76,7 +76,7 @@ record StructuredPropertySettings {
    * The relationship type (predicate) this structured property realizes. Required when
    * isRelationship is true. The relationship's semantics (direction, transitivity, reverse label,
    * RDF predicate IRI) live on the relationshipType entity, not here. A relationshipType backs at
-   * most one relationship structured property.
+   * most one relationship structured property. Cannot be changed once the property has settings.
    */
   @Searchable = {
     "fieldType": "URN"

@@ -9,6 +9,7 @@ import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Filter;
@@ -273,7 +274,7 @@ public class RelationshipSettingsValidatorTest {
                                 .build()))
                     .build());
 
-    Assert.assertEquals(
+    Assert.assertTrue(
         validator
             .validatePreCommit(
                 OperationFingerprint.EMPTY,
@@ -282,7 +283,95 @@ public class RelationshipSettingsValidatorTest {
                         new StructuredPropertySettings(),
                         new StructuredPropertySettings().setIsRelationship(true))),
                 retrieverContext(searchReturning(), Map.of()))
+            .anyMatch(
+                e ->
+                    e.getMessage()
+                        .contains(RelationshipSettingsValidator.MISSING_POINTER_MESSAGE)));
+  }
+
+  @Test
+  public void testTurningRelationshipOnIsRejected() {
+    Assert.assertEquals(
+        RelationshipSettingsValidator.validateImmutableRelationship(
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN,
+                    new StructuredPropertySettings().setRelationshipType(RELATIONSHIP_TYPE_URN),
+                    relationshipSettings(RELATIONSHIP_TYPE_URN),
+                    TEST_REGISTRY))
             .count(),
         1);
+  }
+
+  @Test
+  public void testTurningRelationshipOffIsRejected() {
+    Assert.assertEquals(
+        RelationshipSettingsValidator.validateImmutableRelationship(
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN,
+                    relationshipSettings(RELATIONSHIP_TYPE_URN),
+                    new StructuredPropertySettings().setRelationshipType(RELATIONSHIP_TYPE_URN),
+                    TEST_REGISTRY))
+            .count(),
+        1);
+  }
+
+  @Test
+  public void testRepointingARelationshipIsRejected() {
+    List<String> messages =
+        RelationshipSettingsValidator.validateImmutableRelationship(
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN,
+                    relationshipSettings(RELATIONSHIP_TYPE_URN),
+                    relationshipSettings(UrnUtils.getUrn("urn:li:relationshipType:ownedBy")),
+                    TEST_REGISTRY))
+            .map(AspectValidationException::getMessage)
+            .toList();
+    Assert.assertEquals(messages.size(), 1);
+    Assert.assertTrue(
+        messages
+            .get(0)
+            .contains(RelationshipSettingsValidator.IMMUTABLE_RELATIONSHIP_TYPE_MESSAGE));
+  }
+
+  @Test
+  public void testClearingARelationshipsPointerIsRejected() {
+    Assert.assertTrue(
+        RelationshipSettingsValidator.validateImmutableRelationship(
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN,
+                    relationshipSettings(RELATIONSHIP_TYPE_URN),
+                    new StructuredPropertySettings().setIsRelationship(true),
+                    TEST_REGISTRY))
+            .anyMatch(
+                e ->
+                    e.getMessage()
+                        .contains(
+                            RelationshipSettingsValidator.IMMUTABLE_RELATIONSHIP_TYPE_MESSAGE)));
+  }
+
+  @Test
+  public void testFirstSettingsMayDeclareARelationship() {
+    Assert.assertTrue(
+        RelationshipSettingsValidator.validateImmutableRelationship(
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN,
+                    null,
+                    relationshipSettings(RELATIONSHIP_TYPE_URN),
+                    TEST_REGISTRY))
+            .findAny()
+            .isEmpty());
+  }
+
+  @Test
+  public void testEditingOtherSettingsOfARelationshipIsAllowed() {
+    Assert.assertTrue(
+        RelationshipSettingsValidator.validateImmutableRelationship(
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN,
+                    relationshipSettings(RELATIONSHIP_TYPE_URN),
+                    relationshipSettings(RELATIONSHIP_TYPE_URN).setShowInSearchFilters(true),
+                    TEST_REGISTRY))
+            .findAny()
+            .isEmpty());
   }
 }

@@ -47,6 +47,10 @@ import lombok.extern.slf4j.Slf4j;
  * relationshipType} pointer: graph edges are keyed by the pointer, so a relationship property
  * without one silently materializes no edges.
  *
+ * <p>{@code isRelationship} and {@code relationshipType} can't change once a property has settings:
+ * a relationship property's edges are only written as its assignments change, so changing either
+ * would leave the graph out of step with the assignments already stored.
+ *
  * <p>Also keeps relationship properties and relationship types one-to-one: a property can't claim a
  * {@code relationshipType} another relationship property already points at, since their edges would
  * merge under one type. Only a new claim is checked, so if two properties do end up sharing a type
@@ -91,6 +95,16 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
           + " relationship types.";
 
   @VisibleForTesting
+  public static final String IMMUTABLE_IS_RELATIONSHIP_MESSAGE =
+      "structuredPropertySettings.isRelationship cannot be changed once set. Create a new"
+          + " structured property instead.";
+
+  @VisibleForTesting
+  public static final String IMMUTABLE_RELATIONSHIP_TYPE_MESSAGE =
+      "structuredPropertySettings.relationshipType cannot be changed once set. Create a new"
+          + " structured property instead.";
+
+  @VisibleForTesting
   public static final String SHARED_RELATIONSHIP_TYPE_MESSAGE =
       "relationshipType %s already backs another relationship structured property: %s. Each"
           + " relationship type belongs to one structured property, so their edges don't merge.";
@@ -128,13 +142,37 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
             settingsChanges.stream()
                 .filter(PatchOperationUtils::isAppliedPatch)
                 .collect(Collectors.toList()));
-    final Stream<AspectValidationException> sharedTypes =
-        validateOneRelationshipPerType(operationContext, settingsChanges, retrieverContext);
+    final Stream<AspectValidationException> settingsExceptions =
+        Stream.of(
+                patchedSettings,
+                validateImmutableRelationship(settingsChanges),
+                validateOneRelationshipPerType(operationContext, settingsChanges, retrieverContext))
+            .flatMap(s -> s);
     if (graphEdgesEnabled) {
-      return Stream.concat(patchedSettings, sharedTypes);
+      return settingsExceptions;
     }
-    return Stream.concat(
-        Stream.concat(patchedSettings, sharedTypes), validateRelationshipsDisabled(changeMCPs));
+    return Stream.concat(settingsExceptions, validateRelationshipsDisabled(changeMCPs));
+  }
+
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateImmutableRelationship(
+      @Nonnull Collection<ChangeMCP> settingsChanges) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    for (ChangeMCP item : settingsChanges) {
+      final StructuredPropertySettings settings = item.getAspect(StructuredPropertySettings.class);
+      final StructuredPropertySettings previous =
+          item.getPreviousAspect(StructuredPropertySettings.class);
+      if (settings == null || previous == null) {
+        continue;
+      }
+      if (settings.isIsRelationship() != previous.isIsRelationship()) {
+        exceptions.addException(item, IMMUTABLE_IS_RELATIONSHIP_MESSAGE);
+      }
+      if (!Objects.equals(settings.getRelationshipType(), previous.getRelationshipType())) {
+        exceptions.addException(item, IMMUTABLE_RELATIONSHIP_TYPE_MESSAGE);
+      }
+    }
+    return exceptions.streamAllExceptions();
   }
 
   @VisibleForTesting
