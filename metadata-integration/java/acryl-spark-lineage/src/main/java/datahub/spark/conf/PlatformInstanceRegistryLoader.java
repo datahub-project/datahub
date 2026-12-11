@@ -72,9 +72,9 @@ public final class PlatformInstanceRegistryLoader {
 
   /**
    * A registry for this server and credential, shared by every application in the JVM that reads it
-   * with the same token and headers. The snapshot holds only the claims its caller may read, so
-   * applications with different credentials each get their own. Applications that share an entry
-   * fetch through the first one's emitter, so its TLS and proxy settings apply to all of them.
+   * with the same token, headers and TLS verification setting. The snapshot holds only the claims
+   * its caller may read, so applications with different credentials each get their own, and an
+   * application that verifies TLS never shares a client that does not.
    */
   public static PlatformInstanceRegistry load(RestEmitterConfig config) {
     String key = cacheKey(config);
@@ -97,7 +97,7 @@ public final class PlatformInstanceRegistryLoader {
     // start should not wait for it.
     for (Entry old : evicted) {
       try {
-        REFRESHER.execute(old::closeEmitter);
+        REFRESHER.execute(old::evict);
       } catch (RuntimeException e) {
         log.debug("Could not schedule closing an evicted registry client: {}", redact(e));
       }
@@ -106,7 +106,11 @@ public final class PlatformInstanceRegistryLoader {
     return entry.view;
   }
 
-  /** The server plus a hash of the credentials, so the raw token is never held in a key. */
+  /**
+   * The server plus a hash of everything that decides what the fetch may read and how it connects,
+   * so the raw token is never held in a key. The Spark agent sets no custom HTTP client builder;
+   * one could not be compared, so it is not part of the key.
+   */
   private static String cacheKey(RestEmitterConfig config) {
     MessageDigest digest;
     try {
@@ -120,6 +124,9 @@ public final class PlatformInstanceRegistryLoader {
         token == null
             ? "\0".getBytes(StandardCharsets.UTF_8)
             : ("\1" + token).getBytes(StandardCharsets.UTF_8));
+    digest.update(
+        (config.isDisableSslVerification() ? "\0tls-unverified" : "\0tls-verified")
+            .getBytes(StandardCharsets.UTF_8));
     new TreeMap<>(config.getExtraHeaders())
         .forEach(
             (name, value) ->
@@ -137,10 +144,12 @@ public final class PlatformInstanceRegistryLoader {
     private final AtomicBoolean refreshing = new AtomicBoolean();
     final PlatformInstanceRegistry view =
         (platform, connectionId) -> current().get(platform, connectionId);
-    // Closed only when the entry is evicted; its HTTP client runs on daemon threads, so it does
-    // not keep a finished driver alive. If an application still holds an evicted entry, its next
-    // refresh creates a client that is never closed: one per such entry, not one per refresh.
+    // Closed when the entry is evicted; its HTTP client runs on daemon threads, so it does not
+    // keep a finished driver alive. An application can still hold an evicted entry's view, so a
+    // refresh after eviction fetches with a client it closes at once: no map entry is left to
+    // close it later.
     private RestEmitter emitter;
+    private boolean evicted;
     // Whether this server has served a snapshot, which tells a transient 404 from a server that
     // has no registry.
     private boolean servedSnapshot;
@@ -184,7 +193,12 @@ public final class PlatformInstanceRegistryLoader {
       return loaded != null ? loaded : EMPTY;
     }
 
-    synchronized void closeEmitter() {
+    synchronized void evict() {
+      evicted = true;
+      closeEmitter();
+    }
+
+    private synchronized void closeEmitter() {
       if (emitter != null) {
         try {
           emitter.close();
@@ -200,6 +214,9 @@ public final class PlatformInstanceRegistryLoader {
       try {
         fetched = fetch();
       } finally {
+        if (evicted) {
+          closeEmitter();
+        }
         // In a finally so that an Error the fetch did not catch still schedules a retry instead of
         // one on every lookup. The deadline is written before the registry is published, so
         // whoever sees the result of this refresh also sees when the next one is due.
