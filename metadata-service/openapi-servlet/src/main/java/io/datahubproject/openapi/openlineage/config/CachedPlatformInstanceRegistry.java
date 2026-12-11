@@ -37,6 +37,9 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
     if (current.source != claims) {
       Map<String, Claim> byKey = new HashMap<>();
       for (PlatformInstanceRegistryCache.Claim claim : claims) {
+        if (SnapshotPlatformInstanceRegistry.isWithdrawn(claim.getState(), claim.getInstance())) {
+          continue;
+        }
         byKey.put(
             SnapshotPlatformInstanceRegistry.index(claim.getPlatform(), claim.getKey()),
             new Claim(claim.getInstance(), claim.getEnv()));

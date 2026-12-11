@@ -2,6 +2,7 @@ package io.datahubproject.openlineage;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.FabricType;
 import com.linkedin.common.urn.DatasetUrn;
@@ -173,5 +174,18 @@ public class PlatformInstanceRegistryTest {
     Claim claim = parsed.lookup(PG, null).get();
     assertNull(claim.instance());
     assertEquals(claim.env(), "PROD");
+  }
+
+  @Test
+  public void testSnapshotJsonSkipsWithdrawnClaims() {
+    String key = ConnectionKeys.connectionKey(PG, null).id();
+    SnapshotPlatformInstanceRegistry parsed =
+        SnapshotPlatformInstanceRegistry.fromJson(
+            "{\"normalizerVersion\":1,\"entries\":["
+                + "{\"platform\":\"postgres\",\"key\":\""
+                + key
+                + "\",\"instance\":null,\"env\":\"PROD\",\"state\":\"RETIRED\"}]}");
+
+    assertTrue(parsed.lookup(PG, null).isEmpty());
   }
 }

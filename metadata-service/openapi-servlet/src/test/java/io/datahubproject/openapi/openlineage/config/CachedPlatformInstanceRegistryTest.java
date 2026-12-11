@@ -44,4 +44,23 @@ public class CachedPlatformInstanceRegistryTest {
         registry.lookup("postgres://pg.internal", "postgres").get().instance(), "pg_moved");
     assertTrue(registry.lookup("postgres://other.internal", "postgres").isEmpty());
   }
+
+  @Test
+  public void testAWithdrawnClaimResolvesLikeNoClaim() {
+    PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
+    String id = ConnectionKeys.connectionKey("postgres://pg.internal:5432", null).id();
+    PlatformInstanceRegistryCache.Claim withdrawn =
+        PlatformInstanceRegistryCache.Claim.builder()
+            .urn(UrnUtils.getUrn("urn:li:dataPlatformConnection:" + id))
+            .platform("postgres")
+            .state("RETIRED")
+            .claimedBy(List.of())
+            .build();
+    when(cache.getClaims()).thenReturn(List.of(withdrawn));
+
+    assertTrue(
+        new CachedPlatformInstanceRegistry(cache)
+            .lookup("postgres://pg.internal", "postgres")
+            .isEmpty());
+  }
 }
