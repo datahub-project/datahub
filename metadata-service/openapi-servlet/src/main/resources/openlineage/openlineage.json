@@ -61,14 +61,56 @@
             "application/json": {
               "schema": {
                 "type": "string",
-                "description": "A JSON-encoded array of OpenLineage RunEvent, JobEvent or DatasetEvent objects."
-              }
+                "description": "A JSON array of OpenLineage RunEvent, JobEvent or DatasetEvent objects. Send the array itself as the request body, not the array encoded as a JSON string."
+              },
+              "example": [
+                {
+                  "eventType": "COMPLETE",
+                  "eventTime": "2024-01-01T10:05:00.000Z",
+                  "run": {
+                    "runId": "d46e465b-d358-4d32-83d4-df660ff614dd"
+                  },
+                  "job": {
+                    "namespace": "my_namespace",
+                    "name": "my_job"
+                  },
+                  "inputs": [
+                    {
+                      "namespace": "postgres://my-host:5432",
+                      "name": "my_db.my_schema.source"
+                    }
+                  ],
+                  "outputs": [
+                    {
+                      "namespace": "postgres://my-host:5432",
+                      "name": "my_db.my_schema.target"
+                    }
+                  ],
+                  "producer": "https://github.com/my-org/my-producer/tree/1.0.0",
+                  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"
+                },
+                {
+                  "eventTime": "2024-01-01T10:00:00.000Z",
+                  "job": {
+                    "namespace": "my_namespace",
+                    "name": "my_other_job"
+                  },
+                  "inputs": [
+                    {
+                      "namespace": "postgres://my-host:5432",
+                      "name": "my_db.my_schema.source"
+                    }
+                  ],
+                  "producer": "https://github.com/my-org/my-producer/tree/1.0.0",
+                  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobEvent"
+                }
+              ]
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Batch received - the body reports which events were ingested",
+            "description": "Batch received - the body reports which events were ingested; an event that converts to no metadata or whose metadata fails validation is reported as failed, and none of its metadata is written",
             "content": {
               "application/json": {
                 "schema": {
@@ -81,7 +123,7 @@
             "description": "Bad Request - the payload is not a JSON array, or exceeds the configured batch size"
           },
           "403": {
-            "description": "Forbidden - the actor lacks privileges on one or more affected entities"
+            "description": "Forbidden - the actor lacks privileges on one or more affected entities, or the batch holds an event that cannot be converted and the actor cannot write the entity types OpenLineage produces"
           },
           "500": {
             "description": "Internal Server Error"
