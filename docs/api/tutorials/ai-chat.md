@@ -82,13 +82,14 @@ curl -N -X POST "https://<tenant>.acryl.io/openapi/v1/ai-chat/message" \
 
 Request fields:
 
-| Field             | Required | Description                                                                                                        |
-| ----------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `conversationUrn` | Yes      | The URN from step 1.                                                                                               |
-| `text`            | Yes      | The user's message.                                                                                                |
-| `agentName`       | No       | The URN of the agent to answer. Leave it out to keep the conversation's current agent. See below.                  |
-| `viewUrn`         | No       | A DataHub [View](../../features/feature-guides/views/overview.md) URN that limits which assets the agent searches. |
-| `context`         | No       | Same shape as `context` on create: extra background for this message only.                                         |
+| Field             | Required | Description                                                                                                                                      |
+| ----------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `conversationUrn` | Yes      | The URN from step 1.                                                                                                                             |
+| `text`            | Yes      | The user's message.                                                                                                                              |
+| `agentName`       | No       | The URN of the agent to answer. Leave it out to keep the conversation's current agent. See below.                                                |
+| `agentPinned`     | No       | `true` keeps the message with its agent: no routing to another agent, no hand-back. Send it on every message if you read one answer per message. |
+| `viewUrn`         | No       | A DataHub [View](../../features/feature-guides/views/overview.md) URN that limits which assets the agent searches.                               |
+| `context`         | No       | Same shape as `context` on create: extra background for this message only.                                                                       |
 
 To continue the conversation, send the next message with the same `conversationUrn`. The agent has the earlier messages. Send one message at a time and wait for `complete` before sending the next.
 
