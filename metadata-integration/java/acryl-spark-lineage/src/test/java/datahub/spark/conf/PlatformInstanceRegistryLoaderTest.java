@@ -309,6 +309,40 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void a404After401IsRetriedSoon() throws Exception {
+    assertA404AfterARefusalIsRetriedSoon(401);
+  }
+
+  @Test
+  void a404After403IsRetriedSoon() throws Exception {
+    assertA404AfterARefusalIsRetriedSoon(403);
+  }
+
+  private void assertA404AfterARefusalIsRetriedSoon(int refusal) throws Exception {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+
+    status = refusal;
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    assertTrue(awaitNoInstance(registry));
+    // The refused refresh publishes before it finishes; a lookup in between starts none.
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+
+    // The server has served a snapshot, so this 404 is transient, not a missing registry.
+    status = 404;
+    now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    awaitRequests(3);
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+
+    status = 200;
+    now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
+    assertEquals("pg_core", awaitInstance(registry));
+    assertEquals(4, requests.get());
+  }
+
+  @Test
   void anUnchangedSnapshotIsRevalidatedWithItsEtag() throws InterruptedException {
     AtomicLong now = new AtomicLong(1_000);
     PlatformInstanceRegistryLoader.clock = now::get;
