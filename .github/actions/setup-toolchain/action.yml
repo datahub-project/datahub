@@ -32,8 +32,9 @@ inputs:
     description: >-
       setup-gradle cache-provider. 'basic' keys one shared entry on the Gradle
       build-file hash with no fallback to other jobs' entries, and ignores
-      gradle-home-cache-excludes.
-    default: enhanced
+      gradle-home-cache-excludes. Default 'basic' (MIT, built on actions/cache);
+      'enhanced' loads Gradle's proprietary gradle-actions-caching component.
+    default: basic
   maven-mirror:
     description: >-
       Maven Central mirror that Gradle tries before every other repository (see
@@ -69,7 +70,7 @@ runs:
         # restore-dependency-caches owns the uv cache on both cache backends.
         enable-cache: false
     - if: inputs.gradle == 'true'
-      uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+      uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       with:
         cache-read-only: ${{ inputs.gradle-cache-read-only }}
         gradle-home-cache-excludes: ${{ inputs.gradle-home-cache-excludes }}
