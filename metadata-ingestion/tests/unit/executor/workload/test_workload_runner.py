@@ -818,6 +818,31 @@ def test_a_run_whose_exec_id_is_in_flight_is_rejected_until_that_run_ends(
     assert [r.levelno for r in records] == [logging.WARNING]
 
 
+@pytest.mark.parametrize(
+    "closing, task", [(False, "other"), (True, "task")], ids=["unknown-task", "closing"]
+)
+def test_a_duplicate_is_rejected_as_a_duplicate_before_the_other_admission_checks(
+    closing: bool, task: str
+) -> None:
+    gate = _Gate()
+    runner = InProcessWorkloadRunner(_Workload(gate))
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(runner.run_sync, _request("exec-1"))
+        gate.entered.wait(TIMEOUT)
+        if closing:
+            assert not runner.close(timeout=0)
+        duplicate = runner.run_sync(_request("exec-1", task=task))
+        gate.release.set()
+        assert first.result(TIMEOUT).succeeded
+
+    assert duplicate.error is not None
+    assert (duplicate.error.code, duplicate.error.retry) == (
+        ErrorCode.RUNNER_DUPLICATE_RUN,
+        RetryClass.NEVER,
+    )
+
+
 def test_cancel_flags_the_run_with_the_exec_id_and_cancel_all_every_run() -> None:
     gate = _Gate(runs=2)
     runner = InProcessWorkloadRunner(_Workload(gate))

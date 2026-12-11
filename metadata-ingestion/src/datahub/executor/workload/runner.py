@@ -41,13 +41,13 @@ class WorkloadRunner(ABC):
     for example in this process or in another one. Every `run_sync` call returns one
     result, also when the run is rejected, fails or is cancelled, or the runner is
     closing. A request whose `exec_id` is already in flight is REJECTED with
-    RUNNER_DUPLICATE_RUN, so one `exec_id` names one run. A result's retry class is
-    NEVER or SAFE: the runner resolves IF_IDEMPOTENT to SAFE if the request's task is
-    one of `info.idempotent_tasks`, else NEVER, and reports any other value as NEVER,
-    logged at WARNING. A call raises instead when the workload raises a
-    `BaseException` that is not an `Exception` (other than `asyncio.CancelledError`,
-    which is FAILED), when a logging handler raises, or when it is made on a thread
-    that runs an asyncio event loop.
+    RUNNER_DUPLICATE_RUN before any other check, so one `exec_id` names one run. A
+    result's retry class is NEVER or SAFE: the runner resolves IF_IDEMPOTENT to SAFE
+    if the request's task is one of `info.idempotent_tasks`, else NEVER, and reports
+    any other value as NEVER, logged at WARNING. A call raises instead when the
+    workload raises a `BaseException` that is not an `Exception` (other than
+    `asyncio.CancelledError`, which is FAILED), when a logging handler raises, or when
+    it is made on a thread that runs an asyncio event loop.
 
     `cancel`, `cancel_all` and `close` are best effort: a run stops only once
     the workload acts on the cancel, and a close can time out while runs are still in
@@ -271,18 +271,18 @@ class InProcessWorkloadRunner(WorkloadRunner):
         on_progress: Optional[Callable[[str], None]],
     ) -> Union[_Run, WorkloadResult]:
         with self._cond:
-            if not self._accepting:
+            if request.exec_id in self._runs:
+                error = _error(
+                    ErrorCode.RUNNER_DUPLICATE_RUN,
+                    f"a run with exec_id {request.exec_id!r} is already in flight",
+                )
+            elif not self._accepting:
                 error = _error(
                     ErrorCode.RUNNER_UNAVAILABLE, "the runner is closing or closed"
                 )
             elif request.task not in self._info.tasks:
                 error = _error(
                     ErrorCode.RUNNER_INVALID_REQUEST, f"unknown task {request.task!r}"
-                )
-            elif request.exec_id in self._runs:
-                error = _error(
-                    ErrorCode.RUNNER_DUPLICATE_RUN,
-                    f"a run with exec_id {request.exec_id!r} is already in flight",
                 )
             else:
                 ctx = WorkloadContext(request, on_progress=on_progress)
