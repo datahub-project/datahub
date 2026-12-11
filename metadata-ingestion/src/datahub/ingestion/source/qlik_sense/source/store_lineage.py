@@ -59,7 +59,12 @@ class StoreLineageMixin(OnPremQvdMixin):
             and not app.script_read_failed
         )
         self._app_stored_file_names[app.id] = (
-            {file_name(store.file.path) for store in stores} if stores_known else None
+            {
+                file_name(store.file.path, qvd=index < len(parsed.qvd_stores))
+                for index, store in enumerate(stores)
+            }
+            if stores_known
+            else None
         )
         # Whether the files the app stores into are all known this run.
         complete = (

@@ -18,6 +18,7 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
 from datahub.ingestion.source.qlik_sense.dataset_naming import (
     dataset_display_name,
     dataset_subtype,
+    is_qvd_dataset,
     qlik_dataset_identifier,
 )
 from datahub.ingestion.source.qlik_sense.field_lineage import (
@@ -214,7 +215,9 @@ class EntityEmitMixin(QlikSourceBase):
         dataset_urn = self._gen_qlik_dataset_urn(dataset_identifier)
         if dataset.stored_from_qris is not None:
             self._dataset_store_sources[dataset_urn] = dataset.stored_from_qris
-            self._dataset_file_names[dataset_urn] = file_name(dataset.name)
+            self._dataset_file_names[dataset_urn] = file_name(
+                dataset.name, qvd=is_qvd_dataset(dataset)
+            )
             self._dataset_store_field_sources[dataset_urn] = (
                 dataset.stored_field_source_qris
             )
