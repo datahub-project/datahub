@@ -2601,17 +2601,17 @@ public class OpenLineageToDataHub {
 
     DatahubDataset.DatahubDatasetBuilder builder = DatahubDataset.builder();
     builder.urn(datasetUrn.get());
-    // Same gating as the run and job paths: a deployment that does not materialize datasets does
-    // not get them decorated either.
-    if (datahubConf.isMaterializeDataset()) {
-      builder.schemaMetadata(getSchemaMetadata(dataset, datahubConf));
-      builder.tags(getDatasetTags(dataset));
-      builder.ownership(getDatasetOwnership(dataset));
-      builder.properties(getDatasetProperties(dataset));
-      DatasetProfile profile = getDatasetProfile(dataset, event.getEventTime());
-      if (profile != null) {
-        builder.profile(profile);
-      }
+    // Not gated on materializeDataset, unlike the run and job paths. That flag decides whether a
+    // dataset is created as a side effect of lineage; a DatasetEvent's facets are its whole
+    // payload, so gating them would accept the event and store nothing. The dataset key and status
+    // writes stay gated in DatahubJob.datasetOnlyMcps.
+    builder.schemaMetadata(getSchemaMetadata(dataset, datahubConf));
+    builder.tags(getDatasetTags(dataset));
+    builder.ownership(getDatasetOwnership(dataset));
+    builder.properties(getDatasetProperties(dataset));
+    DatasetProfile profile = getDatasetProfile(dataset, event.getEventTime());
+    if (profile != null) {
+      builder.profile(profile);
     }
 
     return DatahubJob.datasetOnlyMcps(builder.build(), datahubConf);

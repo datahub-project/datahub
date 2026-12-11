@@ -237,6 +237,44 @@ public class OpenLineageStaticEventTest {
         "every proposal should target the dataset entity");
   }
 
+  /**
+   * materializeDataset decides whether lineage creates datasets as a side effect. A DatasetEvent's
+   * facets are its whole payload, so with the flag off they must still be written; only the dataset
+   * key and status writes are skipped.
+   */
+  @Test
+  public void datasetEventFacetsAreWrittenWhenDatasetsAreNotMaterialized() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    OpenLineage.DatasetEvent event =
+        ol.newDatasetEventBuilder()
+            .eventTime(ZonedDateTime.parse("2024-03-01T10:00:00Z"))
+            .dataset(
+                ol.newStaticDatasetBuilder()
+                    .namespace("postgres://my-host:5432")
+                    .name("my_db.my_schema.events")
+                    .facets(
+                        ol.newDatasetFacetsBuilder()
+                            .documentation(
+                                ol.newDocumentationDatasetFacetBuilder()
+                                    .description("Catalogued without a run")
+                                    .build())
+                            .build())
+                    .build())
+            .build();
+    DatahubOpenlineageConfig notMaterializing =
+        DatahubOpenlineageConfig.builder()
+            .fabricType(FabricType.PROD)
+            .materializeDataset(false)
+            .build();
+
+    List<MetadataChangeProposal> mcps =
+        OpenLineageToDataHub.convertDatasetEventToMcps(event, notMaterializing);
+
+    assertTrue(hasAspect(mcps, "datasetProperties"), "documentation should become properties");
+    assertFalse(hasAspect(mcps, "datasetKey"), "the dataset is not materialized");
+    assertFalse(hasAspect(mcps, "status"), "the dataset is not materialized");
+  }
+
   @Test(expectedExceptions = IllegalArgumentException.class)
   public void datasetEventWithoutADatasetIsRejected() throws Exception {
     OpenLineage ol = new OpenLineage(PRODUCER);
