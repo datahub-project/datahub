@@ -92,11 +92,8 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    // The exempt flag is server-only (no request path sets it), so it may carry the marker too.
-    final boolean callerMaySetMarker =
-        operationContext.isSystemAuth() || VersionSnapshotWriters.isExempt(operationContext);
     for (BatchItem item : mcpItems) {
-      if (setsMarkerWithoutPermission(item, callerMaySetMarker)) {
+      if (setsMarkerWithoutPermission(operationContext, item)) {
         exceptions.addException(
             item, "The versionSnapshot system metadata marker is set by the server only.");
       }
@@ -122,13 +119,22 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
   /**
    * True when the item carries the marker or HEAD pointer but the caller may not set it, or the
    * marker names some other URN than the item's own.
+   *
+   * <p>Only snapshot writers may set it: an exempt server writer ({@link
+   * VersionSnapshotWriters#markExempt}, e.g. snapshot creation) or a system-update write. System
+   * credentials alone are not enough, so a system client (actions, the executor) that echoes a
+   * snapshot event's system metadata onto a live entity is rejected. A system client that sets
+   * {@code appSource=systemUpdate} itself is still trusted as system-update.
    */
   private static boolean setsMarkerWithoutPermission(
-      @Nonnull BatchItem item, boolean callerMaySetMarker) {
+      @Nonnull OperationFingerprint operationContext, @Nonnull BatchItem item) {
     final SystemMetadata systemMetadata = item.getSystemMetadata();
     if (!hasServerOnlyProperty(systemMetadata)) {
       return false;
     }
+    final boolean callerMaySetMarker =
+        VersionSnapshotWriters.isExempt(operationContext)
+            || VersionSnapshotWriters.isSystemUpdate(operationContext, item);
     final boolean markerNamesOwnUrn =
         VersionSnapshotMarker.isSnapshotWrite(item.getUrn(), systemMetadata);
     return !(callerMaySetMarker && markerNamesOwnUrn);
