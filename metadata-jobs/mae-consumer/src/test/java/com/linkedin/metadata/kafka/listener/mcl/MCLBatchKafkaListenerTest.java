@@ -7,6 +7,7 @@ import static org.testng.Assert.*;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.kafka.InboundMetadataEnvelope;
 import com.linkedin.metadata.kafka.context.inbound.DefaultInboundBatchAffinityResolver;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
 import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
@@ -146,6 +147,29 @@ public class MCLBatchKafkaListenerTest {
               any(OperationContext.class),
               argThat(events -> events.contains(live) && !events.contains(snapshot)));
     }
+  }
+
+  @Test
+  public void testSingleEventPathSkipsSnapshotEventsForHooksThatDoNotOptIn() throws Exception {
+    Urn snapshotUrn =
+        com.linkedin.common.urn.UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
+    MetadataChangeLog snapshot = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    snapshot.setEntityUrn(snapshotUrn);
+    snapshot.setSystemMetadata(
+        com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker.mark(
+            new com.linkedin.mxe.SystemMetadata(), snapshotUrn));
+    when(mockHook2.appliesToVersionSnapshots()).thenReturn(true);
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(snapshot);
+
+      listener.consumeEnvelope(
+          InboundMetadataEnvelope.fromKafka(createMockConsumerRecord(0), TEST_CONSUMER_GROUP));
+    }
+
+    verify(mockHook1, never()).invoke(any(OperationContext.class), any());
+    verify(mockHook2).invoke(any(OperationContext.class), eq(snapshot));
   }
 
   @Test
