@@ -3,10 +3,7 @@ package com.linkedin.datahub.graphql.resolvers.datacontract;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils.*;
 
-import com.datahub.authentication.Authentication;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableSet;
-import com.linkedin.common.EntityRelationships;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datacontract.DataContractProperties;
@@ -30,16 +27,18 @@ import com.linkedin.datahub.graphql.generated.SchemaContractInput;
 import com.linkedin.datahub.graphql.generated.UpsertDataContractInput;
 import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.datacontract.DataContractMapper;
+import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.key.DataContractKey;
-import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.r2.RemoteInvocationException;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -53,7 +52,6 @@ import lombok.extern.slf4j.Slf4j;
 public class UpsertDataContractResolver implements DataFetcher<CompletableFuture<DataContract>> {
 
   private static final DataContractState DEFAULT_CONTRACT_STATE = DataContractState.ACTIVE;
-  private static final String CONTRACT_RELATIONSHIP_TYPE = "ContractFor";
   private final EntityClient _entityClient;
   private final GraphClient _graphClient;
 
@@ -77,9 +75,8 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
             // Verify that the provided contract, dataset, assertions all exist as valid entities.
             validateInput(entityUrn, input, context);
 
-            // First determine if there is an existing data contract
-            final Urn maybeExistingContractUrn =
-                getEntityContractUrn(entityUrn, context.getAuthentication());
+            // The contract the entity is shown with, so an edit changes what the user sees.
+            final Urn maybeExistingContractUrn = getEntityContractUrn(entityUrn, context);
 
             final DataContractProperties newProperties = mapInputToProperties(entityUrn, input);
             final DataContractStatus newStatus = mapInputToStatus(input);
@@ -209,29 +206,16 @@ public class UpsertDataContractResolver implements DataFetcher<CompletableFuture
   }
 
   @Nullable
-  private Urn getEntityContractUrn(@Nonnull Urn entityUrn, @Nonnull Authentication authentication) {
-    EntityRelationships relationships =
-        _graphClient.getRelatedEntities(
-            entityUrn.toString(),
-            ImmutableSet.of(CONTRACT_RELATIONSHIP_TYPE),
-            RelationshipDirection.INCOMING,
-            0,
-            1,
-            authentication.getActor().toUrnStr());
-
-    if (relationships.getTotal() > 1) {
-      // Bad state - There are multiple contracts for a single entity! Cannot update.
-      log.warn(
-          String.format(
-              "Unexpectedly found multiple contracts (%s) for entity with urn %s! This may lead to inconsistent behavior.",
-              relationships.getRelationships(), entityUrn));
+  private Urn getEntityContractUrn(@Nonnull Urn entityUrn, @Nonnull QueryContext context) {
+    try {
+      final EntityResponse contract =
+          DataContractUtils.selectContract(
+              context, _entityClient, _graphClient, entityUrn.toString());
+      return contract == null ? null : contract.getUrn();
+    } catch (URISyntaxException | RemoteInvocationException e) {
+      throw new RuntimeException(
+          String.format("Failed to find the data contract of %s", entityUrn), e);
     }
-
-    if (relationships.getRelationships().size() == 1) {
-      return relationships.getRelationships().get(0).getEntity();
-    }
-    // No Contract Found
-    return null;
   }
 
   private DataContractProperties mapInputToProperties(
