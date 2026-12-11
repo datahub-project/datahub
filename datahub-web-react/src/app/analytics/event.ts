@@ -309,6 +309,13 @@ export interface SearchResultsViewEvent extends BaseEvent {
     query: string;
     entityTypeFilter?: EntityType;
     page?: number;
+    pageSize?: number;
+    /** Selected sort option. `relevance` when the user has not chosen one. */
+    sort?: string;
+    /** Shared with clicks on this rendered page of results. */
+    searchId?: string;
+    /** URNs of the result cards on this page, in the order they are shown. */
+    resultUrns?: string[];
     total: number;
     entityTypes: string[];
     filterFields: string[];
@@ -326,7 +333,14 @@ export interface SearchResultClickEvent extends BaseEvent {
     entityUrn: string;
     entityType: EntityType;
     entityTypeFilter?: EntityType;
+    /** Page-relative position, kept so older click consumers keep working. */
     index: number;
+    /**
+     * Zero-based position in the full result list: (pageNumber - 1) * pageSize + index.
+     * Joins to the view event with the same searchId.
+     */
+    rank?: number;
+    searchId?: string;
     total: number;
     pageNumber: number;
 }
@@ -858,6 +872,12 @@ export interface SelectAutoCompleteOption extends BaseEvent {
     optionType: string;
     entityType?: EntityType;
     entityUrn?: string;
+    /** Text in the search box when the suggestion was picked. */
+    query?: string;
+    /** Shared by picks from one render of the suggestion dropdown. */
+    searchId?: string;
+    /** Entity suggestion URNs in the order shown in that dropdown. */
+    suggestionUrns?: string[];
     showSearchBarAutocompleteRedesign?: boolean;
     apiVariant?: SearchBarApi;
 }

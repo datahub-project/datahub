@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useHistory } from 'react-router';
 import styled from 'styled-components';
 
@@ -13,12 +13,15 @@ import {
 import { useUpdateEducationStepsAllowList } from '@app/onboarding/useUpdateEducationStepsAllowList';
 import { useSelectedSortOption } from '@app/search/context/SearchContext';
 import { SearchResults } from '@app/searchV2/SearchResults';
+import { RELEVANCE } from '@app/searchV2/context/constants';
 import SearchFiltersSection from '@app/searchV2/filters/SearchFiltersSection';
 import useFilterMode from '@app/searchV2/filters/useFilterMode';
 import useSearchFilterAnalytics from '@app/searchV2/filters/useSearchFilterAnalytics';
 import useGetSearchQueryInputs from '@app/searchV2/useGetSearchQueryInputs';
 import { useIsSearchViewReady } from '@app/searchV2/useIsSearchViewReady';
 import { useIsBrowseV2, useIsSearchV2, useSearchVersion } from '@app/searchV2/useSearchAndBrowseVersion';
+import { useSearchId } from '@app/searchV2/useSearchId';
+import { combineSiblingsInSearchResults } from '@app/searchV2/utils/combineSiblingsInSearchResults';
 import { ENTITY_SUB_TYPE_FILTER_FIELDS, UnionType } from '@app/searchV2/utils/constants';
 import { mergeEnvIntoOriginFacets } from '@app/searchV2/utils/filterUtils';
 import { navigateToSearchUrl } from '@app/searchV2/utils/navigateToSearchUrl';
@@ -26,7 +29,7 @@ import { getSearchCount } from '@app/searchV2/utils/searchUtils';
 import { DownloadSearchResults, DownloadSearchResultsInput } from '@app/searchV2/utils/types';
 import { useDownloadScrollAcrossEntitiesSearchResults } from '@app/searchV2/utils/useDownloadScrollAcrossEntitiesSearchResults';
 import { scrollToTop } from '@app/sharedV2/searchUtils';
-import { useAppConfig } from '@app/useAppConfig';
+import { useAppConfig, useIsShowSeparateSiblingsEnabled } from '@app/useAppConfig';
 import { SearchCfg } from '@src/conf';
 
 import { useGetSearchResultsForMultipleQuery } from '@graphql/search.generated';
@@ -53,6 +56,7 @@ export const SearchPage = () => {
     const isViewReady = useIsSearchViewReady();
     const { filterModeRef } = useFilterMode(filters, unionType);
     const selectedSortOption = useSelectedSortOption();
+    const showSeparateSiblings = useIsShowSeparateSiblingsEnabled();
 
     const [numResultsPerPage, setNumResultsPerPage] = useState(SearchCfg.RESULTS_PER_PAGE);
     const [isSelectMode, setIsSelectMode] = useState(false);
@@ -101,6 +105,30 @@ export const SearchPage = () => {
             type: result.entity.type,
         })) || [];
     const searchResultUrns = searchResultEntities.map((entity) => entity.urn);
+    // Same sibling folding as the rendered cards, so the logged list matches what was shown.
+    const shownResultUrns = useMemo(
+        () =>
+            combineSiblingsInSearchResults(showSeparateSiblings, data?.searchAcrossEntities?.searchResults).map(
+                (result) => result.entity.urn,
+            ),
+        [data?.searchAcrossEntities?.searchResults, showSeparateSiblings],
+    );
+    const sort = selectedSortOption || RELEVANCE;
+    const viewKey = loading
+        ? undefined
+        : [
+              query,
+              page,
+              numResultsPerPage,
+              sort,
+              total,
+              searchVersion,
+              shownResultUrns.join('\n'),
+              filters
+                  .map((filter) => `${filter.field}:${filter.negated ? '1' : '0'}:${(filter.values ?? []).join(',')}`)
+                  .join('|'),
+          ].join('\u0001');
+    const searchId = useSearchId(viewKey);
 
     // This hook is simply used to generate a refetch callback that the DownloadAsCsv component can use to
     // download the correct results given the current context.
@@ -187,7 +215,7 @@ export const SearchPage = () => {
     };
 
     useEffect(() => {
-        if (loading) return;
+        if (loading || !viewKey || !searchId) return;
 
         const entityTypes = Array.from(
             new Set(
@@ -202,6 +230,11 @@ export const SearchPage = () => {
         analytics.event({
             type: EventType.SearchResultsViewEvent,
             query,
+            page,
+            pageSize: numResultsPerPage,
+            sort,
+            searchId,
+            resultUrns: shownResultUrns,
             total,
             entityTypes,
             filterFields,
@@ -209,7 +242,20 @@ export const SearchPage = () => {
             filterMode: filterModeRef.current,
             searchVersion,
         });
-    }, [filters, filterModeRef, loading, query, searchVersion, total]);
+    }, [
+        filters,
+        filterModeRef,
+        loading,
+        numResultsPerPage,
+        page,
+        query,
+        searchId,
+        searchVersion,
+        shownResultUrns,
+        sort,
+        total,
+        viewKey,
+    ]);
 
     useEffect(() => {
         // When the query changes, then clear the select mode state
@@ -255,6 +301,7 @@ export const SearchPage = () => {
             />
             <SearchResults
                 page={page}
+                searchId={searchId}
                 query={query}
                 error={error}
                 searchResponse={data?.searchAcrossEntities}

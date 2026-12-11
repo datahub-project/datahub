@@ -126,6 +126,7 @@ interface Props {
     loading: boolean;
     query: string;
     page: number;
+    searchId?: string;
     searchResponse?: {
         start: number;
         count: number;
@@ -156,6 +157,7 @@ export const SearchResults = ({
     loading,
     query,
     page,
+    searchId,
     searchResponse,
     selectedFilters,
     error,
@@ -299,6 +301,8 @@ export const SearchResults = ({
                                                     setSelectedEntities={setSelectedEntities}
                                                     suggestions={suggestions}
                                                     pageNumber={page}
+                                                    pageSize={numResultsPerPage}
+                                                    searchId={searchId}
                                                     setAreAllEntitiesSelected={setAreAllEntitiesSelected}
                                                 />
                                                 {totalResults > 0 && (

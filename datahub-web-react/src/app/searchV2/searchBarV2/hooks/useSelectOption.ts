@@ -11,14 +11,24 @@ import { isEntityType } from '@src/app/entityV2/shared/utils';
 import { useEntityRegistry } from '@src/app/useEntityRegistry';
 import { FacetFilterInput } from '@src/types.generated';
 
+type AutoCompleteSelectionAnalytics = {
+    query?: string;
+    searchId?: string;
+    suggestionUrns?: string[];
+};
+
 export default function useSelectOption(
     onSearch: (query: string, filters?: FacetFilterInput[]) => void,
     filters: FacetFilterInput[],
+    analyticsContext?: AutoCompleteSelectionAnalytics,
 ) {
     const history = useHistory();
     const entityRegistry = useEntityRegistry();
     const appConfig = useAppConfig();
     const searchAPIVariant = appConfig.config.searchBarConfig.apiVariant;
+    const typedQuery = analyticsContext?.query;
+    const searchId = analyticsContext?.searchId;
+    const suggestionUrns = analyticsContext?.suggestionUrns;
 
     return useCallback(
         (value: string, option: Option) => {
@@ -28,6 +38,9 @@ export default function useSelectOption(
                 analytics.event({
                     type: EventType.SelectAutoCompleteOption,
                     optionType: option.type,
+                    query: typedQuery,
+                    searchId,
+                    suggestionUrns,
                     showSearchBarAutocompleteRedesign: true,
                     apiVariant: searchAPIVariant,
                 } as Event);
@@ -39,6 +52,9 @@ export default function useSelectOption(
                     optionType: option.type,
                     entityType: option.type,
                     entityUrn: value,
+                    query: typedQuery,
+                    searchId,
+                    suggestionUrns,
                     showSearchBarAutocompleteRedesign: true,
                     apiVariant: searchAPIVariant,
                 } as Event);
@@ -46,6 +62,6 @@ export default function useSelectOption(
                 console.warn('Unknown entity type', option.type);
             }
         },
-        [onSearch, entityRegistry, filters, history, searchAPIVariant],
+        [onSearch, entityRegistry, filters, history, searchAPIVariant, typedQuery, searchId, suggestionUrns],
     );
 }
