@@ -1,11 +1,13 @@
+import warnings
 from dataclasses import dataclass, field
-from typing import Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import Field, field_validator, model_validator
 
 from datahub.configuration.common import (
     AllowDenyPattern,
     ConfigModel,
+    ConfigurationWarning,
     TransparentSecretStr,
 )
 from datahub.configuration.source_common import (
@@ -24,6 +26,7 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
 )
+from datahub.utilities.global_warning_util import add_global_warning
 from datahub.utilities.lossy_collections import LossyList
 
 QLIK_DATETIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
@@ -80,6 +83,16 @@ class Constant:
     TABLEQRI = "tableQRI"
     OWNERID = "ownerId"
     PUBLISHED = "published"
+    PUBLISHTIME = "publishTime"
+    DESCRIPTION = "description"
+    LASTRELOADTIME = "lastReloadTime"
+    RESOURCESUBTYPE = "resourceSubType"
+    SCRIPT_APP_SUBTYPE = "script"
+    RESOURCEUPDATEDAT = "resourceUpdatedAt"
+    RESOURCERELOADENDTIME = "resourceReloadEndTime"
+    RESOURCERELOADSTATUS = "resourceReloadStatus"
+    SKIP_UNCHANGED_APPS = "skip_unchanged_apps"
+    ON_PREM = "on_prem"
     USERID = "userId"
     # Websocket response key constants
     QID = "qId"
@@ -94,6 +107,20 @@ class Constant:
     QINFO = "qInfo"
     QLIST = "qList"
     QSCRIPT = "qScript"
+    QDOCNAME = "qDocName"
+    QNODATA = "qNoData"
+    QOPTIONS = "qOptions"
+    QTYPES = "qTypes"
+    PRIVILEGES = "privileges"
+    # Engine methods
+    OPENDOC = "OpenDoc"
+    GETOBJECTS = "GetObjects"
+    # App object types
+    SHEET = "sheet"
+    STORY = "story"
+    MASTEROBJECT = "masterobject"
+    MEASURE = "measure"
+    DIMENSION = "dimension"
     # Data connection keys (Qlik Cloud REST and on-prem QRS)
     QNAME = "qName"
     DATASOURCEID = "datasourceID"
@@ -312,18 +339,6 @@ class QlikOnPremConfig(ConfigModel):
         default=False,
         description="Also ingest apps that are not published to a stream.",
     )
-    skip_unchanged_apps: bool = Field(
-        default=False,
-        description="Do not re-read an app from the Engine when the app, its "
-        "objects (sheets, stories, master items), its reload time, the data connections, this "
-        "recipe and the connector version are all unchanged since the last run, and DataHub "
-        "still holds that run's metadata for it. Its entities are kept, not soft-deleted. "
-        "Requires stateful ingestion. Turn it off for one run to read every app again, "
-        "for example after ingesting upstream schemas that column-level lineage should "
-        "resolve against; `stateful_ingestion.ignore_old_state` also does that but skips "
-        "stale metadata removal for that run.",
-    )
-
     read_data_model: bool = Field(
         default=False,
         description="Open each app with its data to read its data model, which "
@@ -431,6 +446,20 @@ class QlikSourceConfig(
         "memory, and to 4 on-prem when `on_prem.read_data_model` is false and apps "
         "are opened without their data.",
     )
+    skip_unchanged_apps: bool = Field(
+        default=False,
+        description="Do not re-read an app from the Engine when the app, its "
+        "sheets, stories and master items, its reload time, the data connections, "
+        "this recipe and the connector version are all unchanged since the last "
+        "run, and DataHub still holds that run's metadata for it. Its entities are "
+        "kept, not soft-deleted. Requires stateful ingestion. On-prem, changes are "
+        "read from the Repository Service. On Qlik Cloud, each app is opened in the "
+        "Engine without its data to list its sheets and master items, which is much "
+        "faster than reading it. Turn it off for one run to read every app again, "
+        "for example after ingesting upstream schemas that column-level lineage "
+        "should resolve against; `stateful_ingestion.ignore_old_state` also does "
+        "that but skips stale metadata removal for that run.",
+    )
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = Field(
         default=None,
         description="Configuration for stateful ingestion and stale metadata removal.",
@@ -498,6 +527,30 @@ class QlikSourceConfig(
         "dataset as Qlik Cloud gives the file, so lineage joins across both.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def move_on_prem_skip_unchanged_apps(cls, values: Any) -> Any:
+        # It was an on-prem option before Qlik Cloud apps could be skipped too.
+        if not isinstance(values, dict):
+            return values
+        on_prem = values.get(Constant.ON_PREM)
+        if not isinstance(on_prem, dict) or Constant.SKIP_UNCHANGED_APPS not in on_prem:
+            return values
+        values = {**values, Constant.ON_PREM: dict(on_prem)}
+        value = values[Constant.ON_PREM].pop(Constant.SKIP_UNCHANGED_APPS)
+        if Constant.SKIP_UNCHANGED_APPS in values:
+            raise ValueError(
+                "Set skip_unchanged_apps only at the top level, not also in on_prem"
+            )
+        values[Constant.SKIP_UNCHANGED_APPS] = value
+        message = (
+            "on_prem.skip_unchanged_apps is deprecated; set skip_unchanged_apps at "
+            "the top level of the recipe instead."
+        )
+        add_global_warning(message)
+        warnings.warn(message, ConfigurationWarning, stacklevel=2)
+        return values
+
     @field_validator("script_variables")
     @classmethod
     def script_variable_names_are_bare(cls, value: Dict[str, str]) -> Dict[str, str]:
@@ -554,9 +607,6 @@ class QlikSourceConfig(
         if self.max_workers is not None:
             return self.max_workers
         return 4 if self.on_prem is not None and not self.on_prem.read_data_model else 1
-
-    def skips_unchanged_apps(self) -> bool:
-        return self.on_prem is not None and self.on_prem.skip_unchanged_apps
 
     def ui_hostname(self) -> str:
         if self.on_prem is not None:

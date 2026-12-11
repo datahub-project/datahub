@@ -1,5 +1,6 @@
 import pytest
 
+from datahub.configuration.common import ConfigurationWarning
 from datahub.ingestion.source.qlik_sense.config import QlikSourceConfig
 from tests.unit.qlik_sense.qlik_fakes import ON_PREM
 
@@ -124,5 +125,24 @@ def test_binary_file_to_app_rejects_one_file_mapped_to_two_apps():
                         "lib://apps/sales.qvf": "app-2",
                     },
                 }
+            }
+        )
+
+
+def test_on_prem_skip_unchanged_apps_still_sets_the_top_level_option():
+    with pytest.warns(ConfigurationWarning):
+        config = QlikSourceConfig.model_validate(
+            {"on_prem": {**ON_PREM, "skip_unchanged_apps": True}}
+        )
+
+    assert config.skip_unchanged_apps
+
+
+def test_skip_unchanged_apps_cannot_be_set_in_both_places():
+    with pytest.raises(ValueError, match="only at the top level"):
+        QlikSourceConfig.model_validate(
+            {
+                "on_prem": {**ON_PREM, "skip_unchanged_apps": True},
+                "skip_unchanged_apps": False,
             }
         )
