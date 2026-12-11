@@ -56,12 +56,14 @@ import datahub.event.MetadataChangeProposalWrapper;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import java.io.IOException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -182,11 +184,14 @@ public class DatahubJob {
         inSet.size());
 
     // Generate Input and Outputs
-    Pair<UrnArray, EdgeArray> inputsTuple = processUpstreams(config, mcps);
+    // A dataset that is both read and written appears in both sets and would emit its facet
+    // aspects twice.
+    Set<String> emittedFacetAspects = new HashSet<>();
+    Pair<UrnArray, EdgeArray> inputsTuple = processUpstreams(config, mcps, emittedFacetAspects);
     UrnArray inputUrnArray = inputsTuple.getLeft();
     EdgeArray inputEdges = inputsTuple.getRight();
 
-    Pair<UrnArray, EdgeArray> outputTuple = processDownstreams(config, mcps);
+    Pair<UrnArray, EdgeArray> outputTuple = processDownstreams(config, mcps, emittedFacetAspects);
     UrnArray outputUrnArray = outputTuple.getLeft();
     EdgeArray outputEdges = outputTuple.getRight();
 
@@ -374,7 +379,9 @@ public class DatahubJob {
   }
 
   private Pair<UrnArray, EdgeArray> processDownstreams(
-      DatahubOpenlineageConfig config, List<MetadataChangeProposal> mcps) {
+      DatahubOpenlineageConfig config,
+      List<MetadataChangeProposal> mcps,
+      Set<String> emittedFacetAspects) {
     UrnArray outputUrnArray = new UrnArray();
     EdgeArray outputEdges = new EdgeArray();
 
@@ -401,7 +408,7 @@ public class DatahubJob {
                 dataset.getUrn(), DATASET_ENTITY_TYPE, dataset.getSchemaMetadata(), mcps);
           }
 
-          addDatasetFacetAspects(dataset, config, mcps);
+          addDatasetFacetAspects(dataset, mcps, emittedFacetAspects);
 
           // Remove lineage which was added by older plugin that set lineage on Datasets and not on
           // DataJobs
@@ -414,7 +421,9 @@ public class DatahubJob {
   }
 
   private Pair<UrnArray, EdgeArray> processUpstreams(
-      DatahubOpenlineageConfig config, List<MetadataChangeProposal> mcps) {
+      DatahubOpenlineageConfig config,
+      List<MetadataChangeProposal> mcps,
+      Set<String> emittedFacetAspects) {
     UrnArray inputUrnArray = new UrnArray();
     EdgeArray inputEdges = new EdgeArray();
 
@@ -441,7 +450,7 @@ public class DatahubJob {
                 dataset.getUrn(), DATASET_ENTITY_TYPE, dataset.getSchemaMetadata(), mcps);
           }
 
-          addDatasetFacetAspects(dataset, config, mcps);
+          addDatasetFacetAspects(dataset, mcps, emittedFacetAspects);
         });
     return Pair.of(inputUrnArray, inputEdges);
   }
@@ -546,7 +555,27 @@ public class DatahubJob {
    * need no patch handling; tags, ownership and properties are always patched.
    */
   private void addDatasetFacetAspects(
-      DatahubDataset dataset, DatahubOpenlineageConfig config, List<MetadataChangeProposal> mcps) {
+      DatahubDataset dataset, List<MetadataChangeProposal> mcps, Set<String> emittedFacetAspects) {
+    List<MetadataChangeProposal> facetMcps = new ArrayList<>();
+    addDatasetFacetAspects(dataset, facetMcps);
+    for (MetadataChangeProposal mcp : facetMcps) {
+      // Keyed on the payload, not just the URN: the input and output side of one dataset can
+      // carry different facets, and those must all be kept.
+      String key =
+          mcp.getEntityUrn()
+              + "|"
+              + mcp.getAspectName()
+              + "|"
+              + mcp.getChangeType()
+              + "|"
+              + mcp.getAspect().getValue().asString(StandardCharsets.UTF_8);
+      if (emittedFacetAspects.add(key)) {
+        mcps.add(mcp);
+      }
+    }
+  }
+
+  private void addDatasetFacetAspects(DatahubDataset dataset, List<MetadataChangeProposal> mcps) {
     // operation and profile are timeseries aspects: each event appends a point, so a full write
     // is already the correct semantic and there is nothing to clobber.
     // One MCP per point: these are timeseries aspects, so a coalesced job that saw several
