@@ -540,19 +540,7 @@ public class OpenLineageToDataHub {
             event.getProducer(),
             datahubConf);
     jobBuilder.flowUrn(dataFlowUrn);
-
-    if (datahubConf.getPlatformInstance() != null) {
-      DataPlatformInstance dpi =
-          new DataPlatformInstance()
-              .setPlatform(new DataPlatformUrn(dataFlowUrn.getOrchestratorEntity()))
-              .setInstance(
-                  dataPlatformInstanceUrn(
-                      dataFlowUrn.getOrchestratorEntity(), datahubConf.getPlatformInstance()));
-      jobBuilder.flowPlatformInstance(dpi);
-      // Stamp the same instance on the DataJob so the job entity carries its own
-      // DataPlatformInstance aspect, not just the instance embedded in the parent DataFlow URN.
-      jobBuilder.jobPlatformInstance(dpi);
-    }
+    applyJobFacets(jobBuilder, dataFlowUrn, event.getJob(), event.getEventTime(), datahubConf);
 
     StringMap customProperties = generateCustomProperties(event, true);
     dfi.setCustomProperties(customProperties);
@@ -571,31 +559,54 @@ public class OpenLineageToDataHub {
     }
     jobBuilder.dataFlowInfo(dfi);
 
-    // Ownership comes from the OpenLineage OwnershipJobFacet (a job facet), so it belongs on the
-    // DataJob.
-    Ownership ownership = generateOwnership(event.getJob());
-    jobBuilder.jobOwnership(ownership);
-
-    // SourceCodeLocationJobFacet points at the code that produced this job.
-    jobBuilder.jobInstitutionalMemory(getSourceCodeLocation(event.getJob(), event.getEventTime()));
-
     // Airflow-style DAG tags live in the run facet and stay on the DataFlow (backward compatible).
     GlobalTags flowTags = generateTags(event);
     jobBuilder.flowGlobalTags(flowTags);
 
+    DatahubJob datahubJob = jobBuilder.build();
+    convertJobToDataJob(datahubJob, event, datahubConf);
+    return datahubJob;
+  }
+
+  /**
+   * The job-level aspects a RunEvent and a JobEvent derive the same way, kept in one place so the
+   * two paths cannot drift: an entity described by both must not change depending on which event
+   * arrived last.
+   */
+  private static void applyJobFacets(
+      DatahubJob.DatahubJobBuilder jobBuilder,
+      DataFlowUrn dataFlowUrn,
+      OpenLineage.Job job,
+      ZonedDateTime eventTime,
+      DatahubOpenlineageConfig datahubConf) {
+    if (datahubConf.getPlatformInstance() != null) {
+      DataPlatformInstance dpi =
+          new DataPlatformInstance()
+              .setPlatform(new DataPlatformUrn(dataFlowUrn.getOrchestratorEntity()))
+              .setInstance(
+                  dataPlatformInstanceUrn(
+                      dataFlowUrn.getOrchestratorEntity(), datahubConf.getPlatformInstance()));
+      jobBuilder.flowPlatformInstance(dpi);
+      // Stamp the same instance on the DataJob so the job entity carries its own
+      // DataPlatformInstance aspect, not just the instance embedded in the parent DataFlow URN.
+      jobBuilder.jobPlatformInstance(dpi);
+    }
+
+    // Ownership comes from the OpenLineage OwnershipJobFacet (a job facet), so it belongs on the
+    // DataJob.
+    jobBuilder.jobOwnership(generateOwnership(job));
+
+    // SourceCodeLocationJobFacet points at the code that produced this job.
+    jobBuilder.jobInstitutionalMemory(getSourceCodeLocation(job, eventTime));
+
     // Standard OpenLineage TagsJobFacet tags are a job facet, so they go on the DataJob.
-    GlobalTags jobTags = generateJobTags(event.getJob());
-    jobBuilder.jobGlobalTags(jobTags);
+    jobBuilder.jobGlobalTags(generateJobTags(job));
 
     // OpenLineage has no domain facet, so domains come from configuration only. An empty or
     // fully-rejected list yields an empty aspect, which DatahubJob then declines to emit.
     Domains domains = generateDomains(datahubConf.getDomains());
     jobBuilder.flowDomains(domains);
     jobBuilder.jobDomains(domains);
-
-    DatahubJob datahubJob = jobBuilder.build();
-    convertJobToDataJob(datahubJob, event, datahubConf);
-    return datahubJob;
   }
 
   static void forEachValue(Map<String, Object> source, StringMap customProperties) {
@@ -2477,13 +2488,6 @@ public class OpenLineageToDataHub {
   }
 
   /**
-   * A JobEvent has no run, so it cannot carry the {@code processing_engine} run facet the RunEvent
-   * path reads to name the orchestrator. {@code jobType.integration} names the same thing from the
-   * job side -- SPARK, AIRFLOW, DBT -- so it stands in. Without it the orchestrator falls back to
-   * the producer-URI heuristics, and a JobEvent and a RunEvent describing the same job land under
-   * different DataFlow URNs; a producer the heuristics do not recognise is rejected outright.
-   */
-  /**
    * Names the orchestrator for a RunEvent: the {@code processing_engine} run facet when the
    * producer sends one, and otherwise {@code jobType.integration}, which dbt, Flink and other
    * producers send instead. Without the fallback those producers reach getOrchestrator with nothing
@@ -2502,6 +2506,13 @@ public class OpenLineageToDataHub {
     return jobIntegration(event.getJob());
   }
 
+  /**
+   * A JobEvent has no run, so it cannot carry the {@code processing_engine} run facet the RunEvent
+   * path reads to name the orchestrator. {@code jobType.integration} names the same thing from the
+   * job side -- SPARK, AIRFLOW, DBT -- so it stands in. Without it the orchestrator falls back to
+   * the producer-URI heuristics, and a JobEvent and a RunEvent describing the same job land under
+   * different DataFlow URNs; a producer the heuristics do not recognise is rejected outright.
+   */
   private static String jobIntegration(OpenLineage.Job job) {
     if (job == null || job.getFacets() == null || job.getFacets().getJobType() == null) {
       return null;
@@ -2539,28 +2550,7 @@ public class OpenLineageToDataHub {
     DataFlowInfo dataFlowInfo = new DataFlowInfo();
     dataFlowInfo.setName(getFlowName(job.getName(), datahubConf.getPipelineName()));
     jobBuilder.dataFlowInfo(dataFlowInfo);
-
-    if (datahubConf.getPlatformInstance() != null) {
-      DataPlatformInstance dpi =
-          new DataPlatformInstance()
-              .setPlatform(new DataPlatformUrn(dataFlowUrn.getOrchestratorEntity()))
-              .setInstance(
-                  dataPlatformInstanceUrn(
-                      dataFlowUrn.getOrchestratorEntity(), datahubConf.getPlatformInstance()));
-      jobBuilder.flowPlatformInstance(dpi);
-      jobBuilder.jobPlatformInstance(dpi);
-    }
-
-    jobBuilder.jobOwnership(generateOwnership(job));
-    jobBuilder.jobGlobalTags(generateJobTags(job));
-    jobBuilder.jobInstitutionalMemory(getSourceCodeLocation(job, event.getEventTime()));
-    if (datahubConf.getDomains() != null && !datahubConf.getDomains().isEmpty()) {
-      // A JobEvent creates the DataFlow as well, so it gets the same domains the RunEvent path
-      // stamps on both entities.
-      Domains domains = generateDomains(datahubConf.getDomains());
-      jobBuilder.jobDomains(domains);
-      jobBuilder.flowDomains(domains);
-    }
+    applyJobFacets(jobBuilder, dataFlowUrn, job, event.getEventTime(), datahubConf);
 
     DatahubJob datahubJob = jobBuilder.build();
 
