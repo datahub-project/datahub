@@ -18,6 +18,7 @@ from concurrent.futures import Future
 from typing import Callable, Generic, List, Optional, Sequence, Tuple, TypeVar
 
 from datahub.executor.workload.contract import (
+    CancelReason,
     ContextControl,
     Workload,
     WorkloadContext,
@@ -107,7 +108,8 @@ class WorkloadConformance:
 
     def blocking_request(self) -> Optional[WorkloadRequest]:
         """A request whose run keeps going until it is cancelled, then raises
-        `WorkloadCancelled`. The run may poll `is_cancelled` or wait in
+        `WorkloadCancelled` with the context's reason, e.g. through
+        `raise_if_cancelled`. The run may poll `is_cancelled` or wait in
         `wait_cancelled`. None skips the cancel case."""
         return None
 
@@ -157,6 +159,11 @@ class WorkloadConformance:
         _expect(
             result.status == WorkloadStatus.CANCELLED,
             f"blocking_request was not cancelled: {result}",
+        )
+        _expect(
+            result.error is not None
+            and result.error.cancel_reason == CancelReason.REQUESTED,
+            f"blocking_request did not pass the cancel reason on: {result}",
         )
         _expect_unchanged_by_json(result)
 

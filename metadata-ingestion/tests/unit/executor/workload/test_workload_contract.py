@@ -6,7 +6,7 @@ import subprocess
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
-from typing import Any, Callable, Dict, Type
+from typing import Any, Callable, Dict, Optional, Type
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -130,6 +130,7 @@ def test_missing_exec_id_is_filled_with_a_new_uuid() -> None:
         (WorkloadRequest, "attempt", 0),
         (WorkloadError, "code", ""),
         (WorkloadError, "retry", ""),
+        (WorkloadError, "cancel_reason", ""),
         (WorkloadResult, "exec_id", ""),
         (WorkloadResult, "task", ""),
         (WorkloadResult, "attempt", 0),
@@ -237,7 +238,7 @@ def test_a_report_or_logs_that_is_not_valid_is_refused_where_it_is_raised(
     with pytest.raises(ValidationError):
         WorkloadException("DOWN", "down", retry="SAFE", **fields)
     with pytest.raises(ValidationError):
-        WorkloadCancelled(**fields)
+        WorkloadCancelled(reason=CancelReason.REQUESTED, **fields)
 
 
 def test_workload_exception_carries_its_error() -> None:
@@ -261,11 +262,30 @@ def test_workload_exception_carries_its_error() -> None:
         retry=RetryClass.NEVER,
         details={"source": "gms"},
     )
-    assert WorkloadCancelled().error == WorkloadError(
+    assert WorkloadCancelled(reason=CancelReason.REQUESTED).error == WorkloadError(
         code=ErrorCode.RUNNER_CANCELLED,
         message="cancelled",
-        retry=RetryClass.SAFE,
+        retry=RetryClass.NEVER,
+        cancel_reason=CancelReason.REQUESTED,
     )
+
+
+@pytest.mark.parametrize(
+    "reason, retry, expected",
+    [
+        (CancelReason.REQUESTED, None, RetryClass.NEVER),
+        (CancelReason.SHUTDOWN, None, RetryClass.SAFE),
+        ("ADDED_LATER", None, RetryClass.NEVER),
+        (CancelReason.SHUTDOWN, RetryClass.NEVER, RetryClass.NEVER),
+        (CancelReason.REQUESTED, RetryClass.SAFE, RetryClass.SAFE),
+    ],
+)
+def test_a_cancel_carries_its_reason_and_a_retry_class_from_it_unless_given(
+    reason: str, retry: Optional[str], expected: str
+) -> None:
+    error = WorkloadCancelled(reason=reason, retry=retry).error
+
+    assert (error.cancel_reason, error.retry) == (reason, expected)
 
 
 @pytest.mark.parametrize(
@@ -285,7 +305,12 @@ def test_workload_exception_carries_its_error() -> None:
             report={"rows": 3},
             logs="line 1",
         ),
-        WorkloadCancelled("cancelled (SHUTDOWN)", report={"rows": 3}, logs="line 1"),
+        WorkloadCancelled(
+            "cancelled (SHUTDOWN)",
+            reason=CancelReason.SHUTDOWN,
+            report={"rows": 3},
+            logs="line 1",
+        ),
     ],
     ids=["exception", "cancelled"],
 )
@@ -316,8 +341,9 @@ def test_context_reports_its_run_and_keeps_the_first_cancel_reason() -> None:
 
     assert ctx.is_cancelled()
     assert ctx.cancel_reason == CancelReason.SHUTDOWN
-    with pytest.raises(WorkloadCancelled):
+    with pytest.raises(WorkloadCancelled) as raised:
         ctx.raise_if_cancelled()
+    assert raised.value.error.cancel_reason == CancelReason.SHUTDOWN
 
 
 def test_wait_cancelled_returns_once_the_run_is_cancelled() -> None:

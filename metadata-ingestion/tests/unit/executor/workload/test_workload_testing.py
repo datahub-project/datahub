@@ -7,6 +7,7 @@ import pytest
 from typing_extensions import Self
 
 from datahub.executor.workload.contract import (
+    CancelReason,
     RetryClass,
     Workload,
     WorkloadCancelled,
@@ -31,6 +32,7 @@ class _Abort(BaseException):
 
 
 _TASKS = {"ok", "fail", "block", "not_json", "second_fails", "progress"} | {
+    "block_then_wrong_reason",
     "fail_not_json",
     "fail_report_not_json",
     "report_not_plain_json",
@@ -92,18 +94,26 @@ class _OneInstanceWorkload(Workload):
                 report={"value": object()},
             )
         if task == "cancelled":
-            raise WorkloadCancelled()
+            raise WorkloadCancelled(reason=CancelReason.REQUESTED)
         if task == "abort":
             raise _Abort()
         if task == "block":
             ctx.wait_cancelled(30)
             ctx.raise_if_cancelled()
-        if task in ("block_then_fail", "block_then_report_not_json"):
+        if task in (
+            "block_then_fail",
+            "block_then_report_not_json",
+            "block_then_wrong_reason",
+        ):
             poll = threading.Event()
             while not ctx.is_cancelled():
                 poll.wait(0.01)
             if task == "block_then_report_not_json":
-                raise WorkloadCancelled(report={"value": object()})
+                raise WorkloadCancelled(
+                    reason=CancelReason.REQUESTED, report={"value": object()}
+                )
+            if task == "block_then_wrong_reason":
+                raise WorkloadCancelled(reason=CancelReason.SHUTDOWN)
             raise WorkloadException("STOPPED", "stopped", retry="NEVER")
         if task == "second_fails":
             with self._lock:
@@ -169,6 +179,7 @@ def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
         ("blocking_request", "ok", "test_cancel_during_run"),
         ("blocking_request", "block_then_fail", "test_cancel_during_run"),
         ("blocking_request", "block_then_report_not_json", "test_cancel_during_run"),
+        ("blocking_request", "block_then_wrong_reason", "test_cancel_during_run"),
     ],
 )
 def test_a_wrong_workload_fails_the_case_and_is_closed(

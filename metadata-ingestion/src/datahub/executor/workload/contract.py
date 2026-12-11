@@ -30,9 +30,10 @@ Example, run in this process with `InProcessWorkloadRunner`::
     assert result.succeeded and result.details == {"a": 1}
     runner.close()
 
-Status, retry class and code fields are open strings, so a reader accepts
-values a newer writer adds. The `StrEnum` classes below name the values this version
-produces; the fields stay typed `str`, so a value outside them is still accepted.
+Status, retry class, cancel reason and code fields are open strings, so a reader
+accepts values a newer writer adds. The `StrEnum` classes below name the values this
+version produces; the fields stay typed `str`, so a value outside them is still
+accepted.
 Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields; the types that can
 cross a process to a reader (`WorkloadResult`, `WorkloadError`, `WorkloadInfo`) ignore
 them. A field added to an input later has a default, and a writer sends it only to a
@@ -116,7 +117,8 @@ class ErrorCode(StrEnum):
     RUNNER_UNAVAILABLE = "RUNNER_UNAVAILABLE"
     """REJECTED: the runner is closing or closed. Retry SAFE."""
     RUNNER_CANCELLED = "RUNNER_CANCELLED"
-    """CANCELLED: the run stopped because it was cancelled. Retry SAFE."""
+    """CANCELLED: the run raised `WorkloadCancelled`. The error has `cancel_reason`;
+    its retry class is the one `WorkloadCancelled` was given, or follows the reason."""
     RUNNER_UNHANDLED_ERROR = "RUNNER_UNHANDLED_ERROR"
     """FAILED: `run` raised an exception that is not a `WorkloadException`.
     Retry IF_IDEMPOTENT. The message is the exception's `str()`, not
@@ -127,12 +129,12 @@ class ErrorCode(StrEnum):
 
 
 class CancelReason(StrEnum):
-    """Values of `WorkloadContext.cancel_reason`."""
+    """Values of `WorkloadContext.cancel_reason` and `WorkloadError.cancel_reason`."""
 
     REQUESTED = "REQUESTED"
-    """`WorkloadRunner.cancel` was called for the run."""
+    """`WorkloadRunner.cancel` was called for the run, e.g. for a user's KILL."""
     SHUTDOWN = "SHUTDOWN"
-    """`WorkloadRunner.cancel_all` was called."""
+    """`WorkloadRunner.cancel_all` was called, e.g. because the host is stopping."""
 
 
 class WorkloadRequest(BaseModel):
@@ -205,7 +207,12 @@ class WorkloadError(BaseModel):
     message: str
     retry: str = Field(
         min_length=1,
-        description="A `RetryClass` value; each code has one retry class.",
+        description="A `RetryClass` value: whether the same request may run again.",
+    )
+    cancel_reason: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description="A `CancelReason` value; set only on the error of a cancelled run.",
     )
     details: JsonDict = Field(default_factory=dict)
 
@@ -345,28 +352,42 @@ def _new_exception(cls: Type[Exception], args: Tuple[Any, ...]) -> Exception:
     return cls.__new__(cls, *args)
 
 
+_CANCEL_RETRY: Final[Mapping[str, str]] = {
+    CancelReason.REQUESTED: RetryClass.NEVER,
+    CancelReason.SHUTDOWN: RetryClass.SAFE,
+}
+
+
 class WorkloadCancelled(WorkloadException):
     """Raise to stop a run because it was cancelled; the run is then CANCELLED.
 
-    CANCELLED is safe to retry, so raise this only while the run has made no writes,
-    or only idempotent ones. After other writes, raise a `WorkloadException` with the
-    retry class that fits instead. It takes no `details`: put what the run reached in
-    `report`.
+    `reason` is the run's `WorkloadContext.cancel_reason`, which
+    `WorkloadContext.raise_if_cancelled` passes; it goes on the error as
+    `cancel_reason`. `retry` says whether the run may run again, given what it has
+    written. Without it, a REQUESTED cancel is NEVER, a SHUTDOWN cancel SAFE, and any
+    other reason NEVER. It takes no `details`: put what the run reached in `report`.
     """
 
     def __init__(
         self,
         message: str = "cancelled",
         *,
+        reason: str,
+        retry: Optional[str] = None,
         report: Optional[Mapping[str, Any]] = None,
         logs: Optional[str] = None,
     ) -> None:
+        if retry is None:
+            retry = _CANCEL_RETRY.get(reason, RetryClass.NEVER)
         super().__init__(
             ErrorCode.RUNNER_CANCELLED,
             message,
-            retry=RetryClass.SAFE,
+            retry=retry,
             report=report,
             logs=logs,
+        )
+        self.error = WorkloadError.model_validate(
+            {**self.error.model_dump(), "cancel_reason": reason}
         )
 
 
@@ -446,9 +467,11 @@ class WorkloadContext:
         return self._cancel_reason
 
     def raise_if_cancelled(self) -> None:
-        """Raise `WorkloadCancelled` if the run was cancelled."""
+        """Raise `WorkloadCancelled` with the cancel reason if the run was cancelled."""
         if self._cancelled.is_set():
-            raise WorkloadCancelled(f"cancelled ({self._cancel_reason})")
+            reason = self._cancel_reason
+            assert reason is not None
+            raise WorkloadCancelled(f"cancelled ({reason})", reason=reason)
 
     def _end(self) -> None:
         with self._progress_lock:

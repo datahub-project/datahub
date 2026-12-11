@@ -98,10 +98,6 @@ def _report_progress(request: WorkloadRequest, ctx: WorkloadContext) -> Workload
     return _ok(request, ctx)
 
 
-def _cancel_reason(request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
-    return WorkloadOutput(outcome=ctx.cancel_reason)
-
-
 def _request(exec_id: str = "exec-1", task: str = "task") -> WorkloadRequest:
     return WorkloadRequest(task=task, exec_id=exec_id, attempt=2)
 
@@ -157,9 +153,9 @@ ROWS = [
         id="not-an-output",
     ),
     pytest.param(
-        _raises(WorkloadCancelled()),
+        _raises(WorkloadCancelled(reason=CancelReason.SHUTDOWN)),
         WorkloadStatus.CANCELLED,
-        WorkloadCancelled().error.model_dump(),
+        WorkloadCancelled(reason=CancelReason.SHUTDOWN).error.model_dump(),
         id="cancelled",
     ),
     pytest.param(
@@ -257,7 +253,9 @@ def test_how_a_run_ends_maps_to_one_result(
             WorkloadStatus.FAILED,
         ),
         (
-            WorkloadCancelled(report={"rows": 3}, logs="line 1"),
+            WorkloadCancelled(
+                reason=CancelReason.REQUESTED, report={"rows": 3}, logs="line 1"
+            ),
             WorkloadStatus.CANCELLED,
         ),
         (
@@ -447,7 +445,7 @@ def test_base_exception_is_logged_and_propagates_and_the_run_ends(
         (ValueError("boom"), True),
         (_Unprintable(), True),
         (WorkloadException("DOWN", "down", retry="SAFE"), False),
-        (WorkloadCancelled(), False),
+        (WorkloadCancelled(reason=CancelReason.REQUESTED), False),
     ],
 )
 def test_only_an_unexpected_exception_is_logged_once_with_its_traceback(
@@ -705,7 +703,7 @@ def test_a_failing_workload_close_is_logged(caplog: pytest.LogCaptureFixture) ->
 
 
 def test_cancel_flags_every_run_with_the_exec_id() -> None:
-    gate = _Gate(runs=3, then=_cancel_reason)
+    gate = _Gate(runs=3)
     runner = InProcessWorkloadRunner(_Workload(gate))
 
     with ThreadPoolExecutor(3) as pool:
@@ -717,11 +715,11 @@ def test_cancel_flags_every_run_with_the_exec_id() -> None:
         assert runner.cancel("dup") == 2
         assert runner.cancel_all() == 3
         gate.release.set()
-        outcomes = [run.result(TIMEOUT).outcome for run in runs]
+        errors = [run.result(TIMEOUT).error for run in runs]
 
-    assert outcomes == [
-        CancelReason.REQUESTED,
-        CancelReason.REQUESTED,
-        CancelReason.SHUTDOWN,
+    assert [(e.cancel_reason, e.retry) if e else None for e in errors] == [
+        (CancelReason.REQUESTED, RetryClass.NEVER),
+        (CancelReason.REQUESTED, RetryClass.NEVER),
+        (CancelReason.SHUTDOWN, RetryClass.SAFE),
     ]
     assert (runner.cancel("dup"), runner.cancel_all()) == (0, 0)

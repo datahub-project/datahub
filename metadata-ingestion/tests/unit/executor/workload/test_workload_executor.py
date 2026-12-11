@@ -15,6 +15,7 @@ from datahub.executor.workload import executor as executor_module
 from datahub.executor.workload.contract import (
     CancelReason,
     ErrorCode,
+    RetryClass,
     Workload,
     WorkloadCancelled,
     WorkloadConfig,
@@ -73,7 +74,10 @@ class _Workload(Workload):
             )
         if request.task == "cancelled":
             raise WorkloadCancelled(
-                f"stopped{suffix}", report={"rows": 2, **note}, logs=f"stopped{suffix}"
+                f"stopped{suffix}",
+                reason=CancelReason.REQUESTED,
+                report={"rows": 2, **note},
+                logs=f"stopped{suffix}",
             )
         if request.task == "block":
             self.started.set()
@@ -335,7 +339,8 @@ def test_progress_from_the_workloads_own_threads_is_masked() -> None:
 
 def test_signal_kill_cancels_the_run_and_other_signals_are_ignored() -> None:
     workload = _Workload()
-    executor = _executor(workload)
+    reporter = _Recorder()
+    executor = _executor(workload, reporter)
 
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(executor.execute, _execution_request("block"))
@@ -345,6 +350,12 @@ def test_signal_kill_cancels_the_run_and_other_signals_are_ignored() -> None:
         executor.signal(SignalRequest(exec_id="exec-1", signal="KILL"))
 
         assert pending.result(TIMEOUT).type == Type.CANCELLED
+    finished = reporter.events[-1][2]
+    assert finished is not None and finished.error is not None
+    assert (finished.error.cancel_reason, finished.error.retry) == (
+        CancelReason.REQUESTED,
+        RetryClass.NEVER,
+    )
 
 
 def test_a_kill_with_no_run_in_flight_is_logged(
@@ -357,7 +368,8 @@ def test_a_kill_with_no_run_in_flight_is_logged(
 
 def test_shutdown_cancels_every_run_and_the_last_run_closes_the_workload() -> None:
     workload = _Workload()
-    executor = _executor(workload)
+    reporter = _Recorder()
+    executor = _executor(workload, reporter)
 
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(executor.execute, _execution_request("block"))
@@ -365,6 +377,12 @@ def test_shutdown_cancels_every_run_and_the_last_run_closes_the_workload() -> No
         executor.shutdown()
 
         assert pending.result(TIMEOUT).type == Type.CANCELLED
+    finished = reporter.events[-1][2]
+    assert finished is not None and finished.error is not None
+    assert (finished.error.cancel_reason, finished.error.retry) == (
+        CancelReason.SHUTDOWN,
+        RetryClass.SAFE,
+    )
     assert workload.closed.is_set()
     late = executor.run(WorkloadRequest(task="ok", exec_id="exec-2"))
     assert late.status == WorkloadStatus.REJECTED
