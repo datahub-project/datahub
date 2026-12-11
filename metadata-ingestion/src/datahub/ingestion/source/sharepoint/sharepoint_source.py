@@ -92,7 +92,7 @@ def _strip_html(html: str) -> str:
 
 @platform_name("SharePoint")
 @config_class(SharePointSourceConfig)
-@support_status(SupportStatus.INCUBATING)
+@support_status(SupportStatus.ALPHA)
 @capability(SourceCapability.TEST_CONNECTION, "Validates Graph API credentials")
 @capability(
     SourceCapability.DELETION_DETECTION, "Enabled by default via stateful ingestion"
