@@ -64,7 +64,9 @@ public class SearchResultUtilsTest {
             List.of(
                 "parentDomain",
                 "_aspects.domainProperties.parentDomain",
-                "_aspects.glossaryNodeInfo.parentNode"));
+                "_aspects.glossaryNodeInfo.parentNode",
+                "_aspects.",
+                "_aspects..domainProperties"));
 
     assertEquals(extra, Map.of());
   }

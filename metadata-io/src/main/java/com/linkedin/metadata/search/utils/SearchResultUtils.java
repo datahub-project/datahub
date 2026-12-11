@@ -112,7 +112,7 @@ public final class SearchResultUtils {
       return MISSING;
     }
     Object current = source;
-    for (String segment : path.split("\\.")) {
+    for (String segment : path.split("\\.", -1)) {
       if (!(current instanceof Map<?, ?> map) || !map.containsKey(segment)) {
         return MISSING;
       }
