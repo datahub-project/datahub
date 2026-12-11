@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Vertex AI: `rate_limit` paces every request ([#PR](https://github.com/datahub-project/datahub/pull/PR))
+### Vertex AI: `rate_limit` paces every request ([#22173](https://github.com/datahub-project/datahub/pull/22173))
 
 **Affected config:** Vertex AI recipes with `rate_limit: true`.
 
