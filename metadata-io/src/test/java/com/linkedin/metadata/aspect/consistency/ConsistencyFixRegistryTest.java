@@ -9,6 +9,7 @@ import com.linkedin.metadata.aspect.consistency.fix.ConsistencyFixDetail;
 import com.linkedin.metadata.aspect.consistency.fix.ConsistencyFixType;
 import com.linkedin.metadata.aspect.consistency.fix.HardDeleteEntityFix;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.Optional;
@@ -48,7 +49,7 @@ public class ConsistencyFixRegistryTest {
     EntityService<?> mockEntityService = mock(EntityService.class);
 
     batchItemsFix = new BatchItemsFix(mockEntityService);
-    hardDeleteFix = new HardDeleteEntityFix(mockEntityService);
+    hardDeleteFix = new HardDeleteEntityFix(mockEntityService, mock(TimeseriesAspectService.class));
 
     registry =
         new ConsistencyFixRegistry(List.of(batchItemsFix, hardDeleteFix, new TestCustomFix()));

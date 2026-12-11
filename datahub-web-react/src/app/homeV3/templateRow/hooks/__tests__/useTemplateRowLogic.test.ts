@@ -13,6 +13,11 @@ vi.mock('@app/homeV3/templateRow/hooks/useDragRowContext', () => ({
 }));
 const mockUseDragRowContext = vi.mocked(useDragRowContext);
 
+// Modules named "hidden ..." stand in for one hidden up front (Connect AI Tools while MCP is off).
+vi.mock('@app/homeV3/templateRow/hooks/useIsModuleHidden', () => ({
+    useIsModuleHidden: () => (module: { properties: { name: string } }) => module.properties.name.startsWith('hidden'),
+}));
+
 describe('useTemplateRowLogic', () => {
     const createMockRow = (moduleCount: number): WrappedRow => ({
         modules: Array.from({ length: moduleCount }).map((_, i) => ({
@@ -188,5 +193,19 @@ describe('useTemplateRowLogic', () => {
 
             expect(result.current.modulePositions[0].position.rowIndex).toBe(2);
         });
+    });
+
+    it('sizes modules for the ones shown, keeping their stored positions', () => {
+        const row = createMockRow(2);
+        row.modules[1].properties.name = 'hidden MCP';
+        mockUseDragRowContext.mockReturnValue(false);
+
+        const { result } = renderHook(() => useTemplateRowLogic(row, 0));
+
+        const [shown, hidden] = result.current.modulePositions;
+        expect(shown.position.numberOfModulesInRow).toBe(1);
+        expect(hidden.position.moduleIndex).toBe(1);
+        // A hidden module still takes its stored slot, so the row can hold two more.
+        expect(result.current.currentModuleCount).toBe(2);
     });
 });

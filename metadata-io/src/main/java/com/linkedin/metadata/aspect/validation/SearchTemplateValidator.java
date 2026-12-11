@@ -278,7 +278,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
    * inherited {@code combine}, similarity rejects an inherited {@code knn} or {@code next}, and a
    * keyword rung rejects inherited {@code profiles}. Every write, including a new parent or a
    * removed section, runs those rules on every inheriting child, so the parent cannot break a child
-   * that was valid. Other child checks are unchanged; the hole walk keeps its own stop rule.
+   * that was valid. A child whose clauses set a minimum also has that minimum rechecked against the
+   * body it inherits. The hole walk keeps its own stop rule.
    */
   private void validateInheritedSections(
       OperationFingerprint operationContext,
@@ -319,12 +320,46 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
               overrides);
       try {
         SearchTemplateChecks.checkInheritedSections(merged);
+        // A child's clauses minimum counts the should clauses of the body it composes, which a
+        // parent can change through its query, its clauses, a query fragment or the
+        // structured-property clauses it turns on. Only the minimum rules are rechecked, and only
+        // when this write causes a break: a child already broken under its stored parents, or for
+        // any other reason, does not block the parent.
+        String problem =
+            SearchTemplateChecks.clausesMinimumProblem(
+                merged, operationContext, retrieverContext.getAspectRetriever());
+        if (problem != null
+            && !problem.equals(minimumProblemBefore(operationContext, child, retrieverContext))) {
+          throw new SearchTemplateException(problem);
+        }
       } catch (SearchTemplateException e) {
         throw new SearchTemplateException(
             "Search template change makes child " + child + " invalid: " + e.getMessage(), e);
       }
       revalidateChildren(
           operationContext, child, overrides, deleted, retrieverContext, visited, depth + 1);
+    }
+  }
+
+  /**
+   * The minimum rule the stored child, under its stored parents, already broke, or null. A write is
+   * blocked only when it causes a new break, not when the child already had the same one.
+   */
+  @Nullable
+  private String minimumProblemBefore(
+      OperationFingerprint operationContext, Urn child, RetrieverContext retrieverContext) {
+    SearchTemplateProperties stored = read(operationContext, child, retrieverContext);
+    if (stored == null) {
+      return null;
+    }
+    try {
+      return SearchTemplateChecks.clausesMinimumProblem(
+          loader.preview(
+              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored),
+          operationContext,
+          retrieverContext.getAspectRetriever());
+    } catch (RuntimeException e) {
+      return null;
     }
   }
 

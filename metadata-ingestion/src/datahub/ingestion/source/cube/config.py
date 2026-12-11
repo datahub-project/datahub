@@ -189,7 +189,8 @@ class CubeSourceConfig(
     include_column_lineage: bool = Field(
         default=True,
         description=(
-            "Whether to emit column-level (fine-grained) lineage. Requires "
+            "Whether to emit column-level (fine-grained) lineage, including each "
+            "metric's column lineage to its logical dataset. Requires "
             "`include_lineage` to be enabled."
         ),
     )
@@ -439,6 +440,9 @@ class CubeSourceReport(StaleEntityRemovalSourceReport):
     semantic_model_datasets_emitted: int = 0
     metrics_emitted: int = 0
     metadata_api_references_skipped: int = 0
+    metadata_api_entities_skipped: int = 0
+    # null items in the Metadata API entity list; they carry no entity to lose.
+    metadata_api_null_entities_skipped: int = 0
 
     def report_entity_scanned(self, name: str, is_view: bool) -> None:
         if is_view:

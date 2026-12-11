@@ -12,6 +12,7 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.CreateDataHubFileInput;
 import com.linkedin.datahub.graphql.generated.CreateDataHubFileResponse;
 import com.linkedin.datahub.graphql.generated.UploadDownloadScenario;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
@@ -136,6 +137,7 @@ public class CreateDataHubFileResolverTest {
     EnvelopedAspect aspect = new EnvelopedAspect();
     aspect.setValue(new com.linkedin.entity.Aspect(fileInfo.data()));
     aspectMap.put(com.linkedin.metadata.Constants.DATAHUB_FILE_INFO_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(fileUrn);
     when(mockService.getDataHubFileEntityResponse(any(), eq(fileUrn))).thenReturn(mockResponse);
@@ -234,6 +236,7 @@ public class CreateDataHubFileResolverTest {
     EnvelopedAspect aspect = new EnvelopedAspect();
     aspect.setValue(new com.linkedin.entity.Aspect(fileInfo.data()));
     aspectMap.put(com.linkedin.metadata.Constants.DATAHUB_FILE_INFO_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(fileUrn);
     when(mockService.getDataHubFileEntityResponse(any(), eq(fileUrn))).thenReturn(mockResponse);
@@ -260,6 +263,37 @@ public class CreateDataHubFileResolverTest {
             eq(schemaFieldUrn),
             eq("abc123hash"));
     verify(mockService, times(1)).getDataHubFileEntityResponse(any(), eq(fileUrn));
+  }
+
+  @Test
+  public void testCommittedCreateWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    DataHubFileService mockService = mock(DataHubFileService.class);
+    ObjectStorageClient mockObjectStorageClient = mock(ObjectStorageClient.class);
+    when(mockObjectStorageClient.isConfigured()).thenReturn(true);
+    when(mockObjectStorageClient.storageBucket()).thenReturn(TEST_STORAGE_BUCKET);
+    CreateDataHubFileResolver resolver =
+        new CreateDataHubFileResolver(
+            mockService, mockObjectStorageClient, storageConfig("product_assets"));
+
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = mock(DataFetchingEnvironment.class);
+    CreateDataHubFileInput input = new CreateDataHubFileInput();
+    input.setId(TEST_FILE_ID);
+    input.setStorageKey(TEST_STORAGE_KEY);
+    input.setOriginalFileName(TEST_FILE_NAME);
+    input.setMimeType(TEST_MIME_TYPE);
+    input.setSizeInBytes(TEST_SIZE);
+    input.setScenario(UploadDownloadScenario.ASSET_DOCUMENTATION);
+    Urn fileUrn = UrnUtils.getUrn("urn:li:dataHubFile:" + TEST_FILE_ID);
+    when(mockService.createDataHubFile(
+            any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(fileUrn);
+    when(mockService.getDataHubFileEntityResponse(any(), eq(fileUrn))).thenReturn(null);
+    when(mockEnv.getArgument(eq("input"))).thenReturn(input);
+    when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   @Test
@@ -354,6 +388,7 @@ public class CreateDataHubFileResolverTest {
     EnvelopedAspect aspect = new EnvelopedAspect();
     aspect.setValue(new com.linkedin.entity.Aspect(fileInfo.data()));
     aspectMap.put(com.linkedin.metadata.Constants.DATAHUB_FILE_INFO_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(fileUrn);
     when(mockService.getDataHubFileEntityResponse(any(), eq(fileUrn))).thenReturn(mockResponse);

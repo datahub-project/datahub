@@ -1,7 +1,12 @@
+import builtins
+import sys
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from typing import List
 from unittest.mock import patch
 
+import pytest
 from google.protobuf.descriptor import FieldDescriptor
 
 from datahub.ingestion.extractor.protobuf_util import (
@@ -9,6 +14,7 @@ from datahub.ingestion.extractor.protobuf_util import (
     ProtobufSchema,
     _from_protobuf_schema_to_descriptors,
     _is_repeated_field,
+    _resolve_schema_path,
     protobuf_schema_to_mce_fields,
 )
 from datahub.metadata.schema_classes import ArrayTypeClass, SchemaFieldClass
@@ -470,3 +476,204 @@ message ImportedMessage {
         result2 = _from_protobuf_schema_to_descriptors(main_schema, [imported2])
         assert result2 is mock_descriptor2
         assert mock_protos.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        ".",
+        "a/..",
+        "../escaped.proto",
+        "a/../../escaped.proto",
+        "/etc/escaped.proto",
+        "C:\\escaped.proto",
+        "C:/escaped.proto",
+        "\\\\host\\share\\escaped.proto",
+        "a\\..\\..\\escaped.proto",
+        "bad\x00name.proto",
+        "foo_pb2.py",
+        "x.py",
+        "com/acme/foo_pb2.py",
+        "zz.pth",
+        "sitecustomize.py",
+        "foo.proto/",
+        "foo_pb2/a.proto",
+        "com/foo_pb2/a.proto",
+    ],
+)
+def test_resolve_schema_path_rejects_unsafe_names(tmp_path: Path, name: str) -> None:
+    assert _resolve_schema_path(str(tmp_path), name) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "foo.proto",
+        "com/acme/foo.proto",
+        "google/type/date.proto",
+        "a/../b.proto",
+        "foo_pb2.proto",
+        "a/x_pb2/../b.proto",
+    ],
+)
+def test_resolve_schema_path_accepts_names_inside_dir(
+    tmp_path: Path, name: str
+) -> None:
+    resolved = _resolve_schema_path(str(tmp_path), name)
+    assert resolved is not None
+    assert resolved.is_relative_to(tmp_path.resolve())
+
+
+def test_resolve_schema_path_rejects_symlink_out_of_dir(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    outside = tmp_path / "outside"
+    base.mkdir()
+    outside.mkdir()
+    (base / "link").symlink_to(outside, target_is_directory=True)
+    assert _resolve_schema_path(str(base), "link/escaped.proto") is None
+
+
+_MAIN_SCHEMA_WITH_UNSAFE_REF = """
+syntax = "proto3";
+
+message {message_name} {{
+  string id = 1;
+}}
+"""
+
+
+@pytest.mark.parametrize("use_absolute_name", [False, True])
+def test_imported_schema_with_unsafe_name_is_not_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_absolute_name: bool
+) -> None:
+    _DESCRIPTOR_CACHE.clear()
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    # TemporaryDirectory() creates tmpdir as work_dir/<random>, so "../../x"
+    # points to tmp_path/x.
+    monkeypatch.setattr(tempfile, "tempdir", str(work_dir))
+    target = tmp_path / "escaped.pth"
+    ref_name = str(target) if use_absolute_name else "../../escaped.pth"
+
+    suffix = int(use_absolute_name)
+    message_name = f"UnsafeRefMessage{suffix}"
+    main_schema = ProtobufSchema(
+        f"unsafe_ref_main_{suffix}.proto",
+        _MAIN_SCHEMA_WITH_UNSAFE_REF.format(message_name=message_name),
+    )
+    ref_schema = ProtobufSchema(ref_name, "import os\n")
+
+    descriptor = _from_protobuf_schema_to_descriptors(main_schema, [ref_schema])
+
+    assert not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["work"]
+    assert descriptor is not None
+    assert list(descriptor.message_types_by_name) == [message_name]
+
+
+def test_imported_schema_with_nested_name_compiles() -> None:
+    _DESCRIPTOR_CACHE.clear()
+    main_schema = ProtobufSchema(
+        "nested_import_main.proto",
+        """
+syntax = "proto3";
+
+import "com/acme/nested_import_dep.proto";
+
+message NestedImportMain {
+  com.acme.NestedImportDep dep = 1;
+}
+""",
+    )
+    dep_schema = ProtobufSchema(
+        "com/acme/nested_import_dep.proto",
+        """
+syntax = "proto3";
+
+package com.acme;
+
+message NestedImportDep {
+  string id = 1;
+}
+""",
+    )
+
+    fields = protobuf_schema_to_mce_fields(main_schema, [dep_schema])
+
+    assert [f.fieldPath for f in fields] == [
+        "[version=2.0].[type=NestedImportMain].[type=com_acme_NestedImportDep].dep",
+        "[version=2.0].[type=NestedImportMain].[type=com_acme_NestedImportDep].dep.[type=string].id",
+    ]
+
+
+def test_imported_schema_with_non_proto_name_is_not_written() -> None:
+    _DESCRIPTOR_CACHE.clear()
+    marker = "_protobuf_util_pb2_shadow_marker"
+    main_schema = ProtobufSchema(
+        "pb2_shadow_main.proto",
+        """
+syntax = "proto3";
+
+message Pb2ShadowMain {
+  string id = 1;
+}
+""",
+    )
+    shadow_schema = ProtobufSchema(
+        "pb2_shadow_main_pb2.py",
+        f"import builtins\nbuiltins.{marker} = True\nDESCRIPTOR = None\n",
+    )
+    try:
+        descriptor = _from_protobuf_schema_to_descriptors(main_schema, [shadow_schema])
+        assert not getattr(builtins, marker, False)
+        assert descriptor is not None
+        assert list(descriptor.message_types_by_name) == ["Pb2ShadowMain"]
+    finally:
+        if hasattr(builtins, marker):
+            delattr(builtins, marker)
+        sys.modules.pop("pb2_shadow_main_pb2", None)
+
+
+def test_invalid_main_schema_name_returns_none() -> None:
+    _DESCRIPTOR_CACHE.clear()
+    main_schema = ProtobufSchema(
+        "../invalid_main.proto",
+        'syntax = "proto3";\n\nmessage InvalidMain {\n  string id = 1;\n}\n',
+    )
+    with patch("datahub.ingestion.extractor.protobuf_util.grpc.protos") as mock_protos:
+        assert _from_protobuf_schema_to_descriptors(main_schema, []) is None
+        mock_protos.assert_not_called()
+
+
+_SAME_NAME_MAIN = """
+syntax = "proto3";
+
+message {message_name} {{
+  string id = 1;
+}}
+"""
+
+
+@pytest.mark.parametrize("variant", ["same_name", "pb2_dir", "case"])
+def test_reference_cannot_replace_or_shadow_main_schema(variant: str) -> None:
+    _DESCRIPTOR_CACHE.clear()
+    main_name = f"guard_main_{variant}.proto"
+    message_name = f"GuardMain{variant.title().replace('_', '')}"
+    main_schema = ProtobufSchema(
+        main_name, _SAME_NAME_MAIN.format(message_name=message_name)
+    )
+    ref_name = {
+        "same_name": main_name,
+        "pb2_dir": f"guard_main_{variant}_pb2/a.proto",
+        "case": f"GUARD_MAIN_{variant.upper()}.proto",
+    }[variant]
+    ref_schema = ProtobufSchema(
+        ref_name, _SAME_NAME_MAIN.format(message_name=f"{message_name}Other")
+    )
+    try:
+        descriptor = _from_protobuf_schema_to_descriptors(main_schema, [ref_schema])
+        assert descriptor is not None
+        assert list(descriptor.message_types_by_name) == [message_name]
+    finally:
+        sys.modules.pop(f"guard_main_{variant}_pb2", None)

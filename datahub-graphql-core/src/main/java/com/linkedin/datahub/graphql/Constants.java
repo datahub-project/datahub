@@ -23,6 +23,7 @@ public class Constants {
   public static final String TESTS_SCHEMA_FILE = "tests.graphql";
   public static final String STEPS_SCHEMA_FILE = "step.graphql";
   public static final String LINEAGE_SCHEMA_FILE = "lineage.graphql";
+  public static final String SIBLINGS_SCHEMA_FILE = "siblings.graphql";
   public static final String PROPERTIES_SCHEMA_FILE = "properties.graphql";
   public static final String FORMS_SCHEMA_FILE = "forms.graphql";
   public static final String ASSERTIONS_SCHEMA_FILE = "assertions.graphql";
@@ -36,6 +37,7 @@ public class Constants {
   public static final String TIMESERIES_SCHEMA_FILE = "timeseries.graphql";
   public static final String LOGICAL_SCHEMA_FILE = "logical.graphql";
   public static final String SETTINGS_SCHEMA_FILE = "settings.graphql";
+  public static final String MCP_SCHEMA_FILE = "mcp.graphql";
   public static final String FILES_SCHEMA_FILE = "files.graphql";
   public static final String DOCUMENTS_SCHEMA_FILE = "documents.graphql";
   public static final String METRICS_SCHEMA_FILE = "metrics.graphql";
@@ -47,6 +49,7 @@ public class Constants {
   public static final String MODULE_SCHEMA_FILE = "module.graphql";
   public static final String PATCH_SCHEMA_FILE = "patch.graphql";
   public static final String LIFECYCLE_SCHEMA_FILE = "lifecycle.graphql";
+  public static final String CUSTOM_FABRIC_TYPE_SCHEMA_FILE = "customFabricType.graphql";
   public static final String DATA_PRODUCT_SCHEMA_FILE = "dataProduct.graphql";
   public static final String API_SCHEMA_FILE = "api.graphql";
   public static final String REPOSITORY_SCHEMA_FILE = "repository.graphql";

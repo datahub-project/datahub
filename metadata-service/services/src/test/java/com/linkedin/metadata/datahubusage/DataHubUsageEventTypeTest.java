@@ -28,6 +28,11 @@ public class DataHubUsageEventTypeTest {
         DataHubUsageEventType.getType("producttourButtonClickEvent"),
         DataHubUsageEventType.PRODUCT_TOUR_BUTTON_CLICK_EVENT);
 
+    // Posted by datahub-ai-service for each MCP tool call; unknown types are never indexed.
+    assertEquals(
+        DataHubUsageEventType.getType("ToolInvocation"),
+        DataHubUsageEventType.TOOL_INVOCATION_EVENT);
+
     // Test non-existent event type
     assertNull(DataHubUsageEventType.getType("NonExistentEvent"));
   }
@@ -50,6 +55,7 @@ public class DataHubUsageEventTypeTest {
     assertEquals(
         DataHubUsageEventType.WELCOME_TO_DATAHUB_MODAL_CLICK_VIEW_DOCUMENTATION_EVENT.getType(),
         "WelcomeToDataHubModalClickViewDocumentationEvent");
+    assertEquals(DataHubUsageEventType.GITHUB_STAR_CLICK_EVENT.getType(), "GithubStarClickEvent");
   }
 
   @Test

@@ -514,6 +514,15 @@ def register_mock_api(request_mock: Any, override_data: Optional[dict] = None) -
         json={"sheets": {}, "elements": {}},
         status_code=200,
     )
+    # Every Data Model's /spec: a valid document with no joins or unions, so
+    # tests that do not exercise /spec see no fetch failure. Registered first,
+    # so an exact /spec URL in override_data takes precedence.
+    request_mock.register_uri(
+        "GET",
+        re.compile(r"^https://aws-api\.sigmacomputing\.com/v2/dataModels/[^/]+/spec$"),
+        json={"schemaVersion": 1, "pages": []},
+        status_code=200,
+    )
     for url in api_vs_response:
         request_mock.register_uri(
             api_vs_response[url]["method"],
@@ -1358,6 +1367,11 @@ def test_sigma_ingest_data_models(pytestconfig, tmp_path, requests_mock):
 
     pipeline.run()
     pipeline.raise_from_status()
+    # One /spec call per Data Model, served by register_mock_api.
+    spec_calls = [r for r in requests_mock.request_history if r.path.endswith("/spec")]
+    assert len(spec_calls) == 1
+    report = _sigma_report(pipeline)
+    assert report.data_model_spec_fetch_failed == 0
     golden_file = "golden_test_sigma_ingest_data_models.json"
 
     mce_helpers.check_golden_file(
@@ -7903,12 +7917,16 @@ def test_sigma_chart_bfs_warehouse_entity_upstream(
 def _get_warehouse_dm_fgl_overrides() -> Dict[str, Dict]:
     """Extends the warehouse-upstream DM fixture with passthrough formula columns.
 
-    Three columns on element CUSTOMERS (byF6DckhFw):
+    Five columns on element CUSTOMERS (byF6DckhFw):
       - Customer Id  -> columnId=inode-<url_id>/CUSTOMER_ID  formula=[CUSTOMERS/Customer Id]
       - Email        -> columnId=inode-<url_id>/EMAIL         formula=[CUSTOMERS/Email]
       - First Name   -> columnId=inode-<url_id>/FIRST_NAME    formula=[CUSTOMERS/First Name]
+      - Last Name    -> columnId=inode-<url_id>/LAST_NAME     formula=None
+      - Phone        -> columnId=<url_id>/PHONE               formula=[CUSTOMERS/Phone]
 
-    All three resolve to warehouse schemaField URNs via columnId-based FGL resolution.
+    The first four resolve via the inode columnId. The last is shaped like
+    the pass-through columns /columns returned on our dev tenant: the url_id
+    without the inode- prefix, and the native column name.
     """
     overrides = _get_warehouse_dm_overrides()
     # Replace the columns endpoint with passthrough formula columns.
@@ -7943,8 +7961,24 @@ def _get_warehouse_dm_fgl_overrides() -> Dict[str, Dict]:
                     "formula": "[CUSTOMERS/First Name]",
                     "type": {"type": "text"},
                 },
+                {
+                    "columnId": f"inode-{_WH_URL_ID}/LAST_NAME",
+                    "name": "Last Name",
+                    "elementId": _WH_ELEMENT_ID,
+                    "label": "Last Name",
+                    "formula": None,
+                    "type": {"type": "text"},
+                },
+                {
+                    "columnId": f"{_WH_URL_ID}/PHONE",
+                    "name": "Phone",
+                    "elementId": _WH_ELEMENT_ID,
+                    "label": "Phone",
+                    "formula": "[CUSTOMERS/Phone]",
+                    "type": {"type": "text"},
+                },
             ],
-            "total": 3,
+            "total": 5,
             "nextPage": None,
         },
     }
@@ -7962,9 +7996,11 @@ def test_sigma_ingest_data_models_dm_element_warehouse_fgl(
     the warehouse column identity (inode-<url_id>/<WAREHOUSE_COL>).
 
     Assertions:
-      - 3 FineGrainedLineage entries on the DM-element child Dataset
+      - 5 FineGrainedLineage entries on the DM-element child Dataset, one
+        from a column with no formula
       - Upstream schemaField parent URN matches the entity-level warehouse URN
-      - warehouse_resolved == 3; warehouse_passthrough_deferred == 0
+      - warehouse_resolved == 4; warehouse_passthrough_deferred == 0
+      - the <url_id>/PHONE column gets an exact edge to phone
       - No new entity-level Upstream entries (FGL-only)
     """
     test_resources_dir = pytestconfig.rootpath / "tests/integration/sigma"
@@ -7985,10 +8021,12 @@ def test_sigma_ingest_data_models_dm_element_warehouse_fgl(
     assert report.dm_element_warehouse_table_lookup_failed == 0
     assert report.dm_element_warehouse_unknown_connection == 0
     # Warehouse FGL counters.
-    assert report.data_model_element_fgl_warehouse_resolved == 3, (
-        f"expected 3 warehouse FGL resolved; got {report.data_model_element_fgl_warehouse_resolved}"
+    assert report.data_model_element_fgl_warehouse_resolved == 4, (
+        f"expected 4 warehouse FGL resolved; got {report.data_model_element_fgl_warehouse_resolved}"
     )
     assert report.data_model_element_fgl_warehouse_passthrough_deferred == 0
+    assert report.data_model_element_fgl_warehouse_table_name_resolved == 1
+    assert report.data_model_element_fgl_warehouse_table_name_declined == 0
 
     expected_warehouse_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
@@ -8007,7 +8045,11 @@ def test_sigma_ingest_data_models_dm_element_warehouse_fgl(
     ]
     assert len(ul_aspects) == 1
     fgls = ul_aspects[0]["aspect"]["json"].get("fineGrainedLineages", [])
-    assert len(fgls) == 3, f"expected 3 FGL entries; got {len(fgls)}: {fgls}"
+    assert len(fgls) == 5, f"expected 5 FGL entries; got {len(fgls)}: {fgls}"
+    phone = [f for f in fgls if f["downstreams"][0].endswith(",Phone)")]
+    assert [(f["upstreams"], f["confidenceScore"]) for f in phone] == [
+        ([f"urn:li:schemaField:({expected_warehouse_urn},phone)"], 1.0)
+    ]
     # Each FGL upstream must be a schemaField on the warehouse dataset.
     for fgl in fgls:
         for upstream in fgl.get("upstreams", []):
@@ -8464,4 +8506,405 @@ def test_sigma_dataset_opt_out_is_silent_when_nothing_is_lost(tmp_path, requests
     assert "workspace_pattern" not in messages
     assert "ingestion disabled" not in "".join(
         entry.title or "" for entry in report.infos
+    )
+
+
+def _get_mock_union_dm_api() -> Dict[str, Dict]:
+    """A DM whose union reads two branch elements. /spec element ids are the
+    REST elementIds, as a read-only probe of a test tenant showed."""
+    dm_id = "aa000000-0000-0000-0000-000000000002"
+    ws_id = "bb000000-0000-0000-0000-000000000002"
+    branch_a, branch_b, union = "unionBranchA", "unionBranchB", "unionElem01"
+    base = "https://aws-api.sigmacomputing.com/v2"
+
+    def column(element_id: str, column_id: str, formula: Optional[str]) -> dict:
+        return {
+            "columnId": column_id,
+            "elementId": element_id,
+            "name": "Order Id",
+            "label": "Order Id",
+            "formula": formula,
+        }
+
+    def listing(entries: List[dict]) -> Dict[str, Any]:
+        return {
+            "method": "GET",
+            "status_code": 200,
+            "json": {"entries": entries, "total": len(entries), "nextPage": None},
+        }
+
+    return {
+        f"{base}/workspaces?limit=50": listing(
+            [
+                {
+                    "workspaceId": ws_id,
+                    "name": "Test Workspace",
+                    "createdBy": "test-user",
+                    "updatedBy": "test-user",
+                    "createdAt": "2024-01-01T00:00:00.000Z",
+                    "updatedAt": "2024-01-01T00:00:00.000Z",
+                }
+            ]
+        ),
+        f"{base}/files?typeFilters=data-model": listing(
+            [
+                {
+                    "id": dm_id,
+                    "urlId": "union-dm-urlid",
+                    "name": "Union DM",
+                    "type": "data-model",
+                    "parentId": ws_id,
+                    "parentUrlId": "test-ws-urlid",
+                    "permission": "edit",
+                    "path": "Test Workspace",
+                    "badge": None,
+                    "createdBy": "test-user",
+                    "updatedBy": "test-user",
+                    "createdAt": "2024-01-01T00:00:00.000Z",
+                    "updatedAt": "2024-01-02T00:00:00.000Z",
+                    "isArchived": False,
+                }
+            ]
+        ),
+        f"{base}/dataModels": listing(
+            [
+                {
+                    "dataModelId": dm_id,
+                    "urlId": "union-dm-urlid",
+                    "name": "Union DM",
+                    "createdBy": "test-user",
+                    "createdAt": "2024-01-01T00:00:00.000Z",
+                    "updatedAt": "2024-01-02T00:00:00.000Z",
+                    "workspaceId": ws_id,
+                    "path": "Test Workspace",
+                }
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/elements": listing(
+            [
+                {
+                    "elementId": branch_a,
+                    "name": "Orders A",
+                    "type": "table",
+                    "columns": [],
+                },
+                {
+                    "elementId": branch_b,
+                    "name": "Orders B",
+                    "type": "table",
+                    "columns": [],
+                },
+                {
+                    "elementId": union,
+                    "name": "All Orders",
+                    "type": "table",
+                    "columns": [],
+                },
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/columns": listing(
+            [
+                column(branch_a, "colA", None),
+                column(branch_b, "colB", None),
+                # Shape seen on our dev tenant: /columns lists a union column
+                # as {"label": "Order Id", "formula": "[Union of 2
+                # Sources/Order Id]", "type": {"type": "integer"}}; a bare
+                # [Order Id] there is typed {"type": "error"}.
+                column(union, "colU", "[Union of 2 Sources/Order Id]"),
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/lineage": listing(
+            [
+                {
+                    "elementId": union,
+                    "type": "element",
+                    "sourceIds": [branch_a, branch_b],
+                },
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/spec": {
+            "method": "GET",
+            "status_code": 200,
+            "json": {
+                "schemaVersion": 1,
+                "dataModelId": dm_id,
+                "pages": [
+                    {
+                        "id": "p1",
+                        "elements": [
+                            {
+                                "id": branch_a,
+                                "kind": "table",
+                                "source": {
+                                    "kind": "warehouse-table",
+                                    "connectionId": "conn-union",
+                                    "path": ["DB", "SCH", "ORDERS_A"],
+                                },
+                            },
+                            {
+                                "id": branch_b,
+                                "kind": "table",
+                                "source": {
+                                    "kind": "warehouse-table",
+                                    "connectionId": "conn-union",
+                                    "path": ["DB", "SCH", "ORDERS_B"],
+                                },
+                            },
+                            {
+                                "id": union,
+                                "kind": "table",
+                                "source": {
+                                    "kind": "union",
+                                    "sources": [
+                                        {"kind": "table", "elementId": branch_a},
+                                        {"kind": "table", "elementId": branch_b},
+                                    ],
+                                    "matches": [
+                                        {
+                                            "outputColumnName": "Order Id",
+                                            "sourceColumns": [
+                                                "[Order Id]",
+                                                "[Order Id]",
+                                            ],
+                                        }
+                                    ],
+                                },
+                            },
+                        ],
+                    }
+                ],
+            },
+        },
+    }
+
+
+@pytest.mark.integration
+def test_sigma_ingest_data_models_union_branches(pytestconfig, tmp_path, requests_mock):
+    """A union output column's formula names the output, not a branch, so its
+    edges to both branches' columns come from /spec."""
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/sigma"
+    register_mock_api(
+        request_mock=requests_mock, override_data=_get_mock_union_dm_api()
+    )
+
+    output_path = f"{tmp_path}/sigma_union_mces.json"
+    pipeline = Pipeline.create(
+        _minimal_sigma_pipeline_config(output_path, ingest_data_models=True)
+    )
+    pipeline.run()
+    pipeline.raise_from_status()
+
+    report = _sigma_report(pipeline)
+    assert report.data_model_spec_fetch_failed == 0
+    assert report.data_model_spec_drift_detected == 0
+    assert report.data_model_element_fgl_union_resolved == 2
+    assert report.data_model_element_fgl_union_unresolved == 0
+
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=output_path,
+        golden_path=f"{test_resources_dir}/golden_test_sigma_ingest_data_models_union_branches.json",
+    )
+
+
+def _get_mock_join_dm_api() -> Dict[str, Dict]:
+    """A DM whose join element joins two elements on a key. /spec element ids
+    are the REST elementIds, as a read-only probe of a test tenant showed."""
+    dm_id = "aa000000-0000-0000-0000-000000000003"
+    ws_id = "bb000000-0000-0000-0000-000000000003"
+    side_a, side_b, join = "joinSideA", "joinSideB", "joinElem01"
+    base = "https://aws-api.sigmacomputing.com/v2"
+
+    def column(element_id: str, column_id: str, formula: Optional[str]) -> dict:
+        return {
+            "columnId": column_id,
+            "elementId": element_id,
+            "name": "Order Id",
+            "label": "Order Id",
+            "formula": formula,
+        }
+
+    def listing(entries: List[dict]) -> Dict[str, Any]:
+        return {
+            "method": "GET",
+            "status_code": 200,
+            "json": {"entries": entries, "total": len(entries), "nextPage": None},
+        }
+
+    return {
+        f"{base}/workspaces?limit=50": listing(
+            [
+                {
+                    "workspaceId": ws_id,
+                    "name": "Test Workspace",
+                    "createdBy": "test-user",
+                    "updatedBy": "test-user",
+                    "createdAt": "2024-01-01T00:00:00.000Z",
+                    "updatedAt": "2024-01-01T00:00:00.000Z",
+                }
+            ]
+        ),
+        f"{base}/files?typeFilters=data-model": listing(
+            [
+                {
+                    "id": dm_id,
+                    "urlId": "join-dm-urlid",
+                    "name": "Join DM",
+                    "type": "data-model",
+                    "parentId": ws_id,
+                    "parentUrlId": "test-ws-urlid",
+                    "permission": "edit",
+                    "path": "Test Workspace",
+                    "badge": None,
+                    "createdBy": "test-user",
+                    "updatedBy": "test-user",
+                    "createdAt": "2024-01-01T00:00:00.000Z",
+                    "updatedAt": "2024-01-02T00:00:00.000Z",
+                    "isArchived": False,
+                }
+            ]
+        ),
+        f"{base}/dataModels": listing(
+            [
+                {
+                    "dataModelId": dm_id,
+                    "urlId": "join-dm-urlid",
+                    "name": "Join DM",
+                    "createdBy": "test-user",
+                    "createdAt": "2024-01-01T00:00:00.000Z",
+                    "updatedAt": "2024-01-02T00:00:00.000Z",
+                    "workspaceId": ws_id,
+                    "path": "Test Workspace",
+                }
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/elements": listing(
+            [
+                {
+                    "elementId": side_a,
+                    "name": "Orders A",
+                    "type": "table",
+                    "columns": [],
+                },
+                {
+                    "elementId": side_b,
+                    "name": "Orders B",
+                    "type": "table",
+                    "columns": [],
+                },
+                {
+                    "elementId": join,
+                    "name": "Orders Joined",
+                    "type": "table",
+                    "columns": [],
+                },
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/columns": listing(
+            [
+                column(side_a, "colA", None),
+                column(side_b, "colB", None),
+                # A join output names the side it reads from.
+                column(join, "colU", "[Orders A/Order Id]"),
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/lineage": listing(
+            [
+                {
+                    "elementId": join,
+                    "type": "element",
+                    "sourceIds": [side_a, side_b],
+                },
+            ]
+        ),
+        f"{base}/dataModels/{dm_id}/spec": {
+            "method": "GET",
+            "status_code": 200,
+            "json": {
+                "schemaVersion": 1,
+                "dataModelId": dm_id,
+                "pages": [
+                    {
+                        "id": "p1",
+                        "elements": [
+                            {
+                                "id": side_a,
+                                "kind": "table",
+                                "source": {
+                                    "kind": "warehouse-table",
+                                    "connectionId": "conn-join",
+                                    "path": ["DB", "SCH", "ORDERS_A"],
+                                },
+                            },
+                            {
+                                "id": side_b,
+                                "kind": "table",
+                                "source": {
+                                    "kind": "warehouse-table",
+                                    "connectionId": "conn-join",
+                                    "path": ["DB", "SCH", "ORDERS_B"],
+                                },
+                            },
+                            {
+                                "id": join,
+                                "kind": "table",
+                                "source": {
+                                    "kind": "join",
+                                    "primarySource": {
+                                        "kind": "table",
+                                        "elementId": side_a,
+                                    },
+                                    "joins": [
+                                        {
+                                            "joinType": "inner",
+                                            "left": {
+                                                "kind": "table",
+                                                "elementId": side_a,
+                                            },
+                                            "right": {
+                                                "kind": "table",
+                                                "elementId": side_b,
+                                            },
+                                            "columns": [
+                                                {
+                                                    "left": "[Order Id]",
+                                                    "right": "[Order Id]",
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                            },
+                        ],
+                    }
+                ],
+            },
+        },
+    }
+
+
+@pytest.mark.integration
+def test_sigma_ingest_data_models_join_keys(pytestconfig, tmp_path, requests_mock):
+    """A join output column whose formula names side A's key also gets side
+    B's key, from the join's ON clause in /spec."""
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/sigma"
+    register_mock_api(request_mock=requests_mock, override_data=_get_mock_join_dm_api())
+
+    output_path = f"{tmp_path}/sigma_join_mces.json"
+    pipeline = Pipeline.create(
+        _minimal_sigma_pipeline_config(output_path, ingest_data_models=True)
+    )
+    pipeline.run()
+    pipeline.raise_from_status()
+
+    report = _sigma_report(pipeline)
+    assert report.data_model_spec_fetch_failed == 0
+    assert report.data_model_spec_drift_detected == 0
+    assert report.data_model_element_fgl_join_key_resolved == 1
+    assert report.data_model_join_key_partner_unresolved == 0
+
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=output_path,
+        golden_path=f"{test_resources_dir}/golden_test_sigma_ingest_data_models_join_keys.json",
     )

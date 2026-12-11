@@ -17,7 +17,10 @@ from tests.test_helpers.docker_helpers import wait_for_port
 logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.integration_batch_4
-DB2_PORT = 50000
+# Host side of the port mapping in docker-compose.yml. Kept below 32768, outside the
+# runner's ephemeral port range, so an outgoing connection can't already hold it.
+DB2_PORT = 25000
+DB2_CONTAINER_PORT = 50000
 DB2_URL = f"db2+ibm_db://db2inst1:password@localhost:{DB2_PORT}/testdb"
 
 
@@ -143,7 +146,7 @@ def db2_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         wait_for_port(
             docker_services,
             "testdb2",
-            DB2_PORT,
+            DB2_CONTAINER_PORT,
             timeout=600,
             checker=is_db2_up,
         )
@@ -152,10 +155,13 @@ def db2_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         statements = _split_statements(open(setup_filename).read())
 
         engine = sqlalchemy.create_engine(DB2_URL)
-        with engine.begin() as conn:
-            for statement in statements:
-                logger.info("Executing SQL: " + statement)
-                conn.execute(sqlalchemy.text(statement))
+        try:
+            with engine.begin() as conn:
+                for statement in statements:
+                    logger.info("Executing SQL: " + statement)
+                    conn.execute(sqlalchemy.text(statement))
+        finally:
+            engine.dispose()
 
         yield docker_services
 

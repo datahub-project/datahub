@@ -376,6 +376,12 @@ extend type Assertion {
   The actions associated with the Assertion
   """
   actions: AssertionActions @aspectMapping(aspects: ["assertionActions"])
+
+  """
+  Structured properties applied to the Assertion
+  """
+  structuredProperties: StructuredProperties
+    @aspectMapping(aspects: ["structuredProperties"])
 }
 
 """

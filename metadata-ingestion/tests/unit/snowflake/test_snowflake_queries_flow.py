@@ -7,10 +7,13 @@ audit-log caching and cleanup are exercised together.
 """
 
 import json
+import logging
 import pathlib
 from datetime import datetime, timezone
 from typing import Dict, Optional
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.ingestion.api.common import PipelineContext
@@ -29,7 +32,10 @@ from datahub.ingestion.source.snowflake.snowflake_utils import (
     SnowflakeIdentifierBuilder,
 )
 from datahub.metadata.schema_classes import UpstreamLineageClass
-from datahub.sql_parsing.sql_parsing_aggregator import KnownLineageMapping
+from datahub.sql_parsing.sql_parsing_aggregator import (
+    KnownLineageMapping,
+    ObservedQuery,
+)
 from tests.unit.snowflake.conftest import (
     QueryHandler,
     QueryResult,
@@ -179,6 +185,100 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
     )
     assert {wu.get_urn() for wu in cached.get_workunits_internal()} == urns
     cached.close()
+
+
+def test_unparseable_rows_are_reported_without_row_data(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Bad source rows are reported by id and exception type only, and later rows still load."""
+    bad_query = _audit_row(
+        "q-bad",
+        "SELECT",
+        "select 'secret_literal' from db.s.src",
+        USER_NAME="jane.doe@example.com",
+        QUERY_START_TIME=None,
+    )
+    rows: Dict[str, QueryResult] = {
+        "SNOWFLAKE.ACCOUNT_USAGE.USERS": [
+            {"NAME": "jane_doe_login"},
+            {"NAME": "good_user", "EMAIL": "good.user@example.com"},
+        ],
+        "COPY_HISTORY": [
+            {
+                "DOWNSTREAM_TABLE_NAME": "DB.S.TARGET",
+                "UPSTREAM_LOCATIONS": "not-json s3://secret-bucket/key",
+            },
+            {"DOWNSTREAM_TABLE_NAME": "DB.S.OTHER", "UPSTREAM_LOCATIONS": "[]"},
+        ],
+        "QUERY_HISTORY": [bad_query, _audit_row("q-good", "SELECT", "select 1")],
+    }
+    extractor = _make_extractor(_dispatch_for(rows))
+    # Like a location parser's error, the exception text quotes the row.
+    copy_failure = ValueError("Unknown location: s3://secret-bucket/key")
+
+    with (
+        caplog.at_level(logging.DEBUG),
+        patch(
+            "datahub.ingestion.source.snowflake.snowflake_queries.SnowflakeLineageExtractor._process_external_lineage_result_row",
+            side_effect=[copy_failure, None],
+        ) as parse_copy_row,
+    ):
+        list(extractor.get_workunits_internal())
+
+    report = extractor.structured_reporter
+    # The rows after each bad row still load, and no failure is reported.
+    assert extractor.report.num_users == 1
+    assert parse_copy_row.call_count == 2
+    assert extractor.report.num_query_type_counts == {"SELECT": 1}
+    assert not report.failures
+    contexts = {
+        entry.message: " ".join(entry.context or []) for entry in report.warnings
+    }
+    # The report names the exception type only; its text goes to DEBUG.
+    expected = {
+        "Error parsing query log row": "query q-bad: AttributeError",
+        "Error parsing copy history row": "downstream table DB.S.TARGET: ValueError",
+        "Error parsing user row": "KeyError",
+    }
+    assert {message: contexts.get(message) for message in expected} == expected
+    debug = {
+        r.getMessage(): r.exc_info
+        for r in caplog.records
+        if r.levelno == logging.DEBUG and r.exc_info
+    }
+    assert set(expected) <= set(debug)
+    above_debug = [r for r in caplog.records if r.levelno > logging.DEBUG]
+    assert not any(r.exc_info for r in above_debug)
+    for message in expected:
+        exc_text = str(debug[message][1])
+        assert not any(exc_text in r.getMessage() for r in above_debug)
+    dumped = str(report.as_obj())
+    for leaked in (
+        "secret_literal",
+        "jane.doe@example.com",
+        "jane_doe_login",
+        "secret-bucket",
+    ):
+        assert leaked not in dumped
+    extractor.close()
+
+
+def test_observed_query_carries_the_audit_row_query_id() -> None:
+    row = _audit_row(
+        "q-view",
+        "CREATE_VIEW",
+        "create temporary view db.s.v as select * from db.s.src",
+    )
+    extractor = _make_extractor(_dispatch_for({"QUERY_HISTORY": [row]}))
+
+    observed = [
+        entry
+        for entry in extractor.fetch_query_log({})
+        if isinstance(entry, ObservedQuery)
+    ]
+
+    assert [entry.source_query_id for entry in observed] == ["q-view"]
+    extractor.close()
 
 
 def test_query_log_fetch_is_skipped_when_no_query_feature_is_enabled() -> None:

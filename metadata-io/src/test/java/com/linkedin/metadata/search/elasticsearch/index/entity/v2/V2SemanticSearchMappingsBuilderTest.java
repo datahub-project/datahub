@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class V2SemanticSearchMappingsBuilderTest {
@@ -63,6 +64,46 @@ public class V2SemanticSearchMappingsBuilderTest {
     semanticConfig.setModels(
         Map.of("cohere_embed_v3", cohereModel, "openai_text_embedding_3_small", openaiModel));
     return semanticConfig;
+  }
+
+  @DataProvider
+  public Object[][] embeddingEngines() {
+    return new Object[][] {
+      {SearchClientShim.SearchEngineType.OPENSEARCH_2},
+      {SearchClientShim.SearchEngineType.ELASTICSEARCH_8}
+    };
+  }
+
+  @Test(dataProvider = "embeddingEngines")
+  @SuppressWarnings("unchecked")
+  public void testEmbeddingMetadataDoesNotCreateDynamicMappings(
+      SearchClientShim.SearchEngineType engine) {
+    SearchClientShim<?> client = mock(SearchClientShim.class);
+    when(client.getEngineType()).thenReturn(engine);
+    Map<String, Object> mapping =
+        com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings
+            .buildEmbeddingFieldConfig(buildTestSemanticConfig(), client);
+    Map<String, Object> models = (Map<String, Object>) mapping.get("properties");
+    for (Object value : models.values()) {
+      Map<String, Object> model = (Map<String, Object>) value;
+      assertEquals(model.get("dynamic"), false);
+      Map<String, Object> fields = (Map<String, Object>) model.get("properties");
+      assertEquals(
+          fields.keySet(),
+          Set.of(
+              "chunks",
+              "sourceTextSha256",
+              "vectorState",
+              "workState",
+              "stateReason",
+              "policyVersion",
+              "contentHash",
+              "current",
+              "partial",
+              "dirty",
+              "generatedAt",
+              "refreshMarker"));
+    }
   }
 
   @BeforeMethod
@@ -143,6 +184,9 @@ public class V2SemanticSearchMappingsBuilderTest {
       Map<String, Object> cohereModelProperties =
           (Map<String, Object>) cohereModel.get("properties");
 
+      // Model entries are closed: undeclared profile fields stay in _source and are not indexed.
+      assertEquals(cohereModel.get("dynamic"), false, "V2 model entry must not be dynamic");
+
       // Verify chunks field
       assertTrue(cohereModelProperties.containsKey("chunks"), "Should have chunks field");
       @SuppressWarnings("unchecked")
@@ -191,12 +235,24 @@ public class V2SemanticSearchMappingsBuilderTest {
       assertEquals(method.get("engine"), "faiss", "Should use FAISS engine");
       assertEquals(method.get("space_type"), "cosinesimil", "Should use cosine similarity");
 
-      // chunks plus sourceTextSha256 (staleness digest); totalChunks/modelVersion/generatedAt are
-      // not mapped because they are not populated at index time.
+      // chunks, the staleness digest, and profile control fields. totalChunks and modelVersion
+      // stay unmapped because they are not queried.
       assertEquals(
           cohereModelProperties.keySet(),
-          Set.of("chunks", "sourceTextSha256"),
-          "Model mapping should contain chunks and sourceTextSha256");
+          Set.of(
+              "chunks",
+              "sourceTextSha256",
+              "vectorState",
+              "workState",
+              "stateReason",
+              "policyVersion",
+              "contentHash",
+              "current",
+              "partial",
+              "dirty",
+              "generatedAt",
+              "refreshMarker"),
+          "Model mapping should contain chunks, the staleness digest, and profile control fields");
       @SuppressWarnings("unchecked")
       Map<String, Object> sourceTextSha256 =
           (Map<String, Object>) cohereModelProperties.get("sourceTextSha256");
