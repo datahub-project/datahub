@@ -613,7 +613,12 @@ public class OpenLineageToDataHub {
   private static OwnershipType mapOwnershipType(String openLineageType) {
     if (openLineageType != null && !openLineageType.trim().isEmpty()) {
       try {
-        return OwnershipType.valueOf(openLineageType.trim().toUpperCase(Locale.ROOT));
+        OwnershipType type = OwnershipType.valueOf(openLineageType.trim().toUpperCase(Locale.ROOT));
+        // $UNKNOWN fails aspect validation, and CUSTOM is only meaningful with a typeUrn, which an
+        // OpenLineage owner facet cannot carry.
+        if (type != OwnershipType.$UNKNOWN && type != OwnershipType.CUSTOM) {
+          return type;
+        }
       } catch (IllegalArgumentException e) {
         log.debug(
             "Unknown OpenLineage owner type '{}', defaulting to TECHNICAL_OWNER", openLineageType);
