@@ -527,12 +527,7 @@ public class DatahubJob {
       if (config.isUsePatch()) {
         OwnershipPatchBuilder ownershipPatchBuilder = new OwnershipPatchBuilder().urn(entityUrn);
         for (Owner owner : ownership.getOwners()) {
-          if (owner.hasSource()) {
-            ownershipPatchBuilder.addOwner(
-                owner.getOwner(), owner.getType(), owner.getTypeUrn(), owner.getSource());
-          } else {
-            ownershipPatchBuilder.addOwner(owner.getOwner(), owner.getType(), owner.getTypeUrn());
-          }
+          addOwnerToPatch(ownershipPatchBuilder, owner);
         }
         mcps.add(ownershipPatchBuilder.build());
       } else {
@@ -657,11 +652,14 @@ public class DatahubJob {
   }
 
   /**
-   * The single place dataset owners enter a patch. The two-argument {@code addOwner} does not carry
-   * the owner's {@code source}, so the SERVICE source the converter sets is not written.
+   * Carries the owner's source (SERVICE, for OpenLineage owners) into the patch when it has one.
    */
   private static void addOwnerToPatch(OwnershipPatchBuilder builder, Owner owner) {
-    builder.addOwner(owner.getOwner(), owner.getType());
+    if (owner.hasSource()) {
+      builder.addOwner(owner.getOwner(), owner.getType(), owner.getTypeUrn(), owner.getSource());
+    } else {
+      builder.addOwner(owner.getOwner(), owner.getType(), owner.getTypeUrn());
+    }
   }
 
   /**
