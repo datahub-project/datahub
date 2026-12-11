@@ -51,11 +51,11 @@ class WorkloadRunner(ABC):
 
     `cancel`, `cancel_all` and `close` are best effort: a run stops only once
     the workload acts on the cancel, and a close can time out while runs are still in
-    flight. An exception from `Workload.run` that is not a `WorkloadException`,
-    including one that is re-raised, or one with a reserved code, is logged once, at
+    flight. An exception from `Workload.run` that is not a `WorkloadException`
+    (including one that is re-raised), or that has a reserved code, is logged once, at
     ERROR with its traceback; any other `WorkloadException` is not logged. All methods
-    are thread-safe. Hosts call `run_sync` and `close` only on a thread that
-    runs no event loop.
+    are thread-safe. Hosts call `run_sync` and `close` only on a thread that runs no
+    event loop.
 
     A runner does not mask secrets: a host that calls it directly masks
     `error.message`, `logs`, `report` and progress text before it stores or shows
@@ -117,22 +117,21 @@ class InProcessWorkloadRunner(WorkloadRunner):
     `run_sync` runs the workload on the calling thread, with a copy of the caller's
     context variables.
 
-    Admission: a run on a closing or closed runner, for a task the workload does not
-    list, or with an `exec_id` already in flight is REJECTED at once and never reaches
-    the workload. The runner does not limit how many runs are in flight: a host calls
-    `run_sync` from as many threads as it chooses.
+    Admission: a request refused with one of `ErrorCode`'s REJECTED codes never
+    reaches the workload. The runner does not limit how many runs are in flight: a
+    host calls `run_sync` from as many threads as it chooses.
 
     Cancellation is cooperative: `cancel` and `cancel_all` set the run's context flag
     and the workload decides when to stop.
 
     `run` returning a `WorkloadOutput` is SUCCEEDED. Raising `WorkloadCancelled` is
     CANCELLED, `WorkloadException` is REJECTED or FAILED; both put their error, report
-    and logs on the result. A `WorkloadException` with a reserved code (see
-    `ErrorCode`) is FAILED with RUNNER_INVALID_OUTPUT. Any other exception (including `asyncio.CancelledError`) is FAILED with
-    RUNNER_UNHANDLED_ERROR and logged at ERROR with its traceback, and returning
-    anything else is FAILED with RUNNER_INVALID_OUTPUT. A `BaseException` that is not
-    an `Exception` (e.g. `KeyboardInterrupt`) is logged at ERROR with its traceback and
-    re-raised once the run is no longer in flight.
+    and logs on the result, except for a reserved code (see `ErrorCode`). Any other
+    exception (including `asyncio.CancelledError`) is FAILED with
+    RUNNER_UNHANDLED_ERROR, and returning anything else is FAILED with
+    RUNNER_INVALID_OUTPUT. A `BaseException` that is not an `Exception` (e.g.
+    `KeyboardInterrupt`) is logged at ERROR with its traceback and re-raised once the
+    run is no longer in flight.
 
     The runner takes ownership of the workload and closes it in `close`. All methods
     are thread-safe.
@@ -382,7 +381,7 @@ class InProcessWorkloadRunner(WorkloadRunner):
                 safe = request.task in self._info.idempotent_tasks
             else:
                 logger.warning(
-                    "%s: run %s (%s) raised the unknown retry class %r; reported as NEVER",
+                    "%s: run %s (%s): unknown retry class %r, reported as NEVER",
                     self._name,
                     request.exec_id,
                     request.task,

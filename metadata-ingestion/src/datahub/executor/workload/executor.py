@@ -126,10 +126,11 @@ class WorkloadExecutor(Executor):
         SUCCEEDED is SUCCESS and CANCELLED is CANCELLED. FAILED, REJECTED and any
         other status are FAILURE. The result's report becomes the `ExecutionReport`'s
         structured report, as JSON, its logs the report's logs, and its error an error
-        line, which `ExecutionReport` also prints to stdout. Raises instead of
-        returning when the reporter's `started` raises, when it is called on a thread
-        that runs an asyncio event loop, or when the workload raises a
-        `BaseException` that is not an `Exception`.
+        line, which `ExecutionReport` also prints to stdout. The `ExecutionResult`
+        has no field for the retry class or the cancel reason: a host that acts on
+        them calls `run`. Raises instead of returning when the reporter's `started`
+        raises, when it is called on a thread that runs an asyncio event loop, or when
+        the workload raises a `BaseException` that is not an `Exception`.
         """
         context = ExecutionContext(request)
         result = self.run(

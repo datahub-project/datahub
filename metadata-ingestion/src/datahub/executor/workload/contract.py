@@ -88,30 +88,29 @@ class WorkloadStatus(StrEnum):
 
 
 class RetryClass(StrEnum):
-    """Values of `WorkloadError.retry`: whether the same request may be retried.
+    """Values of `WorkloadError.retry`: whether a host may run the same request again.
 
     An unknown value means NEVER.
     """
 
     NEVER = "NEVER"
-    """The same request cannot succeed."""
+    """Do not run this request again."""
     SAFE = "SAFE"
-    """No writes happened, or only idempotent ones."""
+    """The request may run again."""
     IF_IDEMPOTENT = "IF_IDEMPOTENT"
-    """May be transient, but writes may have happened: retry only an idempotent task.
-    A workload may raise it; the runner resolves it to SAFE if the task is one of
-    `WorkloadInfo.idempotent_tasks`, else NEVER, so a result never carries it."""
+    """The request may run again only if its task is idempotent. A workload may raise
+    it from `run`, and the runner resolves it (see `WorkloadRunner`); an error raised
+    from `create` is not resolved."""
 
 
 class ErrorCode(StrEnum):
     """The codes `InProcessWorkloadRunner` and `WorkloadCancelled` produce.
 
-    The `RUNNER_` prefix is reserved for runners and `WorkloadCancelled`; other runners
-    may add codes of their own with it. A workload's own codes must not start with it:
-    a `WorkloadException` raised from `run` with such a code, other than
-    `WorkloadCancelled`, ends the run FAILED with RUNNER_INVALID_OUTPUT, whose message
-    names the code and keeps the workload's message; the result keeps the exception's
-    report and logs, and the runner logs it at ERROR. A runner
+    The `RUNNER_` prefix is reserved for the runner; `WorkloadCancelled`'s code is the
+    contract's own. A workload's codes must not start with it: a `WorkloadException`
+    raised from `run` with such a code, other than `WorkloadCancelled`, ends the run
+    FAILED with RUNNER_INVALID_OUTPUT, whose message names the code and keeps the
+    workload's message; the result keeps the exception's report and logs. A runner
     cannot check a code raised from `Workload.create`, because the host calls
     `create`, not the runner.
     """
@@ -124,14 +123,14 @@ class ErrorCode(StrEnum):
     """REJECTED: a run with the same `exec_id` is in flight. Retry NEVER."""
     RUNNER_CANCELLED = "RUNNER_CANCELLED"
     """CANCELLED: the run raised `WorkloadCancelled`. The error has `cancel_reason`;
-    its retry class is the one `WorkloadCancelled` was given, or follows the reason."""
+    see `WorkloadCancelled` for its retry class."""
     RUNNER_UNHANDLED_ERROR = "RUNNER_UNHANDLED_ERROR"
     """FAILED: `run` raised an exception that is not a `WorkloadException`.
-    Retry IF_IDEMPOTENT, resolved by the task. The message is the exception's `str()`,
-    not truncated and not masked: a host masks it before it stores or shows it."""
+    Retry IF_IDEMPOTENT. The message is the exception's `str()`, not truncated and
+    not masked: a host masks it before it stores or shows it."""
     RUNNER_INVALID_OUTPUT = "RUNNER_INVALID_OUTPUT"
     """FAILED: `run` returned something that is not a `WorkloadOutput`, or raised a
-    `WorkloadException` with a reserved code. Retry NEVER."""
+    reserved code (see above). Retry NEVER."""
 
 
 class CancelReason(StrEnum):
@@ -155,7 +154,7 @@ class WorkloadRequest(BaseModel):
     )
     exec_id: str = Field(
         min_length=1,
-        description="Identifies the run; a runner refuses a second run with an id in flight.",
+        description="Identifies the run; unique among the runs in flight.",
     )
     executor_id: str = Field(
         default="default",
@@ -559,8 +558,8 @@ class WorkloadInfo(BaseModel):
     )
     idempotent_tasks: FrozenSet[str] = Field(
         default=frozenset(),
-        description="The tasks that are safe to run again after a run that wrote and "
-        "failed; a subset of `tasks`. Any other task is not idempotent.",
+        description="The tasks that are safe to run again; a subset of `tasks`. Any "
+        "other task is not idempotent.",
     )
     details: JsonDict = Field(default_factory=dict)
 
@@ -588,7 +587,7 @@ class Workload(ABC):
         """Build an instance. Do heavy setup here or lazily on first run, never at import.
 
         Raise `WorkloadException` to classify a failure, e.g. bad credentials with
-        retry never. Close whatever was already built before raising.
+        retry NEVER. Close whatever was already built before raising.
         """
 
     @abstractmethod
