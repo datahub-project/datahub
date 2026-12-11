@@ -191,6 +191,10 @@ To enable notifications, navigate to **Settings > My Notifications**.
 
 ### Daily Proposal Digest
 
+:::caution Public Beta
+The daily proposal digest is in Public Beta. Features, UI, and configuration options are subject to change.
+:::
+
 Admins can choose how often people are notified about proposals assigned to them. In **Settings > Notifications**, the **Proposal notifications** setting offers two options:
 
 - **Immediate** (default): each assigned person is notified about each proposal as it is raised, and again when it is approved or denied.
@@ -210,7 +214,7 @@ With **Daily** selected:
 The digest does not catch up on missed notifications. Notifications skipped while the setting was **Daily** are not sent after switching back to **Immediate**, and a digest that fails to send, or a day the digest does not run, is not retried later.
 
 :::note
-If you don't see the **Proposal notifications** setting, contact your DataHub representative to enable it. Until it is enabled, every proposal notification is sent immediately.
+The **Proposal notifications** setting is available on DataHub Cloud v2.5.0 and later. On-prem, it needs a v2.5.0 image. It is on by default from `acryl-datahub` Helm chart 2.0.180, and admins can turn it off with the Helm value `global.datahub.notifications.proposalCadence.enabled: false`. On charts 2.0.165 to 2.0.179 it is off unless that value is set to `true`. Where the setting is not available, every proposal notification is sent immediately.
 :::
 
 ## Creating Proposals via API
