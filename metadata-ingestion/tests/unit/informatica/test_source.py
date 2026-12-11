@@ -1,7 +1,7 @@
 import threading
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Any, Iterator, List, Optional
+from typing import Any, Iterator, List, Optional, Set
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1828,6 +1828,20 @@ class TestExecutionHistory:
             if isinstance(a, DataProcessInstancePropertiesClass)
         )
         assert props.type == DataProcessTypeClass.BATCH_AD_HOC
+
+    def test_platform_instance_keeps_runs_of_two_orgs_apart(self):
+        started = datetime.now(timezone.utc) - timedelta(hours=1)
+        run_urns: Set[str] = set()
+        for instance in ("org_a", "org_b"):
+            source = _make_source(
+                include_execution_history=True, platform_instance=instance
+            )
+            source._mt_task_id_counts[MappingTaskV2Id("t1")] += 1
+            list(source._emit_mapping_task(_mapping_task()))
+            run_urns.update(
+                wu.get_urn() for wu in self._run(source, [_run_row("t1", 1, started)])
+            )
+        assert len(run_urns) == 2
 
     def test_every_known_state_has_a_result(self):
         assert set(RUN_STATE_RESULTS) == set(ActivityRunState) - {

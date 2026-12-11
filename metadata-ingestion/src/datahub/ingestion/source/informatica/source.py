@@ -1198,8 +1198,15 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         result = RUN_STATE_RESULTS[entry.state]
         start_ms = make_ts_millis(entry.start_time)
         end_ms = make_ts_millis(entry.end_time)
+        # The URN hashes only id, orchestrator and env; task and run ids are
+        # unique per org, so the platform instance keeps two orgs apart.
+        run_key = f"{entry.task_id}-{entry.run_id}"
         dpi = DataProcessInstance(
-            id=f"{entry.task_id}-{entry.run_id}",
+            id=(
+                f"{self.config.platform_instance}.{run_key}"
+                if self.config.platform_instance
+                else run_key
+            ),
             orchestrator=PLATFORM,
             cluster=self.config.env,
             type=(

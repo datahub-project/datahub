@@ -503,13 +503,16 @@ def test_execution_history_emits_mapping_task_runs(tmp_path):
         aspects["dataProcessInstanceProperties"]["name"]: aspects
         for aspects in run_aspects.values()
     }
-    assert set(by_name) == {"0100000Z000000000001-41", "0100000Z000000000002-7"}
-    copy_run = by_name["0100000Z000000000001-41"]
+    assert set(by_name) == {
+        "idmc_test.0100000Z000000000001-41",
+        "idmc_test.0100000Z000000000002-7",
+    }
+    copy_run = by_name["idmc_test.0100000Z000000000001-41"]
     assert copy_run["dataProcessInstanceRelationships"]["parentTemplate"] == (
         "urn:li:dataJob:(urn:li:dataFlow:(informatica,idmc_test.mttask-1,PROD),transform)"
     )
     assert copy_run["dataProcessInstanceProperties"]["type"] == "BATCH_SCHEDULED"
-    enrich_run = by_name["0100000Z000000000002-7"]
+    enrich_run = by_name["idmc_test.0100000Z000000000002-7"]
     assert enrich_run["dataProcessInstanceProperties"]["type"] == "BATCH_AD_HOC"
     report = pipeline.source.get_report()
     assert isinstance(report, InformaticaSourceReport)
