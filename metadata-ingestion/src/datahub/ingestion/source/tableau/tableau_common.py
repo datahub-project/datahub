@@ -1014,7 +1014,11 @@ def _recipe_hostname_keys(
     the server, most specific first. A key may be host:port or the bare host, and the
     Metadata API may report the port in hostName or as its own field, so the server's
     host:port comes first and each address is followed by its host. Without a Tableau
-    database id, the connection's own address names the server."""
+    database id, the connection's own address names the server.
+
+    A SQL Server named instance reads as ``host\\instance``, the registry's key for it.
+    Its physical host comes last, for the recipe only: recipes written before the
+    registry key the server by host name alone."""
     servers: List[str] = []
     if upstream_db_id is not None:
         for server_map in (database_server_address_map, database_server_hostname_map):
@@ -1030,6 +1034,7 @@ def _recipe_hostname_keys(
             if server is not None
         )
     hostnames: List[str] = []
+    physical_hosts: List[str] = []
     for server in servers:
         host = _host_of(server)
         # A portless IPv6 key may be written bracketed, as the address itself is.
@@ -1037,6 +1042,9 @@ def _recipe_hostname_keys(
         for hostname in (server, host, bracketed):
             if hostname is not None and hostname not in hostnames:
                 hostnames.append(hostname)
+        if host is not None and "\\" in host:
+            physical_hosts.append(host.split("\\", 1)[0])
+    hostnames.extend(h for h in dict.fromkeys(physical_hosts) if h not in hostnames)
     return hostnames
 
 
