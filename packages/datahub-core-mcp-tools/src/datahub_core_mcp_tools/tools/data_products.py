@@ -26,7 +26,6 @@ _UNKNOWN_PARENT_FIELD = re.compile(
     r"contains a field name 'parentDataProduct' that is not defined for input "
     r"object type 'CreateDataProductPropertiesInput'"
 )
-_CONTAINING_COUNT = 20
 
 
 def require_data_product(value: str, *, tool: str, param: str) -> str:
@@ -193,7 +192,8 @@ def create_data_product(
     try:
         result = graphql_helpers.execute_write(
             graphql_helpers.get_datahub_client()._graph,
-            query=graphql_helpers.load_gql_document("data_products.gql"),
+            # Its own document: this one runs on servers older than the membership operations.
+            query=graphql_helpers.load_gql_document("data_product_create.gql"),
             operation_name="createDataProduct",
             variables={"input": product_input},
             unknown_outcome_hint=(
@@ -258,66 +258,6 @@ def _multiple_per_asset() -> bool:
     )
     flags = (result.get("appConfig") or {}).get("featureFlags") or {}
     return flags.get("multipleDataProductsPerAsset") is True
-
-
-def _containing(asset: str) -> set[str]:
-    try:
-        result = graphql_helpers.execute_graphql(
-            graphql_helpers.get_datahub_client()._graph,
-            query=graphql_helpers.load_gql_document("data_products.gql"),
-            operation_name="dataProductsContaining",
-            variables={"urn": asset, "count": _CONTAINING_COUNT},
-        )
-    except ToolError:
-        raise
-    except Exception as e:
-        raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
-    entity = result.get("entity") or {}
-    edges = (entity.get("relationships") or {}).get("relationships") or []
-    return {
-        str(edge["entity"]["urn"])
-        for edge in edges
-        if isinstance(edge, dict)
-        and isinstance(edge.get("entity"), dict)
-        and isinstance(edge["entity"].get("urn"), str)
-    }
-
-
-def _unset(data_product: str, assets: list[str], *, tool: str, hint: str) -> None:
-    # GMS's unset follows graph-index links and returns true with none: keep the check and read-back.
-    elsewhere = {
-        asset: sorted(others)
-        for asset in assets
-        if (others := _containing(asset) - {data_product})
-    }
-    if elsewhere:
-        listed = "; ".join(
-            f"{asset} (also in {', '.join(others)})"
-            for asset, others in elsewhere.items()
-        )
-        raise ToolError(
-            f"{tool}: nothing was removed. This DataHub keeps one data product per "
-            "asset and can only take an asset out of all its data products at "
-            f"once, but these assets are also in other data products: {listed}. "
-            "Removing them would take them out of those too. Leave them out of "
-            "this call, or fix their memberships in the DataHub UI."
-        )
-    _write(
-        "batchSetDataProduct",
-        {"dataProductUrn": None, "resourceUrns": assets},
-        tool=tool,
-        hint=hint,
-    )
-    still_in = [asset for asset in assets if asset in _members(data_product)]
-    if still_in:
-        gone = [asset for asset in assets if asset not in still_in]
-        raise ToolError(
-            f"{tool}: these assets are still in {data_product}: "
-            f"{', '.join(still_in)}. DataHub finds an asset's data products "
-            "through its graph index, which can lag recent changes. Call "
-            f"{tool} again shortly; assets already removed are skipped."
-            + (f" Removed: {', '.join(gone)}." if gone else "")
-        )
 
 
 def _write(operation: str, variables: dict, *, tool: str, hint: str) -> None:
@@ -431,8 +371,8 @@ def remove_assets_from_data_product(
 
     Other data products the assets belong to are left alone; assets not in
     this one are skipped. When the server keeps one data product per asset,
-    the call removes nothing and says why if an asset is also linked to
-    another data product.
+    the call removes nothing: such a server can only take an asset out of all
+    its data products at once.
 
     Requires the privilege to edit data products on each asset.
 
@@ -476,7 +416,15 @@ def remove_assets_from_data_product(
                 hint=hint,
             )
         else:
-            _unset(data_product, removed, tool=tool, hint=hint)
+            # GMS can only unset every membership here, and GraphQL hides data products
+            # the caller can't view, so the tool can't check what else would be removed.
+            raise ToolError(
+                f"{tool}: nothing was removed. This DataHub keeps one data product "
+                "per asset, so it can only take an asset out of all its data "
+                "products at once, including ones you may not be able to see. "
+                "Remove these assets in the DataHub UI, or ask an admin to allow "
+                "several data products per asset."
+            )
     return {
         "success": True,
         "removed": removed,

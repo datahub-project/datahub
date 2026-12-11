@@ -1,9 +1,3 @@
-mutation createDataProduct($input: CreateDataProductInput!) {
-  createDataProduct(input: $input) {
-    urn
-  }
-}
-
 mutation batchSetDataProduct($input: BatchSetDataProductInput!) {
   batchSetDataProduct(input: $input)
 }
@@ -20,26 +14,6 @@ query dataProductMembershipMode {
   appConfig {
     featureFlags {
       multipleDataProductsPerAsset
-    }
-  }
-}
-
-query dataProductsContaining($urn: String!, $count: Int!) {
-  entity(urn: $urn) {
-    urn
-    relationships(
-      input: {
-        types: ["DataProductContains"]
-        direction: INCOMING
-        start: 0
-        count: $count
-      }
-    ) {
-      relationships {
-        entity {
-          urn
-        }
-      }
     }
   }
 }

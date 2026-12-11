@@ -40,7 +40,6 @@ class FakeDataHub:
         self.writes: list[tuple[str, dict]] = []
         self.write_error: Optional[Exception] = None
         self.made_meanwhile = False
-        self.links: dict[str, list[str]] = {}
         graph.exists.side_effect = self.exists
         graph.get_entity_semityped.side_effect = self.aspects
         graph.execute_graphql.side_effect = self.execute
@@ -76,25 +75,8 @@ class FakeDataHub:
             "status": StatusClass(removed=urn in self.deleted),
         }
 
-    def linked(self, asset: str) -> list[str]:
-        if asset in self.links:
-            return self.links[asset]
-        return [urn for urn, held in self.products.items() if asset in held[3]]
-
     def execute(self, **kw: Any) -> dict:
         operation = kw["operation_name"]
-        if operation == "dataProductsContaining":
-            asset = kw["variables"]["urn"]
-            return {
-                "entity": {
-                    "urn": asset,
-                    "relationships": {
-                        "relationships": [
-                            {"entity": {"urn": urn}} for urn in self.linked(asset)
-                        ]
-                    },
-                }
-            }
         if operation == "search":
             return {
                 "searchAcrossEntities": {
@@ -133,10 +115,6 @@ class FakeDataHub:
             if self.made_meanwhile:
                 raise GraphError([{"message": "This Data product already exists!"}])
             return {"createDataProduct": {"urn": urn}}
-        if operation == "batchSetDataProduct" and variables["dataProductUrn"] is None:
-            for asset in variables["resourceUrns"]:
-                for urn in self.linked(asset):
-                    self.products[urn][3].remove(asset)
         return {operation: True}
 
 
@@ -471,58 +449,22 @@ def test_remove_takes_assets_out_of_this_data_product_only(
     ]
 
 
-def test_remove_unsets_on_a_server_with_one_data_product_per_asset(
-    datahub: FakeDataHub,
-) -> None:
-    datahub.product(CUSTOMER_360, "Customer 360", assets=[ORDERS])
-    datahub.multiple_per_asset = False
-
-    result = remove_assets_from_data_product(
-        data_product_urn=CUSTOMER_360, entity_urns=[ORDERS]
-    )
-
-    assert result["removed"] == [ORDERS]
-    assert datahub.writes == [
-        ("batchSetDataProduct", {"dataProductUrn": None, "resourceUrns": [ORDERS]})
-    ]
-    assert datahub.products[CUSTOMER_360][3] == []
-
-
-def test_single_mode_remove_refuses_an_asset_linked_to_another_data_product(
+def test_remove_writes_nothing_on_a_server_with_one_data_product_per_asset(
     datahub: FakeDataHub,
 ) -> None:
     other = "urn:li:dataProduct:orders"
-    datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS, ORDERS])
+    datahub.product(CUSTOMER_360, "Customer 360", assets=[ORDERS])
     datahub.product(other, "Orders", assets=[ORDERS])
     datahub.multiple_per_asset = False
 
-    with pytest.raises(ToolError) as raised:
+    with pytest.raises(ToolError, match="nothing was removed"):
         remove_assets_from_data_product(
-            data_product_urn=CUSTOMER_360, entity_urns=[USERS, ORDERS]
+            data_product_urn=CUSTOMER_360, entity_urns=[ORDERS]
         )
 
-    assert "nothing was removed" in str(raised.value)
-    assert f"{ORDERS} (also in {other})" in str(raised.value)
     assert datahub.writes == []
-    assert datahub.products[other][3] == [ORDERS]
-
-
-def test_single_mode_remove_reports_assets_the_lagging_index_missed(
-    datahub: FakeDataHub,
-) -> None:
-    datahub.product(CUSTOMER_360, "Customer 360", assets=[USERS, ORDERS])
-    datahub.links[ORDERS] = []
-    datahub.multiple_per_asset = False
-
-    with pytest.raises(ToolError) as raised:
-        remove_assets_from_data_product(
-            data_product_urn=CUSTOMER_360, entity_urns=[USERS, ORDERS]
-        )
-
-    message = str(raised.value)
-    assert f"still in {CUSTOMER_360}: {ORDERS}." in message
-    assert f"Removed: {USERS}." in message
     assert datahub.products[CUSTOMER_360][3] == [ORDERS]
+    assert datahub.products[other][3] == [ORDERS]
 
 
 def test_removing_assets_not_in_the_data_product_writes_nothing(
