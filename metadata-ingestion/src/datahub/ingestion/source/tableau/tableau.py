@@ -117,7 +117,6 @@ from datahub.ingestion.source.tableau.tableau_common import (
     OverriddenInfoFn,
     TableauLineageOverrides,
     TableauUpstreamReference,
-    UnshownAddress,
     clean_query,
     clean_table_name,
     custom_sql_graphql_query,
@@ -1113,33 +1112,6 @@ def parse_database_server_hostname(server_connection: Optional[str]) -> Optional
         return None
 
 
-_PLAIN_HOST = re.compile(r"[\w.\-]+(:\d+)?|\[[0-9A-Fa-f:.%\w]+\](:\d+)?")
-
-
-def _loggable_server_address(server_connection: Optional[str]) -> Optional[str]:
-    """For a URL, the host:port the registry reads: urlparse's host can be the user
-    name or part of an unencoded password. Anything else is logged only when it is a
-    plain host already; a bare ``user/password`` would read as host ``user``."""
-    if server_connection is None or "://" not in server_connection:
-        return loggable_host(server_connection)
-    try:
-        address = database_server_address(server_connection)
-    except ValueError:
-        return "<not readable, not shown>"
-    if isinstance(address, UnshownAddress):
-        return "<may hold user info, not shown>"
-    return loggable_host(address)
-
-
-def loggable_host(host_name: Optional[str]) -> Optional[str]:
-    """``host_name`` when it is a plain host or host:port. A hostName that is not a
-    URL is kept as Tableau returns it, and a JDBC string can carry a password in its
-    user info, path or properties, so anything else is not logged."""
-    if host_name is None or _PLAIN_HOST.fullmatch(host_name):
-        return host_name
-    return "<not a plain host, not shown>"
-
-
 # A display name of words, or a host with an optional port. Anything else, such as
 # user/password from an Oracle thin URL with no host, could be a credential.
 _PLAIN_NAME = re.compile(r"[\w .\-()]+(:\d+)?")
@@ -1522,12 +1494,13 @@ class TableauSiteSource:
                     self.database_server_address_map[str(database_server_id)] = address
 
             # Log every server so users can find ids for the id routing map
-            # without hitting the Tableau Metadata API directly.
+            # without hitting the Tableau Metadata API directly. Its hostName is left
+            # out: it can carry a user name or password that no reading tells from a
+            # host.
             logger.info(
-                "Tableau database server: id=%s name=%r hostName=%s connectionType=%s",
+                "Tableau database server: id=%s name=%r connectionType=%s",
                 database_server_id,
                 loggable_name(name),
-                _loggable_server_address(server_connection),
                 connection_type,
             )
 
@@ -3396,6 +3369,7 @@ class TableauSiteSource:
                     conn.server, conn.port, context=f"datasource={datasource_urn}"
                 ),
                 connection_hostname=parse_database_server_hostname(conn.server),
+                connection_label=f"Initial SQL connection of {datasource_urn}",
             )
             upstream_db, platform_instance, platform = (
                 info.upstream_db,
