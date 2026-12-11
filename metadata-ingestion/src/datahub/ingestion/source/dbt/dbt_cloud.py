@@ -577,11 +577,13 @@ def _latest(copies: List[Dict], *fields: str) -> Dict:
 
 
 def _run_key(node: Dict) -> int:
-    """Rank copies by the run that produced them.
+    """Rank copies that carry no build evidence by the run that produced them.
 
-    dbt Cloud run ids form one global, monotonically increasing sequence in
-    run *creation* order, and a run resolves its commit at creation, so a
-    higher run id means a newer manifest. Not valid for completion order.
+    Built copies rank on their execution time instead; this key only orders
+    padding and ephemeral copies, and breaks ties. dbt Cloud run ids form one
+    global, monotonically increasing sequence in run *creation* order, and a
+    run resolves its commit at creation, so a higher run id means a newer
+    manifest. Not valid for completion order.
     """
     run_id = node.get("runId")
     return int(run_id) if run_id is not None else 0
