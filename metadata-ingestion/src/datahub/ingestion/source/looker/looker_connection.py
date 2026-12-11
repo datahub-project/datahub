@@ -1,4 +1,3 @@
-import ipaddress
 import logging
 from typing import Optional, Set
 
@@ -6,6 +5,7 @@ from looker_sdk.error import SDKError
 from looker_sdk.sdk.api40.models import DBConnection
 
 from datahub.configuration.common import ConfigurationError
+from datahub.ingestion.connection_registry.address_grammar import is_ipv6
 from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.looker.looker_config import LookerConnectionDefinition
 from datahub.ingestion.source.looker.looker_lib_wrapper import LookerAPI
@@ -125,7 +125,7 @@ def _resolve_platform_instance(
     if not looker_connection.host:
         return
     host = looker_connection.host.strip()
-    if _is_ipv6(host):
+    if is_ipv6(host):
         host = f"[{host}]"
     port = (looker_connection.port or "").strip()
     # Looker may report a missing port as 0 or -1, as Tableau does. A host that already
@@ -145,14 +145,6 @@ def _resolve_platform_instance(
         connection_def.platform_env,
         env_is_default and connection_def.platform_env is None,
     )
-
-
-def _is_ipv6(text: str) -> bool:
-    try:
-        ipaddress.IPv6Address(text)
-    except ValueError:
-        return False
-    return True
 
 
 def _has_no_port(host: str) -> bool:

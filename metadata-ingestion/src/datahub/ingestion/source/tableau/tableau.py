@@ -1093,6 +1093,10 @@ class TableauSourceReport(
     # Owner extraction statistics
     num_email_fallback_to_username: int = 0
 
+    # Database servers whose address urlparse cannot read, so no
+    # database_hostname_to_platform_instance_map key matches them.
+    num_unreadable_server_hostnames: int = 0
+
 
 def parse_database_server_hostname(server_connection: Optional[str]) -> Optional[str]:
     """A connection string that is a URL is reduced to its host; anything else
@@ -1112,9 +1116,10 @@ def parse_database_server_hostname(server_connection: Optional[str]) -> Optional
         return None
 
 
-# A display name of words, or a host with an optional port. Anything else, such as
-# user/password from an Oracle thin URL with no host, could be a credential.
-_PLAIN_NAME = re.compile(r"[\w .\-()]+(:\d+)?")
+# A display name of words, or a host with an optional port. A port follows only a
+# dotted name or an IP, so user:password (scott:1234) is not read as host:port.
+# Anything else, such as user/password from an Oracle thin URL, could be a credential.
+_PLAIN_NAME = re.compile(r"[\w .\-()]+|[\w\-]+(\.[\w\-]+)+(:\d+)?")
 
 
 def loggable_name(name: str) -> str:
@@ -1123,16 +1128,6 @@ def loggable_name(name: str) -> str:
     if _PLAIN_NAME.fullmatch(name) or not name:
         return name
     return "<not a plain name, not shown>"
-
-
-def parse_database_server_address(
-    server_connection: Optional[str], port: Optional[int] = None
-) -> Optional[str]:
-    """The server's address for a registry lookup: like
-    parse_database_server_hostname, but with the port, so two servers on one host do
-    not resolve to the same claim. A port in ``server_connection`` wins over ``port``,
-    the server's own port field."""
-    return database_server_address(server_connection, port)
 
 
 def report_user_role(report: TableauSourceReport, server: Server) -> None:
@@ -1473,7 +1468,7 @@ class TableauSiteSource:
         ):
             database_server_id = database_server.get(c.ID)
             server_connection = database_server.get(c.HOST_NAME)
-            host_name = parse_database_server_hostname(server_connection)
+            host_name = self._recipe_hostname(server_connection)
             name = database_server.get(c.NAME) or ""
             connection_type = database_server.get(c.CONNECTION_TYPE) or ""
 
@@ -1503,6 +1498,14 @@ class TableauSiteSource:
                 loggable_name(name),
                 connection_type,
             )
+
+    def _recipe_hostname(self, server: Optional[str]) -> Optional[str]:
+        """The server's database_hostname_to_platform_instance_map key, counting a
+        server urlparse cannot read: it then matches no recipe key."""
+        host_name = parse_database_server_hostname(server)
+        if server and host_name is None:
+            self.report.num_unreadable_server_hostnames += 1
+        return host_name
 
     def _registry_address(
         self,
@@ -3368,7 +3371,7 @@ class TableauSiteSource:
                 connection_address=self._registry_address(
                     conn.server, conn.port, context=f"datasource={datasource_urn}"
                 ),
-                connection_hostname=parse_database_server_hostname(conn.server),
+                connection_hostname=self._recipe_hostname(conn.server),
                 connection_label=f"Initial SQL connection of {datasource_urn}",
             )
             upstream_db, platform_instance, platform = (

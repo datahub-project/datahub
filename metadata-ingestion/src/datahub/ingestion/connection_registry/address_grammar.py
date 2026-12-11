@@ -210,6 +210,7 @@ def colon_port(authority: str) -> str:
 
 
 def is_ipv6(text: str) -> bool:
+    """An IPv6 literal, with or without a %zone suffix."""
     try:
         ipaddress.IPv6Address(text)
     except ValueError:
