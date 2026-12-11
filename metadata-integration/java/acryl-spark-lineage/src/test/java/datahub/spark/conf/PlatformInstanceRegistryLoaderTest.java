@@ -153,6 +153,50 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void aRefreshAfterEvictionClosesTheClientItOpens() throws Exception {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    List<RestEmitter> created = new ArrayList<>();
+    PlatformInstanceRegistryLoader.emitterFactory =
+        emitterConfig -> {
+          RestEmitter emitter = spy(new RestEmitter(emitterConfig));
+          created.add(emitter);
+          return emitter;
+        };
+    PlatformInstanceRegistry evicted = PlatformInstanceRegistryLoader.load(config("token-0"));
+    for (int i = 1; i <= PlatformInstanceRegistryLoader.MAX_ENTRIES; i++) {
+      PlatformInstanceRegistryLoader.load(config("token-" + i));
+    }
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+    int clients = created.size();
+
+    // The application holding the evicted view resolves after its snapshot is due a refresh.
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    evicted.lookup(PG, "postgres");
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+
+    assertEquals(clients + 1, created.size());
+    verify(created.get(clients)).close();
+    assertEquals("pg_core", evicted.lookup(PG, "postgres").get().instance());
+  }
+
+  @Test
+  void applicationsThatDifferInTlsVerificationDoNotShareAClient() {
+    RestEmitterConfig verified = config();
+    RestEmitterConfig unverified =
+        RestEmitterConfig.builder()
+            .server(verified.getServer())
+            .token(verified.getToken())
+            .disableSslVerification(true)
+            .build();
+
+    PlatformInstanceRegistryLoader.load(unverified);
+    PlatformInstanceRegistryLoader.load(verified);
+
+    assertEquals(2, requests.get());
+  }
+
+  @Test
   void applicationsWithDifferentTokensDoNotShareASnapshot() {
     PlatformInstanceRegistryLoader.load(config("token-a"));
     assertEquals("Bearer token-a", authorization.get());
