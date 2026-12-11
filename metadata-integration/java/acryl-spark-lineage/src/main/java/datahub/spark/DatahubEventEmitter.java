@@ -10,6 +10,7 @@ import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Operation;
+import com.linkedin.common.Ownership;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.DataJobUrn;
 import com.linkedin.data.DataMap;
@@ -221,7 +222,7 @@ public class DatahubEventEmitter extends EventEmitter {
    * owners and sourceCodeLocation and then discards them, and the DataJob never receives them.
    */
   static void mergeJobDecoration(DatahubJob target, DatahubJob stored) {
-    if (target.getJobOwnership() == null) {
+    if (isEmpty(target.getJobOwnership())) {
       target.setJobOwnership(stored.getJobOwnership());
     }
     if (target.getJobInstitutionalMemory() == null) {
@@ -242,6 +243,10 @@ public class DatahubEventEmitter extends EventEmitter {
     if (target.getJobDomains() == null) {
       target.setJobDomains(stored.getJobDomains());
     }
+  }
+
+  private static boolean isEmpty(Ownership ownership) {
+    return ownership == null || ownership.getOwners() == null || ownership.getOwners().isEmpty();
   }
 
   public List<MetadataChangeProposal> generateCoalescedMcps() {

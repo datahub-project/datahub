@@ -632,6 +632,11 @@ public class OpenLineageToDataHub {
         }
       }
     }
+    // Null rather than an empty aspect, like getDatasetOwnership: the coalescer keeps the first
+    // non-null ownership it sees, so an empty one from an early event would hide later owners.
+    if (owners.isEmpty()) {
+      return null;
+    }
     ownership.setOwners(owners);
     try {
       AuditStamp auditStamp = new AuditStamp();

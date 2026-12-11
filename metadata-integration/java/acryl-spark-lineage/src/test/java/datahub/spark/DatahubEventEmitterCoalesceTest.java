@@ -21,11 +21,18 @@ import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
+import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
+import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
 import io.datahubproject.openlineage.dataset.DatahubDataset;
 import io.datahubproject.openlineage.dataset.DatahubJob;
+import io.openlineage.client.OpenLineage;
+import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.ZonedDateTime;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -76,16 +83,54 @@ class DatahubEventEmitterCoalesceTest {
   }
 
   @Test
-  void testFirstEventWinsSoLaterEmptyEventsCannotClearDecoration() throws URISyntaxException {
+  void testFirstEventWinsSoLaterEmptyEventsCannotClearDecoration() throws Exception {
     DatahubJob coalesced = DatahubJob.builder().build();
     DatahubEventEmitter.mergeJobDecoration(coalesced, decoratedJob());
 
     // A later event in the same run carries no facets at all; it must not undo the first.
-    DatahubEventEmitter.mergeJobDecoration(coalesced, DatahubJob.builder().build());
+    DatahubEventEmitter.mergeJobDecoration(coalesced, convertedJobWithoutFacets());
 
     assertNotNull(coalesced.getJobInstitutionalMemory());
     assertNotNull(coalesced.getJobGlobalTags());
     assertNotNull(coalesced.getJobOwnership());
+  }
+
+  @Test
+  void testOwnersFromALaterEventSurviveAnEarlierEventWithoutThem() throws Exception {
+    // Spark's START event usually has no ownership facet; the owners arrive on a later event.
+    DatahubJob coalesced = DatahubJob.builder().build();
+    DatahubEventEmitter.mergeJobDecoration(coalesced, convertedJobWithoutFacets());
+    DatahubEventEmitter.mergeJobDecoration(coalesced, decoratedJob());
+
+    assertNotNull(coalesced.getJobOwnership(), "job owners were dropped");
+    assertEquals(
+        "urn:li:corpuser:alice",
+        coalesced.getJobOwnership().getOwners().get(0).getOwner().toString());
+  }
+
+  /** A job converted from an OpenLineage event that carries no job facets. */
+  private static DatahubJob convertedJobWithoutFacets() throws Exception {
+    OpenLineage ol = new OpenLineage(URI.create("https://github.com/OpenLineage/OpenLineage"));
+    OpenLineage.RunEvent event =
+        ol.newRunEventBuilder()
+            .eventType(OpenLineage.RunEvent.EventType.START)
+            .eventTime(ZonedDateTime.parse("2024-03-01T10:00:00Z"))
+            .run(ol.newRunBuilder().runId(UUID.randomUUID()).build())
+            .job(
+                ol.newJobBuilder()
+                    .namespace("ns")
+                    .name("job")
+                    .facets(ol.newJobFacetsBuilder().build())
+                    .build())
+            .inputs(Collections.emptyList())
+            .outputs(Collections.emptyList())
+            .build();
+    return OpenLineageToDataHub.convertRunEventToJob(
+        event,
+        DatahubOpenlineageConfig.builder()
+            .fabricType(FabricType.PROD)
+            .orchestrator("spark")
+            .build());
   }
 
   private static DatahubDataset datasetWithOperationAt(long timestamp) throws URISyntaxException {
