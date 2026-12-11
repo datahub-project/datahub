@@ -2,6 +2,7 @@ package io.datahubproject.openlineage.dataset;
 
 import static io.datahubproject.openlineage.converter.OpenLineageToDataHub.*;
 
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataJobUrnArray;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.DatasetUrnArray;
@@ -10,6 +11,7 @@ import com.linkedin.common.EdgeArray;
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.InstitutionalMemory;
+import com.linkedin.common.InstitutionalMemoryMetadata;
 import com.linkedin.common.Operation;
 import com.linkedin.common.Owner;
 import com.linkedin.common.Ownership;
@@ -21,7 +23,9 @@ import com.linkedin.common.urn.DataJobUrn;
 import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.DataTemplate;
+import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datajob.DataFlowInfo;
 import com.linkedin.datajob.DataJobInfo;
@@ -42,6 +46,7 @@ import com.linkedin.domain.Domains;
 import com.linkedin.metadata.aspect.patch.builder.DataJobInputOutputPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DatasetPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.InstitutionalMemoryPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.OwnershipPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.UpstreamLineagePatchBuilder;
 import com.linkedin.metadata.key.DatasetKey;
@@ -164,9 +169,7 @@ public class DatahubJob {
     generateGlobalTagsAspect(flowUrn, DATA_FLOW_ENTITY_TYPE, flowGlobalTags, config, mcps);
     generateGlobalTagsAspect(jobUrn, DATAJOB_ENTITY_TYPE, jobGlobalTags, config, mcps);
     generateOwnershipAspect(jobUrn, DATAJOB_ENTITY_TYPE, jobOwnership, config, mcps);
-    if (jobInstitutionalMemory != null) {
-      addAspectToMcps(jobUrn, DATAJOB_ENTITY_TYPE, jobInstitutionalMemory, mcps);
-    }
+    generateInstitutionalMemoryPatch(jobUrn, jobInstitutionalMemory, mcps);
 
     // Generate and add domain Aspect
     generateDomainsAspect(flowUrn, DATA_FLOW_ENTITY_TYPE, flowDomains, mcps);
@@ -494,6 +497,42 @@ public class DatahubJob {
         addAspectToMcps(entityUrn, entityType, ownership, mcps);
       }
     }
+  }
+
+  /**
+   * The source-code link sits among links people add by hand, so it is always patched in: a
+   * whole-aspect write would delete theirs on every run, whatever usePatch says.
+   */
+  private void generateInstitutionalMemoryPatch(
+      Urn entityUrn, InstitutionalMemory memory, List<MetadataChangeProposal> mcps) {
+    if (memory == null || memory.getElements() == null || memory.getElements().isEmpty()) {
+      return;
+    }
+    InstitutionalMemoryPatchBuilder builder = new InstitutionalMemoryPatchBuilder().urn(entityUrn);
+    boolean linkAdded = false;
+    for (InstitutionalMemoryMetadata element : memory.getElements()) {
+      String url = element.getUrl().toString();
+      try {
+        // The description names the branch or tag and is part of the link's key, so an add alone
+        // would leave the old branch's link next to the new one.
+        builder.replaceLinks(url, element.getDescription(), linkActor(element));
+        linkAdded = true;
+      } catch (IllegalArgumentException e) {
+        // sourceCodeLocation may fall back to an ssh-style repoUrl, which links cannot store.
+        log.warn("Skipping source code link '{}' for {}: {}", url, entityUrn, e.getMessage());
+      }
+    }
+    if (linkAdded) {
+      mcps.add(builder.build());
+    }
+  }
+
+  private static Urn linkActor(InstitutionalMemoryMetadata element) {
+    AuditStamp createStamp = element.getCreateStamp(GetMode.NULL);
+    if (createStamp != null && createStamp.getActor() != null) {
+      return createStamp.getActor();
+    }
+    return UrnUtils.getUrn(URN_LI_CORPUSER_DATAHUB);
   }
 
   private void generateStatus(Urn entityUrn, String entityType, List<MetadataChangeProposal> mcps) {

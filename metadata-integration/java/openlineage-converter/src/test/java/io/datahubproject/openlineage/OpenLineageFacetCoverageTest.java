@@ -1,9 +1,20 @@
 package io.datahubproject.openlineage;
 
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
+import com.linkedin.common.InstitutionalMemory;
+import com.linkedin.common.InstitutionalMemoryMetadata;
+import com.linkedin.common.InstitutionalMemoryMetadataArray;
+import com.linkedin.common.url.Url;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
@@ -17,6 +28,7 @@ import java.time.ZonedDateTime;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.testng.annotations.Test;
 
 /**
@@ -29,11 +41,16 @@ public class OpenLineageFacetCoverageTest {
   private static final URI PRODUCER = URI.create("https://github.com/apache/airflow/tree/1.0.0");
 
   private static DatahubOpenlineageConfig config() {
+    return config(false);
+  }
+
+  private static DatahubOpenlineageConfig config(boolean usePatch) {
     return DatahubOpenlineageConfig.builder()
         .fabricType(FabricType.PROD)
         .orchestrator("airflow")
         .materializeDataset(true)
         .includeSchemaMetadata(true)
+        .usePatch(usePatch)
         .build();
   }
 
@@ -351,14 +368,7 @@ public class OpenLineageFacetCoverageTest {
                     .build())
             .build();
 
-    DatahubOpenlineageConfig patching =
-        DatahubOpenlineageConfig.builder()
-            .fabricType(FabricType.PROD)
-            .orchestrator("airflow")
-            .materializeDataset(true)
-            .includeSchemaMetadata(true)
-            .usePatch(true)
-            .build();
+    DatahubOpenlineageConfig patching = config(true);
     DatahubJob job =
         OpenLineageToDataHub.convertRunEventToJob(
             baseEvent(ol).inputs(Collections.singletonList(input)).build(), patching);
@@ -369,12 +379,87 @@ public class OpenLineageFacetCoverageTest {
               .filter(m -> aspect.equals(m.getAspectName()) && "dataset".equals(m.getEntityType()))
               .findFirst()
               .orElseThrow(() -> new AssertionError("no dataset " + aspect + " emitted"));
-      assertTrue(
-          "PATCH".equals(String.valueOf(mcp.getChangeType())),
-          aspect
-              + " must be patched, not overwritten, when usePatch is on; got "
-              + mcp.getChangeType());
+      assertEquals(
+          mcp.getChangeType(),
+          ChangeType.PATCH,
+          aspect + " must be patched, not overwritten, when usePatch is on");
     }
+  }
+
+  @Test
+  public void sourceCodeLinkIsPatchedSoUserLinksSurvive() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    String url = "https://github.com/my-org/my-repo";
+    InstitutionalMemory existing =
+        new InstitutionalMemory()
+            .setElements(
+                new InstitutionalMemoryMetadataArray(
+                    link("https://wiki.example.com/runbook", "Runbook"),
+                    link(url, "Source code location (branch old-branch)")));
+
+    for (boolean usePatch : new boolean[] {true, false}) {
+      DatahubOpenlineageConfig config = config(usePatch);
+      OpenLineage.RunEvent event =
+          baseEvent(ol)
+              .job(
+                  ol.newJobBuilder()
+                      .namespace("ns")
+                      .name("job")
+                      .facets(
+                          ol.newJobFacetsBuilder()
+                              .sourceCodeLocation(
+                                  ol.newSourceCodeLocationJobFacetBuilder()
+                                      .type("git")
+                                      .url(URI.create(url))
+                                      .branch("main")
+                                      .build())
+                              .build())
+                      .build())
+              .build();
+      MetadataChangeProposal mcp =
+          OpenLineageToDataHub.convertRunEventToJob(event, config).toMcps(config).stream()
+              .filter(m -> "institutionalMemory".equals(m.getAspectName()))
+              .findFirst()
+              .orElseThrow(() -> new AssertionError("no institutionalMemory emitted"));
+      assertEquals(mcp.getChangeType(), ChangeType.PATCH, "usePatch=" + usePatch);
+
+      InstitutionalMemory result = applyLikeTheServer(mcp, existing.copy());
+      List<String> links =
+          result.getElements().stream()
+              .map(e -> e.getUrl().toString() + " | " + e.getDescription())
+              .collect(Collectors.toList());
+      assertEquals(links.size(), 2, links.toString());
+      assertTrue(links.contains("https://wiki.example.com/runbook | Runbook"), links.toString());
+      assertTrue(
+          links.stream().anyMatch(l -> l.startsWith(url) && l.contains("main")),
+          "the source link should move to the new branch: " + links);
+    }
+  }
+
+  @Test
+  public void sshRepoUrlIsSkippedWithoutFailingTheConversion() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    OpenLineage.RunEvent event =
+        baseEvent(ol)
+            .job(
+                ol.newJobBuilder()
+                    .namespace("ns")
+                    .name("job")
+                    .facets(
+                        ol.newJobFacetsBuilder()
+                            .sourceCodeLocation(
+                                ol.newSourceCodeLocationJobFacetBuilder()
+                                    .type("git")
+                                    .repoUrl("git@github.com:my-org/my-repo.git")
+                                    .build())
+                            .build())
+                    .build())
+            .build();
+
+    List<MetadataChangeProposal> mcps = mcps(ol, event);
+
+    assertTrue(!hasAspect(mcps, "institutionalMemory"), "an ssh URL cannot be stored as a link");
+    assertNotNull(aspectJson(mcps, "dataJobInfo"));
   }
 
   @Test
@@ -427,6 +512,30 @@ public class OpenLineageFacetCoverageTest {
     DatahubOpenlineageConfig config = config();
     DatahubJob job = OpenLineageToDataHub.convertRunEventToJob(event, config);
     return job.toMcps(config);
+  }
+
+  private static InstitutionalMemoryMetadata link(String url, String description) {
+    return new InstitutionalMemoryMetadata()
+        .setUrl(new Url(url))
+        .setDescription(description)
+        .setCreateStamp(
+            new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:jdoe")));
+  }
+
+  /** Applies the patch the way GMS does for a builder payload that carries arrayPrimaryKeys. */
+  private static InstitutionalMemory applyLikeTheServer(
+      MetadataChangeProposal mcp, InstitutionalMemory current) throws IOException {
+    GenericJsonPatch generic =
+        PatchOperationUtils.convertToJsonPatch(mcp)
+            .getSecond()
+            .orElseThrow(() -> new AssertionError("expected a keyed patch payload"));
+    return GenericPatchTemplate.<InstitutionalMemory>builder()
+        .genericJsonPatch(generic)
+        .templateType(InstitutionalMemory.class)
+        .templateDefault(
+            new InstitutionalMemory().setElements(new InstitutionalMemoryMetadataArray()))
+        .build()
+        .applyPatch(current);
   }
 
   private static boolean hasAspect(List<MetadataChangeProposal> mcps, String aspectName) {
