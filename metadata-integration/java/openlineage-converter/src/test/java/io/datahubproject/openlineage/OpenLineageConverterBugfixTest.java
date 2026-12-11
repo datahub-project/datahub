@@ -310,6 +310,53 @@ public class OpenLineageConverterBugfixTest {
     assertEquals(paths, Collections.singleton("shade"));
   }
 
+  @Test
+  public void schemaMetadataPlatformMatchesSymlinkResolvedDatasetUrn() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    // A Hive table read through its storage location: the namespace is hdfs, but the TABLE
+    // symlink makes the dataset URN a hive one, and its schema must agree.
+    OpenLineage.SymlinksDatasetFacet symlinks =
+        ol.newSymlinksDatasetFacetBuilder()
+            .identifiers(
+                Collections.singletonList(
+                    ol.newSymlinksDatasetFacetIdentifiersBuilder()
+                        .namespace("hive://metastore:9083")
+                        .name("my_db.events")
+                        .type("TABLE")
+                        .build()))
+            .build();
+    OpenLineage.SchemaDatasetFacet schema =
+        ol.newSchemaDatasetFacetBuilder()
+            .fields(
+                Collections.singletonList(
+                    ol.newSchemaDatasetFacetFieldsBuilder().name("col_a").type("string").build()))
+            .build();
+    OpenLineage.InputDataset input =
+        ol.newInputDatasetBuilder()
+            .namespace("hdfs://namenode:8020")
+            .name("/warehouse/my_db.db/events")
+            .facets(ol.newDatasetFacetsBuilder().symlinks(symlinks).schema(schema).build())
+            .build();
+    OpenLineage.RunEvent event =
+        baseEvent(ol)
+            .eventType(OpenLineage.RunEvent.EventType.COMPLETE)
+            .inputs(Collections.singletonList(input))
+            .build();
+    DatahubOpenlineageConfig conf =
+        DatahubOpenlineageConfig.builder()
+            .fabricType(FabricType.PROD)
+            .orchestrator("spark")
+            .materializeDataset(true)
+            .build();
+
+    DatahubJob job = OpenLineageToDataHub.convertRunEventToJob(event, conf);
+
+    assertEquals(job.getInSet().size(), 1);
+    io.datahubproject.openlineage.dataset.DatahubDataset dataset = job.getInSet().iterator().next();
+    assertEquals(dataset.getUrn().getPlatformEntity().getPlatformNameEntity(), "hive");
+    assertEquals(dataset.getSchemaMetadata().getPlatform(), dataset.getUrn().getPlatformEntity());
+  }
+
   // ---- eventType handling ----
 
   private static OpenLineage.RunEventBuilder baseEvent(OpenLineage ol) {

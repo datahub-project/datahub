@@ -1504,7 +1504,7 @@ public class OpenLineageToDataHub {
         DatahubDataset.DatahubDatasetBuilder builder = DatahubDataset.builder();
         builder.urn(datasetUrn.get());
         if (datahubConf.isMaterializeDataset()) {
-          builder.schemaMetadata(getSchemaMetadata(input, datahubConf));
+          builder.schemaMetadata(getSchemaMetadata(input, datasetUrn.get()));
         }
         if (datahubConf.isCaptureColumnLevelLineage()) {
           UpstreamLineage upstreamLineage =
@@ -1534,7 +1534,7 @@ public class OpenLineageToDataHub {
         DatahubDataset.DatahubDatasetBuilder builder = DatahubDataset.builder();
         builder.urn(datasetUrn.get());
         if (datahubConf.isMaterializeDataset()) {
-          builder.schemaMetadata(getSchemaMetadata(output, datahubConf));
+          builder.schemaMetadata(getSchemaMetadata(output, datasetUrn.get()));
         }
         if (datahubConf.isCaptureColumnLevelLineage()) {
           UpstreamLineage upstreamLineage =
@@ -1948,6 +1948,18 @@ public class OpenLineageToDataHub {
 
   public static SchemaMetadata getSchemaMetadata(
       OpenLineage.Dataset dataset, DatahubOpenlineageConfig mappingConfig) {
+    return convertOpenlineageDatasetToDatasetUrn(dataset, mappingConfig)
+        .map(datasetUrn -> getSchemaMetadata(dataset, datasetUrn))
+        .orElse(null);
+  }
+
+  /**
+   * Builds the schemaMetadata aspect for a dataset already resolved to {@code datasetUrn}. The
+   * platform is taken from that URN rather than re-derived from the raw namespace, which would skip
+   * symlink resolution and report e.g. hdfs for a dataset whose URN is a Hive table.
+   */
+  public static SchemaMetadata getSchemaMetadata(
+      OpenLineage.Dataset dataset, DatasetUrn datasetUrn) {
     SchemaFieldArray schemaFieldArray = new SchemaFieldArray();
     List<String> simplePaths = new ArrayList<>();
     // Per OpenLineage spec (https://openlineage.io/spec/facets/1-2-0/SchemaDatasetFacet.json),
@@ -1988,16 +2000,8 @@ public class OpenLineageToDataHub {
     ddl.setTableSchema(OpenLineageClientUtils.toJson(dataset.getFacets().getSchema().getFields()));
     SchemaMetadata.PlatformSchema platformSchema = new SchemaMetadata.PlatformSchema();
     platformSchema.setMySqlDDL(ddl);
-    Optional<DatasetUrn> datasetUrn =
-        getDatasetUrnFromOlDataset(dataset.getNamespace(), dataset.getName(), null, mappingConfig);
-
-    if (!datasetUrn.isPresent()) {
-      return null;
-    }
-
     schemaMetadata.setPlatformSchema(platformSchema);
-
-    schemaMetadata.setPlatform(datasetUrn.get().getPlatformEntity());
+    schemaMetadata.setPlatform(datasetUrn.getPlatformEntity());
 
     schemaMetadata.setFields(schemaFieldArray);
     return schemaMetadata;
