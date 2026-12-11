@@ -154,7 +154,7 @@ public class SpringStandardPluginConfiguration {
   @Value("${featureFlags.aspectMigrationMutatorEnabled:false}")
   private boolean aspectMigrationMutatorEnabled;
 
-  @Value("${featureFlags.structuredPropertyGraphEdgesEnabled:false}")
+  @Value("${featureFlags.structuredPropertyGraphEdgesEnabled:true}")
   private boolean structuredPropertyGraphEdgesEnabled;
 
   /**
