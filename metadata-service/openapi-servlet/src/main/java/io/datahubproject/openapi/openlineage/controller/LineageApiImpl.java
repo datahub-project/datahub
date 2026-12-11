@@ -8,7 +8,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -42,6 +45,14 @@ import org.springframework.web.bind.annotation.RestController;
 @Slf4j
 public class LineageApiImpl implements LineageApi {
   private static final ObjectMapper OBJECT_MAPPER = OpenLineageClientUtils.newObjectMapper();
+
+  /** Every entity type the OpenLineage converter can emit. */
+  private static final List<String> WRITTEN_ENTITY_TYPES =
+      List.of(
+          Constants.DATA_FLOW_ENTITY_NAME,
+          Constants.DATA_JOB_ENTITY_NAME,
+          Constants.DATASET_ENTITY_NAME,
+          Constants.DATA_PROCESS_INSTANCE_ENTITY_NAME);
 
   @Autowired private RunEventMapper.MappingConfig _mappingConfig;
 
@@ -98,11 +109,15 @@ public class LineageApiImpl implements LineageApi {
       case DATASET:
         OpenLineage.DatasetEvent datasetEvent =
             deserialize(body, kind, new TypeReference<OpenLineage.DatasetEvent>() {});
-        return ingest(mapper -> mapper.map(datasetEvent, this._mappingConfig));
+        return ingest(
+            firstMissingRequiredField(datasetEvent),
+            mapper -> mapper.map(datasetEvent, this._mappingConfig));
       case JOB:
         OpenLineage.JobEvent jobEvent =
             deserialize(body, kind, new TypeReference<OpenLineage.JobEvent>() {});
-        return ingest(mapper -> mapper.map(jobEvent, this._mappingConfig));
+        return ingest(
+            firstMissingRequiredField(jobEvent.getJob()),
+            mapper -> mapper.map(jobEvent, this._mappingConfig));
       case RUN:
       default:
         OpenLineage.RunEvent runEvent;
@@ -161,15 +176,54 @@ public class LineageApiImpl implements LineageApi {
   }
 
   public ResponseEntity<Void> postRunEventRaw(OpenLineage.RunEvent openlineageRunEvent) {
-    return ingest(mapper -> mapper.map(openlineageRunEvent, this._mappingConfig));
+    return ingest(
+        firstMissingRequiredField(openlineageRunEvent),
+        mapper -> mapper.map(openlineageRunEvent, this._mappingConfig));
+  }
+
+  @Nullable
+  private static String firstMissingRequiredField(OpenLineage.RunEvent event) {
+    if (event.getRun() == null || event.getRun().getRunId() == null) {
+      return "run.runId";
+    }
+    return firstMissingRequiredField(event.getJob());
+  }
+
+  @Nullable
+  private static String firstMissingRequiredField(@Nullable OpenLineage.Job job) {
+    if (job == null) {
+      return "job";
+    }
+    if (job.getNamespace() == null) {
+      return "job.namespace";
+    }
+    if (job.getName() == null) {
+      return "job.name";
+    }
+    return null;
+  }
+
+  @Nullable
+  private static String firstMissingRequiredField(OpenLineage.DatasetEvent event) {
+    if (event.getDataset() == null) {
+      return "dataset";
+    }
+    if (event.getDataset().getNamespace() == null) {
+      return "dataset.namespace";
+    }
+    if (event.getDataset().getName() == null) {
+      return "dataset.name";
+    }
+    return null;
   }
 
   /**
-   * Shared tail for all three event kinds: convert, authorize, then ingest as one batch. Conversion
-   * failures are a 422 — the caller sent something we understood but cannot store — while a genuine
-   * GMS failure during ingest still surfaces as a 500.
+   * Shared tail for all three event kinds: check required fields, convert, authorize, then ingest
+   * as one batch. A caller fault is a 422; a genuine server failure still surfaces as a 500 so the
+   * producer retries rather than dropping the event.
    */
   private ResponseEntity<Void> ingest(
+      @Nullable String missingField,
       Function<RunEventMapper, Stream<MetadataChangeProposal>> conversion) {
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
@@ -188,16 +242,25 @@ public class LineageApiImpl implements LineageApi {
             .setActor(UrnUtils.getUrn(authentication.getActor().toUrnStr()))
             .setTime(System.currentTimeMillis());
 
-    // A conversion failure means the caller sent something we understood but cannot store, which
-    // is a 422 rather than a server fault. Only the mapping is wrapped, so a genuine GMS failure
-    // during ingest still surfaces as a 500.
+    // The converter dereferences these without checks, so a missing one would otherwise surface as
+    // an NPE and be reported as a server fault the producer keeps retrying.
+    if (missingField != null) {
+      throw rejectUnconvertible(
+          opContext, "OpenLineage event is missing required field " + missingField, null);
+    }
+
+    // The converter signals a caller fault with IllegalArgumentException; anything else (an NPE,
+    // an aspect serialization failure) is a server fault and is left to surface as a 500.
     List<MetadataChangeProposal> proposals;
     try {
       proposals = conversion.apply(new RunEventMapper()).collect(Collectors.toList());
-    } catch (Exception e) {
-      log.warn("OpenLineage event could not be converted: {}", e.getMessage());
-      throw new UnprocessableEntityException(
-          "OpenLineage event could not be converted: " + e.getMessage());
+    } catch (IllegalArgumentException e) {
+      throw rejectUnconvertible(
+          opContext, "OpenLineage event could not be converted: " + e.getMessage(), e);
+    }
+    // Acknowledging an event that wrote nothing would tell the producer its metadata is stored.
+    if (proposals.isEmpty()) {
+      throw rejectUnconvertible(opContext, "OpenLineage event produced no metadata", null);
     }
 
     // Authorization has to happen here rather than being left to the entity service: this endpoint
@@ -222,13 +285,46 @@ public class LineageApiImpl implements LineageApi {
                   .collect(Collectors.joining(", ")));
     }
 
-    // One batch rather than a proposal-at-a-time loop: a partial failure midway through the loop
-    // left some aspects committed with nothing recording which.
+    // The builder drops a proposal it cannot turn into a batch item and only logs it. Refuse the
+    // event instead of acknowledging it with part of its metadata silently missing.
     AspectsBatch batch =
         AspectsBatchImpl.builder()
             .mcps(proposals, auditStamp, opContext.getRetrieverContext())
             .build(opContext);
+    int rejected = proposals.size() - batch.getItems().size();
+    if (rejected != 0) {
+      throw new UnprocessableEntityException(
+          "OpenLineage event produced "
+              + rejected
+              + " of "
+              + proposals.size()
+              + " aspects that failed validation; nothing was ingested");
+    }
+
+    // Submitted as one batch rather than proposal by proposal. With async=true the batch is queued
+    // for the MCE consumer, so 201 means accepted for ingestion, not committed.
     _entityService.ingestProposal(opContext, batch, true);
     return new ResponseEntity<>(HttpStatus.CREATED);
+  }
+
+  /**
+   * Conversion runs before the per-URN authorization check because the URNs come out of it. So that
+   * a caller with no write access learns nothing about how an event converts, the detailed 422 is
+   * only returned to callers who could write the entity types this endpoint produces; the rest get
+   * 403. This type-level check cannot match URN- or domain-scoped policies, which is why it is used
+   * only on this failure path and never to gate a write.
+   */
+  // The session actor, not getActorContext(): this context allows system authentication, so
+  // getActorContext() would name the system actor in the message.
+  private RuntimeException rejectUnconvertible(
+      OperationContext opContext, String message, @Nullable Exception cause) {
+    if (!EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(
+        opContext, ApiOperation.UPDATE, WRITTEN_ENTITY_TYPES)) {
+      return new UnauthorizedException(
+          opContext.getSessionActorContext().getActorUrn().toString()
+              + " is unauthorized to ingest OpenLineage lineage");
+    }
+    log.warn(message, cause);
+    return new UnprocessableEntityException(message);
   }
 }
