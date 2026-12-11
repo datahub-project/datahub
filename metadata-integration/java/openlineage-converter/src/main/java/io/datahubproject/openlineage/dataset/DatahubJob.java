@@ -469,7 +469,12 @@ public class DatahubJob {
       if (config.isUsePatch()) {
         OwnershipPatchBuilder ownershipPatchBuilder = new OwnershipPatchBuilder().urn(entityUrn);
         for (Owner owner : ownership.getOwners()) {
-          ownershipPatchBuilder.addOwner(owner.getOwner(), owner.getType());
+          if (owner.hasSource()) {
+            ownershipPatchBuilder.addOwner(
+                owner.getOwner(), owner.getType(), owner.getTypeUrn(), owner.getSource());
+          } else {
+            ownershipPatchBuilder.addOwner(owner.getOwner(), owner.getType(), owner.getTypeUrn());
+          }
         }
         mcps.add(ownershipPatchBuilder.build());
       } else {
