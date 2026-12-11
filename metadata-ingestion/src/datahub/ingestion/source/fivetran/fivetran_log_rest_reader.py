@@ -123,6 +123,8 @@ class FivetranLogRestReader:
         per_connector_timeout_sec: int = 300,
         db_log_reader: Optional[FivetranJobsReader] = None,
         db_lineage_reader: Optional[FivetranLineageReader] = None,
+        *,
+        report_lock: threading.Lock,
     ) -> None:
         # `api_client` is owned by `FivetranSource` and shared with the
         # source's destination-discovery path. Sharing one instance keeps
@@ -166,8 +168,9 @@ class FivetranLogRestReader:
         # is not thread-safe. We acquire `_report_lock` around every report
         # mutation made from worker threads so concurrent warnings can't
         # corrupt sample state. The lock is short-held (a few dict/list
-        # operations) so contention is negligible.
-        self._report_lock = threading.Lock()
+        # operations) so contention is negligible. The caller supplies it; see
+        # FivetranSource._build_log_reader.
+        self._report_lock = report_lock
         self._user_email_cache: Dict[str, Optional[str]] = {}
         # Discover groups lazily on first connector list.
         self._group_ids: Optional[List[str]] = None
@@ -373,17 +376,13 @@ class FivetranLogRestReader:
         # Standard+) so we still emit table-level lineage.
         return connector_from_listed(
             listed,
-            lineage=self._fetch_lineage(listed.id),
+            lineage=self.fetch_lineage_with_source(listed.id, listed.schema_).lineage,
             user_id=listed.connected_by or "",
         )
 
-    def _fetch_lineage(
-        self,
-        connector_id: str,
-    ) -> List[TableLineage]:
-        return self.fetch_lineage_with_source(connector_id).lineage
-
-    def fetch_lineage_with_source(self, connector_id: str) -> FetchedLineage:
+    def fetch_lineage_with_source(
+        self, connector_id: str, connector_name: str
+    ) -> FetchedLineage:
         """Resolve table+column lineage for one connector, and say which
         backend answered. The probe calls this too, so the fallback order is
         stated once.
@@ -404,7 +403,7 @@ class FivetranLogRestReader:
            the post-Fivetran-rename destination name. Available on every
            plan, every account — no tier restrictions.
         """
-        from_db_log = self._lineage_from_db_log(connector_id)
+        from_db_log = self._lineage_from_db_log(connector_id, connector_name)
         if from_db_log:
             return FetchedLineage(lineage=from_db_log, source=LINEAGE_FROM_DB_LOG)
         return FetchedLineage(
@@ -412,7 +411,9 @@ class FivetranLogRestReader:
             source=LINEAGE_FROM_SCHEMAS,
         )
 
-    def _lineage_from_db_log(self, connector_id: str) -> List[TableLineage]:
+    def _lineage_from_db_log(
+        self, connector_id: str, connector_name: str
+    ) -> List[TableLineage]:
         """The DB log's lineage for one connector; empty when none is wired
         in, when the log has no entry for it, or when the log cannot be read.
 
@@ -426,7 +427,7 @@ class FivetranLogRestReader:
             return []
         try:
             lineage_by_id = self._db_lineage_reader.fetch_lineage_for_connectors(
-                [connector_id]
+                [connector_id], {connector_id: connector_name}
             )
         except DB_LOG_FALLBACK_ERRORS as e:
             # Warehouse-data-drift / SQL-transient classes — degrade

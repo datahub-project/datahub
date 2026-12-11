@@ -779,7 +779,7 @@ Requirements:
   "Moving a non-entity index family to another cluster" section of `docs/deploy/environment-vars.md`.
   **Action:** none; off by default.
 - CLI / Python SDK: 1.9.0.3
-- Helm Chart: (TBD)
+- Helm Chart: 1.1.16
 
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
