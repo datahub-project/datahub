@@ -4,7 +4,17 @@ import ssl
 import threading
 import time
 from contextlib import contextmanager
-from typing import Callable, Dict, Iterator, List, Literal, Optional, Set, Union
+from typing import (
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from websocket import (
     WebSocket,
@@ -36,6 +46,13 @@ _TRANSIENT_CONNECT_ERRORS = (
 # Engine service restarts, which takes minutes rather than seconds.
 REFUSED_RETRY_SECONDS = 15.0
 REFUSED_BUDGET_SECONDS = 300.0
+# The Engine, or a proxy in front of it, can also close a session mid-read, as
+# Qlik Cloud does with one left idle while the app's REST reads back off. App
+# reads change nothing, so the session is reopened, the objects it had open
+# opened again, and the request resent. The cap stops an Engine that keeps
+# dropping one app from holding a worker.
+MAX_RECONNECTS = 3
+_CONNECTION_LOST_ERRORS = (WebSocketConnectionClosedException, ConnectionError)
 
 
 class RefusedConnectionBudget:
@@ -96,12 +113,20 @@ class WebsocketConnection:
         self._match_response_id = match_response_id
         # Applies to the handshake and to each receive.
         self._timeout = timeout
+        self._url = url
+        self._header = header
+        self._sslopt = sslopt or {}
+        self._refusals = refusals
         self.socket_connection: Optional[WebSocket] = self._connect(
-            url, header, sslopt or {}, timeout, refusals
+            url, header, self._sslopt, timeout, refusals
         )
         self.request_id = 0
         # Engine object handles, innermost last; -1 is the global handle.
         self._handles = [-1]
+        # The request that opened each handle, to open it again on a new session.
+        self._handle_requests: List[Optional[Tuple[str, Union[Dict, List]]]] = [None]
+        # Why the session was reopened, once per reconnect.
+        self.reconnect_reasons: List[str] = []
 
     @staticmethod
     def _connect(
@@ -230,6 +255,7 @@ class WebsocketConnection:
             yield
         finally:
             del self._handles[depth:]
+            del self._handle_requests[depth:]
 
     def _build_websocket_request_dict(
         self, method: str, params: Optional[Union[Dict, List]] = None
@@ -267,7 +293,7 @@ class WebsocketConnection:
             if deadline is not None:
                 # Each receive only waits for what is left of the deadline.
                 socket_connection.settimeout(max(deadline - time.monotonic(), 0.001))
-            message = json.loads(socket_connection.recv())
+            message = json.loads(self._recv(socket_connection))
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError(
                     f"No Engine reply to request {request_id} within {self._timeout}s"
@@ -281,10 +307,51 @@ class WebsocketConnection:
         self.socket_connection.send(json.dumps(request))
         if self._match_response_id:
             return self._recv_matching(self.socket_connection, request)
-        resp = self.socket_connection.recv()
+        resp = self._recv(self.socket_connection)
         if request["handle"] == -1:
-            resp = self.socket_connection.recv()
+            resp = self._recv(self.socket_connection)
         return self._result(json.loads(resp), request)
+
+    @staticmethod
+    def _recv(socket_connection: WebSocket) -> Union[str, bytes]:
+        message = socket_connection.recv()
+        if not message:
+            # recv() returns nothing for the close frame of a session the
+            # Engine ended, which json.loads would report as malformed JSON.
+            raise WebSocketConnectionClosedException("Engine closed the connection")
+        return message
+
+    def _request(self, method: str, params: Union[Dict, List]) -> Dict:
+        self.request_id += 1
+        return self._send_request(
+            request=self._build_websocket_request_dict(method, params)
+        )
+
+    def _reconnect(self, error: Exception) -> None:
+        self.reconnect_reasons.append(f"{type(error).__name__}: {error}")
+        logger.info(f"Engine session at {self._url} was lost, reopening it: {error}")
+        try:
+            self.close_websocket()
+        except Exception as e:
+            logger.debug(f"Unable to close the lost Engine session: {e}")
+        self.socket_connection = self._connect(
+            self._url, self._header, self._sslopt, self._timeout, self._refusals
+        )
+        opened = self._handle_requests[1:]
+        del self._handles[1:]
+        del self._handle_requests[1:]
+        for method, params in (request for request in opened if request):
+            handle = (
+                self._request(method, params)
+                .get(Constant.QRETURN, {})
+                .get(Constant.QHANDLE)
+            )
+            if not handle:
+                raise EngineError(
+                    {"message": f"Engine did not reopen {method} on the new session"}
+                )
+            self._handles.append(handle)
+            self._handle_requests.append((method, params))
 
     def websocket_send_request(
         self, method: str, params: Optional[Union[Dict, List]] = None
@@ -293,12 +360,17 @@ class WebsocketConnection:
         Method to send request to websocket
         """
         params = params or {}
-        self.request_id += 1
-        request = self._build_websocket_request_dict(method, params)
-        response = self._send_request(request=request)
+        try:
+            response = self._request(method, params)
+        except _CONNECTION_LOST_ERRORS as e:
+            if len(self.reconnect_reasons) >= MAX_RECONNECTS:
+                raise
+            self._reconnect(e)
+            response = self._request(method, params)
         handle = response.get(Constant.QRETURN, {}).get(Constant.QHANDLE)
         if handle:
             self._handles.append(handle)
+            self._handle_requests.append((method, params))
         return response
 
     def get_script(self) -> str:
