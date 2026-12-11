@@ -337,21 +337,33 @@ class WebsocketConnection:
         self.socket_connection = self._connect(
             self._url, self._header, self._sslopt, self._timeout, self._refusals
         )
-        opened = self._handle_requests[1:]
+        handles = list(self._handles)
+        handle_requests = list(self._handle_requests)
         del self._handles[1:]
         del self._handle_requests[1:]
-        for method, params in (request for request in opened if request):
-            handle = (
-                self._request(method, params)
-                .get(Constant.QRETURN, {})
-                .get(Constant.QHANDLE)
-            )
-            if not handle:
-                raise EngineError(
-                    {"message": f"Engine did not reopen {method} on the new session"}
+        try:
+            for method, params in (request for request in handle_requests if request):
+                handle = (
+                    self._request(method, params)
+                    .get(Constant.QRETURN, {})
+                    .get(Constant.QHANDLE)
                 )
-            self._handles.append(handle)
-            self._handle_requests.append((method, params))
+                if not handle:
+                    raise EngineError(
+                        {
+                            "message": f"Engine did not reopen {method} on the new session"
+                        }
+                    )
+                self._handles.append(handle)
+                self._handle_requests.append((method, params))
+        except Exception:
+            # Left half reopened, later requests would run on the wrong
+            # handle. With the old handles back and the session closed, they
+            # fail as lost and reconnect again, up to the cap.
+            self._handles[:] = handles
+            self._handle_requests[:] = handle_requests
+            self.close_websocket()
+            raise
 
     def websocket_send_request(
         self, method: str, params: Optional[Union[Dict, List]] = None

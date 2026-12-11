@@ -1314,6 +1314,46 @@ def test_engine_session_lost_mid_read_is_reopened(
 
 
 @patch("datahub.ingestion.source.qlik_sense.websocket_connection.create_connection")
+def test_engine_session_lost_while_reopening_keeps_the_app_handles(
+    mock_connect: MagicMock,
+) -> None:
+    lost, lost_while_reopening, reopened = MagicMock(), MagicMock(), MagicMock()
+    lost.recv.side_effect = [
+        _reply(1, {"qReturn": {"qHandle": 1}}),
+        _reply(2, {"qReturn": {"qHandle": 2}}),
+        "",
+    ]
+    lost_while_reopening.recv.side_effect = [_reply(4, {"qReturn": {"qHandle": 1}}), ""]
+    lost_while_reopening.send.side_effect = [
+        None,
+        None,
+        WebSocketConnectionClosedException("socket is already closed."),
+    ]
+    reopened.recv.side_effect = [
+        _reply(7, {"qReturn": {"qHandle": 1}}),
+        _reply(8, {"qReturn": {"qHandle": 9}}),
+        _reply(9, {"qLayout": {"title": "a"}}),
+    ]
+    mock_connect.side_effect = [lost, lost_while_reopening, reopened]
+    connection = WebsocketConnection.for_cloud("tenant.example.com", "key", "app-1")
+    connection.websocket_send_request(method="OpenDoc", params={"qDocName": "app-1"})
+    connection.websocket_send_request(method="GetObject", params={"qId": "sheet-1"})
+
+    with pytest.raises(WebSocketConnectionClosedException):
+        connection.get_script()
+    assert connection.handles == [-1, 1, 2]
+    layout = connection.websocket_send_request(method="GetLayout")
+
+    assert layout == {"qLayout": {"title": "a"}}
+    assert [(r["method"], r["handle"]) for r in _sent(reopened)] == [
+        ("OpenDoc", -1),
+        ("GetObject", 1),
+        ("GetLayout", 9),
+    ]
+    assert len(connection.reconnect_reasons) == 2
+
+
+@patch("datahub.ingestion.source.qlik_sense.websocket_connection.create_connection")
 def test_engine_session_that_keeps_closing_stops_being_reopened(
     mock_connect: MagicMock,
 ) -> None:
