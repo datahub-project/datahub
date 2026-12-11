@@ -63,6 +63,12 @@ public class MCLBatchKafkaListener
     return MCLKafkaListener.shouldSkipMcl(event, aspectsToDrop, systemOperationContext);
   }
 
+  /** The single-event path ({@code consumeEnvelope}) skips snapshot events as consumeBatch does. */
+  @Override
+  protected boolean shouldSkipHook(MetadataChangeLogHook hook, MetadataChangeLog event) {
+    return MetadataChangeLogHook.isVersionSnapshotEventSkippedBy(hook, event);
+  }
+
   @Override
   protected void logSkipped(MetadataChangeLog event) {
     if (MCLKafkaListener.isDroppedByConfig(event, aspectsToDrop)) {
