@@ -41,6 +41,9 @@ public class UpdateIndicesServiceFactory {
   @Value("${elasticsearch.search.graph.graphStatusEnabled}")
   private boolean graphStatusEnabled;
 
+  @Value("${featureFlags.structuredPropertyGraphEdgesEnabled}")
+  private boolean structuredPropertyGraphEdgesEnabled;
+
   /** Creates a collection of UpdateIndicesStrategy instances based on Spring beans. */
   private Collection<UpdateIndicesStrategy> createStrategies(
       @Qualifier("updateIndicesV2Strategy") @Nullable UpdateIndicesStrategy v2Strategy,
@@ -96,6 +99,7 @@ public class UpdateIndicesServiceFactory {
             graphService,
             graphDiffMode,
             graphStatusEnabled,
+            structuredPropertyGraphEdgesEnabled,
             fineGrainedLineageNotAllowedForPlatforms),
         entitySearchService,
         systemMetadataService,
@@ -129,6 +133,7 @@ public class UpdateIndicesServiceFactory {
                 graphService,
                 graphDiffMode,
                 graphStatusEnabled,
+                structuredPropertyGraphEdgesEnabled,
                 fineGrainedLineageNotAllowedForPlatforms),
             entitySearchService,
             systemMetadataService,

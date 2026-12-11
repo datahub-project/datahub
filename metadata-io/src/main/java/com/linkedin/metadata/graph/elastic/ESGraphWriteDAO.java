@@ -110,6 +110,21 @@ public class ESGraphWriteDAO {
   }
 
   @Nullable
+  public BulkByScrollResponse deleteByQuery(
+      @Nonnull final OperationContext opContext, @Nonnull final QueryBuilder query) {
+    if (!canWrite) {
+      log.warn(READ_ONLY_LOG);
+      return null;
+    }
+    return bulkProcessor
+        .deleteByQuery(
+            opContext,
+            query,
+            indexConvention.getIndexName(opContext, SearchComponent.GRAPH, INDEX_NAME))
+        .orElse(null);
+  }
+
+  @Nullable
   public BulkByScrollResponse updateByQuery(
       @Nonnull OperationContext opContext,
       @Nonnull Script script,

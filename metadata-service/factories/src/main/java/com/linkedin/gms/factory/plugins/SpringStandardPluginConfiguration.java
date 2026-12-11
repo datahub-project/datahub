@@ -103,6 +103,7 @@ import com.linkedin.metadata.structuredproperties.hooks.PropertyDefinitionDelete
 import com.linkedin.metadata.structuredproperties.hooks.StructuredPropertiesAssignmentMutator;
 import com.linkedin.metadata.structuredproperties.validation.HidePropertyValidator;
 import com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionValidator;
+import com.linkedin.metadata.structuredproperties.validation.RelationshipSettingsValidator;
 import com.linkedin.metadata.structuredproperties.validation.ShowPropertyAsBadgeValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertyMappingLookup;
@@ -152,6 +153,9 @@ public class SpringStandardPluginConfiguration {
 
   @Value("${featureFlags.aspectMigrationMutatorEnabled:false}")
   private boolean aspectMigrationMutatorEnabled;
+
+  @Value("${featureFlags.structuredPropertyGraphEdgesEnabled:false}")
+  private boolean structuredPropertyGraphEdgesEnabled;
 
   /**
    * Registers the migration chain as the highest-priority mutation hook. Collects all {@link
@@ -478,6 +482,29 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
                             .aspectName(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator relationshipSettingsValidator() {
+    return new RelationshipSettingsValidator()
+        .setGraphEdgesEnabled(structuredPropertyGraphEdgesEnabled)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RelationshipSettingsValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of("UPSERT", "UPDATE", "CREATE", "CREATE_ENTITY", "RESTATE", "PATCH"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
+                            .aspectName(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(RELATIONSHIP_TYPE_INFO_ASPECT_NAME)
                             .build()))
                 .build());
   }

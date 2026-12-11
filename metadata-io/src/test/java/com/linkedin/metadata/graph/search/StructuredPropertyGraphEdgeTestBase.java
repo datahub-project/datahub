@@ -1,0 +1,400 @@
+package com.linkedin.metadata.graph.search;
+
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME;
+import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
+import static com.linkedin.metadata.search.utils.QueryUtils.newFilter;
+import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
+import static io.datahubproject.test.search.SearchTestUtils.TEST_GRAPH_SERVICE_CONFIG;
+import static org.testng.Assert.assertEquals;
+
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.entity.Aspect;
+import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
+import com.linkedin.metadata.graph.RelatedEntitiesResult;
+import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
+import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
+import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
+import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.EntityRegistryException;
+import com.linkedin.metadata.models.registry.LineageRegistry;
+import com.linkedin.metadata.models.registry.MergedEntityRegistry;
+import com.linkedin.metadata.models.registry.SnapshotEntityRegistry;
+import com.linkedin.metadata.query.filter.RelationshipDirection;
+import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
+import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
+import com.linkedin.metadata.service.UpdateGraphIndicesService;
+import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
+import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
+import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
+import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PrimitivePropertyValueArray;
+import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyDefinition;
+import com.linkedin.structured.StructuredPropertySettings;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
+import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
+import io.datahubproject.test.search.SearchTestUtils;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import javax.annotation.Nonnull;
+import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
+import org.testng.annotations.BeforeClass;
+import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.Test;
+
+/**
+ * Proves that URN-valued, {@code isRelationship} structured-property assignments materialize
+ * traversable graph edges via the existing single-hop relationships API ({@link
+ * com.linkedin.metadata.graph.GraphService#findRelatedEntities}). Drives real {@code
+ * structuredProperties} MCLs through {@link UpdateGraphIndicesService} against a real graph index.
+ */
+public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNGSpringContextTests {
+
+  @Nonnull
+  protected abstract SearchClientShim<?> getSearchClient();
+
+  @Nonnull
+  protected abstract ElasticSearchConfiguration getElasticSearchConfiguration();
+
+  @Nonnull
+  protected abstract ESBulkProcessor getBulkProcessor();
+
+  @Nonnull
+  protected abstract ESIndexBuilder getIndexBuilder();
+
+  private static final Urn SOURCE_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.source,PROD)");
+  private static final Urn DEST_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.dest,PROD)");
+
+  private static final Urn REL_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:governedBy");
+  // The relationshipType (predicate) the property is a veneer over. Post-refactor the edge is keyed
+  // by this URN, not the structured-property URN.
+  private static final Urn REL_TYPE_URN = UrnUtils.getUrn("urn:li:relationshipType:governedBy");
+  private static final Urn NON_REL_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:notARelationship");
+  private static final Urn STRING_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:aStringProperty");
+
+  private static final Urn URN_DATA_TYPE = UrnUtils.getUrn("urn:li:dataType:datahub.urn");
+  private static final Urn STRING_DATA_TYPE = UrnUtils.getUrn("urn:li:dataType:datahub.string");
+  private static final Urn ENTITY_TYPE_DATASET =
+      UrnUtils.getUrn("urn:li:entityType:datahub.dataset");
+
+  private final IndexConvention indexConvention =
+      IndexConventionImpl.noPrefix("MD5", SearchTestUtils.DEFAULT_ENTITY_INDEX_CONFIGURATION);
+
+  private ElasticSearchGraphService graphService;
+  private UpdateGraphIndicesService updateService;
+  private OperationContext opContext;
+
+  @BeforeClass
+  public void setup() {
+    opContext = TestOperationContexts.systemContextNoSearchAuthorization(buildAspectRetriever());
+    graphService = buildGraphService();
+    graphService.reindexAll(opContext, Collections.emptySet());
+    updateService = UpdateGraphIndicesService.withService(graphService);
+  }
+
+  @BeforeMethod
+  public void wipe() throws Exception {
+    syncAfterWrite();
+    graphService.clear(opContext);
+    syncAfterWrite();
+  }
+
+  @Test
+  public void testRelationshipPropertyMaterializesTraversableEdge() throws Exception {
+    assign(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
+    syncAfterWrite();
+
+    // OUTGOING: from source dataset we reach the destination via the property-URN relationship type
+    RelatedEntitiesResult outgoing = findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING);
+    assertEquals(outgoing.getTotal(), 1);
+    assertEquals(outgoing.getEntities().get(0).getUrn(), DEST_DATASET.toString());
+    assertEquals(outgoing.getEntities().get(0).getRelationshipType(), REL_TYPE_URN.toString());
+
+    // INCOMING: from destination dataset we reach back the source via the same relationship type
+    RelatedEntitiesResult incoming = findRelated(DEST_DATASET, RelationshipDirection.INCOMING);
+    assertEquals(incoming.getTotal(), 1);
+    assertEquals(incoming.getEntities().get(0).getUrn(), SOURCE_DATASET.toString());
+  }
+
+  @Test
+  public void testClearingAssignmentRemovesEdge() throws Exception {
+    assign(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
+    syncAfterWrite();
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 1);
+
+    // Re-assign with the property cleared (empty structuredProperties), previous value present.
+    clear(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
+    syncAfterWrite();
+
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 0);
+    assertEquals(findRelated(DEST_DATASET, RelationshipDirection.INCOMING).getTotal(), 0);
+  }
+
+  @Test
+  public void testRemoveEdgesByRelationshipTypeReapsAllEdges() throws Exception {
+    // Two source datasets both assigning the same relationship property -> two edges of one type.
+    assign(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
+    Urn secondSource =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.source2,PROD)");
+    assign(secondSource, REL_PROPERTY_URN, DEST_DATASET.toString());
+    syncAfterWrite();
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 1);
+    assertEquals(findRelated(secondSource, RelationshipDirection.OUTGOING).getTotal(), 1);
+
+    // Bulk reap by relationship type removes the materialized edges across all sources. Edges are
+    // keyed by the relationshipType URN (the predicate), not the structured-property URN.
+    graphService.removeEdgesByRelationshipType(opContext, REL_TYPE_URN.toString());
+    syncAfterWrite();
+
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 0);
+    assertEquals(findRelated(secondSource, RelationshipDirection.OUTGOING).getTotal(), 0);
+  }
+
+  @Test
+  public void testRemoveEdgesByRelationshipTypeIgnoresNativeRelationshipEdges() throws Exception {
+    // A native @Relationship-style edge (no STRUCTURED_PROPERTY provenance) of a colliding type
+    // must
+    // survive reaping. Write it directly through the graph service.
+    graphService.addEdge(
+        opContext,
+        new com.linkedin.metadata.aspect.models.graph.Edge(
+            SOURCE_DATASET,
+            DEST_DATASET,
+            REL_PROPERTY_URN.toString(),
+            null,
+            null,
+            null,
+            null,
+            null));
+    syncAfterWrite();
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 1);
+
+    graphService.removeEdgesByRelationshipType(opContext, REL_PROPERTY_URN.toString());
+    syncAfterWrite();
+
+    // The native edge (no properties.source) is untouched.
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 1);
+  }
+
+  @Test
+  public void testNonRelationshipAndNonUrnPropertiesProduceNoEdge() throws Exception {
+    // URN-valued but isRelationship == false -> no edge
+    assign(SOURCE_DATASET, NON_REL_PROPERTY_URN, DEST_DATASET.toString());
+    // String-valued (non-URN) -> no edge
+    assign(SOURCE_DATASET, STRING_PROPERTY_URN, "just-a-string");
+    syncAfterWrite();
+
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 0);
+  }
+
+  private void assign(Urn entityUrn, Urn propertyUrn, String value) {
+    StructuredProperties newValue = singleAssignment(propertyUrn, value);
+    updateService.handleChangeEvent(
+        opContext,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType(entityUrn.getEntityType())
+            .setEntityUrn(entityUrn)
+            .setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
+            .setAspect(GenericRecordUtils.serializeAspect(newValue)));
+  }
+
+  private void clear(Urn entityUrn, Urn propertyUrn, String previousValue) {
+    StructuredProperties previous = singleAssignment(propertyUrn, previousValue);
+    updateService.handleChangeEvent(
+        opContext,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType(entityUrn.getEntityType())
+            .setEntityUrn(entityUrn)
+            .setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
+            .setPreviousAspectValue(GenericRecordUtils.serializeAspect(previous))
+            .setAspect(
+                GenericRecordUtils.serializeAspect(
+                    new StructuredProperties()
+                        .setProperties(new StructuredPropertyValueAssignmentArray()))));
+  }
+
+  private static StructuredProperties singleAssignment(Urn propertyUrn, String value) {
+    StructuredPropertyValueAssignment assignment =
+        new StructuredPropertyValueAssignment()
+            .setPropertyUrn(propertyUrn)
+            .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(value)));
+    return new StructuredProperties()
+        .setProperties(new StructuredPropertyValueAssignmentArray(assignment));
+  }
+
+  private RelatedEntitiesResult findRelated(Urn urn, RelationshipDirection direction) {
+    // Match both the relationshipType URN (stamped on materialized structured-property edges) and
+    // the structured-property URN (used by the native-edge collision test below).
+    return graphService.findRelatedEntities(
+        opContext,
+        null,
+        newFilter(Collections.singletonMap("urn", urn.toString())),
+        null,
+        EMPTY_FILTER,
+        Set.of(REL_TYPE_URN.toString(), REL_PROPERTY_URN.toString()),
+        newRelationshipFilter(EMPTY_FILTER, direction),
+        0,
+        100);
+  }
+
+  private void syncAfterWrite() throws Exception {
+    SearchTestUtils.syncAfterWrite(getBulkProcessor());
+  }
+
+  @Nonnull
+  private ElasticSearchGraphService buildGraphService() {
+    ESGraphQueryDAO readDAO =
+        new ESGraphQueryDAO(
+            getSearchClient(), TEST_GRAPH_SERVICE_CONFIG, getElasticSearchConfiguration(), null);
+    ESGraphWriteDAO writeDAO =
+        new ESGraphWriteDAO(
+            indexConvention,
+            getBulkProcessor(),
+            1,
+            getElasticSearchConfiguration().getSearch().getGraph());
+    return new ElasticSearchGraphService(
+        new LineageRegistry(opContext.getEntityRegistry()),
+        getBulkProcessor(),
+        indexConvention,
+        writeDAO,
+        readDAO,
+        getIndexBuilder(),
+        "MD5");
+  }
+
+  /**
+   * Aspect retriever returning structured-property definitions/settings for the test property URNs.
+   * {@link com.linkedin.metadata.service.StructuredPropertyGraphEdgeExtractor} resolves these to
+   * decide which assignments become edges.
+   */
+  @Nonnull
+  private AspectRetriever buildAspectRetriever() {
+    final EntityRegistry entityRegistry = buildEntityRegistry();
+
+    final Map<Urn, Map<String, Aspect>> store = new HashMap<>();
+    store.put(
+        REL_PROPERTY_URN,
+        Map.of(
+            STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+            new Aspect(urnDefinition().data()),
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new Aspect(
+                new StructuredPropertySettings()
+                    .setIsRelationship(true)
+                    .setRelationshipType(REL_TYPE_URN)
+                    .data())));
+    store.put(
+        NON_REL_PROPERTY_URN,
+        Map.of(
+            STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+            new Aspect(urnDefinition().data()),
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new Aspect(new StructuredPropertySettings().setIsRelationship(false).data())));
+    store.put(
+        STRING_PROPERTY_URN,
+        Map.of(
+            STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+            new Aspect(stringDefinition().data()),
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new Aspect(
+                new StructuredPropertySettings()
+                    .setIsRelationship(true)
+                    .setRelationshipType(REL_TYPE_URN)
+                    .data())));
+
+    return new AspectRetriever() {
+      @Nonnull
+      @Override
+      public Map<Urn, Map<String, Aspect>> getLatestAspectObjects(
+          @Nonnull com.datahub.context.OperationFingerprint context,
+          Set<Urn> urns,
+          Set<String> aspectNames) {
+        final Map<Urn, Map<String, Aspect>> result = new HashMap<>();
+        for (Urn urn : urns) {
+          final Map<String, Aspect> aspects = store.get(urn);
+          if (aspects != null) {
+            final Map<String, Aspect> filtered = new HashMap<>();
+            aspectNames.forEach(
+                name -> {
+                  if (aspects.containsKey(name)) {
+                    filtered.put(name, aspects.get(name));
+                  }
+                });
+            result.put(urn, filtered);
+          }
+        }
+        return result;
+      }
+
+      @Nonnull
+      @Override
+      public Map<Urn, Map<String, com.linkedin.metadata.aspect.SystemAspect>>
+          getLatestSystemAspects(
+              @Nonnull com.datahub.context.OperationFingerprint context,
+              Map<Urn, Set<String>> urnAspectNames) {
+        return Collections.emptyMap();
+      }
+
+      @Nonnull
+      @Override
+      public Map<Urn, Boolean> entityExists(
+          @Nonnull com.datahub.context.OperationFingerprint context, Set<Urn> urns) {
+        return Collections.emptyMap();
+      }
+
+      @Nonnull
+      @Override
+      public EntityRegistry getEntityRegistry() {
+        return entityRegistry;
+      }
+    };
+  }
+
+  private static StructuredPropertyDefinition urnDefinition() {
+    return new StructuredPropertyDefinition()
+        .setQualifiedName("governedBy")
+        .setValueType(URN_DATA_TYPE)
+        .setEntityTypes(new com.linkedin.common.UrnArray(ENTITY_TYPE_DATASET));
+  }
+
+  private static StructuredPropertyDefinition stringDefinition() {
+    return new StructuredPropertyDefinition()
+        .setQualifiedName("aStringProperty")
+        .setValueType(STRING_DATA_TYPE)
+        .setEntityTypes(new com.linkedin.common.UrnArray(ENTITY_TYPE_DATASET));
+  }
+
+  @Nonnull
+  private static EntityRegistry buildEntityRegistry() {
+    ConfigEntityRegistry configEntityRegistry =
+        new ConfigEntityRegistry(
+            StructuredPropertyGraphEdgeTestBase.class
+                .getClassLoader()
+                .getResourceAsStream("entity-registry.yml"));
+    try {
+      return new MergedEntityRegistry(SnapshotEntityRegistry.getInstance())
+          .apply(configEntityRegistry);
+    } catch (EntityRegistryException e) {
+      throw new RuntimeException(e);
+    }
+  }
+}

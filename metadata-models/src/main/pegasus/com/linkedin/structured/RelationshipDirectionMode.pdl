@@ -1,0 +1,17 @@
+namespace com.linkedin.structured
+
+/**
+ * Direction semantics of a relationship type.
+ */
+enum RelationshipDirectionMode {
+  /**
+   * The relationship is directed: source (the assigned entity) -> destination (the URN value).
+   */
+  DIRECTED
+
+  /**
+   * The relationship is symmetric (owl:SymmetricProperty). A single edge is stored, and it holds in
+   * both directions.
+   */
+  UNDIRECTED
+}

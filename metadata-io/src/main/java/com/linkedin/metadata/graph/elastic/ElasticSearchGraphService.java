@@ -41,6 +41,7 @@ import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchAfterWrapper;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
+import com.linkedin.metadata.service.StructuredPropertyGraphEdgeExtractor;
 import com.linkedin.metadata.shared.MigratableIndexed;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.structured.StructuredPropertyDefinition;
@@ -300,6 +301,21 @@ public class ElasticSearchGraphService implements GraphService, MigratableIndexe
 
     // Delete all edges where this entity is a lifecycle owner
     graphWriteDAO.deleteByQuery(opContext, GraphFilters.ALL, urn.toString());
+  }
+
+  @Override
+  public void removeEdgesByRelationshipType(
+      @Nonnull final OperationContext opContext, @Nonnull final String relationshipType) {
+    final BoolQueryBuilder query =
+        QueryBuilders.boolQuery()
+            .filter(QueryBuilders.termQuery(EDGE_FIELD_RELNSHIP_TYPE, relationshipType))
+            .filter(
+                QueryBuilders.termQuery(
+                    EDGE_FIELD_PROPERTIES
+                        + "."
+                        + StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_PROPERTY,
+                    StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_VALUE));
+    graphWriteDAO.deleteByQuery(opContext, query);
   }
 
   @Override

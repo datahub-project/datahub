@@ -26,11 +26,13 @@ import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.Status;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.CorpuserUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.container.Container;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataset.DatasetLineageType;
 import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.Upstream;
@@ -42,6 +44,7 @@ import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.entity.TestEntityRegistry;
 import com.linkedin.metadata.graph.GraphFilters;
+import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
 import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
@@ -65,10 +68,13 @@ import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.structured.StructuredPropertyDefinition;
+import com.linkedin.structured.StructuredPropertySettings;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.SearchTestUtils;
 import java.net.URISyntaxException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -339,7 +345,7 @@ public class UpdateGraphIndicesServiceTest {
     ArgumentCaptor<String> removed = ArgumentCaptor.forClass(String.class);
     verify(mockWriteDAO, times(1)).deleteDocument(eq(TEST_OP_CONTEXT), removed.capture());
     assertEquals(removed.getValue(), ownedByDocId(bob));
-    verify(mockWriteDAO, never()).deleteByQuery(any(), any());
+    verify(mockWriteDAO, never()).deleteByQuery(any(), any(GraphFilters.class));
   }
 
   @Test
@@ -942,5 +948,105 @@ public class UpdateGraphIndicesServiceTest {
             ImmutableList.of(new ConjunctiveCriterion().setAnd(criterionArray))));
 
     return filter;
+  }
+
+  private static final Urn RELATIONSHIP_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:governedBy");
+  private static final String CONVENTIONAL_RELATIONSHIP_TYPE = "urn:li:relationshipType:governedBy";
+
+  private static void handleRelationshipPropertyEvent(
+      UpdateGraphIndicesService service,
+      ChangeType changeType,
+      String aspectName,
+      RecordTemplate previous,
+      RecordTemplate current) {
+    MetadataChangeLog event =
+        new MetadataChangeLog()
+            .setChangeType(changeType)
+            .setEntityType(Constants.STRUCTURED_PROPERTY_ENTITY_NAME)
+            .setEntityUrn(RELATIONSHIP_PROPERTY_URN)
+            .setAspectName(aspectName);
+    if (previous != null) {
+      event.setPreviousAspectValue(GenericRecordUtils.serializeAspect(previous));
+    }
+    if (current != null) {
+      event.setAspect(GenericRecordUtils.serializeAspect(current));
+    }
+    service.handleChangeEvent(TEST_OP_CONTEXT, event);
+  }
+
+  @Test
+  public void testReapOnIsRelationshipDisabled() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+        new StructuredPropertySettings().setIsRelationship(true),
+        new StructuredPropertySettings().setIsRelationship(false));
+
+    verify(mockGraph, times(1))
+        .removeEdgesByRelationshipType(TEST_OP_CONTEXT, CONVENTIONAL_RELATIONSHIP_TYPE);
+  }
+
+  @Test
+  public void testNoReapWhenIsRelationshipStaysOn() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+        new StructuredPropertySettings().setIsRelationship(true),
+        new StructuredPropertySettings().setIsRelationship(true));
+
+    verify(mockGraph, never()).removeEdgesByRelationshipType(any(), any());
+  }
+
+  @Test
+  public void testNoReapWhenFlagDisabled() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        new UpdateGraphIndicesService(mockGraph, true, true, false, Collections.emptyList()),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+        new StructuredPropertySettings().setIsRelationship(true),
+        new StructuredPropertySettings().setIsRelationship(false));
+
+    verify(mockGraph, never()).removeEdgesByRelationshipType(any(), any());
+  }
+
+  @Test
+  public void testReapOnValueTypeChangedAwayFromUrn() {
+    GraphService mockGraph = mock(GraphService.class);
+    UrnArray entityTypes = new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset"));
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        new StructuredPropertyDefinition()
+            .setQualifiedName("governedBy")
+            .setEntityTypes(entityTypes)
+            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn")),
+        new StructuredPropertyDefinition()
+            .setQualifiedName("governedBy")
+            .setEntityTypes(entityTypes)
+            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
+
+    verify(mockGraph, times(1))
+        .removeEdgesByRelationshipType(TEST_OP_CONTEXT, CONVENTIONAL_RELATIONSHIP_TYPE);
+  }
+
+  @Test
+  public void testReapOnPropertyDelete() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.DELETE,
+        Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME,
+        null,
+        null);
+
+    verify(mockGraph, times(1))
+        .removeEdgesByRelationshipType(TEST_OP_CONTEXT, CONVENTIONAL_RELATIONSHIP_TYPE);
   }
 }
