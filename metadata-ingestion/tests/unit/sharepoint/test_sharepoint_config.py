@@ -211,3 +211,16 @@ def test_both_mode_empty_file_types_raises_error() -> None:
             {**_BASE_CONFIG, "mode": "both", "file_types": []}
         )
     assert "file_types cannot be empty" in str(exc_info.value)
+
+
+def test_site_config_site_paths_accept_paths_and_urls() -> None:
+    config = SharePointSiteConfig.model_validate(
+        {
+            "hostname": "myorg.sharepoint.com",
+            "site_paths": [
+                "sites/Engineering/",
+                "https://myorg.sharepoint.com/sites/HR",
+            ],
+        }
+    )
+    assert config.site_paths == ["/sites/Engineering", "/sites/HR"]

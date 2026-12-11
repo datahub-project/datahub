@@ -305,6 +305,10 @@ class SharePointClient:
             if root:
                 yield root
 
+    def get_site(self, path: str) -> SharePointSite:
+        """Return the site at ``path`` (e.g. '/sites/Engineering') under the hostname."""
+        return SharePointSite.from_graph(self._get(f"/sites/{self._hostname}:{path}"))
+
     def get_root_site(self) -> Optional[SharePointSite]:
         """Return the root site for the configured hostname."""
         try:

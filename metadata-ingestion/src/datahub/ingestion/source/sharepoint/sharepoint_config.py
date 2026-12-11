@@ -1,5 +1,6 @@
 import re
 from typing import List, Literal, Optional
+from urllib.parse import urlparse
 
 from pydantic import Field, field_validator, model_validator
 
@@ -104,6 +105,16 @@ class SharePointSiteConfig(ConfigModel):
             "By default all accessible sites are included."
         ),
     )
+    site_paths: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Sites to ingest, as paths under the hostname (e.g. '/sites/Engineering') "
+            "or full site URLs. When set, these sites are read directly instead of "
+            "discovered through the Graph site search, so the app only needs access "
+            "to them: use this with the Sites.Selected permission. site_pattern and "
+            "skip_personal_sites still apply."
+        ),
+    )
     library_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
         description=(
@@ -130,6 +141,15 @@ class SharePointSiteConfig(ConfigModel):
             if v.startswith(prefix):
                 v = v[len(prefix) :]
         return v.rstrip("/")
+
+    @field_validator("site_paths")
+    @classmethod
+    def normalize_site_paths(cls, v: List[str]) -> List[str]:
+        paths = []
+        for raw in v:
+            path = urlparse(raw.strip()).path if "://" in raw else raw.strip()
+            paths.append("/" + path.strip("/"))
+        return paths
 
 
 class SharePointSourceConfig(

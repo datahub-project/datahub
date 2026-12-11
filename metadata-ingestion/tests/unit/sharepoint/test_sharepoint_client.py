@@ -375,3 +375,17 @@ def test_test_connectivity_raises_on_error(client: SharePointClient) -> None:
         pytest.raises(SharePointClientError),
     ):
         client.test_connectivity()
+
+
+def test_get_site_reads_the_site_by_path(client: SharePointClient) -> None:
+    raw = {
+        "id": "s1",
+        "name": "Engineering",
+        "displayName": "Engineering",
+        "webUrl": "https://myorg.sharepoint.com/sites/Engineering",
+    }
+    with patch.object(client, "_get", return_value=raw) as get:
+        site = client.get_site("/sites/Engineering")
+
+    get.assert_called_once_with("/sites/myorg.sharepoint.com:/sites/Engineering")
+    assert site.path == "/sites/Engineering"

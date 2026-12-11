@@ -271,6 +271,42 @@ def test_data_lake_site_pattern_filters_sites(ctx: PipelineContext) -> None:
     assert source.report.sites_processed == 1
 
 
+def test_site_paths_read_configured_sites_without_search(ctx: PipelineContext) -> None:
+    cfg = _config(
+        mode="data_lake",
+        file_types=["csv"],
+        site={
+            "hostname": "myorg.sharepoint.com",
+            "site_paths": ["/sites/Engineering", "/sites/Missing"],
+        },
+    )
+
+    def get_site(path: str) -> SharePointSite:
+        if path == "/sites/Missing":
+            raise SharePointClientError(403, "Access denied")
+        return _make_site(path=path)
+
+    with patch(
+        "datahub.ingestion.source.sharepoint.sharepoint_source.SharePointClient"
+    ) as MockClient:
+        mock_client = MockClient.return_value
+        mock_client.get_site.side_effect = get_site
+        mock_client.list_drives.return_value = iter([])
+        mock_client.list_items_recursive.return_value = iter([])
+
+        source = SharePointSource(cfg, ctx)
+        source.client = mock_client
+        list(source.get_workunits_internal())
+
+    mock_client.list_sites.assert_not_called()
+    assert source.report.sites_processed == 1
+    # An unreadable configured site is a failure, so stale-entity removal keeps
+    # what it held.
+    assert [f.title for f in source.report.failures] == [
+        "Configured SharePoint site could not be read"
+    ]
+
+
 def test_document_mode_emits_document_workunit(ctx: PipelineContext) -> None:
     cfg = _config(mode="document", ingest_pages=True, ingest_files=False)
     site = _make_site()

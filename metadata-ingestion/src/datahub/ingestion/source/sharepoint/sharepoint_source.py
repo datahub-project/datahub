@@ -83,6 +83,12 @@ _DOCUMENT_FILE_EXTENSIONS = frozenset(
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
+_SITE_UNREADABLE_TITLE = "Configured SharePoint site could not be read"
+_SITE_UNREADABLE_MESSAGE = (
+    "A site in site_paths could not be read. Check the path and that the app has "
+    "access to it (with Sites.Selected, grant it on that site)."
+)
+
 
 def _strip_html(html: str) -> str:
     """Return plain text by removing HTML tags and collapsing whitespace."""
@@ -260,8 +266,27 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             ),
         ).as_workunit()
 
+    def _iter_configured_sites(self) -> Iterable[SharePointSite]:
+        for path in self.config.site.site_paths:
+            try:
+                yield self.client.get_site(path)
+            except SharePointClientError as exc:
+                # A failure, not a warning: stale-entity removal must not delete
+                # what this site held because it could not be read this run.
+                self.report.failure(
+                    title=_SITE_UNREADABLE_TITLE,
+                    message=_SITE_UNREADABLE_MESSAGE,
+                    context=path,
+                    exc=exc,
+                )
+
+    def _iter_sites(self) -> Iterable[SharePointSite]:
+        if self.config.site.site_paths:
+            return self._iter_configured_sites()
+        return self.client.list_sites()
+
     def _iter_allowed_sites(self) -> Iterable[SharePointSite]:
-        for site in self.client.list_sites():
+        for site in self._iter_sites():
             self.report.report_site_scanned()
             if self.config.site.skip_personal_sites and site.path.lower().startswith(
                 "/personal/"
@@ -732,8 +757,14 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
 
         client = SharePointClient(auth=config.auth, hostname=config.site.hostname)
 
+        site_paths = config.site.site_paths
         try:
-            client.test_connectivity()
+            # With Sites.Selected the app cannot read the root site, so check a
+            # configured site instead.
+            if site_paths:
+                client.get_site(site_paths[0])
+            else:
+                client.test_connectivity()
             basic_connectivity = CapabilityReport(capable=True)
         except SharePointClientError as exc:
             return TestConnectionReport(
@@ -762,16 +793,28 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         capability_report: dict = {}
 
         try:
-            sites = list(client.list_sites())
+            if site_paths:
+                for path in site_paths:
+                    client.get_site(path)
+                sites_found = f"Read all {len(site_paths)} configured site(s)."
+            else:
+                sites_found = (
+                    f"Found {len(list(client.list_sites()))} site(s) matching hostname."
+                )
             capability_report["Site Discovery"] = CapabilityReport(
                 capable=True,
-                failure_reason=f"Found {len(sites)} site(s) matching hostname.",
+                failure_reason=sites_found,
             )
         except SharePointClientError as exc:
             capability_report["Site Discovery"] = CapabilityReport(
                 capable=False,
                 failure_reason=str(exc),
-                mitigation_message="Verify Sites.Read.All permission is granted.",
+                mitigation_message=(
+                    "Verify the site paths and that the app has access to them "
+                    "(Sites.Selected granted on each site)."
+                    if site_paths
+                    else "Verify Sites.Read.All permission is granted."
+                ),
             )
 
         return TestConnectionReport(
