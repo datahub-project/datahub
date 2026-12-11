@@ -139,7 +139,8 @@ class WorkloadConformance:
         _expect(
             result.error is not None
             and result.error.code != ErrorCode.RUNNER_INVALID_OUTPUT,
-            f"failing_request raised a reserved code or returned no output: {result}",
+            "failing_request raised a reserved code or returned something that is not "
+            f"a WorkloadOutput: {result}",
         )
 
     def test_cancel_during_run(self) -> None:

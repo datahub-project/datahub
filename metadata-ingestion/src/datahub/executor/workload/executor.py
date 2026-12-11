@@ -64,10 +64,11 @@ class WorkloadExecutor(Executor):
     and each progress text, against the secrets of the thread that calls `run`, also
     for progress the workload reports from its own threads. The report is converted
     to JSON-safe values first (a set becomes a list, a value JSON can't hold its
-    `str`), so every value in it is masked and it always encodes. `outcome`, `details` and
-    `error.details` are passed on as the workload gave them, and the runner's own log
-    lines are masked only where the process installs the masking filter. The
-    executor owns the runner. Thread-safe when the reporter is.
+    `str`), so every value in it is masked, and a set or such a value no longer stops
+    it from encoding. `outcome`, `details` and `error.details` are passed on as the
+    workload gave them, and the runner's own log lines are masked only where the
+    process installs the masking filter. The executor owns the runner. Thread-safe
+    when the reporter is.
     """
 
     def __init__(
