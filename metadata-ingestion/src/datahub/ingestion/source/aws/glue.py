@@ -2849,7 +2849,6 @@ class GlueSource(StatefulIngestionSourceBase):
         )
 
         dataset_properties = self._get_dataset_properties(table)
-        resource_link_owner_urn = self._resource_link_upstream_urn(table, dataset_urn)
         dataset_properties.customProperties.update(
             self._resource_link_properties(table, resource_link_owner_urn)
         )
