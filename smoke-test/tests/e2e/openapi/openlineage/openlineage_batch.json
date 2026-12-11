@@ -300,5 +300,74 @@
         }
       }
     }
+  },
+  {
+    "request": {
+      "url": "/openapi/v3/entity/datajob/urn%3Ali%3AdataJob%3A%28urn%3Ali%3AdataFlow%3A%28airflow%2Csmoke_ol_batch_job%2Csmoke_ol_batch_ns%29%2Csmoke_ol_batch_job%29",
+      "method": "get",
+      "params": {
+        "aspects": "dataJobInputOutput"
+      },
+      "description": "The batched JobEvent's input edge was ingested, with no output edge since the event declared none"
+    },
+    "response": {
+      "status_codes": [
+        200
+      ],
+      "exclude_regex_paths": [
+        "root\\['dataJobInputOutput'\\]\\['value'\\]\\['(input|output)DatasetEdges'\\]\\[\\d+\\]\\['(created|lastModified)'\\]"
+      ],
+      "json": {
+        "urn": "urn:li:dataJob:(urn:li:dataFlow:(airflow,smoke_ol_batch_job,smoke_ol_batch_ns),smoke_ol_batch_job)",
+        "dataJobInputOutput": {
+          "value": {
+            "inputDatajobs": [],
+            "inputDatajobEdges": [],
+            "inputDatasets": [],
+            "inputDatasetFields": [],
+            "outputDatasets": [],
+            "outputDatasetFields": [],
+            "fineGrainedLineages": [],
+            "inputDatasetEdges": [
+              {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.smoke_ol_batch_src,PROD)"
+              }
+            ],
+            "outputDatasetEdges": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "url": "/openapi/v3/entity/datajob/urn%3Ali%3AdataJob%3A%28urn%3Ali%3AdataFlow%3A%28airflow%2Csmoke_ol_batch_job%2Csmoke_ol_batch_ns%29%2Csmoke_ol_batch_job%29",
+      "method": "get",
+      "params": {
+        "aspects": "dataJobInfo"
+      },
+      "description": "The batched JobEvent's job info was patched in: name, type and flow from the event, created from its eventTime, and the template's empty customProperties since the event has no jobType facet"
+    },
+    "response": {
+      "status_codes": [
+        200
+      ],
+      "json": {
+        "urn": "urn:li:dataJob:(urn:li:dataFlow:(airflow,smoke_ol_batch_job,smoke_ol_batch_ns),smoke_ol_batch_job)",
+        "dataJobInfo": {
+          "value": {
+            "name": "smoke_ol_batch_job",
+            "type": {
+              "string": "airflow"
+            },
+            "flowUrn": "urn:li:dataFlow:(airflow,smoke_ol_batch_job,smoke_ol_batch_ns)",
+            "created": {
+              "time": 1717236000000
+            },
+            "customProperties": {}
+          }
+        }
+      }
+    }
   }
 ]
