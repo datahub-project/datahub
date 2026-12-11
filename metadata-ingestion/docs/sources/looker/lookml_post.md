@@ -34,6 +34,16 @@ source:
 - If `emit_reachable_views_only: true`: The view is skipped and a warning is logged
 - If `emit_reachable_views_only: false`: The view is processed using regex-based parsing (may have limited lineage accuracy)
 
+##### LookML Refinements and Shared Views
+
+When `process_refinements: true` is enabled, DataHub applies view refinements (`view: +name`) from included `.lkml` files and from the model file itself in top-to-bottom model declaration order, updating both fields and view-level parameters such as `sql_table_name` and `derived_table`.
+
+With the default `view_naming_pattern` (`{project}.view.{name}`), views are deduplicated across models on the same connection so the first model processed wins. If two models refine the same view to different upstream tables or fields, DataHub logs a warning and keeps the first model's version. To emit a separate view dataset per model, include `{model}` in `view_naming_pattern` in **both** your `lookml` and `looker` recipes so explore-to-view URNs continue to match:
+
+```yml
+view_naming_pattern: "{project}.{model}.view.{name}"
+```
+
 ##### Liquid Template Support and Limitations
 
 1.  Handling Liquid Templates

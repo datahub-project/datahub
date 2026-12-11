@@ -1,11 +1,14 @@
 import copy
 import itertools
 import logging
-from typing import ClassVar, Dict, List, Set
+from typing import ClassVar, Dict, List, Sequence, Set, Union
 
 from datahub.ingestion.source.looker.looker_config import LookerConnectionDefinition
 from datahub.ingestion.source.looker.looker_constant import DERIVED_TABLE, NAME
-from datahub.ingestion.source.looker.looker_dataclasses import LookerModel
+from datahub.ingestion.source.looker.looker_dataclasses import (
+    LookerModel,
+    ProjectInclude,
+)
 from datahub.ingestion.source.looker.looker_file_loader import LookerViewFileLoader
 from datahub.ingestion.source.looker.lookml_config import (
     LookMLSourceConfig,
@@ -168,28 +171,34 @@ class LookerRefinementResolver:
     def get_refinement_from_model_includes(self, view_name: str) -> List[dict]:
         """
         A refinement can be defined in any LookML file of the project, including the model file.
-        Refinements from included files are returned in include order, followed by the ones
-        defined in the model file itself.
+        Refinements from included files and from the model file itself are returned in the
+        model file's top-to-bottom declaration order.
         """
         refined_views: List[dict] = []
+        sources: Sequence[Union[ProjectInclude, dict]] = (
+            self.looker_model.refinement_sources
+            if self.looker_model.refinement_sources
+            else [*self.looker_model.resolved_includes, *self.looker_model.views]
+        )
 
-        for include in self.looker_model.resolved_includes:
-            included_looker_viewfile = self.looker_viewfile_loader.load_viewfile(
-                include.include,
-                include.project,
-                self.connection_definition,
-                self.reporter,
-                allow_any_lkml_file=True,
-            )
+        for source in sources:
+            if isinstance(source, ProjectInclude):
+                included_looker_viewfile = self.looker_viewfile_loader.load_viewfile(
+                    source.include,
+                    source.project,
+                    self.connection_definition,
+                    self.reporter,
+                    allow_any_lkml_file=True,
+                )
 
-            if not included_looker_viewfile:
-                continue
+                if not included_looker_viewfile:
+                    continue
 
-            refined_views.extend(
-                self.get_refinements(included_looker_viewfile.views, view_name)
-            )
-
-        refined_views.extend(self.get_refinements(self.looker_model.views, view_name))
+                refined_views.extend(
+                    self.get_refinements(included_looker_viewfile.views, view_name)
+                )
+            else:
+                refined_views.extend(self.get_refinements([source], view_name))
 
         return refined_views
 

@@ -21,9 +21,9 @@ the one you are on and the one you are moving to, not just the target.
 
 **Before:** a view refinement (`view: +name`) applied only dimensions, measures, and dimension groups, ignoring view-level parameters such as `sql_table_name` and `derived_table`, and refinements were only read from `.view.lkml` and `.explore.lkml` files.
 
-**Now:** view refinements apply the view parameters they set (`derived_table` is merged sub-parameter by sub-parameter; `extends` in a refinement is still not applied), and refinements are also read from the model file and from any included `.lkml` file. Upstream dataset URNs and lineage of refined views can change on this upgrade.
+**Now:** view refinements apply the view parameters they set (`derived_table` is merged sub-parameter by sub-parameter, and SQL-based derived tables with persistence parameters report `materialized: true`; `extends` in a refinement is still not applied), and refinements are also read from the model file and from any included `.lkml` file in top-to-bottom model declaration order. Local wildcard includes (`/**`) no longer descend into `imported_projects/` (explicit `//project/...` includes continue to work). Upstream dataset URNs and lineage of refined views can change on this upgrade.
 
-**What to do:** none.
+**What to do:** none by default. If multiple models on the same connection refine the same view differently, the first model processed wins under the default `view_naming_pattern` (DataHub now logs a warning); include `{model}` in `view_naming_pattern` in both your `lookml` and `looker` recipes to emit distinct views per model.
 
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
