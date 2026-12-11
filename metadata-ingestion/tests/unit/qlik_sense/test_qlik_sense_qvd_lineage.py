@@ -1440,6 +1440,17 @@ def test_qvd_path_pattern_keeps_the_variables_the_app_resolves() -> None:
     ]
 
 
+def test_qvd_path_on_a_named_share_is_a_pattern() -> None:
+    parsed = parse_script(
+        "T: LOAD * FROM [\\\\server\\share\\dw\\Items_$(vYearMonth).qvd] (qvd);",
+        qvd_path_patterns=True,
+    )
+
+    assert [load.file for load in parsed.qvd_loads] == [
+        QvdReference(path="\\\\server\\share\\dw\\Items_*.qvd", pattern=True)
+    ]
+
+
 @pytest.mark.parametrize(
     "statement, unresolved",
     [
@@ -1464,6 +1475,10 @@ def test_qvd_path_pattern_keeps_the_variables_the_app_resolves() -> None:
         (
             "Expr: LOAD * FROM [lib://$(=Upper('dev'))QVD Data/Items_$(vYearMonth).qvd] (qvd);",
             "lib://$(=Upper('dev'))QVD Data/Items_$(vYearMonth).qvd",
+        ),
+        (
+            "Unc: LOAD * FROM [\\\\$(vServer)\\share\\dw\\Items_$(vYearMonth).qvd] (qvd);",
+            "\\\\$(vServer)\\share\\dw\\Items_$(vYearMonth).qvd",
         ),
     ],
 )
