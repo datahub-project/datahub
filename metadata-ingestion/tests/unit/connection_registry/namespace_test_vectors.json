@@ -629,6 +629,59 @@
       "input": "c1.xyz789.us-east-1.redshift.amazonaws.com:5439",
       "platform": "redshift",
       "expected": "redshift://c1.xyz789.us-east-1.redshift.amazonaws.com:5439"
+    },
+    {
+      "input": "u:p@db.example.com:5432/db?next=http://x.example",
+      "expected": null
+    },
+    {
+      "input": "u:p@db.example.com:5432/db?next=http://x.example",
+      "platform": "mysql",
+      "expected": "mysql://db.example.com:5432"
+    },
+    {
+      "input": "db.example.com:3306?next=https://other.example/x",
+      "platform": "mysql",
+      "expected": "mysql://db.example.com:3306"
+    },
+    {
+      "input": "u:pa://ss@db.example.com",
+      "platform": "mysql",
+      "expected": "mysql://db.example.com:3306"
+    },
+    {
+      "input": "://db.example.com:3306",
+      "platform": "mysql",
+      "expected": null
+    },
+    {
+      "input": "mysql://db.example.com:99999999999/db",
+      "expected": null
+    },
+    {
+      "input": "mysql://db.example.com:\u0663\u0663\u0660\u0666/db",
+      "expected": null
+    },
+    {
+      "input": "\u00a0mysql://db.example.com:3306",
+      "expected": null
+    },
+    {
+      "input": "mysql://db.example.com:3306\u00a0",
+      "expected": null
+    },
+    {
+      "input": "mysql://db\u001cexample.com",
+      "expected": null
+    },
+    {
+      "input": "sqlserver://db.example.com;\u00a0instanceName=sales",
+      "expected": null
+    },
+    {
+      "input": "db.example.com:1234;u\u017fer=a@b",
+      "platform": "mysql",
+      "expected": null
     }
   ],
   "keys": [
