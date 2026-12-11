@@ -676,19 +676,72 @@ class TestIterActivityLog:
             {"offset": 2, "rowLimit": 2},
         ]
 
-    def test_parses_utc_times_state_and_child_error(self, client):
+    def test_rows_shifted_onto_the_next_page_are_read_once(self, client):
+        pages = [
+            _build_response(200, [_activity_row("t1", 1), _activity_row("t1", 2)]),
+            _build_response(200, [_activity_row("t1", 2)]),
+        ]
+        with (
+            patch(
+                "datahub.ingestion.source.informatica.client.ACTIVITY_LOG_PAGE_SIZE", 2
+            ),
+            patch.object(client._session, "request", side_effect=pages),
+        ):
+            entries = list(client.iter_activity_log())
+        assert [e.run_id for e in entries] == ["1", "2"]
+
+    def test_full_page_of_repeated_rows_stops_paging(self, client):
+        page = [_activity_row("t1", 1), _activity_row("t1", 2)]
+        with (
+            patch(
+                "datahub.ingestion.source.informatica.client.ACTIVITY_LOG_PAGE_SIZE", 2
+            ),
+            patch.object(
+                client._session,
+                "request",
+                side_effect=[_build_response(200, page), _build_response(200, page)],
+            ),
+            pytest.raises(InformaticaApiError),
+        ):
+            list(client.iter_activity_log())
+
+    def test_non_list_response_raises(self, client):
+        with (
+            patch.object(
+                client._session,
+                "request",
+                return_value=_build_response(200, {"error": "unexpected"}),
+            ),
+            pytest.raises(InformaticaApiError),
+        ):
+            list(client.iter_activity_log())
+
+    def test_non_object_rows_are_reported(self, client):
+        with patch.object(
+            client._session,
+            "request",
+            return_value=_build_response(200, ["junk", _activity_row("t1", 1)]),
+        ):
+            entries = list(client.iter_activity_log())
+        assert len(entries) == 1
+        assert len(client.report.execution_runs_invalid) == 1
+
+    def test_parses_times_state_counts_and_failed_child_error(self, client):
         row = _activity_row(
             "t1",
             12,
             state=3,
-            failedTargetRows=200,
+            startTimeUtc="2026-12-10T17:30:30",
+            failedTargetRows=200.0,
+            successTargetRows=0,
             errorMsg=None,
             entries=[
+                {"state": 1, "errorMsg": "No errors encountered.", "startedBy": "svc"},
                 {
+                    "state": 3,
                     "errorMsg": "Target table has no keys specified.",
-                    "startedBy": "svc",
                     "runContextType": "SCHEDULER",
-                }
+                },
             ],
         )
         with patch.object(
@@ -701,17 +754,22 @@ class TestIterActivityLog:
         )
         assert entry.state == ActivityRunState.FAILED
         assert entry.failed_target_rows == 200
+        assert entry.success_target_rows == 0
         assert entry.error_message == "Target table has no keys specified."
+        assert entry.started_by == "svc"
         assert entry.run_context_type == "SCHEDULER"
 
-    def test_unknown_state_and_bad_time_are_kept_as_unknown(self, client):
+    def test_unknown_state_and_bad_time_keep_raw_values(self, client):
         row = _activity_row("t1", 1, state=9, startTimeUtc="not-a-time")
         with patch.object(
             client._session, "request", return_value=_build_response(200, [row])
         ):
             (entry,) = list(client.iter_activity_log())
         assert entry.state == ActivityRunState.UNKNOWN
+        assert entry.raw_state == "9"
         assert entry.start_time is None
+        assert entry.raw_start_time == "not-a-time"
+        assert not entry.is_complete()
 
 
 class TestExtractLineage:

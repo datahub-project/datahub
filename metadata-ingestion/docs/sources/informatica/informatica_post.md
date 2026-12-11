@@ -26,7 +26,7 @@ These datasets belong to other connectors, so this source never soft-deletes the
 
 #### Mapping Task Run History
 
-With `include_execution_history: true`, each completed Mapping Task run in the IDMC activity log (`/api/v2/activity/activityLog`) from the last `execution_history_days` days (default 7) becomes a run on the Mapping Task's `transform` DataJob. Each run records its start and end time, its result and these properties: the run ID, the activity log entry ID, the IDMC state, source and target row counts, who started it, how it was started, the schedule name and the error message.
+With `include_execution_history: true`, each completed Mapping Task run in the IDMC activity log (`/api/v2/activity/activityLog`) from the last `execution_history_days` days (default 7) becomes a run on the Mapping Task's `transform` DataJob. Each run records its start and end time, its result and these properties: `runId`, `logId`, `state`, the source and target row counts, `startedBy`, `runContextType`, `scheduleName` and `errorMessage` (cut at 1,000 characters).
 
 | IDMC state            | DataHub result                |
 | --------------------- | ----------------------------- |
@@ -34,13 +34,15 @@ With `include_execution_history: true`, each completed Mapping Task run in the I
 | Completed with errors | Success, with state `WARNING` |
 | Failed                | Failure                       |
 
-Runs are skipped and counted in the report when:
+Runs are matched to Mapping Tasks on the task id from `/api/v2/mttask/name/<name>`. Runs that cannot be matched are counted in the report and not emitted:
 
-- the run is not a Mapping Task run, for example a Mapping Designer test run or a Synchronization task, or the Mapping Task was not ingested by this recipe (`execution_runs_skipped_unknown_task`);
-- two ingested Mapping Tasks in different folders share the run's task name, because the task lookup is by name and the run cannot be attached to one of them (`execution_runs_skipped_ambiguous_task`);
-- the run started before the window (`execution_runs_outside_window`).
+- `execution_runs_skipped_other_type`: not a Mapping Task run, for example a Mapping Designer test run or a Synchronization task.
+- `execution_runs_skipped_task_not_ingested`: the Mapping Task was not ingested by this recipe.
+- `execution_runs_skipped_ambiguous_tasks`: two Mapping Tasks in the org share the name, so the lookup by name gives them the same task id and the run cannot be attached to one of them. This applies even if a filter excludes one of them. Rename them to get their run history.
+- `execution_runs_invalid`: the row has no task, run id, start or end time, or an unknown state.
+- `execution_runs_outside_window`: the run started before the window.
 
-The activity log has no date filter and does not document its sort order, so every run is read on each ingestion, 1,000 per request. Runs of Taskflows are not in the activity log and are not ingested. Runs are never removed by stale metadata removal.
+The activity log has no date filter and does not document its sort order, so every run is read on each ingestion, 1,000 per request, and the time taken grows with the size of the log. Runs of Taskflows are not in the activity log and are not ingested. Runs are never removed by stale metadata removal.
 
 #### Stale Metadata Removal
 
