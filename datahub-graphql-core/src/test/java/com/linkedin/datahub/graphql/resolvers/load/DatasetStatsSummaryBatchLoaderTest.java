@@ -141,6 +141,44 @@ public class DatasetStatsSummaryBatchLoaderTest {
     assertNull(result.get(0).getTopUsersLast30Days());
   }
 
+  @Test
+  public void testQueryCountSumBeyondIntRange() throws Exception {
+    final TimeseriesAspectService ts = Mockito.mock(TimeseriesAspectService.class);
+    final Urn a = Urn.createFromString(DATASET_A);
+    final Map<Urn, GenericTable> queryCounts = new HashMap<>();
+    queryCounts.put(a, table("2000000000", "200000000"));
+    stubBatch(ts, /* dateShape= */ true, queryCounts);
+    stubBatch(ts, /* dateShape= */ false, new HashMap<>());
+
+    final DatasetStatsSummaryBatchLoader loader =
+        new DatasetStatsSummaryBatchLoader(
+            ts, DatasetStatsSummaryBatchLoader.newCache(), (ctx, urn) -> true);
+    final DatasetStatsSummary summary = loader.batchLoad(ImmutableList.of(a), mockContext()).get(0);
+
+    assertEquals(summary.getQueryCountLast30Days().longValue(), 2_200_000_000L);
+  }
+
+  @Test
+  public void testQueryCountSkipsNullAndUnparseableDays() throws Exception {
+    final TimeseriesAspectService ts = Mockito.mock(TimeseriesAspectService.class);
+    final Urn a = Urn.createFromString(DATASET_A);
+    final Urn b = Urn.createFromString(DATASET_B);
+    final Map<Urn, GenericTable> queryCounts = new HashMap<>();
+    queryCounts.put(a, table("100", "NULL", "not-a-number", "200"));
+    queryCounts.put(b, table("NULL", "not-a-number"));
+    stubBatch(ts, /* dateShape= */ true, queryCounts);
+    stubBatch(ts, /* dateShape= */ false, new HashMap<>());
+
+    final DatasetStatsSummaryBatchLoader loader =
+        new DatasetStatsSummaryBatchLoader(
+            ts, DatasetStatsSummaryBatchLoader.newCache(), (ctx, urn) -> true);
+    final List<DatasetStatsSummary> result =
+        loader.batchLoad(ImmutableList.of(a, b), mockContext());
+
+    assertEquals(result.get(0).getQueryCountLast30Days().longValue(), 300L);
+    assertNull(result.get(1).getQueryCountLast30Days());
+  }
+
   /**
    * URNs resolved once are served from cache on the next load. A repeat load of fully-cached URNs
    * issues NO further aggregation calls — the summaries come straight from the cache.
