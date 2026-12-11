@@ -72,3 +72,7 @@ entities:
       - semanticContent
   assertion:
     urnKeyField: assertionId
+    # An assertion snapshot keeps its Asserts edge to the dataset snapshot (or column copy) it pinned,
+    # so that dataset snapshot lists it.
+    includedRelationships:
+      - Asserts

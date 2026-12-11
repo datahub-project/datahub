@@ -22,6 +22,9 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.google.common.collect.ImmutableList;
+import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.assertion.AssertionType;
+import com.linkedin.assertion.CustomAssertionInfo;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
@@ -113,6 +116,7 @@ public class UpdateGraphIndicesServiceTest {
   private static final Urn LIVE_DATASET =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)");
   private static final Urn DATA_PRODUCT_SNAPSHOT = UrnUtils.getUrn("urn:li:dataProduct:sales~1");
+  private static final Urn ASSERTION_SNAPSHOT = UrnUtils.getUrn("urn:li:assertion:row_count~1");
   private static final Urn OWN_COLUMN =
       UrnUtils.getUrn("urn:li:schemaField:(" + SNAPSHOT_URN + ",col_a)");
   private static final Urn HEAD_COLUMN =
@@ -1025,6 +1029,33 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
+  public void testAssertionSnapshotKeepsAssertsEdgeOnlyToADatasetSnapshot() {
+    VersionSnapshotRules rules = rulesKeeping("assertion", Set.of("Asserts"));
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      UpdateGraphIndicesService service = serviceWithRules(rules);
+      service.handleChangeEvent(
+          TEST_OP_CONTEXT,
+          snapshotMcl(ASSERTION_SNAPSHOT, Constants.ASSERTION_INFO_ASPECT_NAME)
+              .setAspect(GenericRecordUtils.serializeAspect(assertionOn(DATASET_SNAPSHOT))));
+      ArgumentCaptor<String> documentCaptor = ArgumentCaptor.forClass(String.class);
+      verify(mockWriteDAO, times(1))
+          .upsertDocument(any(OperationContext.class), any(String.class), documentCaptor.capture());
+      assertTrue(documentCaptor.getValue().contains(DATASET_SNAPSHOT.toString()));
+
+      reset(mockWriteDAO);
+      service.handleChangeEvent(
+          TEST_OP_CONTEXT,
+          snapshotMcl(ASSERTION_SNAPSHOT, Constants.ASSERTION_INFO_ASPECT_NAME)
+              .setAspect(GenericRecordUtils.serializeAspect(assertionOn(LIVE_DATASET))));
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  @Test
   public void testSnapshotEventDropsAnUnlistedRelationshipToASnapshot() {
     VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
     try {
@@ -1222,6 +1253,12 @@ public class UpdateGraphIndicesServiceTest {
             .toList();
     assertTrue(sources.stream().anyMatch(source -> source.contains(OWN_COLUMN.toString())));
     assertFalse(sources.stream().anyMatch(source -> source.contains(HEAD_COLUMN.toString())));
+  }
+
+  private static AssertionInfo assertionOn(Urn dataset) {
+    return new AssertionInfo()
+        .setType(AssertionType.CUSTOM)
+        .setCustomAssertion(new CustomAssertionInfo().setType("row_count").setEntity(dataset));
   }
 
   private static DataProductProperties dataProductWithAssets(Urn... assets) {
