@@ -40,10 +40,11 @@ class WorkloadRunner(ABC):
     The role a host codes against; an implementation decides where the workload runs,
     for example in this process or in another one. Every `run_sync` call returns one
     result, also when the run is rejected, fails or is cancelled, or the runner is
-    closing. A call raises instead when the workload raises a `BaseException` that is
-    not an `Exception` (other than `asyncio.CancelledError`, which is FAILED), when a
-    logging handler raises, or when it is made on a thread that runs an asyncio event
-    loop.
+    closing. A result's retry class is never IF_IDEMPOTENT: the runner resolves it to
+    SAFE if the request's task is one of `info.idempotent_tasks`, else NEVER. A call
+    raises instead when the workload raises a `BaseException` that is not an
+    `Exception` (other than `asyncio.CancelledError`, which is FAILED), when a logging
+    handler raises, or when it is made on a thread that runs an asyncio event loop.
 
     `cancel`, `cancel_all` and `close` are best effort: a run stops only once
     the workload acts on the cancel, and a close can time out while runs are still in
@@ -359,6 +360,11 @@ class InProcessWorkloadRunner(WorkloadRunner):
         source: Union[WorkloadOutput, WorkloadException, None],
     ) -> WorkloadResult:
         output = source if isinstance(source, WorkloadOutput) else None
+        if error is not None and error.retry == RetryClass.IF_IDEMPOTENT:
+            idempotent = request.task in self._info.idempotent_tasks
+            error = error.model_copy(
+                update={"retry": RetryClass.SAFE if idempotent else RetryClass.NEVER}
+            )
         return WorkloadResult(
             exec_id=request.exec_id,
             task=request.task,

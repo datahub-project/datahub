@@ -98,7 +98,9 @@ class RetryClass(StrEnum):
     SAFE = "SAFE"
     """No writes happened, or only idempotent ones."""
     IF_IDEMPOTENT = "IF_IDEMPOTENT"
-    """May be transient, but writes may have happened: retry only idempotent work."""
+    """May be transient, but writes may have happened: retry only an idempotent task.
+    A workload may raise it; the runner resolves it to SAFE if the task is one of
+    `WorkloadInfo.idempotent_tasks`, else NEVER, so a result never carries it."""
 
 
 class ErrorCode(StrEnum):
@@ -121,8 +123,8 @@ class ErrorCode(StrEnum):
     its retry class is the one `WorkloadCancelled` was given, or follows the reason."""
     RUNNER_UNHANDLED_ERROR = "RUNNER_UNHANDLED_ERROR"
     """FAILED: `run` raised an exception that is not a `WorkloadException`.
-    Retry IF_IDEMPOTENT. The message is the exception's `str()`, not
-    truncated and not masked: a host masks it before it stores or shows it."""
+    Retry IF_IDEMPOTENT, resolved by the task. The message is the exception's `str()`,
+    not truncated and not masked: a host masks it before it stores or shows it."""
     RUNNER_INVALID_OUTPUT = "RUNNER_INVALID_OUTPUT"
     """FAILED: `run` returned something that is not a `WorkloadOutput`, or raised a
     `WorkloadException` with a reserved code. Retry NEVER."""
@@ -539,7 +541,19 @@ class WorkloadInfo(BaseModel):
     tasks: FrozenSet[str] = Field(
         description="The tasks this instance runs; `InProcessWorkloadRunner` rejects any other."
     )
+    idempotent_tasks: FrozenSet[str] = Field(
+        default=frozenset(),
+        description="The tasks that are safe to run again after a run that wrote and "
+        "failed; a subset of `tasks`. Any other task is not idempotent.",
+    )
     details: JsonDict = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _idempotent_tasks_are_tasks(self) -> Self:
+        unknown = self.idempotent_tasks - self.tasks
+        if unknown:
+            raise ValueError(f"idempotent_tasks not in tasks: {sorted(unknown)}")
+        return self
 
 
 class Workload(ABC):

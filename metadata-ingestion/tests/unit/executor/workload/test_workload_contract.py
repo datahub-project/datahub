@@ -63,6 +63,7 @@ V1_PAYLOADS: Dict[Type[BaseModel], Dict[str, Any]] = {
         "name": "my_workload",
         "version": "1.0.0",
         "tasks": ["my_task"],
+        "idempotent_tasks": ["my_task"],
         "details": {},
     },
     WorkloadConfig: {"executor_id": "default", "options": {"key": "value"}},
@@ -134,6 +135,7 @@ def test_missing_exec_id_is_filled_with_a_new_uuid() -> None:
         (WorkloadResult, "exec_id", ""),
         (WorkloadResult, "task", ""),
         (WorkloadResult, "attempt", 0),
+        (WorkloadInfo, "idempotent_tasks", ["other_task"]),
     ],
 )
 def test_out_of_range_values_are_rejected(

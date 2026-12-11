@@ -66,7 +66,12 @@ class _Workload(Workload):
         return cls()
 
     def describe(self) -> WorkloadInfo:
-        return WorkloadInfo(name="probe", version="1.0", tasks=frozenset({"task"}))
+        return WorkloadInfo(
+            name="probe",
+            version="1.0",
+            tasks=frozenset({"task", "idempotent"}),
+            idempotent_tasks=frozenset({"idempotent"}),
+        )
 
     def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
         self.calls += 1
@@ -139,7 +144,7 @@ def raising_log_filter() -> Iterator[None]:
         runner_module.logger.removeFilter(raise_from_warning)
 
 
-UNHANDLED = (ErrorCode.RUNNER_UNHANDLED_ERROR, RetryClass.IF_IDEMPOTENT)
+UNHANDLED = (ErrorCode.RUNNER_UNHANDLED_ERROR, RetryClass.NEVER)
 ROWS = [
     pytest.param(_ok, WorkloadStatus.SUCCEEDED, None, id="output"),
     pytest.param(
@@ -280,6 +285,31 @@ def test_a_raised_workload_exception_puts_its_report_and_logs_on_the_result(
     assert (result.status, result.error) == (status, exc.error)
     assert (result.report, result.logs) == ({"rows": 3}, "line 1")
     assert (result.outcome, result.details) == (None, {})
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ValueError("boom"),
+        WorkloadException("DOWN", "down", retry=RetryClass.IF_IDEMPOTENT),
+        WorkloadCancelled(
+            reason=CancelReason.REQUESTED, retry=RetryClass.IF_IDEMPOTENT
+        ),
+    ],
+    ids=["unhandled", "workload-exception", "cancelled"],
+)
+@pytest.mark.parametrize(
+    "task, retry", [("idempotent", RetryClass.SAFE), ("task", RetryClass.NEVER)]
+)
+def test_if_idempotent_resolves_by_the_tasks_the_workload_declares(
+    exc: Exception, task: str, retry: str
+) -> None:
+    result = InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(
+        _request(task=task)
+    )
+
+    assert result.error is not None
+    assert result.error.retry == retry
 
 
 def test_a_report_the_result_cannot_hold_is_dropped_and_the_error_kept(
