@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
@@ -12,6 +13,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.SystemMetadata;
 import org.testng.annotations.Test;
 
@@ -50,13 +52,21 @@ public class SystemUpdateMetadataTest {
   }
 
   @Test
-  public void restoredSnapshotRowKeepsItsMarkerAndGetsSystemUpdateSource() {
-    final SystemMetadata sm =
-        SystemUpdateMetadata.forRestoredRow(SNAPSHOT, "status", storedWithMarker(SNAPSHOT));
+  public void restoredSnapshotRowKeepsOnlyItsMarkerKeysAndGetsSystemUpdateSource() {
+    final SystemMetadata stored = storedWithMarker(SNAPSHOT);
+    stored.getProperties().put(VersionSnapshotMarker.HEAD_KEY, HEAD.toString());
+    stored.getProperties().put(VersionSnapshotMarker.NAMING_HINT_KEY, "name");
+    // System-update rewrites leave isNoOp=true on unchanged rows; restore must not carry it.
+    SystemMetadataUtils.setNoOp(stored, true);
 
-    assertEquals(sm.getRunId(), "r1");
+    final SystemMetadata sm = SystemUpdateMetadata.forRestoredRow(SNAPSHOT, "status", stored);
+
     assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, sm));
+    assertEquals(sm.getProperties().get(VersionSnapshotMarker.HEAD_KEY), HEAD.toString());
+    assertEquals(sm.getProperties().get(VersionSnapshotMarker.NAMING_HINT_KEY), "name");
     assertEquals(sm.getProperties().get(APP_SOURCE), SYSTEM_UPDATE_SOURCE);
+    assertFalse(SystemMetadataUtils.isNoOp(sm));
+    assertFalse(sm.hasRunId());
   }
 
   @Test

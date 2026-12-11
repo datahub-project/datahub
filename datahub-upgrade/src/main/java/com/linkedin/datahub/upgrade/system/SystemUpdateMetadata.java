@@ -11,6 +11,7 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.SystemMetadata;
+import java.util.List;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -21,6 +22,13 @@ import javax.annotation.Nullable;
  * of a version snapshot row, or of server-managed versioning fields).
  */
 public final class SystemUpdateMetadata {
+
+  /** The stored properties a restored snapshot row keeps: its marker and naming details. */
+  private static final List<String> SNAPSHOT_MARKER_KEYS =
+      List.of(
+          VersionSnapshotMarker.SYSTEM_METADATA_KEY,
+          VersionSnapshotMarker.HEAD_KEY,
+          VersionSnapshotMarker.NAMING_HINT_KEY);
 
   private static final Set<String> SERVER_MANAGED_VERSIONING_ASPECTS =
       Set.of(
@@ -57,9 +65,12 @@ public final class SystemUpdateMetadata {
    * rows.
    *
    * <ul>
-   *   <li>A version snapshot row (its stored marker names its own URN) keeps its stored metadata,
+   *   <li>A version snapshot row (its stored marker names its own URN) keeps only its marker keys,
    *       so the marker survives. It is never looked up, because the key row may not be restored
-   *       yet.
+   *       yet. Nothing else is carried over: a stale {@code isNoOp=true}, which system-update
+   *       rewrites leave on unchanged rows, would suppress the restored row's change event, so it
+   *       would never reach search or the graph. The ingest builder fills in the defaults, as it
+   *       does for null.
    *   <li>A server-managed versioning aspect (HEAD's label, a set's head and latest, snapshot
    *       properties) gets fresh metadata, because only system-update writes may set those fields.
    * </ul>
@@ -73,11 +84,23 @@ public final class SystemUpdateMetadata {
       @Nonnull Urn urn, @Nonnull String aspectName, @Nullable SystemMetadata stored) {
     final boolean isSnapshotRow = VersionSnapshotMarker.isSnapshotWrite(urn, stored);
     if (isSnapshotRow) {
-      return fromStored(stored);
+      return snapshotMarkerOnly(stored);
     }
     final boolean isServerManagedVersioningAspect =
         SERVER_MANAGED_VERSIONING_ASPECTS.contains(aspectName);
     return isServerManagedVersioningAspect ? fresh() : null;
+  }
+
+  @Nonnull
+  private static SystemMetadata snapshotMarkerOnly(@Nonnull SystemMetadata stored) {
+    final StringMap markerProperties = new StringMap();
+    for (String key : SNAPSHOT_MARKER_KEYS) {
+      final String value = stored.getProperties().get(key);
+      if (value != null) {
+        markerProperties.put(key, value);
+      }
+    }
+    return withAppSource(new SystemMetadata().setProperties(markerProperties));
   }
 
   @Nonnull
