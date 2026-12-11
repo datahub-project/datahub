@@ -100,10 +100,12 @@ import com.linkedin.metadata.search.semantic.profile.SemanticProfileRegistry;
 import com.linkedin.metadata.search.semantic.profile.SemanticVectorGate;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.structuredproperties.hooks.PropertyDefinitionDeleteSideEffect;
+import com.linkedin.metadata.structuredproperties.hooks.RelationshipTypeDeleteSideEffect;
 import com.linkedin.metadata.structuredproperties.hooks.StructuredPropertiesAssignmentMutator;
 import com.linkedin.metadata.structuredproperties.validation.HidePropertyValidator;
 import com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionValidator;
 import com.linkedin.metadata.structuredproperties.validation.RelationshipSettingsValidator;
+import com.linkedin.metadata.structuredproperties.validation.RelationshipTypeDeleteValidator;
 import com.linkedin.metadata.structuredproperties.validation.ShowPropertyAsBadgeValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertyMappingLookup;
@@ -1433,6 +1435,44 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
                             .aspectName(STRUCTURED_PROPERTY_KEY_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public MCPSideEffect relationshipTypeDeleteSideEffect() {
+    return new RelationshipTypeDeleteSideEffect()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RelationshipTypeDeleteSideEffect.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(RELATIONSHIP_TYPE_KEY_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(STATUS_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator relationshipTypeDeleteValidator() {
+    return new RelationshipTypeDeleteValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RelationshipTypeDeleteValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(DELETE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(RELATIONSHIP_TYPE_ENTITY_NAME)
+                            .aspectName(RELATIONSHIP_TYPE_KEY_ASPECT_NAME)
                             .build()))
                 .build());
   }

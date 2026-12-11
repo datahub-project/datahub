@@ -2,14 +2,11 @@ package com.linkedin.metadata.structuredproperties.validation;
 
 import static com.linkedin.metadata.Constants.RELATIONSHIP_TYPE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.RELATIONSHIP_TYPE_INFO_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME;
-import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
 import com.datahub.context.OperationFingerprint;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -18,13 +15,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
-import com.linkedin.metadata.query.filter.Condition;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
-import com.linkedin.metadata.query.filter.CriterionArray;
-import com.linkedin.metadata.query.filter.Filter;
-import com.linkedin.metadata.search.ScrollResult;
-import com.linkedin.metadata.search.SearchEntity;
+import com.linkedin.metadata.structuredproperties.util.RelationshipProperties;
 import com.linkedin.structured.StructuredPropertySettings;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -109,9 +100,6 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
       "relationshipType %s already backs another relationship structured property: %s. Each"
           + " relationship type belongs to one structured property, so their edges don't merge.";
 
-  private static final String RELATIONSHIP_TYPE_FIELD = "relationshipType";
-  private static final String IS_RELATIONSHIP_FIELD = "isRelationship";
-
   @Nonnull private AspectPluginConfig config;
 
   private boolean graphEdgesEnabled = false;
@@ -194,9 +182,10 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
       final Set<Urn> claimants =
           claim.getValue().stream().map(ChangeMCP::getUrn).collect(Collectors.toSet());
       final Set<Urn> sharedWith = new LinkedHashSet<>(claimants.size() > 1 ? claimants : Set.of());
-      sharedWith.addAll(
-          otherRelationshipProperties(
-              operationContext, relationshipType, claimants, retrieverContext));
+      RelationshipProperties.pointingAt(operationContext, relationshipType, retrieverContext)
+          .stream()
+          .filter(urn -> !claimants.contains(urn))
+          .forEach(sharedWith::add);
       if (!sharedWith.isEmpty()) {
         for (ChangeMCP item : claim.getValue()) {
           exceptions.addException(
@@ -223,61 +212,6 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
       return null;
     }
     return settings.getRelationshipType();
-  }
-
-  /**
-   * Relationship properties other than {@code excluded} that point at {@code relationshipType}.
-   * Search finds the candidates; their stored settings confirm them, since the index can be stale.
-   */
-  private static Set<Urn> otherRelationshipProperties(
-      @Nonnull OperationFingerprint operationContext,
-      @Nonnull Urn relationshipType,
-      @Nonnull Set<Urn> excluded,
-      @Nonnull RetrieverContext retrieverContext) {
-    final ScrollResult result =
-        retrieverContext
-            .getSearchRetriever()
-            .scroll(
-                List.of(STRUCTURED_PROPERTY_ENTITY_NAME),
-                relationshipTypeFilter(relationshipType),
-                null,
-                10);
-    final Set<Urn> candidates =
-        result.getEntities().stream()
-            .map(SearchEntity::getEntity)
-            .filter(urn -> !excluded.contains(urn))
-            .collect(Collectors.toCollection(LinkedHashSet::new));
-    if (candidates.isEmpty()) {
-      return Set.of();
-    }
-    final Map<Urn, Map<String, Aspect>> stored =
-        retrieverContext
-            .getAspectRetriever()
-            .getLatestAspectObjects(
-                operationContext, candidates, Set.of(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME));
-    return candidates.stream()
-        .filter(
-            urn -> {
-              final Aspect aspect =
-                  stored.getOrDefault(urn, Map.of()).get(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME);
-              if (aspect == null) {
-                return false;
-              }
-              final StructuredPropertySettings settings =
-                  new StructuredPropertySettings(aspect.data());
-              return settings.isIsRelationship()
-                  && relationshipType.equals(settings.getRelationshipType());
-            })
-        .collect(Collectors.toCollection(LinkedHashSet::new));
-  }
-
-  private static Filter relationshipTypeFilter(@Nonnull Urn relationshipType) {
-    final CriterionArray criteria = new CriterionArray();
-    criteria.add(
-        buildCriterion(RELATIONSHIP_TYPE_FIELD, Condition.EQUAL, relationshipType.toString()));
-    criteria.add(buildCriterion(IS_RELATIONSHIP_FIELD, Condition.EQUAL, "true"));
-    return new Filter()
-        .setOr(new ConjunctiveCriterionArray(new ConjunctiveCriterion().setAnd(criteria)));
   }
 
   /**

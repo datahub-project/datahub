@@ -177,7 +177,14 @@ public class RelationshipSettingsValidatorTest {
     SearchRetriever searchRetriever = Mockito.mock(SearchRetriever.class);
     Mockito.when(
             searchRetriever.scroll(
-                Mockito.anyList(), Mockito.any(Filter.class), Mockito.isNull(), Mockito.anyInt()))
+                Mockito.anyList(),
+                Mockito.any(Filter.class),
+                Mockito.isNull(),
+                Mockito.anyInt(),
+                Mockito.anyList(),
+                Mockito.eq(
+                    SearchRetriever
+                        .RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)))
         .thenReturn(new ScrollResult().setEntities(entities));
     return searchRetriever;
   }
