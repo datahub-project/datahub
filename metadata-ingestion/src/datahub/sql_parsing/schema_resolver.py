@@ -2,6 +2,7 @@ import contextlib
 import json
 import logging
 import pathlib
+import threading
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -99,6 +100,12 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         self.graph = graph
         self.report = report
 
+        # Guards every access to the dicts below: they share one SQLite connection,
+        # and even a read reorders the in-memory cache and may evict to SQLite.
+        # Never held during a GMS call. Reentrant because fetched results are saved
+        # under it through _save_to_cache, which subclasses override.
+        self._lock = threading.RLock()
+
         # Init cache, potentially restoring from a previous run. Without a filename
         # the connection uses a temp directory, removed on close.
         self._conn = ConnectionWrapper(filename=_cache_filename)
@@ -121,7 +128,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         return False
 
     def get_urns(self) -> Set[str]:
-        return {k for k, v in self._schema_cache.items() if v is not None}
+        with self._lock:
+            return {k for k, v in self._schema_cache.items() if v is not None}
 
     @property
     def closed(self) -> bool:
@@ -133,11 +141,12 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         return self._schema_cache.closed
 
     def schema_count(self) -> int:
-        return int(
-            self._schema_cache.sql_query(
-                f"SELECT COUNT(*) FROM {self._schema_cache.tablename} WHERE NOT is_missing"
-            )[0][0]
-        )
+        with self._lock:
+            return int(
+                self._schema_cache.sql_query(
+                    f"SELECT COUNT(*) FROM {self._schema_cache.tablename} WHERE NOT is_missing"
+                )[0][0]
+            )
 
     def get_urn_for_table(
         self, table: _TableName, lower: bool = False, mixed: bool = False
@@ -213,16 +222,17 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         if urn_mixed not in {urn, urn_lower}:
             urns_to_try.append(urn_mixed)
 
-        for candidate_urn in urns_to_try:
-            if candidate_urn in self._schema_cache:
-                schema_info = self._schema_cache[candidate_urn]
+        with self._lock:
+            for candidate_urn in urns_to_try:
+                schema_info = self._schema_cache.get(candidate_urn)
                 if schema_info is not None:
                     self._track_cache_hit()
                     return candidate_urn, schema_info
 
         if self.graph:
             # Skip URNs already in cache (None entries included) to avoid repeated API calls.
-            urns_to_fetch = [u for u in urns_to_try if u not in self._schema_cache]
+            with self._lock:
+                urns_to_fetch = [u for u in urns_to_try if u not in self._schema_cache]
 
             if urns_to_fetch:
                 try:
@@ -245,7 +255,12 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                                 if isinstance(aspect_value, SchemaMetadataClass):
                                     schema_metadata = aspect_value
 
-                        self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
+                        with self._lock:
+                            # A schema registered while the fetch ran is newer.
+                            if not self.has_urn(fetch_urn):
+                                self.add_schema_metadata_from_fetch(
+                                    fetch_urn, schema_metadata
+                                )
 
                 except (
                     TimeoutError,
@@ -264,13 +279,14 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                         exc_info=True,
                     )
                     for fetch_urn in urns_to_fetch:
-                        self._save_to_cache(fetch_urn, None)
+                        self._save_fetched(fetch_urn, None)
 
-            for candidate_urn in urns_to_try:
-                schema_info = self._schema_cache.get(candidate_urn)
-                if schema_info is not None:
-                    self._track_cache_hit()
-                    return candidate_urn, schema_info
+            with self._lock:
+                for candidate_urn in urns_to_try:
+                    schema_info = self._schema_cache.get(candidate_urn)
+                    if schema_info is not None:
+                        self._track_cache_hit()
+                        return candidate_urn, schema_info
 
         logger.debug(
             f"Schema resolution failed for table {table}. Tried URNs: "
@@ -304,10 +320,12 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         """{simplified field path: original field path} for the fields of `urn`
         whose stored path differs from its simplified form (e.g. v2 paths). Fields
         absent from the result use the simplified path as-is."""
-        return self._original_field_paths.get(urn) or {}
+        with self._lock:
+            return self._original_field_paths.get(urn) or {}
 
     def has_urn(self, urn: str) -> bool:
-        return self._schema_cache.get(urn) is not None
+        with self._lock:
+            return self._schema_cache.get(urn) is not None
 
     def _track_cache_hit(self) -> None:
         """Track a cache hit if reporting is enabled."""
@@ -320,8 +338,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             self.report.num_schema_cache_misses += 1
 
     def _resolve_schema_info(self, urn: str) -> Optional[SchemaInfo]:
-        if urn in self._schema_cache:
-            return self._schema_cache[urn]
+        with self._lock:
+            if urn in self._schema_cache:
+                return self._schema_cache[urn]
 
         # TODO: For bigquery partitioned tables, add the pseudo-column _PARTITIONTIME
         # or _PARTITIONDATE where appropriate.
@@ -333,11 +352,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     aspect.fields, urn
                 )
                 if schema_info:
-                    self._save_to_cache(urn, schema_info, original_paths)
-                    return schema_info
+                    return self._save_fetched(urn, schema_info, original_paths)
 
-        self._save_to_cache(urn, None)
-        return None
+        return self._save_fetched(urn, None)
 
     def add_schema_metadata(
         self, urn: str, schema_metadata: SchemaMetadataClass
@@ -382,19 +399,35 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             base_resolver=self, extra_schemas=extra_schemas
         )
 
+    def _save_fetched(
+        self,
+        urn: str,
+        schema_info: Optional[SchemaInfo],
+        original_field_paths: Optional[Dict[str, str]] = None,
+    ) -> Optional[SchemaInfo]:
+        # The GMS call ran without the lock, so a schema registered meanwhile is
+        # newer than the fetched result and is kept. Returns the cached schema.
+        with self._lock:
+            cached = self._schema_cache.get(urn)
+            if cached is not None:
+                return cached
+            self._save_to_cache(urn, schema_info, original_field_paths)
+            return schema_info
+
     def _save_to_cache(
         self,
         urn: str,
         schema_info: Optional[SchemaInfo],
         original_field_paths: Optional[Dict[str, str]] = None,
     ) -> None:
-        self._schema_cache[urn] = schema_info
-        if original_field_paths:
-            self._original_field_paths[urn] = original_field_paths
-        else:
-            # One DELETE, rather than a lookup followed by a DELETE.
-            with contextlib.suppress(KeyError):
-                del self._original_field_paths[urn]
+        with self._lock:
+            self._schema_cache[urn] = schema_info
+            if original_field_paths:
+                self._original_field_paths[urn] = original_field_paths
+            else:
+                # One DELETE, rather than a lookup followed by a DELETE.
+                with contextlib.suppress(KeyError):
+                    del self._original_field_paths[urn]
 
     @classmethod
     def convert_graphql_schema_metadata_to_info(
