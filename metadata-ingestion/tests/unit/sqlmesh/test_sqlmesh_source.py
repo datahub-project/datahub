@@ -1149,11 +1149,7 @@ class TestLineageEmission:
             {},
         )
 
-        lineage_aspects = [
-            wu.metadata.aspect
-            for wu in workunits
-            if isinstance(getattr(wu.metadata, "aspect", None), UpstreamLineageClass)
-        ]
+        lineage_aspects = _upstream_lineage_of(workunits, DIM_DEVELOPER_URN)
         assert len(lineage_aspects) == 1
         assert len(lineage_aspects[0].upstreams) == 1
         upstream_urn = lineage_aspects[0].upstreams[0].dataset
@@ -1434,11 +1430,7 @@ class TestLineageCategories:
             {},
         )
 
-        lineage = [
-            wu.metadata.aspect
-            for wu in workunits
-            if isinstance(getattr(wu.metadata, "aspect", None), UpstreamLineageClass)
-        ]
+        lineage = _upstream_lineage_of(workunits, DIM_DEVELOPER_URN)
         assert len(lineage) == 1
         upstream_urn = lineage[0].upstreams[0].dataset
         assert SQLMESH_PLATFORM in upstream_urn
@@ -2945,20 +2937,22 @@ DIM_DEVELOPER_URN = (
 
 
 class TestZeroUpstreams:
-    """A model left with no upstreams emits no upstreamLineage, so lineage from an
-    earlier run isn't restated away. dbt behaves the same; the docs say so."""
+    """A model left with no upstreams gets an empty upstreamLineage, so lineage
+    from an earlier run is cleared. Seed and external models are left alone."""
 
-    def test_model_without_deps_emits_no_lineage(self):
+    def test_model_without_deps_clears_lineage(self):
         source = _make_source()
         model = _make_mock_model(depends_on=set())
 
         workunits = _run_project(source, {"star.dim_developer": model}, {})
 
-        assert _upstream_lineage_of(workunits, DIM_DEVELOPER_URN) == []
+        assert [
+            a.upstreams for a in _upstream_lineage_of(workunits, DIM_DEVELOPER_URN)
+        ] == [[]]
 
-    def test_model_whose_only_dep_is_dropped_emits_no_lineage(self):
+    def test_model_whose_only_dep_is_dropped_clears_lineage(self):
         """The only dep is an undeclared table on an unresolved platform, so it is
-        dropped and nothing is emitted that would clear an old unknown-platform edge."""
+        dropped, and the empty aspect clears an old unknown-platform edge."""
         source = _make_source({"target_platform": None})
         model = _make_mock_model(depends_on={"raw.undeclared"})
 
@@ -2969,12 +2963,38 @@ class TestZeroUpstreams:
             connection_type=None,  # type: ignore[arg-type]
         )
 
-        assert _upstream_lineage_of(workunits, DIM_DEVELOPER_URN) == []
+        assert [
+            a.upstreams for a in _upstream_lineage_of(workunits, DIM_DEVELOPER_URN)
+        ] == [[]]
         assert source.report.num_upstreams_dropped_unresolved_platform == 1
         assert list(source.report.upstreams_dropped_unresolved_platform) == [
             "star.dim_developer -> raw.undeclared"
         ]
         assert source.report.num_undeclared_upstream_refs == 0
+
+    @pytest.mark.parametrize("kind_name", ["SEED", "EXTERNAL"])
+    def test_seed_and_external_models_are_not_cleared(self, kind_name: str) -> None:
+        # No resolved platform, so an external model gets no warehouse edge
+        # either and would otherwise have nothing to emit.
+        source = _make_source({"target_platform": None})
+        model = _make_mock_model(depends_on=set(), kind_name=kind_name)
+
+        workunits = _run_project(
+            source,
+            {"star.dim_developer": model},
+            {},
+            connection_type=None,  # type: ignore[arg-type]
+        )
+
+        assert _upstream_lineage_of(workunits, DIM_DEVELOPER_URN) == []
+
+    def test_no_lineage_emitted_when_lineage_is_off(self):
+        source = _make_source({"include_lineage": False})
+        model = _make_mock_model(depends_on=set())
+
+        workunits = _run_project(source, {"star.dim_developer": model}, {})
+
+        assert _upstream_lineage_of(workunits, DIM_DEVELOPER_URN) == []
 
 
 class TestMixedGatewayResolution:

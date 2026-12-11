@@ -32,6 +32,7 @@ ENV_SUFFIX_TARGET_CATALOG = "catalog"
 # of kind → subtype mappings lives in MODEL_KIND_TO_SUBTYPE (sqlmesh_config).
 MODEL_KIND_EXTERNAL = "EXTERNAL"
 MODEL_KIND_EMBEDDED = "EMBEDDED"
+MODEL_KIND_SEED = "SEED"
 
 # Container / dataset subtypes.
 SUBTYPE_DATABASE = "Database"

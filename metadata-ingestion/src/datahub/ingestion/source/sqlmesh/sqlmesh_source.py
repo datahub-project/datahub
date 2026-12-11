@@ -49,6 +49,7 @@ from datahub.ingestion.source.sqlmesh.constants import (
     DATASET_NAME_DELIMITER,
     DEFAULT_GATEWAY,
     ENV_SUFFIX_TARGET_SCHEMA,
+    MODEL_KIND_SEED,
     PROP_FINGERPRINT_STALE,
     SNOWFLAKE_PLATFORM,
     SQLMESH_DISPLAY_NAME,
@@ -666,6 +667,18 @@ class SqlmeshSource(
             combined_upstreams = self._with_warehouse_upstream(
                 combined_upstreams, sqlmesh_urn, warehouse_urn, model, effective
             )
+
+        # A model left with no upstreams still gets a lineage aspect, an empty
+        # one, so lineage from earlier runs is cleared. Seed and external models
+        # declare no upstreams in the project, so any lineage they have isn't
+        # SQLMesh's to clear.
+        if (
+            combined_upstreams is None
+            and self.config.include_lineage
+            and not is_external
+            and self._get_kind_name(model) != MODEL_KIND_SEED
+        ):
+            combined_upstreams = UpstreamLineageClass(upstreams=[])
 
         # Emit status FIRST so the MAE consumer can always hydrate the entity,
         # even if it processes this MCL before other aspects are committed.
