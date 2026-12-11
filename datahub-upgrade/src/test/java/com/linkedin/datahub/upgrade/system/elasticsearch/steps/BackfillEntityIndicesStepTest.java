@@ -722,4 +722,58 @@ public class BackfillEntityIndicesStepTest {
     assertEquals(
         IncrementalReindexState.getStatus(persistedState(), alias), Optional.of(Status.FAILED));
   }
+
+  @Test
+  public void testUnmanagedPendingFillIsSkippedAndRowPreserved() throws Exception {
+    // Switching entityIndex.mode from v3 back to v2 leaves _v3 fill rows in Phase 1 state while
+    // getAllReindexConfigs only returns V2 indices. Skip those rows without failing or dropping
+    // their progress so a later return to v3 can resume.
+    ReindexConfig v2Config = mock(ReindexConfig.class);
+    when(v2Config.name()).thenReturn("datasetindex_v2");
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v2Config));
+
+    String firstEntity = entityNames.get(0);
+    String cursorUrn = "urn:li:" + firstEntity + ":checkpoint";
+    Map<String, String> state =
+        IncrementalReindexState.setBackfillPending(null, alias, alias, 1000L);
+    state =
+        IncrementalReindexState.setBackfillCheckpoint(
+            state, alias, new BackfillCheckpoint(firstEntity, cursorUrn, 5L, 0L));
+    seedPhase1(state);
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(loader, never()).load(any(), any(), any(), any(), any());
+    verify(entityService, never()).ingestProposal(any(), any(), any(), anyBoolean());
+    assertEquals(
+        IncrementalReindexState.getStatus(persistedState(), alias),
+        Optional.of(Status.BACKFILL_IN_PROGRESS));
+    assertEquals(
+        IncrementalReindexState.getBackfillCheckpoint(persistedState(), alias)
+            .map(BackfillCheckpoint::cursorUrn),
+        Optional.of(cursorUrn));
+  }
+
+  @Test
+  public void testUnmanagedPendingFillIsSkippedWhileManagedPeerCompletes() throws Exception {
+    String unmanagedAlias =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(opContext, "unmanaged_group");
+    Map<String, String> state =
+        IncrementalReindexState.setBackfillPending(null, unmanagedAlias, unmanagedAlias, 1000L);
+    state = IncrementalReindexState.setBackfillPending(state, alias, alias, 1000L);
+    seedPhase1(state);
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertEquals(
+        IncrementalReindexState.getStatus(persistedState(), unmanagedAlias),
+        Optional.of(Status.BACKFILL_PENDING));
+    assertEquals(
+        IncrementalReindexState.getStatus(persistedState(), alias), Optional.of(Status.COMPLETED));
+  }
 }

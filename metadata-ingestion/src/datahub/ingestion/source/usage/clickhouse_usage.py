@@ -104,6 +104,7 @@ class ClickHouseUsageConfig(ClickHouseConfig, BaseUsageConfig, EnvConfigMixin):
 )
 @capability(SourceCapability.DATA_PROFILING, "Optionally enabled via configuration")
 @capability(SourceCapability.USAGE_STATS, "Enabled by default to get usage stats")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class ClickHouseUsageSource(Source):
     """
     Source that extracts usage statistics from ClickHouse by analyzing system.query_log.

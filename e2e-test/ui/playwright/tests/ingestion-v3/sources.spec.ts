@@ -3,7 +3,7 @@ import { test, expect } from '../../fixtures/base-test';
 import { IngestionV3Page } from '../../pages/ingestion/v3/ingestion-v3.page';
 import { generateRandomString, withRandomSuffix } from '../../utils/random';
 import { INGESTION_CLI_VERSION } from '../../utils/constants';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 // Pre-seeded source names from tests/ingestion-v3/fixtures/data.json
 const EXECUTE_SOURCE = 'playwright v3 execute source';
@@ -93,28 +93,36 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.expectSourceNotVisible(updatedSourceName);
   });
 
-  test('create and run an ingestion source', { tag: [TestTag.P0, DomainTag.Ingestion] }, async ({ cleanup }) => {
-    test.slow();
+  test(
+    'create and run an ingestion source',
+    { tag: [TestTag.P0, DomainTag.Ingestion, Requires.DockerFreeInvestigation] },
+    async ({ cleanup }) => {
+      test.slow();
 
-    const sourceName = withRandomSuffix('create and run source');
+      const sourceName = withRandomSuffix('create and run source');
 
-    const sourceUrn = await ingestionPage.sourcesTab.createIngestionSource(sourceName, {
-      sourceType: 'Custom',
-      fillForm: async () => {
-        await ingestionPage.sourcesTab.customSource.fillForm();
-      },
-      shouldRun: true,
-      cliVersion: INGESTION_CLI_VERSION,
-    });
-    cleanup.track(sourceUrn);
-  });
+      const sourceUrn = await ingestionPage.sourcesTab.createIngestionSource(sourceName, {
+        sourceType: 'Custom',
+        fillForm: async () => {
+          await ingestionPage.sourcesTab.customSource.fillForm();
+        },
+        shouldRun: true,
+        cliVersion: INGESTION_CLI_VERSION,
+      });
+      cleanup.track(sourceUrn);
+    },
+  );
 
-  test('execute an ingestion source', { tag: [TestTag.P0, DomainTag.Ingestion] }, async () => {
-    test.slow();
+  test(
+    'execute an ingestion source',
+    { tag: [TestTag.P0, DomainTag.Ingestion, Requires.DockerFreeInvestigation] },
+    async () => {
+      test.slow();
 
-    await ingestionPage.sourcesTab.runIngestionSource(EXECUTE_SOURCE_URN, EXECUTE_SOURCE);
-    await ingestionPage.sourcesTab.expectSourceStatusContains(EXECUTE_SOURCE, 'Success');
-  });
+      await ingestionPage.sourcesTab.runIngestionSource(EXECUTE_SOURCE_URN, EXECUTE_SOURCE);
+      await ingestionPage.sourcesTab.expectSourceStatusContains(EXECUTE_SOURCE, 'Success');
+    },
+  );
 
   test('search for an ingestion source', { tag: [DomainTag.Ingestion] }, async () => {
     // Quotes select the exact template, so the shared tokens do not keep the other source.

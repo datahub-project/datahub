@@ -263,6 +263,12 @@
         "field" : "title"
       } ]
     },
+    "customFabricType" : {
+      "queryFields" : [ {
+        "boost" : 1.0,
+        "field" : "note"
+      } ]
+    },
     "dashboard" : {
       "queryFields" : [ {
         "boost" : 0.5,
@@ -555,6 +561,9 @@
       }, {
         "boost" : 0.5,
         "field" : "tags"
+      }, {
+        "boost" : 1.0,
+        "field" : "description"
       }, {
         "boost" : 0.5,
         "field" : "glossaryTerms"

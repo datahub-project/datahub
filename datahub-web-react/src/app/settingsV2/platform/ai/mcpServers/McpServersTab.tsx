@@ -9,6 +9,7 @@ import { Column } from '@components/components/Table/types';
 
 import { useAvailableAgentTools, useAvailableAgents } from '@app/context/agents/toolDefinitions';
 import { McpConnectCard } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard';
+import { writeToClipboard } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
 import { McpServerModal } from '@app/settingsV2/platform/ai/mcpServers/McpServerModal';
 import { McpServerScopePill } from '@app/settingsV2/platform/ai/mcpServers/McpServerScopePill';
 import { McpSingleServerCard } from '@app/settingsV2/platform/ai/mcpServers/McpServersTab.components';
@@ -107,11 +108,16 @@ type McpServersTabProps = {
     setShowCreateModal: (show: boolean) => void;
 };
 
+// A long connection URL would otherwise widen its column and push Scope, Enabled and Edit out of
+// the table, so the URL is capped and ellipsized (its full text is the title).
+const URL_COLUMN_MAX_WIDTH = '280px';
+
 const UrlCell = styled.div`
     display: flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
+    max-width: ${URL_COLUMN_MAX_WIDTH};
     font-family: monospace;
     font-size: 12px;
 `;
@@ -149,9 +155,9 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
     const globalEnabled = mcpSettings?.enabled ?? true;
     const rows = transformServersToRows(mcpSettings?.servers, mcpSettings?.defaultMcpServerOverrides);
     const [defaultRow] = rows;
-    // Without scoped servers the page shows one switch, so /mcp is on only while both the master
-    // switch and the default server's own flag are; turning it on sets both.
-    const singleServerEnabled = globalEnabled && defaultRow.enabled;
+    // /mcp is on only while both the master switch and the default server's own flag are. Without
+    // scoped servers the page shows one switch for both; turning it on sets both.
+    const defaultServerEnabled = globalEnabled && defaultRow.enabled;
     const defaultToolItems = resolveEnabledToolItems(defaultRow.config, catalog, agents);
     const scopedSlugs = rows.flatMap((row) => (!row.isDefault && row.slug ? [row.slug] : []));
     // Search skips a View it can't find, so a server whose View was deleted searches all data.
@@ -181,7 +187,8 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
                 {items.slice(0, MAX_TOOL_PILLS).map(pill)}
                 {hidden.length > 0 && (
                     <Tooltip title={<PillCell>{hidden.map(pill)}</PillCell>}>
-                        <TooltipWrapper>
+                        {/* Focusable, so keyboard users can open the tooltip too. */}
+                        <TooltipWrapper tabIndex={0}>
                             <Pill label={`+${hidden.length}`} color="gray" size="sm" clickable />
                         </TooltipWrapper>
                     </Tooltip>
@@ -191,8 +198,11 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
     };
 
     const handleCopyUrl = (url: string) => {
-        navigator.clipboard?.writeText(url);
-        toast.success(t('platform.ai.mcpServers.urlCopied'));
+        writeToClipboard(url).then((copied) =>
+            copied
+                ? toast.success(t('platform.ai.mcpServers.urlCopied'))
+                : toast.error(t('platform.ai.mcpServers.urlCopyFailed')),
+        );
     };
 
     const columns: Column<McpServerRow>[] = [
@@ -215,6 +225,7 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
         {
             title: t('platform.ai.mcpServers.columnConnectionUrl'),
             key: 'connectionUrl',
+            maxWidth: URL_COLUMN_MAX_WIDTH,
             render: (record) => (
                 <UrlCell>
                     <UrlText title={record.connectionUrl}>
@@ -242,6 +253,7 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
                   {
                       title: t('platform.ai.mcpServers.columnView'),
                       key: 'view',
+                      minWidth: '160px',
                       render: (record: McpServerRow) => <McpServerScopePill server={record} />,
                   },
               ]
@@ -254,6 +266,8 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
             render: (record) => (
                 <Switch
                     label=""
+                    aria-labelledby={undefined}
+                    aria-label={record.name}
                     isChecked={record.enabled}
                     onChange={() => handleToggleEnabled(record)}
                     data-testid={`mcp-server-toggle-${record.id}`}
@@ -333,6 +347,8 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
                         </MasterSwitchText>
                         <Switch
                             label=""
+                            aria-labelledby={undefined}
+                            aria-label={t('platform.ai.mcpServers.masterSwitchLabel')}
                             isChecked={globalEnabled}
                             onChange={(e) => {
                                 // Enabling applies immediately; disabling asks first.
@@ -350,6 +366,9 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
                                 data={rows}
                                 isLoading={loading}
                                 showHeader
+                                // Scrolls sideways on a narrow screen instead of clipping the Enabled
+                                // switch and Edit action off the right edge.
+                                isScrollable
                                 rowKey="id"
                             />
                         </TableSection>
@@ -358,7 +377,7 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
             ) : (
                 <McpSingleServerCard
                     server={defaultRow}
-                    enabled={singleServerEnabled}
+                    enabled={defaultServerEnabled}
                     loading={loading && !mcpSettings}
                     onToggle={(enabled) => {
                         // Enabling applies immediately; disabling asks first.
@@ -371,7 +390,8 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
                 />
             )}
 
-            {(scopedServersEnabled ? globalEnabled : singleServerEnabled && !!mcpSettings) && <McpConnectCard />}
+            {/* The connect card sets clients up for /mcp, so it shows only while /mcp is on. */}
+            {defaultServerEnabled && !!mcpSettings && <McpConnectCard />}
 
             <ConfirmationModal
                 isOpen={confirmingDisable}

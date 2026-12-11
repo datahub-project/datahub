@@ -185,9 +185,37 @@ You can enable notifications in the following scenarios:
 - You are assigned to a new change proposal
 - A proposal you are assigned to is approved or denied
 
-Via **Slack** and **Email**.
+Via **Slack**, **Microsoft Teams** and **Email**.
 
 To enable notifications, navigate to **Settings > My Notifications**.
+
+### Daily Proposal Digest
+
+:::caution Public Beta
+The daily proposal digest is in Public Beta. Features, UI, and configuration options are subject to change.
+:::
+
+Admins can choose how often people are notified about proposals assigned to them. In **Settings > Notifications**, the **Proposal notifications** setting offers two options:
+
+- **Immediate** (default): each assigned person is notified about each proposal as it is raised, and again when it is approved or denied.
+- **Daily**: each assigned person gets at most one digest a day instead of a notification per proposal.
+
+The setting is shown to users with the `Manage Global Settings` privilege. It is stored in the global settings as `defaultProposalNotificationCadence` (`IMMEDIATE` or `DAILY`; unset means `IMMEDIATE`).
+
+With **Daily** selected:
+
+- Users assigned to a proposal, either directly or through a role, no longer get the per-proposal "new proposal" and "proposal approved or denied" notifications for proposals they did not raise or decide, on any of their channels (email, Slack, Microsoft Teams). The digest delivers them instead, on the channels where they have those notifications turned on.
+- The digest runs once a day, at 02:00 UTC by default, and covers the 24 hours before the hour it starts in. It lists the proposals raised in the window as **New**, the ones approved or denied in it as **Decided**, and the person's other open proposals as **Also pending**. A digest only lists proposals the person can view, by the same rule as the proposals inbox. **New** and **Also pending** go to the channels where the person has "new proposal" notifications on, and **Decided** to the channels where they have "proposal approved or denied" notifications on. A person gets a digest only when, after these checks, a proposal assigned to them was raised or decided in the window; a channel that would get nothing new or decided gets no digest.
+- Proposals a person raised themselves are not listed as new or pending for them, and neither are decisions they made or decisions on their own proposals.
+- These notifications are still sent right away: the update to the person who raised a proposal when it is approved or denied, the new proposal and proposal approved or denied notifications to an assigned person who raised the proposal, the proposal approved or denied notification to an assigned person who made the decision, notifications to an assigned group's own channel, and the organization-wide proposal notifications channel. Members of an assigned group do not get a personal digest.
+- In **Settings > My Notifications**, the affected notification types show the note "Your organization sends these as a daily digest."
+- The digest covers tag, glossary term, owner, domain, structured property, description and lifecycle stage proposals, and proposals to create glossary terms and term groups.
+
+The digest does not catch up on missed notifications. Notifications skipped while the setting was **Daily** are not sent after switching back to **Immediate**, and a digest that fails to send, or a day the digest does not run, is not retried later.
+
+:::note
+The **Proposal notifications** setting is available on DataHub Cloud v2.5.0 and later. On-prem, it needs a v2.5.0 image. It is on by default from `acryl-datahub` Helm chart 2.0.180, and admins can turn it off with the Helm value `global.datahub.notifications.proposalCadence.enabled: false`. On charts 2.0.165 to 2.0.179 it is off unless that value is set to `true`. Where the setting is not available, every proposal notification is sent immediately.
+:::
 
 ## Creating Proposals via API
 

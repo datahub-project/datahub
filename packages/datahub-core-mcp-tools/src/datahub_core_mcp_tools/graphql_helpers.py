@@ -399,12 +399,14 @@ def execute_write(
         )
     except ToolError:
         raise
-    except GraphError as e:
-        raise ToolError(
-            f"DataHub rejected {operation_name}: {_graph_error_text(e)}"
-        ) from e
     except Exception as e:
         status = http_status(e)
+        # The SDK raises an HTTP failure as OperationalError, a GraphError too,
+        # so only a GraphError with no HTTP status carries GMS's GraphQL errors.
+        if isinstance(e, GraphError) and status is None:
+            raise ToolError(
+                f"DataHub rejected {operation_name}: {_graph_error_text(e)}"
+            ) from e
         if status is not None and status < 500:
             raise ToolError(describe_datahub_error(e)) from e
         raise ToolError(

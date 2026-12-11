@@ -13,9 +13,11 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.AndFilterInput;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.FacetFilterInput;
+import com.linkedin.datahub.graphql.generated.GenericEntity;
 import com.linkedin.datahub.graphql.generated.SearchAcrossEntitiesInput;
 import com.linkedin.datahub.graphql.generated.SearchFlags;
 import com.linkedin.datahub.graphql.generated.SearchResults;
@@ -25,11 +27,14 @@ import com.linkedin.datahub.graphql.generated.SortOrder;
 import com.linkedin.datahub.graphql.generated.VersionSet;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.models.PartialEntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
+import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
@@ -42,6 +47,7 @@ import com.linkedin.view.DataHubViewType;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
@@ -54,11 +60,12 @@ public class VersionsSearchResolverTest {
 
   private static final SearchAcrossEntitiesInput BASIC_INPUT =
       new SearchAcrossEntitiesInput(
-          List.of(EntityType.DATASET), "", 0, 10, null, null, null, null, null);
+          List.of(EntityType.DATASET), null, "", 0, 10, null, null, null, null, null);
 
   private static final SearchAcrossEntitiesInput COMPLEX_INPUT =
       new SearchAcrossEntitiesInput(
           List.of(EntityType.CHART, EntityType.DATASET),
+          null,
           "query",
           2,
           5,
@@ -268,13 +275,111 @@ public class VersionsSearchResolverTest {
     assertThrows(CompletionException.class, () -> resolver.get(mockEnv).join());
   }
 
-  private EntityClient initMockEntityClient() throws Exception {
+  private static final String PLUGIN_VERSION_SET_URN = "urn:li:versionSet:(my_set,pluginThing)";
+  private static final Urn PLUGIN_ENTITY = UrnUtils.getUrn("urn:li:pluginThing:(a,PROD)");
+
+  @Test
+  public void testPluginTypeVersionSetSearchesItsRegistryType() throws Exception {
+    final EntityClient client = initMockEntityClient(PLUGIN_ENTITY);
+
+    final SearchResults result =
+        versionsSearch(client, PLUGIN_VERSION_SET_URN, namesInput(null)).get();
+
+    verifySearchedEntityNames(client, List.of("pluginThing"));
+    final GenericEntity hit = (GenericEntity) result.getSearchResults().get(0).getEntity();
+    assertEquals(hit.getUrn(), PLUGIN_ENTITY.toString());
+    assertEquals(hit.getEntityName(), "pluginThing");
+  }
+
+  @Test
+  public void testEntityTypeNamesReplaceTheDerivedType() throws Exception {
+    // As with types: names the caller gives are searched instead of the set's own type, still
+    // filtered to this version set, so they narrow or miss but never add the set's type to them.
+    EntityClient client = initMockEntityClient();
+    versionsSearch(client, PLUGIN_VERSION_SET_URN, namesInput(List.of("pluginThing"))).get();
+    verifySearchedEntityNames(client, List.of("pluginThing"));
+
+    client = initMockEntityClient();
+    versionsSearch(client, PLUGIN_VERSION_SET_URN, namesInput(List.of("dataset"))).get();
+    verifySearchedEntityNames(client, List.of(Constants.DATASET_ENTITY_NAME));
+  }
+
+  @Test
+  public void testUnsupportedEntityTypeNameIsRejected() throws Exception {
+    final EntityClient client = initMockEntityClient();
+    assertThrows(
+        ValidationException.class,
+        () -> versionsSearch(client, PLUGIN_VERSION_SET_URN, namesInput(List.of("notAType"))));
+    Mockito.verifyNoInteractions(client);
+  }
+
+  @Test
+  public void testStockTypeVersionSetWithoutTypesSearchesItsType() throws Exception {
+    final EntityClient client = initMockEntityClient();
+    versionsSearch(client, VERSION_SET_URN, namesInput(null)).get();
+    verifySearchedEntityNames(client, List.of(Constants.DATASET_ENTITY_NAME));
+  }
+
+  private static java.util.concurrent.CompletableFuture<SearchResults> versionsSearch(
+      final EntityClient client,
+      final String versionSetUrn,
+      final SearchAcrossEntitiesInput input) {
+    final QueryContext context = pluginRegistryContext();
+    final DataFetchingEnvironment env = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(env.getArgument(Mockito.eq("input"))).thenReturn(input);
+    Mockito.when(env.getContext()).thenReturn(context);
+    final VersionSet versionSet = new VersionSet();
+    versionSet.setUrn(versionSetUrn);
+    Mockito.when(env.getSource()).thenReturn(versionSet);
+    return new VersionsSearchResolver(client, Mockito.mock(ViewService.class)).get(env);
+  }
+
+  private static SearchAcrossEntitiesInput namesInput(final List<String> entityTypeNames) {
+    final SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setQuery("*");
+    input.setStart(0);
+    input.setCount(10);
+    input.setEntityTypeNames(entityTypeNames);
+    return input;
+  }
+
+  /** The stock registry, plus a type a model plugin defines. */
+  private static QueryContext pluginRegistryContext() {
+    final QueryContext context = getMockAllowContext();
+    final OperationContext operationContext = Mockito.spy(context.getOperationContext());
+    final EntityRegistry registry = Mockito.spy(operationContext.getEntityRegistry());
+    final PartialEntitySpec pluginSpec = Mockito.mock(PartialEntitySpec.class);
+    Mockito.when(pluginSpec.getName()).thenReturn("pluginThing");
+    Mockito.doReturn(Optional.of(pluginSpec)).when(registry).findEntitySpec("pluginThing");
+    Mockito.when(operationContext.getEntityRegistry()).thenReturn(registry);
+    Mockito.when(context.getOperationContext()).thenReturn(operationContext);
+    return context;
+  }
+
+  private static void verifySearchedEntityNames(
+      final EntityClient client, final List<String> entityNames) throws Exception {
+    Mockito.verify(client, Mockito.times(1))
+        .searchAcrossEntities(
+            any(OperationContext.class),
+            Mockito.eq(entityNames),
+            anyString(),
+            any(Filter.class),
+            anyInt(),
+            anyInt(),
+            anyList());
+  }
+
+  private static EntityClient initMockEntityClient(final Urn... hits) throws Exception {
     EntityClient client = Mockito.mock(EntityClient.class);
 
+    final SearchEntityArray entities = new SearchEntityArray();
+    for (final Urn hit : hits) {
+      entities.add(new SearchEntity().setEntity(hit));
+    }
     SearchResult result =
         new SearchResult()
-            .setEntities(new SearchEntityArray())
-            .setNumEntities(0)
+            .setEntities(entities)
+            .setNumEntities(hits.length)
             .setFrom(0)
             .setPageSize(0)
             .setMetadata(new SearchResultMetadata());

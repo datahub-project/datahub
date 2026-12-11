@@ -20,9 +20,18 @@ from datahub.ingestion.agent.verdicts import (
     ProbeReadFailed,
 )
 from datahub.ingestion.source.fivetran.config import FivetranSourceConfig
-from datahub.ingestion.source.fivetran.fivetran_log_db_reader import FivetranLogDbReader
+from datahub.ingestion.source.fivetran.fivetran_log_db_reader import (
+    COLUMN_LINEAGE_TRUNCATED_TITLE,
+    FivetranLogDbReader,
+)
 from datahub.ingestion.source.fivetran.fivetran_probe import FivetranMetadataProbe
 from tests.unit.fivetran import fivetran_probe_fixtures as fixtures
+from tests.unit.fivetran.fivetran_log_duckdb import (
+    SNOWFLAKE_DESTINATION_CONFIG,
+    LogConnector,
+    create_log,
+    log_engine_on,
+)
 from tests.unit.fivetran.fivetran_probe_fixtures import db_recipe, mocked_log_db
 
 
@@ -698,3 +707,44 @@ def test_a_case_only_miss_names_the_listed_spelling(engine: MagicMock) -> None:
     with _probe(db_recipe()) as probe, pytest.raises(ProbeArgumentError) as raised:
         probe.connector_tables("SALES_PG")
     assert "sales_pg" in str(raised.value)
+
+
+def test_hybrid_probe_readers_share_one_report_lock(engine: MagicMock) -> None:
+    recipe = db_recipe(log_source="rest_api", api_config=_API)
+    with _probe(recipe) as probe:
+        assert probe._rest_reader()._report_lock is probe._db()._report_lock
+
+
+_WIDE = LogConnector(
+    connection_id="wide_connection_id",
+    connection_name="wide_connection",
+    index=1,
+    num_tables=20,
+    columns_per_table=10,
+)
+
+
+@pytest.mark.parametrize(
+    "max_column_lineage_per_connector, warned",
+    [pytest.param(150, True, id="over"), pytest.param(200, False, id="exactly_at")],
+)
+def test_connector_tables_warns_when_column_lineage_is_truncated(
+    max_column_lineage_per_connector: int, warned: bool
+) -> None:
+    """The probe reports the column-lineage limit as ingestion does: once when
+    the connector's 200 column pairs exceed it, not when they exactly fill it."""
+    recipe = db_recipe(
+        fivetran_log_config={
+            "destination_platform": "snowflake",
+            "snowflake_destination_config": SNOWFLAKE_DESTINATION_CONFIG,
+        },
+        max_column_lineage_per_connector=max_column_lineage_per_connector,
+    )
+    with log_engine_on(create_log([_WIDE])), _probe(recipe) as probe:
+        probe.connector_tables(_WIDE.connection_id)
+        truncation = [
+            w
+            for w in _warnings_of(probe)
+            if w.startswith(f"{COLUMN_LINEAGE_TRUNCATED_TITLE}:")
+        ]
+    assert len(truncation) == (1 if warned else 0)
