@@ -294,6 +294,7 @@ public class PlatformInstanceRegistryController {
                     .instance(c.getInstance())
                     .env(c.getEnv())
                     .state(c.getState())
+                    .normalizerVersion(c.getNormalizerVersion())
                     .build())
         .toList();
   }
@@ -334,7 +335,9 @@ public class PlatformInstanceRegistryController {
           .append('|')
           .append(e.getEnv() == null ? "" : e.getEnv())
           .append('|')
-          .append(e.getState());
+          .append(e.getState())
+          .append('|')
+          .append(e.getNormalizerVersion() == null ? "" : e.getNormalizerVersion());
     }
     return Snapshot.builder()
         .version(ConnectionKeys.sha256Hex(canonical.toString()).substring(0, 16))
@@ -387,5 +390,11 @@ public class PlatformInstanceRegistryController {
 
     /** ACTIVE, or RETIRED: no pipeline presents it, but it still resolves until replaced. */
     String state;
+
+    /**
+     * The key rules version the claim was built with, or null when it was written by hand. A client
+     * on other rules reports these claims: it may build another key for their servers.
+     */
+    @Nullable Integer normalizerVersion;
   }
 }

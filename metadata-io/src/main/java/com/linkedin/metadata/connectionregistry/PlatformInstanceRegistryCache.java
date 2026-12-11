@@ -242,6 +242,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
         .env(FabricTypeNames.get(info, "env"))
         .state(info.getState().name())
         .claimedBy(info.hasClaimedBy() ? List.copyOf(info.getClaimedBy()) : List.of())
+        .normalizerVersion(info.getNormalizerVersion())
         .build();
   }
 
@@ -271,6 +272,9 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
 
     /** Pipelines that presented this connection on their last run. */
     List<String> claimedBy;
+
+    /** The key rules version the claim was built with, or null when it was written by hand. */
+    @Nullable Integer normalizerVersion;
 
     /** The connection entity id: sha256 of platform | namespace. */
     public String getKey() {

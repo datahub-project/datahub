@@ -368,6 +368,7 @@ public class PlatformInstanceRegistryControllerTest {
         .instance("core")
         .env("PROD")
         .claimedBy(claimedBy)
+        .normalizerVersion(1)
         .build();
   }
 
@@ -385,6 +386,21 @@ public class PlatformInstanceRegistryControllerTest {
     assertEquals(first.getVersion(), reordered.getVersion());
     assertEquals(first.getEntries(), reordered.getEntries());
     assertNotEquals(first.getVersion(), changed.getVersion());
+    // A producer rebuilding its claim with new key rules changes what clients warn about.
+    assertNotEquals(
+        first.getVersion(),
+        PlatformInstanceRegistryController.buildSnapshot(
+                List.of(
+                    Entry.builder()
+                        .platform("snowflake")
+                        .key("a")
+                        .instance("prod_a")
+                        .env("PROD")
+                        .normalizerVersion(2)
+                        .build(),
+                    b),
+                true)
+            .getVersion());
     assertNotEquals(
         first.getVersion(),
         PlatformInstanceRegistryController.buildSnapshot(List.of(a, b), false).getVersion());
@@ -419,6 +435,7 @@ public class PlatformInstanceRegistryControllerTest {
                 .key("b".repeat(64))
                 .instance("core")
                 .env("PROD")
+                .normalizerVersion(1)
                 .build()));
   }
 

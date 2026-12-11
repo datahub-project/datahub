@@ -62,4 +62,11 @@ record DataPlatformConnectionInfo {
    * workspaces, so it only ever suggests a match for an operator to confirm.
    */
   fingerprints: array[string] = []
+
+  /**
+   * The version of the connection key rules that built connectionNamespace. A consumer on other
+   * rules can build a different key for the same server and miss the claim, so it reports claims
+   * built by another version instead of missing them silently. Absent on claims written by hand.
+   */
+  normalizerVersion: optional int
 }

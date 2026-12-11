@@ -144,6 +144,7 @@ def test_snapshot_with_hidden_claims_is_reported() -> None:
 
     assert not resolver.report.snapshot_complete
 
+
 def test_drift_on_one_server_is_reported_once_whatever_the_label() -> None:
     resolver = _resolver([_entry("postgres", "db.example.com", "pg_a")])
 
@@ -153,3 +154,18 @@ def test_drift_on_one_server_is_reported_once_whatever_the_label() -> None:
         )
 
     assert [m.split(":", 1)[0] for m in resolver.report.drift] == ["table lineage"]
+
+
+def test_claims_keyed_by_another_normalizer_are_counted() -> None:
+    entry = _entry("postgres", "db.example.com", "pg_a")
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {**entry, "normalizerVersion": NORMALIZER_VERSION},
+                {**entry, "key": "other", "normalizerVersion": NORMALIZER_VERSION + 1},
+            ],
+        }
+    )
+
+    assert resolver.report.claims_from_other_normalizer == 1

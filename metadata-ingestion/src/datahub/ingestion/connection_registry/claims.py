@@ -34,6 +34,7 @@ from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.connection_registry.namespace import (
+    NORMALIZER_VERSION,
     ConnectionKey,
 )
 from datahub.ingestion.graph.client import ClaimedConnectionUrns
@@ -270,6 +271,7 @@ def _desired_claim(
         origin=origin,
         state=DataPlatformConnectionClaimStateClass.ACTIVE,
         fingerprints=sorted(fingerprints),
+        normalizerVersion=NORMALIZER_VERSION,
     )
 
 
