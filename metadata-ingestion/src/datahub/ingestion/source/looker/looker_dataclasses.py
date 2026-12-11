@@ -2,9 +2,10 @@ import glob
 import logging
 import pathlib
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from datahub.ingestion.source.looker.looker_connection import LookerConnectionDefinition
+from datahub.ingestion.source.looker.looker_constant import IMPORTED_PROJECTS
 from datahub.ingestion.source.looker.looker_template_language import (
     load_and_preprocess_file,
 )
@@ -42,6 +43,34 @@ def _is_dashboard_file(path: str) -> bool:
     return path.endswith((".dashboard", ".dashboard.lookml", ".dashboard.lkml"))
 
 
+def _is_in_imported_project(
+    file_path: pathlib.Path,
+    project_root: pathlib.Path,
+    resolved_project_name: str,
+    base_projects_folder: Dict[str, pathlib.Path],
+) -> bool:
+    """Returns True if ``file_path`` lies under an imported-project subfolder of ``project_root``."""
+    resolved_file = file_path.resolve()
+    resolved_root = project_root.resolve()
+    try:
+        rel_parts = resolved_file.relative_to(resolved_root).parts
+    except ValueError:
+        rel_parts = ()
+    if rel_parts and rel_parts[0] == IMPORTED_PROJECTS:
+        return True
+    for other_project, other_folder in base_projects_folder.items():
+        if other_project == resolved_project_name:
+            continue
+        other_root = other_folder.resolve()
+        if other_root == resolved_root:
+            continue
+        if resolved_root in other_root.parents and (
+            resolved_file == other_root or other_root in resolved_file.parents
+        ):
+            return True
+    return False
+
+
 @dataclass
 class LookerModel:
     connection: str
@@ -50,6 +79,9 @@ class LookerModel:
     resolved_includes: List[ProjectInclude]
     # Views declared in the model file itself. Only their refinements are used.
     views: List[dict] = field(default_factory=list)
+    # Refinement sources (included files and inline model view declarations)
+    # in top-to-bottom model declaration order.
+    refinement_sources: List[Union[ProjectInclude, dict]] = field(default_factory=list)
 
     @staticmethod
     def from_looker_dict(
@@ -60,21 +92,46 @@ class LookerModel:
         path: str,
         source_config: LookMLSourceConfig,
         reporter: LookMLSourceReport,
+        declaration_order: Optional[List[Tuple[str, int]]] = None,
     ) -> "LookerModel":
         logger.debug(f"Loading model from {path}")
         connection = looker_model_dict["connection"]
         includes = looker_model_dict.get("includes", [])
-        resolved_includes = LookerModel.resolve_includes(
-            includes,
-            base_project_name,
-            root_project_name,
-            base_projects_folders,
-            path,
-            source_config,
-            reporter,
-            seen_so_far=set(),
-            traversal_path=pathlib.Path(path).stem,
-        )
+        views = looker_model_dict.get("views", [])
+        resolved_includes: List[ProjectInclude] = []
+        refinement_sources: List[Union[ProjectInclude, dict]] = []
+        if declaration_order is not None:
+            seen_so_far: Set[str] = set()
+            traversal_path = pathlib.Path(path).stem
+            for kind, idx in declaration_order:
+                if kind == "include" and idx < len(includes):
+                    batch = LookerModel.resolve_includes(
+                        [includes[idx]],
+                        base_project_name,
+                        root_project_name,
+                        base_projects_folders,
+                        path,
+                        source_config,
+                        reporter,
+                        seen_so_far=seen_so_far,
+                        traversal_path=traversal_path,
+                    )
+                    resolved_includes.extend(batch)
+                    refinement_sources.extend(batch)
+                elif kind == "view" and idx < len(views):
+                    refinement_sources.append(views[idx])
+        else:
+            resolved_includes = LookerModel.resolve_includes(
+                includes,
+                base_project_name,
+                root_project_name,
+                base_projects_folders,
+                path,
+                source_config,
+                reporter,
+                seen_so_far=set(),
+                traversal_path=pathlib.Path(path).stem,
+            )
         logger.debug(f"{path} has resolved_includes: {resolved_includes}")
         explores = looker_model_dict.get("explores", [])
 
@@ -107,7 +164,8 @@ class LookerModel:
             includes=includes,
             resolved_includes=resolved_includes,
             explores=explores,
-            views=looker_model_dict.get("views", []),
+            views=views,
+            refinement_sources=refinement_sources,
         )
 
     @staticmethod
@@ -180,6 +238,8 @@ class LookerModel:
                 glob_expr = str(pathlib.Path(path).parent / inc)
             # "**" matches an arbitrary number of directories in LookML
             # we also resolve these paths to absolute paths so we can de-dup effectively later on
+            resolved_project_root = pathlib.Path(resolved_project_folder)
+            is_wildcard = "*" in inc
             included_files = [
                 str(p.resolve())
                 for p in [
@@ -190,8 +250,18 @@ class LookerModel:
                     )
                 ]
                 # We don't want to match directories. The '**' glob can be used to
-                # recurse into directories.
+                # recurse into directories, but LookML wildcards do not traverse
+                # imported_projects/ folders (those require explicit //project/... includes).
                 if p.is_file()
+                and not (
+                    is_wildcard
+                    and _is_in_imported_project(
+                        p,
+                        resolved_project_root,
+                        resolved_project_name,
+                        base_projects_folder,
+                    )
+                )
             ]
             logger.debug(
                 f"traversal_path={traversal_path}, included_files = {included_files}, seen_so_far: {seen_so_far}"

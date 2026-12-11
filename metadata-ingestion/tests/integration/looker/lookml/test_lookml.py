@@ -31,7 +31,10 @@ from datahub.ingestion.source.looker.lookml_config import (
 )
 from datahub.ingestion.source.looker.lookml_refinement import LookerRefinementResolver
 from datahub.ingestion.source.looker.lookml_source import LookMLSource
-from datahub.metadata.schema_classes import UpstreamLineageClass
+from datahub.metadata.schema_classes import (
+    UpstreamLineageClass,
+    ViewPropertiesClass,
+)
 from datahub.sdk.entity import Entity
 from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
 from datahub.testing import mce_helpers
@@ -260,18 +263,22 @@ def test_lookml_refinement_view_parameters(pytestconfig, tmp_path, mock_time):
     } == {
         view_urn("orders"),
         view_urn("customers"),
+        view_urn("events"),
         view_urn("order_summary"),
+        view_urn("order_totals"),
+        view_urn("customer_orders_ndt"),
         view_urn("audit_mixin"),
     }
 
+    mcps = list(read_metadata_file(tmp_path / mce_out_file))
     upstreams_by_view = {
         mcp.entityUrn: [upstream.dataset for upstream in mcp.aspect.upstreams]
-        for mcp in read_metadata_file(tmp_path / mce_out_file)
+        for mcp in mcps
         if isinstance(mcp, MetadataChangeProposalWrapper)
         and isinstance(mcp.aspect, UpstreamLineageClass)
     }
     assert upstreams_by_view == {
-        # sql_table_name refined in a layer file, then in the model file
+        # sql_table_name refined in a layer file, then overridden later in the model file
         view_urn("orders"): [
             "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.orders_final,PROD)"
         ],
@@ -279,14 +286,36 @@ def test_lookml_refinement_view_parameters(pytestconfig, tmp_path, mock_time):
         view_urn("customers"): [
             "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.customers,PROD)"
         ],
+        # sql_table_name refined in the model file BEFORE events.layer.lkml is included,
+        # so the later include wins in top-to-bottom model declaration order
+        view_urn("events"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.events_from_layer,PROD)"
+        ],
         # derived_table sql refined in a plain .lkml file
         view_urn("order_summary"): [
             "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.orders,PROD)"
+        ],
+        # SQL-based derived_table refined with persist_for only keeps its original upstream
+        view_urn("order_totals"): [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.public.orders,PROD)"
+        ],
+        # Native derived_table refined with persist_for only keeps its explore_source upstream
+        view_urn("customer_orders_ndt"): [
+            "urn:li:dataset:(urn:li:dataPlatform:looker,model_1.explore.orders,PROD)"
         ],
         view_urn("audit_mixin"): [
             "urn:li:dataset:(urn:li:dataPlatform:postgres,db.public.audit_mixin,PROD)"
         ],
     }
+
+    materialized_by_view = {
+        mcp.entityUrn: mcp.aspect.materialized
+        for mcp in mcps
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and isinstance(mcp.aspect, ViewPropertiesClass)
+    }
+    assert materialized_by_view[view_urn("order_totals")] is True
+    assert materialized_by_view[view_urn("customer_orders_ndt")] is True
 
     golden_path = test_resources_dir / "refinement_view_parameters_golden.json"
     mce_helpers.check_golden_file(

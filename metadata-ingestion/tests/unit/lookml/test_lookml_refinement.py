@@ -338,3 +338,65 @@ def test_viewfile_loader_any_lkml_file(tmp_path: pathlib.Path) -> None:
     assert loaded_views("flights.model.lkml", allow_any_lkml_file=True) is None
     assert loaded_views("flights.dashboard.lkml", allow_any_lkml_file=True) is None
     assert reporter.warnings.total_elements == 0
+
+
+def test_malformed_layer_file_warns_and_ingests_base_view(
+    tmp_path: pathlib.Path,
+) -> None:
+    from datahub.ingestion.api.common import PipelineContext
+    from datahub.ingestion.api.workunit import MetadataWorkUnit
+    from datahub.ingestion.source.looker.lookml_source import LookMLSource
+    from datahub.metadata.schema_classes import UpstreamLineageClass
+
+    (tmp_path / "views").mkdir()
+    (tmp_path / "refinements").mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "views" / "orders.view.lkml").write_text(
+        "view: orders {\n"
+        "  sql_table_name: analytics.orders ;;\n"
+        "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+        "}\n"
+    )
+    (tmp_path / "refinements" / "broken.layer.lkml").write_text(
+        "view: +orders {\n  sql_table_name: analytics.broken ;;\n"
+    )
+    (tmp_path / "models" / "sales.model.lkml").write_text(
+        'connection: "my_connection"\n'
+        'include: "/views/orders.view.lkml"\n'
+        'include: "/refinements/broken.layer.lkml"\n'
+        "explore: orders {}\n"
+    )
+
+    source = LookMLSource(
+        LookMLSourceConfig.model_validate(
+            {
+                "base_folder": str(tmp_path),
+                "project_name": "my_project",
+                "process_refinements": True,
+                "connection_to_platform_map": {
+                    "my_connection": {
+                        "platform": "postgres",
+                        "default_db": "db",
+                        "default_schema": "public",
+                    }
+                },
+            }
+        ),
+        PipelineContext(run_id="malformed-layer-test"),
+    )
+    workunits = list(source.get_workunits())
+    orders_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:looker,my_project.view.orders,PROD)"
+    )
+    upstreams = {
+        wu.get_urn(): [u.dataset for u in aspect.upstreams]
+        for wu in workunits
+        if isinstance(wu, MetadataWorkUnit)
+        and (aspect := wu.get_aspect_of_type(UpstreamLineageClass)) is not None
+    }
+
+    assert upstreams[orders_urn] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.orders,PROD)"
+    ]
+    warnings = [f"{w.title} {w.message} {w.context}" for w in source.reporter.warnings]
+    assert any("broken.layer.lkml" in w for w in warnings), warnings

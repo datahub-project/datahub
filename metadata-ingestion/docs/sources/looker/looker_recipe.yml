@@ -22,4 +22,8 @@ source:
     # LookML Constants
     # lookml_constants:
     #   star_award_winner_year: "public.winner_2025"
+
+    # If your lookml recipe uses process_refinements: true with per-model refinements,
+    # set the matching view_naming_pattern with {model} in both your lookml and looker recipes.
+    # view_naming_pattern: "{project}.{model}.view.{name}"
 # sink configs
