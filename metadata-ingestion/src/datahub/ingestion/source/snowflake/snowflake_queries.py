@@ -33,7 +33,7 @@ from datahub.ingestion.api.source import Source, SourceCapability, SourceReport
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.source.common.audit_log_cache import replay_cached_audit_log
+from datahub.ingestion.source.common.audit_log_cache import stale_audit_log_error
 from datahub.ingestion.source.snowflake.constants import (
     INTERACTIVE_TABLE_CREATE_RE,
     SnowflakeObjectDomain,
@@ -455,7 +455,14 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 ObservedQuery,
                 StoredProcCall,
             ]
-        ] = self._exit_stack.enter_context(FileBackedList(shared_connection))
+        ] = self._exit_stack.enter_context(
+            FileBackedList(
+                shared_connection,
+                on_deserialization_error=(
+                    stale_audit_log_error("Snowflake") if use_cached_audit_log else None
+                ),
+            )
+        )
 
         if use_cached_audit_log:
             logger.info(f"Using cached audit log at {audit_log_file}")
@@ -495,12 +502,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         self.report.stored_proc_lineage = stored_proc_tracker.report
 
         with self.report.audit_log_load_timer:
-            replayed = (
-                replay_cached_audit_log(queries, audit_log_file, platform="Snowflake")
-                if use_cached_audit_log
-                else queries
-            )
-            for i, query in enumerate(replayed):
+            for i, query in enumerate(queries):
                 if i % 1000 == 0:
                     logger.info(f"Added {i} query log entries to SQL aggregator")
 

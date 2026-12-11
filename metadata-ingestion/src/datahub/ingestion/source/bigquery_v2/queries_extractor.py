@@ -44,7 +44,7 @@ from datahub.ingestion.source.bigquery_v2.common import (
     BigQueryFilter,
     BigQueryIdentifierBuilder,
 )
-from datahub.ingestion.source.common.audit_log_cache import replay_cached_audit_log
+from datahub.ingestion.source.common.audit_log_cache import stale_audit_log_error
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantQueriesRunSkipHandler,
 )
@@ -382,7 +382,10 @@ class BigQueryQueriesExtractor(Closeable):
         if use_cached_audit_log:
             logger.info("Using cached audit log")
             shared_connection = ConnectionWrapper(audit_log_file)
-            queries = FileBackedList(shared_connection)
+            queries = FileBackedList(
+                shared_connection,
+                on_deserialization_error=stale_audit_log_error("BigQuery"),
+            )
         else:
             audit_log_file.unlink(missing_ok=True)
 
@@ -407,13 +410,7 @@ class BigQueryQueriesExtractor(Closeable):
             # Note: FileBackedDict is an ordered dictionary, so the order of execution of
             # queries is inherently maintained
             queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
-                self.deduplicate_queries(
-                    replay_cached_audit_log(
-                        queries, audit_log_file, platform="BigQuery"
-                    )
-                    if use_cached_audit_log
-                    else queries
-                )
+                self.deduplicate_queries(queries)
             )
             self.report.num_unique_queries = len(queries_deduped)
             logger.info(f"Found {self.report.num_unique_queries} unique queries")
@@ -445,7 +442,7 @@ class BigQueryQueriesExtractor(Closeable):
         self._update_state()
 
     def deduplicate_queries(
-        self, queries: Iterable[ObservedQuery]
+        self, queries: FileBackedList[ObservedQuery]
     ) -> FileBackedDict[Dict[int, ObservedQuery]]:
         # This fingerprint based deduplication is done here to reduce performance hit due to
         # repetitive sql parsing while adding observed query to aggregator that would otherwise

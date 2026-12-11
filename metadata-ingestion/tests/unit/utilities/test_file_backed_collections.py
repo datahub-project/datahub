@@ -6,7 +6,7 @@ import pickle
 import random
 import sqlite3
 from dataclasses import dataclass
-from typing import Counter, Dict, Type
+from typing import Callable, Counter, Dict, Optional, Type
 from unittest.mock import patch
 
 import pytest
@@ -492,44 +492,74 @@ def _file_with_raw_row(tmp_path: pathlib.Path, raw: bytes) -> pathlib.Path:
     return path
 
 
-_UNREADABLE_ROWS = pytest.mark.parametrize(
+_OnError = Optional[Callable[[DeserializationError], Exception]]
+
+
+def _read_dict_item(conn: ConnectionWrapper, on_error: _OnError) -> None:
+    FileBackedDict[object](shared_connection=conn, on_deserialization_error=on_error)[
+        "0"
+    ]
+
+
+def _read_dict_snapshot(conn: ConnectionWrapper, on_error: _OnError) -> None:
+    list(
+        FileBackedDict[object](
+            shared_connection=conn, on_deserialization_error=on_error
+        ).items_snapshot()
+    )
+
+
+def _iterate_list(conn: ConnectionWrapper, on_error: _OnError) -> None:
+    list(FileBackedList[object](conn, on_deserialization_error=on_error))
+
+
+_READS = pytest.mark.parametrize(
+    "read",
+    [_read_dict_item, _read_dict_snapshot, _iterate_list],
+    ids=["dict-getitem", "dict-items-snapshot", "list-iteration"],
+)
+
+
+@_READS
+@pytest.mark.parametrize(
     "raw, cause",
     [(b"not a pickle", pickle.UnpicklingError), (b"", EOFError)],
     ids=["not-a-pickle", "empty"],
 )
-
-
-@_UNREADABLE_ROWS
-def test_unreadable_row_from_getitem(
-    tmp_path: pathlib.Path, raw: bytes, cause: Type[Exception]
+def test_unreadable_row_raises_deserialization_error(
+    tmp_path: pathlib.Path,
+    read: Callable[[ConnectionWrapper, _OnError], None],
+    raw: bytes,
+    cause: Type[Exception],
 ) -> None:
-    with ConnectionWrapper(_file_with_raw_row(tmp_path, raw)) as conn:
-        cache = FileBackedDict[object](shared_connection=conn)
-        with pytest.raises(DeserializationError) as excinfo:
-            cache["0"]
+    path = _file_with_raw_row(tmp_path, raw)
+    with (
+        ConnectionWrapper(path) as conn,
+        pytest.raises(DeserializationError) as excinfo,
+    ):
+        read(conn, None)
+
+    assert excinfo.value.filename == path
+    assert excinfo.value.tablename == "data"
     assert isinstance(excinfo.value.__cause__, cause)
 
 
-@_UNREADABLE_ROWS
-def test_unreadable_row_from_items_snapshot(
-    tmp_path: pathlib.Path, raw: bytes, cause: Type[Exception]
-) -> None:
-    with ConnectionWrapper(_file_with_raw_row(tmp_path, raw)) as conn:
-        cache = FileBackedDict[object](shared_connection=conn)
-        with pytest.raises(DeserializationError) as excinfo:
-            list(cache.items_snapshot())
-    assert isinstance(excinfo.value.__cause__, cause)
+class _StaleFileError(Exception):
+    pass
 
 
-@_UNREADABLE_ROWS
-def test_unreadable_row_from_list_iteration(
-    tmp_path: pathlib.Path, raw: bytes, cause: Type[Exception]
+@_READS
+def test_unreadable_row_raises_the_callers_error(
+    tmp_path: pathlib.Path, read: Callable[[ConnectionWrapper, _OnError], None]
 ) -> None:
-    with ConnectionWrapper(_file_with_raw_row(tmp_path, raw)) as conn:
-        rows = FileBackedList[object](shared_connection=conn)
-        with pytest.raises(DeserializationError) as excinfo:
-            list(rows)
-    assert isinstance(excinfo.value.__cause__, cause)
+    path = _file_with_raw_row(tmp_path, b"not a pickle")
+    with ConnectionWrapper(path) as conn, pytest.raises(_StaleFileError) as excinfo:
+        read(conn, lambda e: _StaleFileError(str(e.filename)))
+
+    assert str(excinfo.value) == str(path)
+    deserialization_error = excinfo.value.__cause__
+    assert isinstance(deserialization_error, DeserializationError)
+    assert isinstance(deserialization_error.__cause__, pickle.UnpicklingError)
 
 
 def test_closed_dict_is_not_reported_as_unreadable_row() -> None:
