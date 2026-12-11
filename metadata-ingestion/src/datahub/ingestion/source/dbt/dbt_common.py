@@ -498,6 +498,9 @@ class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionRepor
     num_metrics_from_measures: int = 0
     num_metrics_from_manifest: int = 0
     num_metrics_without_upstreams: int = 0
+    # Measures a metric declares that resolve to no annotated measure column,
+    # so the metric carries no column-level lineage for them.
+    num_metric_upstream_fields_unresolved: int = 0
     # Built but not emitted, because the SDK could not represent the entity.
     # num_metrics_from_measures + num_metrics_from_manifest ==
     #   num_metrics_emitted + num_metrics_dropped.
@@ -912,7 +915,7 @@ class DBTCommonConfig(
     )
     include_column_lineage: bool = Field(
         default=True,
-        description="When enabled, column-level lineage will be extracted from the dbt node definition. Requires `infer_dbt_schemas` to be enabled. "
+        description="When enabled, column-level lineage will be extracted from the dbt node definition, and semantic-layer metrics get column lineage to the measures they aggregate. Requires `infer_dbt_schemas` to be enabled. "
         "If you run into issues where the column name casing does not match up with properly, providing a datahub_api or using the rest sink will improve accuracy.",
     )
     # override default value to True.
