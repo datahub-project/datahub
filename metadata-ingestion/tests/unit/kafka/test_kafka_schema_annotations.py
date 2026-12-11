@@ -652,7 +652,9 @@ def test_json_schema_root_ref_into_its_own_definitions_keeps_fields(
         container: {
             "Contact": {
                 "title": "Contact",
+                "description": "A contact.",
                 "type": "object",
+                "acme": {"event": {"owner": "contacts-team", "tags": ["alpha"]}},
                 "properties": {"email": {"type": "string"}},
             }
         },
@@ -665,6 +667,17 @@ def test_json_schema_root_ref_into_its_own_definitions_keeps_fields(
         TOPIC_URN.format("bundled"),
     )
     assert "email" in _fields(aspects)
+    # Topic-level meta comes from the $ref's target, as the fields do.
+    properties = aspects["datasetProperties"]
+    assert isinstance(properties, DatasetPropertiesClass)
+    assert properties.description == "A contact."
+    assert properties.customProperties["Schema Record Name"] == "Contact"
+    ownership = aspects["ownership"]
+    assert isinstance(ownership, OwnershipClass)
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpGroup:contacts-team"]
+    tags = aspects["globalTags"]
+    assert isinstance(tags, GlobalTagsClass)
+    assert "urn:li:tag:alpha" in [t.tag for t in tags.tags]
 
 
 def test_json_schema_map_java_type_does_not_rename_the_value_field() -> None:

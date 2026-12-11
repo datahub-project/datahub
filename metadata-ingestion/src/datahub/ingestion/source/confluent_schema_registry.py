@@ -76,7 +76,33 @@ def _ref_siblings_to_annotations(schema: Any) -> Any:
     }
 
 
-def _protobuf_meta_key(topic: str, schema_text: str) -> Tuple[str, str]:
+def _plain_json(value: Any, ancestors: Tuple[int, ...]) -> Any:
+    """A copy of a resolved JSON Schema with jsonref proxies replaced by plain values.
+
+    A recursive schema refers back to itself; the repeat is left out.
+    """
+    subject = getattr(value, "__subject__", value)
+    if isinstance(subject, dict):
+        if id(subject) in ancestors:
+            return None
+        inner = (*ancestors, id(subject))
+        return {
+            key: _plain_json(item, inner)
+            for key, item in subject.items()
+            if not (
+                isinstance(getattr(item, "__subject__", item), (dict, list))
+                and id(getattr(item, "__subject__", item)) in inner
+            )
+        }
+    if isinstance(subject, list):
+        if id(subject) in ancestors:
+            return None
+        inner = (*ancestors, id(subject))
+        return [_plain_json(item, inner) for item in subject]
+    return subject
+
+
+def _document_meta_key(topic: str, schema_text: str) -> Tuple[str, str]:
     return topic, md5(schema_text.encode()).hexdigest()
 
 
@@ -149,9 +175,10 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         )
         # Protobuf value-schema annotations by schema text digest; `get_document_schema_meta`
         # cannot recompute them because SchemaMetadata does not carry the references.
-        # Keyed by topic and main schema text: the same text can import different
-        # schemas, so it can carry different options from topic to topic.
-        self._protobuf_document_meta: Dict[Tuple[str, str], DocumentSchemaMeta] = {}
+        # Topic-level meta that needs the referenced schemas: Protobuf options, and
+        # a JSON Schema whose root is a $ref. Keyed by topic and schema text, since
+        # the same text can reference different schemas from topic to topic.
+        self._document_meta: Dict[Tuple[str, str], DocumentSchemaMeta] = {}
 
     @classmethod
     def create(
@@ -519,16 +546,16 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                     annotation_error = e
                     annotations = protobuf_util.ProtobufAnnotations()
                 if not is_key_schema:
-                    meta_key = _protobuf_meta_key(topic, main_schema.content)
+                    meta_key = _document_meta_key(topic, main_schema.content)
                     main = annotations.messages.get(annotations.main_message or "")
                     if main:
-                        self._protobuf_document_meta[meta_key] = DocumentSchemaMeta(
+                        self._document_meta[meta_key] = DocumentSchemaMeta(
                             description=main.description,
                             props=main.props,
                             name=annotations.main_message,
                         )
                     else:
-                        self._protobuf_document_meta.pop(meta_key, None)
+                        self._document_meta.pop(meta_key, None)
                 fields = protobuf_util.protobuf_schema_to_mce_fields(
                     main_schema,
                     imported_schemas,
@@ -579,6 +606,10 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                     keep_annotations=True,
                 )
             )
+            if not is_key_schema:
+                self._store_json_root_ref_meta(
+                    topic, self._require_schema_str(schema, topic), jsonref_schema
+                )
         elif not self.source_config.ignore_warnings_on_schema_type:
             self.report.warning(
                 message="Parsing kafka schema type is currently not implemented",
@@ -638,16 +669,55 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                     )
                 )
 
+    def _store_json_root_ref_meta(
+        self, topic: str, schema_text: str, resolved: Any
+    ) -> None:
+        """Topic meta for a JSON Schema whose root is a $ref, read from its target.
+
+        The base class reads the raw root, which for a bundled schema holds only
+        the $ref and its definitions.
+        """
+        meta_key = _document_meta_key(topic, schema_text)
+        raw = json.loads(schema_text)
+        if not (isinstance(raw, dict) and "$ref" in raw and isinstance(resolved, dict)):
+            self._document_meta.pop(meta_key, None)
+            return
+        # Only the root's own keywords: walking properties or definitions would
+        # expand every shared $ref again, and topic meta never reads them.
+        props = {
+            keyword: _plain_json(value, ())
+            for keyword, value in resolved.items()
+            if keyword in ("description", "title") or is_json_schema_annotation(keyword)
+        }
+        description = props.get("description")
+        title = props.get("title")
+        self._document_meta[meta_key] = DocumentSchemaMeta(
+            description=description if isinstance(description, str) else None,
+            props=props,
+            name=title if isinstance(title, str) else None,
+        )
+
     def get_document_schema_meta(
         self, schema_metadata: SchemaMetadata
     ) -> Optional[DocumentSchemaMeta]:
         platform_schema = schema_metadata.platformSchema
         if (
             isinstance(platform_schema, KafkaSchema)
+            and platform_schema.documentSchemaType == SCHEMA_TYPE_JSON
+        ):
+            meta = self._document_meta.get(
+                _document_meta_key(
+                    schema_metadata.schemaName, platform_schema.documentSchema
+                )
+            )
+            if meta is not None:
+                return meta
+        if (
+            isinstance(platform_schema, KafkaSchema)
             and platform_schema.documentSchemaType == SCHEMA_TYPE_PROTOBUF
         ):
-            return self._protobuf_document_meta.get(
-                _protobuf_meta_key(
+            return self._document_meta.get(
+                _document_meta_key(
                     schema_metadata.schemaName, platform_schema.documentSchema
                 )
             )

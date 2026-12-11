@@ -573,6 +573,34 @@ def test_imported_schema_with_unsafe_name_is_not_written(
     assert list(descriptor.message_types_by_name) == [message_name]
 
 
+@pytest.mark.parametrize(
+    "ref_name", ["../../escaped.proto", "../../../escaped.proto", "ABSOLUTE"]
+)
+def test_annotations_do_not_write_an_imported_schema_with_an_unsafe_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref_name: str
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    # TemporaryDirectory() creates tmpdir as work_dir/<random>, so an escape lands
+    # in work_dir or tmp_path; both must stay as they were.
+    monkeypatch.setattr(tempfile, "tempdir", str(work_dir))
+    if ref_name == "ABSOLUTE":
+        ref_name = str(tmp_path / "escaped.proto")
+    message_name = f"UnsafeAnnotationRef{ref_name.count('/')}"
+    main_schema = ProtobufSchema(
+        f"{message_name}.proto",
+        _MAIN_SCHEMA_WITH_UNSAFE_REF.format(message_name=message_name),
+    )
+
+    annotations = protobuf_util.get_protobuf_annotations(
+        main_schema, [ProtobufSchema(ref_name, 'syntax = "proto3";\n')]
+    )
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["work"]
+    assert list(work_dir.iterdir()) == []
+    assert annotations.main_message == message_name
+
+
 def test_imported_schema_with_nested_name_compiles() -> None:
     _DESCRIPTOR_CACHE.clear()
     main_schema = ProtobufSchema(

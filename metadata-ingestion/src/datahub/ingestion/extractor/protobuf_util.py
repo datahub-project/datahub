@@ -521,16 +521,33 @@ def _compile_descriptor_set_bytes(
     imported_schemas = [ProtobufSchema(name=n, content=c) for n, c in imported]
     well_known_types = os.path.join(os.path.dirname(grpc_tools.__file__), "_proto")
     with TemporaryDirectory() as tmpdir:
-        main_path = _resolve_schema_path(tmpdir, main_schema.name)
+        # Schemas go in their own directory, and protoc runs from an empty one:
+        # `python -m` puts its working directory first on sys.path, so a schema
+        # named like a Python module must not sit there.
+        schema_dir = Path(tmpdir, "schemas")
+        run_dir = Path(tmpdir, "run")
+        schema_dir.mkdir()
+        run_dir.mkdir()
+        main_path = _resolve_schema_path(str(schema_dir), main_schema.name)
         if main_path is None:
             raise ValueError(f"invalid protobuf schema name {main_schema.name!r}")
-        schemas = [main_schema, *imported_schemas]
+        main_path.parent.mkdir(parents=True, exist_ok=True)
+        main_path.write_text(main_schema.content)
         # Same google/type fallbacks as the field compile, or schemas that use them
         # without supplying them would compile for fields but not for annotations.
-        for schema in [*schemas, *_google_type_fallbacks(schemas)]:
+        schemas = [main_schema, *imported_schemas]
+        for schema in [*imported_schemas, *_google_type_fallbacks(schemas)]:
             if schema.name.startswith("google/protobuf/"):
                 continue  # shipped with grpc_tools
-            full_path = Path(tmpdir, schema.name)
+            # Registry reference names are untrusted: the same check as the field
+            # compile keeps them inside schema_dir and off the main file.
+            full_path = _resolve_schema_path(str(schema_dir), schema.name)
+            if full_path is None or _is_same_file(full_path, main_path):
+                logger.warning(
+                    f"Skipping protobuf schema with invalid name {schema.name!r} "
+                    "while reading annotations"
+                )
+                continue
             full_path.parent.mkdir(parents=True, exist_ok=True)
             full_path.write_text(schema.content)
         out = Path(tmpdir, "descriptor_set.pb")
@@ -541,7 +558,7 @@ def _compile_descriptor_set_bytes(
                 sys.executable,
                 "-m",
                 "grpc_tools.protoc",
-                f"-I{tmpdir}",
+                f"-I{schema_dir}",
                 f"-I{well_known_types}",
                 "--include_imports",
                 "--include_source_info",
@@ -551,9 +568,9 @@ def _compile_descriptor_set_bytes(
             capture_output=True,
             text=True,
             timeout=_PROTOC_TIMEOUT_SECONDS,
-            # Run where the schemas were written, so nothing protoc resolves can
-            # come from the directory ingestion happens to run in.
-            cwd=tmpdir,
+            # An empty directory, so neither the schemas nor the directory ingestion
+            # happens to run in can shadow a module the protoc process imports.
+            cwd=run_dir,
         )
         if result.returncode != 0:
             raise ValueError(f"protoc exited with {result.returncode}: {result.stderr}")
