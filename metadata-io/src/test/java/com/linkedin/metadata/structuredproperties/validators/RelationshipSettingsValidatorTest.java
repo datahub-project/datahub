@@ -4,9 +4,11 @@ import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Filter;
@@ -251,5 +253,36 @@ public class RelationshipSettingsValidatorTest {
                 OperationFingerprint.EMPTY, batch, retrieverContext(searchReturning(), Map.of()))
             .count(),
         2);
+  }
+
+  @Test
+  public void testAppliedPatchSettingRelationshipWithoutPointerIsRejected() {
+    RelationshipSettingsValidator validator =
+        new RelationshipSettingsValidator()
+            .setGraphEdgesEnabled(true)
+            .setConfig(
+                AspectPluginConfig.builder()
+                    .className(RelationshipSettingsValidator.class.getName())
+                    .enabled(true)
+                    .supportedOperations(List.of("UPSERT", "PATCH"))
+                    .supportedEntityAspectNames(
+                        List.of(
+                            AspectPluginConfig.EntityAspectName.builder()
+                                .entityName(Constants.STRUCTURED_PROPERTY_ENTITY_NAME)
+                                .aspectName(Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME)
+                                .build()))
+                    .build());
+
+    Assert.assertEquals(
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY,
+                List.<ChangeMCP>of(
+                    HidePropertyValidatorTest.appliedPatch(
+                        new StructuredPropertySettings(),
+                        new StructuredPropertySettings().setIsRelationship(true))),
+                retrieverContext(searchReturning(), Map.of()))
+            .count(),
+        1);
   }
 }

@@ -13,6 +13,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
@@ -117,17 +118,23 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
+    final List<ChangeMCP> settingsChanges =
+        changeMCPs.stream()
+            .filter(i -> STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(i.getAspectName()))
+            .collect(Collectors.toList());
+    // A PATCH has no merged aspect when proposed, so its pointer is checked here.
+    final Stream<AspectValidationException> patchedSettings =
+        validateSettingsUpserts(
+            settingsChanges.stream()
+                .filter(PatchOperationUtils::isAppliedPatch)
+                .collect(Collectors.toList()));
     final Stream<AspectValidationException> sharedTypes =
-        validateOneRelationshipPerType(
-            operationContext,
-            changeMCPs.stream()
-                .filter(i -> STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(i.getAspectName()))
-                .collect(Collectors.toList()),
-            retrieverContext);
+        validateOneRelationshipPerType(operationContext, settingsChanges, retrieverContext);
     if (graphEdgesEnabled) {
-      return sharedTypes;
+      return Stream.concat(patchedSettings, sharedTypes);
     }
-    return Stream.concat(sharedTypes, validateRelationshipsDisabled(changeMCPs));
+    return Stream.concat(
+        Stream.concat(patchedSettings, sharedTypes), validateRelationshipsDisabled(changeMCPs));
   }
 
   @VisibleForTesting
