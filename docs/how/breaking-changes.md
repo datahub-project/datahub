@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Request-per-minute limits hold with parallel requests ([#PR](https://github.com/datahub-project/datahub/pull/PR))
+
+**Affected config:** Mode recipes with `max_threads` above 1, and Vertex AI recipes with `rate_limit: true`. Mode with `max_threads` 1, BigQuery and document chunking use the same limiter from one thread at a time; they get only the change after a pause. Slack gets that change too. Its public channel listing counted each request twice, so it got at most half of `api_requests_per_min` (default 10 a minute); it now gets the full rate.
+
+**Before:** a call counted against the limit only when it finished, so calls still running did not count. With N parallel requests, up to N − 1 extra calls a minute could go over the setting: at Mode's default of 180 with 50 threads, up to 229. After a pause, the next call could wait up to a minute for no reason.
+
+**Now:** a call counts against the limit from when it starts until a minute after it ends, so calls running in parallel no longer push a minute over `requests_per_minute` (Mode) or, for the Vertex AI calls that go through the limiter, `requests_per_min`. A call after a pause no longer waits.
+
+**Action:** none.
+
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
 The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
