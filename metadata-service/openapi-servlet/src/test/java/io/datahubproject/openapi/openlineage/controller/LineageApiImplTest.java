@@ -1,5 +1,6 @@
 package io.datahubproject.openapi.openlineage.controller;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -23,6 +24,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -40,6 +42,7 @@ import io.datahubproject.openlineage.model.LineageBatchResult;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.openlineage.client.OpenLineage;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -141,6 +144,9 @@ public class LineageApiImplTest {
 
   private static final List<String> VALID_EVENTS =
       List.of(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT, SAMPLE_DATASET_EVENT);
+
+  private static final String OTHER_DATASET_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.other,PROD)";
 
   private static final String TEST_USER = "urn:li:corpuser:testuser";
 
@@ -401,6 +407,11 @@ public class LineageApiImplTest {
 
   @Test
   public void testBatchIngestsEveryEventAsOneWrite() {
+    Set<String> expected = new HashSet<>();
+    for (String event : VALID_EVENTS) {
+      expected.addAll(writtenAlone(event));
+    }
+
     LineageBatchResult result =
         postBatch(batch(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT, SAMPLE_DATASET_EVENT));
 
@@ -408,12 +419,15 @@ public class LineageApiImplTest {
     assertEquals(result.getSummary().getReceived(), 3);
     assertEquals(result.getSummary().getSuccessful(), 3);
     assertTrue(result.getFailedEvents().isEmpty());
-    // The point of a batch: three events, one write.
-    verify(entityService, times(1)).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    // The point of a batch: three events, one write, holding what each event writes on its own.
+    assertEquals(written(ingestedBatch()), expected);
   }
 
   @Test
   public void testBatchReportsAnUnconvertibleEventAndIngestsTheRest() {
+    Set<String> expected = new HashSet<>(writtenAlone(SAMPLE_START_EVENT));
+    expected.addAll(writtenAlone(SAMPLE_JOB_EVENT));
+
     LineageBatchResult result =
         postBatch(batch(SAMPLE_START_EVENT, EVENT_WITH_EMPTY_JOB_NAME, SAMPLE_JOB_EVENT));
 
@@ -427,7 +441,109 @@ public class LineageApiImplTest {
     // Conversion is deterministic, so resending the same bytes cannot help.
     assertFalse(result.getFailedEvents().get(0).isRetriable());
     assertEquals(result.getSummary().getNonRetriable(), 1);
-    verify(entityService, times(1)).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    assertEquals(written(ingestedBatch()), expected);
+  }
+
+  @Test
+  public void testBatchReportsAnElementThatIsNotAnObject() {
+    LineageBatchResult result = postBatch(batch("1", SAMPLE_DATASET_EVENT));
+
+    assertEquals(failedIndexes(result), List.of(0));
+    assertEquals(result.getSummary().getSuccessful(), 1);
+    assertEquals(urnsOf(ingestedBatch()), Set.of(SAMPLE_DATASET_URN));
+  }
+
+  /**
+   * An event that converts to nothing must not be counted as ingested: "successful" would tell the
+   * producer its metadata is stored.
+   */
+  @Test
+  public void testBatchReportsAnEventThatProducesNoMetadata() {
+    ReflectionTestUtils.setField(
+        controller,
+        "_mappingConfig",
+        RunEventMapper.MappingConfig.builder()
+            .datahubConfig(
+                DatahubOpenlineageConfig.builder()
+                    .fabricType(FabricType.PROD)
+                    .materializeDataset(false)
+                    .build())
+            .build());
+
+    LineageBatchResult result = postBatch(batch(SAMPLE_DATASET_EVENT, SAMPLE_JOB_EVENT));
+
+    assertEquals(failedIndexes(result), List.of(0));
+    assertEquals(result.getSummary().getSuccessful(), 1);
+    assertEquals(result.getSummary().getFailed(), 1);
+    assertTrue(
+        ingestedBatch().getItems().stream()
+            .noneMatch(item -> item.getUrn().toString().equals(SAMPLE_DATASET_URN)));
+  }
+
+  /**
+   * A proposal the batch builder rejects fails its own event, and the rest of that event's
+   * proposals are left out too, so no event is acknowledged half-written.
+   */
+  @Test
+  public void testBatchFailsOnlyTheEventWhoseProposalTheBuilderRejects() {
+    MetadataChangeProposal runValid = statusProposal(ChangeType.UPSERT);
+    // DELETE is outside the change types a batch item accepts.
+    MetadataChangeProposal runInvalid = statusProposal(ChangeType.DELETE);
+    MetadataChangeProposal jobValid =
+        statusProposal(ChangeType.UPSERT).setEntityUrn(UrnUtils.getUrn(OTHER_DATASET_URN));
+
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0);
+        MockedConstruction<RunEventMapper> mapper =
+            Mockito.mockConstruction(
+                RunEventMapper.class,
+                (mock, ctx) -> {
+                  when(mock.map(any(OpenLineage.RunEvent.class), any()))
+                      .thenReturn(Stream.of(runValid, runInvalid));
+                  when(mock.map(any(OpenLineage.JobEvent.class), any()))
+                      .thenReturn(Stream.of(jobValid));
+                })) {
+      LineageBatchResult result =
+          controller.postEventBatchRaw(batch(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT)).getBody();
+
+      assertEquals(failedIndexes(result), List.of(0));
+      assertFalse(result.getFailedEvents().get(0).isRetriable());
+      assertEquals(result.getSummary().getSuccessful(), 1);
+      // The START event's valid proposal is dropped along with the rejected one.
+      assertEquals(urnsOf(ingestedBatch()), Set.of(OTHER_DATASET_URN));
+    }
+  }
+
+  /**
+   * START and COMPLETE of one run in a single batch are both written. The job's edges are patches,
+   * so the input declared at START is still there after the COMPLETE that only names an output.
+   */
+  @Test
+  public void testBatchKeepsTheEdgesOfEveryEventOfARun() {
+    String complete =
+        SAMPLE_START_EVENT
+            .replace("\"START\"", "\"COMPLETE\"")
+            .replace("10:00:00.000Z", "10:05:00.000Z")
+            .replace("\"inputs\"", "\"outputs\"")
+            .replace("my_db.my_schema.events", "my_db.my_schema.target");
+
+    LineageBatchResult result = postBatch(batch(SAMPLE_START_EVENT, complete));
+
+    assertEquals(result.getStatus(), LineageBatchResult.STATUS_SUCCESS);
+    assertEquals(result.getSummary().getSuccessful(), 2);
+    List<MCPItem> edges =
+        ingestedBatch().getItems().stream()
+            .filter(item -> item.getAspectName().equals("dataJobInputOutput"))
+            .map(MCPItem.class::cast)
+            .collect(Collectors.toList());
+    assertTrue(
+        edges.stream().allMatch(item -> item.getChangeType() == ChangeType.PATCH), "" + edges);
+    String patches =
+        edges.stream()
+            .map(item -> item.getMetadataChangeProposal().getAspect().getValue().asString(UTF_8))
+            .collect(Collectors.joining());
+    assertTrue(patches.contains(SAMPLE_DATASET_URN), patches);
+    assertTrue(patches.contains("my_db.my_schema.target"), patches);
   }
 
   @Test
@@ -440,11 +556,7 @@ public class LineageApiImplTest {
                 DATASET_EVENT_WITHOUT_DATASET_NAME,
                 SAMPLE_START_EVENT));
 
-    assertEquals(
-        result.getFailedEvents().stream()
-            .map(LineageBatchResult.FailedEvent::getIndex)
-            .collect(Collectors.toList()),
-        List.of(0, 1, 2));
+    assertEquals(failedIndexes(result), List.of(0, 1, 2));
     assertEquals(result.getSummary().getSuccessful(), 1);
   }
 
@@ -515,7 +627,7 @@ public class LineageApiImplTest {
         new com.fasterxml.jackson.databind.ObjectMapper()
             .writeValueAsString(
                 LineageBatchResult.of(
-                    2, List.of(new LineageBatchResult.FailedEvent(1, "nope", false))));
+                    2, 1, List.of(new LineageBatchResult.FailedEvent(1, "nope", false))));
 
     assertTrue(json.contains("\"failed_events\""), json);
     assertTrue(json.contains("\"non_retriable\""), json);
@@ -541,6 +653,35 @@ public class LineageApiImplTest {
     } catch (IllegalArgumentException e) {
       return GlobalControllerExceptionHandler.handleUrnException(e).getStatusCode();
     }
+  }
+
+  /** Posts the event alone and returns the "urn aspect" pairs it writes. */
+  private Set<String> writtenAlone(String event) {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0)) {
+      controller.postRunEventRaw(event);
+    }
+    Set<String> written = written(ingestedBatch());
+    Mockito.clearInvocations(entityService);
+    return written;
+  }
+
+  private static Set<String> written(AspectsBatch batch) {
+    return batch.getItems().stream()
+        .map(item -> item.getUrn() + " " + item.getAspectName())
+        .collect(Collectors.toSet());
+  }
+
+  private static Set<String> urnsOf(AspectsBatch batch) {
+    return batch.getItems().stream()
+        .map(item -> item.getUrn().toString())
+        .collect(Collectors.toSet());
+  }
+
+  private static List<Integer> failedIndexes(LineageBatchResult result) {
+    return result.getFailedEvents().stream()
+        .map(LineageBatchResult.FailedEvent::getIndex)
+        .collect(Collectors.toList());
   }
 
   private AspectsBatch ingestedBatch() {

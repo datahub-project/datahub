@@ -10,10 +10,12 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
@@ -29,8 +31,12 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageClientUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -135,21 +141,117 @@ public class LineageApiImpl implements LineageApi {
               + _properties.getMaxBatchSize());
     }
 
-    List<MetadataChangeProposal> proposals = new ArrayList<>();
-    List<LineageBatchResult.FailedEvent> failures = new ArrayList<>();
+    // Keyed by the event's index in the request, which is the producer's only handle on an event.
+    SortedMap<Integer, List<MetadataChangeProposal>> converted = new TreeMap<>();
+    SortedMap<Integer, LineageBatchResult.FailedEvent> failures = new TreeMap<>();
     for (int i = 0; i < received; i++) {
+      List<MetadataChangeProposal> proposals = new ArrayList<>();
       String reason = convertBatchEvent(parsed.get(i), proposals);
-      if (reason != null) {
+      if (reason == null) {
+        converted.put(i, proposals);
+      } else {
         // Conversion is deterministic: the same bytes fail the same way, so a resend cannot help.
-        log.warn("Skipping event {} of OpenLineage batch: {}", i, reason);
-        failures.add(new LineageBatchResult.FailedEvent(i, reason, false));
+        failEvent(failures, i, reason);
       }
     }
 
-    if (!proposals.isEmpty()) {
-      write(newOperationContext("postEventBatchRaw"), proposals);
+    if (!converted.isEmpty()) {
+      OperationContext opContext = newOperationContext("postEventBatchRaw");
+      authorize(
+          opContext,
+          converted.values().stream().flatMap(List::stream).collect(Collectors.toList()));
+      AspectsBatch batch = buildPerEvent(opContext, converted, failures);
+      if (batch != null) {
+        // With async=true the batch is queued for the MCE consumer, so "successful" means accepted
+        // for ingestion, as a 201 does on the single-event path.
+        _entityService.ingestProposal(opContext, batch, true);
+      }
     }
-    return ResponseEntity.ok(LineageBatchResult.of(received, failures));
+    return ResponseEntity.ok(
+        LineageBatchResult.of(received, converted.size(), new ArrayList<>(failures.values())));
+  }
+
+  private static void failEvent(
+      Map<Integer, LineageBatchResult.FailedEvent> failures, int index, String reason) {
+    log.warn("Skipping event {} of OpenLineage batch: {}", index, reason);
+    failures.put(index, new LineageBatchResult.FailedEvent(index, reason, false));
+  }
+
+  /**
+   * Builds the batch so that each event is written whole or not at all. A proposal the builder or a
+   * validator rejects fails only its own event rather than the request, and the rest of that
+   * event's proposals are left out too: acknowledging an event with part of its metadata silently
+   * missing would tell the producer it is stored. Events that lose a proposal are removed from
+   * {@code converted} and added to {@code failures}.
+   *
+   * @return the batch to ingest, or null when no event survived
+   */
+  @Nullable
+  private AspectsBatch buildPerEvent(
+      OperationContext opContext,
+      SortedMap<Integer, List<MetadataChangeProposal>> converted,
+      SortedMap<Integer, LineageBatchResult.FailedEvent> failures) {
+    AuditStamp auditStamp =
+        new AuditStamp().setActor(callerUrn(opContext)).setTime(System.currentTimeMillis());
+    // Each pass drops at least one event, so this ends. The batch is rebuilt rather than filtered
+    // because a validator can depend on the other proposals of the batch.
+    while (!converted.isEmpty()) {
+      // Identity, not equality: two events can produce equal proposals, and a rejected proposal
+      // has to be charged to the event it came from.
+      Map<MetadataChangeProposal, Integer> eventOf = new IdentityHashMap<>();
+      List<MetadataChangeProposal> proposals = new ArrayList<>();
+      converted.forEach(
+          (index, eventProposals) ->
+              eventProposals.forEach(
+                  proposal -> {
+                    eventOf.put(proposal, index);
+                    proposals.add(proposal);
+                  }));
+
+      // A ValidationException that cannot be attributed to a proposal still escapes here and the
+      // global handler maps it to 400, 403 or 412 for the whole request.
+      AspectsBatchImpl batch =
+          AspectsBatchImpl.builder()
+              .mcpsRecordingRejected(
+                  proposals, auditStamp, opContext.getRetrieverContext(), false, false)
+              .buildSkippingRejected(opContext);
+      if (batch.getRejectedProposals().isEmpty()) {
+        return batch;
+      }
+
+      SortedMap<Integer, String> rejectedEvents = new TreeMap<>();
+      for (Pair<MetadataChangeProposal, Exception> rejected : batch.getRejectedProposals()) {
+        // Authorization stays a whole-batch decision, as it is for the per-URN check above.
+        if (isAuthorizationFailure(rejected.getSecond())) {
+          throw new UnauthorizedException(
+              callerUrn(opContext) + " is unauthorized to ingest OpenLineage lineage");
+        }
+        Integer index = eventOf.get(rejected.getFirst());
+        if (index == null) {
+          throw new IllegalStateException(
+              "Batch builder rejected a proposal that no event of the batch produced");
+        }
+        rejectedEvents.putIfAbsent(index, rejected.getSecond().getMessage());
+      }
+      rejectedEvents.forEach(
+          (index, message) -> {
+            converted.remove(index);
+            failEvent(
+                failures,
+                index,
+                "OpenLineage event produced an aspect that failed validation: " + message);
+          });
+    }
+    return null;
+  }
+
+  private static boolean isAuthorizationFailure(Exception e) {
+    return e instanceof ValidationException validation
+        && validation.getValidationExceptionCollection() != null
+        && validation
+            .getValidationExceptionCollection()
+            .getSubTypes()
+            .contains(ValidationSubType.AUTHORIZATION);
   }
 
   /**
@@ -368,7 +470,7 @@ public class LineageApiImpl implements LineageApi {
         true);
   }
 
-  /** Authorizes, then ingests the proposals as one batch. */
+  /** Single-event write: authorizes, then ingests the event's proposals as one batch. */
   private void write(OperationContext opContext, List<MetadataChangeProposal> proposals) {
     authorize(opContext, proposals);
 
@@ -392,7 +494,7 @@ public class LineageApiImpl implements LineageApi {
     }
 
     // Submitted as one batch rather than proposal by proposal. With async=true the batch is queued
-    // for the MCE consumer, so a success status means accepted for ingestion, not committed.
+    // for the MCE consumer, so 201 means accepted for ingestion, not committed.
     _entityService.ingestProposal(opContext, batch, true);
   }
 

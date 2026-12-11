@@ -15,8 +15,9 @@ import lombok.Value;
  * <p>Field names are the OpenLineage spec's own. They are snake_case, so a producer written against
  * the spec can read the outcome without a DataHub-shaped mapping.
  *
- * <p>Every failure this endpoint reports is a conversion failure, which is deterministic — the same
- * bytes fail the same way — so {@code retriable} is always false and {@code retriable} in the
+ * <p>Every failure this endpoint reports is about the event's own content: it could not be
+ * converted, produced no metadata, or produced an aspect that failed validation. Resending the same
+ * bytes fails the same way, so {@code retriable} is always false and {@code retriable} in the
  * summary is always zero. A failure that a resend could fix is a server fault, and those surface as
  * a 500 for the whole request rather than as a per-event entry.
  */
@@ -31,12 +32,27 @@ public class LineageBatchResult {
   @JsonProperty("failed_events")
   List<FailedEvent> failedEvents;
 
-  public static LineageBatchResult of(int received, List<FailedEvent> failedEvents) {
+  /**
+   * @param successful events whose metadata was handed to ingestion; every other event of the
+   *     request must be in {@code failedEvents}
+   */
+  public static LineageBatchResult of(
+      int received, int successful, List<FailedEvent> failedEvents) {
     int failed = failedEvents.size();
+    if (successful + failed != received) {
+      throw new IllegalStateException(
+          "Batch accounting mismatch: "
+              + received
+              + " received, "
+              + successful
+              + " successful, "
+              + failed
+              + " failed");
+    }
     int retriable = (int) failedEvents.stream().filter(FailedEvent::isRetriable).count();
     return new LineageBatchResult(
         failed == 0 ? STATUS_SUCCESS : STATUS_PARTIAL_SUCCESS,
-        new Summary(received, received - failed, failed, retriable, failed - retriable),
+        new Summary(received, successful, failed, retriable, failed - retriable),
         failedEvents);
   }
 
