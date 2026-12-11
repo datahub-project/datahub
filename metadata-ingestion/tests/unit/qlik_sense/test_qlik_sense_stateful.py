@@ -645,6 +645,11 @@ def _upstream_ops(workunits: List[MetadataWorkUnit], urn: str) -> List[Tuple[str
             True,
             id="store path without the qvd suffix",
         ),
+        pytest.param(
+            _etl_app(STORING_SCRIPT.replace("stored.qvd] (qvd)", "stored] (txt)")),
+            False,
+            id="text store named like the qvd",
+        ),
         pytest.param(_etl_app(None), True, id="script unreadable"),
         pytest.param(
             _etl_app(None, graph_names_curve=False),

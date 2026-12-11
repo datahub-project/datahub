@@ -247,11 +247,12 @@ def normalized_file_path(path: str) -> str:
     return "/".join(part for part in path.replace("\\", "/").split("/") if part)
 
 
-def file_name(path: str) -> str:
-    # A QVD STORE may leave out the `.qvd` its dataset is named with, so the
-    # suffix is dropped for the two to compare.
+def file_name(path: str, qvd: bool = False) -> str:
+    # A QVD STORE may leave out the `.qvd` its dataset is named with, so QVDs
+    # are compared with it. Other files keep their name, so a text file named
+    # like a QVD stays apart from it.
     name = normalized_file_path(path).rpartition("/")[2].lower()
-    return name.removesuffix(QVD_EXTENSION)
+    return name if not qvd or name.endswith(QVD_EXTENSION) else name + QVD_EXTENSION
 
 
 class FileSourceResolver:
