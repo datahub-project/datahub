@@ -2,13 +2,16 @@ import logging
 import pathlib
 import re
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Set, Tuple, Union
 
 from deepmerge import always_merger
 from liquid import Undefined
 from liquid.exceptions import LiquidSyntaxError
 
-from datahub.ingestion.source.looker.lkml_patched import load_lkml
+from datahub.ingestion.source.looker.lkml_patched import (
+    load_lkml,
+    load_lkml_with_declaration_order,
+)
 from datahub.ingestion.source.looker.looker_constant import (
     DATAHUB_TRANSFORMED_SQL,
     DATAHUB_TRANSFORMED_SQL_TABLE_NAME,
@@ -523,3 +526,24 @@ def load_and_preprocess_file(
     )
 
     return parsed
+
+
+def load_and_preprocess_file_with_order(
+    path: Union[str, pathlib.Path],
+    source_config: LookMLSourceConfig,
+    reporter: LookMLSourceReport,
+    manifest_constants: Optional[Dict[str, "LookerConstant"]] = None,
+    resolve_constants: bool = False,
+) -> Tuple[dict, List[Tuple[str, int]]]:
+    manifest_constants = manifest_constants or {}
+    parsed, declaration_order = load_lkml_with_declaration_order(path)
+
+    process_lookml_template_language(
+        view_lkml_file_dict=parsed,
+        reporter=reporter,
+        source_config=source_config,
+        manifest_constants=manifest_constants,
+        resolve_constants=resolve_constants,
+    )
+
+    return parsed, declaration_order

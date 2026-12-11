@@ -211,9 +211,12 @@ class LookMLSourceConfig(
     process_refinements: bool = Field(
         False,
         description="When enabled, looker refinement will be processed to adapt an existing view. "
-        "Refinements are read from the model file and from any included LookML file. A refinement's "
-        "fields are merged into the view and its view parameters, such as `sql_table_name` and "
-        "`derived_table`, override the view's.",
+        "Refinements are read from the model file and from any included LookML file in the model's "
+        "declaration order. A refinement's fields are merged into the view and its view parameters, "
+        "such as `sql_table_name` and `derived_table`, override the view's. If multiple models on "
+        "the same connection refine a view differently under the default `view_naming_pattern`, "
+        "the first model wins; include `{model}` in `view_naming_pattern` in both the LookML and "
+        "Looker recipes to emit distinct views per model.",
     )
 
     liquid_variables: Dict[Any, Any] = Field(

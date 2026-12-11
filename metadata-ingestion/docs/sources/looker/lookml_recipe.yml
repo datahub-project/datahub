@@ -30,6 +30,10 @@ source:
     # If false, all views are processed, but unreachable ones use regex parsing instead of API
     # emit_reachable_views_only: true
 
+    # If process_refinements is true and multiple models refine the same view differently,
+    # include {model} in view_naming_pattern in both your lookml and looker recipes.
+    # view_naming_pattern: "{project}.{model}.view.{name}"
+
     # Optional: Enable API caching for better performance
     # use_api_cache_for_view_lineage: true
 
