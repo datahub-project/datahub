@@ -1144,6 +1144,27 @@ repeat it with the returned `scrollId` until none is returned.
 
 Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
 
+### Sigma custom SQL lineage no longer uses the Sigma recipe's `platform_instance` ([#21454](https://github.com/datahub-project/datahub/pull/21454))
+
+Warehouse tables read by Sigma custom SQL (Data Model elements and workbook charts) now get the
+connection's `platform_instance` from `connection_to_platform_map`, and none when the connection
+has no entry. Before, they took the Sigma recipe's own `platform_instance`, unlike every other
+Sigma lineage path. If your warehouse connector uses the same instance name as your Sigma recipe
+and custom SQL lineage disappears, set `platform_instance` on that connection in
+`connection_to_platform_map`.
+
+### Sigma Data Model custom SQL column lineage needs upstream schemas in DataHub ([#21454](https://github.com/datahub-project/datahub/pull/21454))
+
+Column lineage for Sigma Data Model elements built from custom SQL now uses the upstream tables'
+schemas from DataHub. Custom SQL that reads more than one table, or uses `SELECT *`, gets column
+lineage only when every table it reads is already ingested in DataHub; before, some of its columns
+got lineage without them. Lineage from these elements to their warehouse tables is now labelled
+`TRANSFORMED` instead of `VIEW`. In the ingestion report, `dm_customsql_columns_resolved` and
+`dm_customsql_columns_unresolved` replace `dm_customsql_aggregator_invocations`,
+`dm_customsql_aggregator_invocation_errors`, `dm_customsql_fgl_downstream_unmapped`,
+`dm_customsql_col_mapping_via_columnid` and `dm_customsql_col_mapping_columnid_rejected`.
+**Action:** ingest your warehouse before Sigma, with a Sigma recipe that can reach DataHub.
+
 <!--
 
 ## <version number>
