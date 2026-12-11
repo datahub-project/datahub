@@ -318,6 +318,24 @@ def test_if_idempotent_resolves_by_the_tasks_the_workload_declares(
 
     assert result.error is not None
     assert result.error.retry == retry
+    if isinstance(exc, WorkloadException):
+        assert result.error == exc.error.model_copy(update={"retry": retry})
+
+
+class _NoIdempotentTasks(_Workload):
+    def describe(self) -> WorkloadInfo:
+        return WorkloadInfo(name="probe", version="1.0", tasks=frozenset({"task"}))
+
+
+def test_if_idempotent_is_never_for_a_workload_that_declares_no_idempotent_task() -> (
+    None
+):
+    runner = InProcessWorkloadRunner(_NoIdempotentTasks(_raises(ValueError("boom"))))
+
+    result = runner.run_sync(_request())
+
+    assert result.error is not None
+    assert result.error.retry == RetryClass.NEVER
 
 
 def test_a_reserved_code_keeps_the_workloads_message_report_and_logs() -> None:
@@ -780,9 +798,11 @@ def test_a_run_whose_exec_id_is_in_flight_is_rejected_until_that_run_ends(
     with ThreadPoolExecutor(1) as pool:
         first = pool.submit(runner.run_sync, _request("exec-1"))
         gate.entered.wait(TIMEOUT)
-        duplicate = runner.run_sync(_request("exec-1"))
+        assert runner.cancel("exec-1")
+        duplicate = runner.run_sync(_request("exec-1", task="idempotent"))
+        assert runner.in_flight == 1
         gate.release.set()
-        assert first.result(TIMEOUT).succeeded
+        assert first.result(TIMEOUT).status == WorkloadStatus.CANCELLED
         again = pool.submit(runner.run_sync, _request("exec-1"))
         gate.entered.wait(TIMEOUT)
         assert again.result(TIMEOUT).succeeded
