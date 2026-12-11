@@ -62,6 +62,10 @@ class PlatformInstanceRegistryReport(Report):
     # Set when the server builds connection keys differently from this client. Keys
     # the two disagree on do not resolve, and nothing else says why.
     normalizer_version_mismatch: Optional[str] = None
+    # Claims whose producer built the key with another normalizer version. A rule that
+    # changed in between makes this client hash a different key for the same server,
+    # and the lookup misses with nothing else to say why.
+    claims_from_other_normalizer: int = 0
     resolved_from_registry: int = 0
     unresolved: int = 0
     # Connections that resolved to no claim, named by the caller's own label: the
@@ -142,12 +146,24 @@ class PlatformInstanceResolver:
                 f"{report.normalizer_version_mismatch}"
             )
         entries: Dict[Tuple[str, str], RegistryEntry] = {}
+        other_versions: Set[int] = set()
         for raw in snapshot.get("entries") or []:
             platform, key = raw.get("platform"), raw.get("key")
             if platform and key:
                 entries[(platform, key)] = RegistryEntry(
                     instance=raw.get("instance"), env=raw.get("env")
                 )
+                claim_version = raw.get("normalizerVersion")
+                if claim_version is not None and claim_version != NORMALIZER_VERSION:
+                    report.claims_from_other_normalizer += 1
+                    other_versions.add(claim_version)
+        if other_versions:
+            logger.warning(
+                f"{report.claims_from_other_normalizer} platform instance claims were "
+                f"keyed by normalizer version {sorted(other_versions)}, this client by "
+                f"{NORMALIZER_VERSION}: some of their connections may not resolve. Run "
+                "the producing pipelines with the same CLI version as this one."
+            )
         report.snapshot_loaded = True
         report.snapshot_entries = len(entries)
         report.snapshot_complete = bool(snapshot.get("complete", True))

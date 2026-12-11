@@ -115,7 +115,8 @@ public class PlatformInstanceRegistryCacheTest {
                 UrnUtils.getUrn(
                     "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)"))
             .setEnv(FabricType.PROD)
-            .setClaimedBy(new StringArray(List.of("snowflake-prod")));
+            .setClaimedBy(new StringArray(List.of("snowflake-prod")))
+            .setNormalizerVersion(1);
 
     Claim claim = PlatformInstanceRegistryCache.toClaim(LIVE, info);
 
@@ -124,6 +125,7 @@ public class PlatformInstanceRegistryCacheTest {
     assertEquals(claim.getInstance(), "prod_a");
     assertEquals(claim.getEnv(), "PROD");
     assertEquals(claim.getClaimedBy(), List.of("snowflake-prod"));
+    assertEquals(claim.getNormalizerVersion(), Integer.valueOf(1));
   }
 
   @Test
@@ -140,6 +142,7 @@ public class PlatformInstanceRegistryCacheTest {
 
     assertNull(claim.getInstance());
     assertNull(claim.getEnv());
+    assertNull(claim.getNormalizerVersion());
   }
 
   @Test
