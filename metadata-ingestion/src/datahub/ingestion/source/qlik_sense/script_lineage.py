@@ -6,6 +6,7 @@ from typing import AbstractSet, Callable, Dict, List, Optional, Set
 from pydantic import BaseModel, Field
 
 from datahub.ingestion.source.qlik_sense.constants import (
+    ABSOLUTE_PATH_ROOT_RE,
     DOLLAR_EXPANSION,
     PATH_SEPARATOR_RE,
     PATH_WILDCARD,
@@ -1514,8 +1515,17 @@ class _ScriptParser(BaseModel):
                 or DOLLAR_EXPANSION in VARIABLE_REFERENCE_RE.sub("", connection)
             ):
                 return None
-        elif not ABSOLUTE_PATH_RE.match(path):
-            return None
+        else:
+            root = ABSOLUTE_PATH_ROOT_RE.match(path)
+            if (
+                not ABSOLUTE_PATH_RE.match(path)
+                or not root
+                or DOLLAR_EXPANSION in root.group()
+                or QLIK_WILDCARD_RE.search(root.group())
+            ):
+                # A variable host or share would join files on different
+                # machines.
+                return None
         pattern = UNRESOLVED_PATH_PART_RE.sub(PATH_WILDCARD, path)
         stem = posixpath.splitext(PATH_SEPARATOR_RE.split(pattern)[-1])[0]
         if DOLLAR_EXPANSION in pattern or not stem.replace(PATH_WILDCARD, ""):

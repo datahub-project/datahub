@@ -13,6 +13,11 @@ DOLLAR_EXPANSION: Final = "$("
 QLIK_WILDCARD_RE: Final = re.compile(r"[*?]")
 # Scripts separate folders with / or, on Windows, a backslash.
 PATH_SEPARATOR_RE: Final = re.compile(r"[/\\]")
+# The drive or \\host\share of an absolute path, which names where its
+# files are as a connection does.
+ABSOLUTE_PATH_ROOT_RE: Final = re.compile(
+    r"^(?:[A-Za-z]:|(?:\\\\|//)[^\\/]+[\\/][^\\/]+)"
+)
 # What a QVD path pattern holds for each part the connector can't resolve.
 PATH_WILDCARD: Final = "*"
 # A run of Qlik wildcards and $(...) expansions, nested calls included as in
