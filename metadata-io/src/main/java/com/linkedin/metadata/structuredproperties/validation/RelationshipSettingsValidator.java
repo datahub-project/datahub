@@ -7,6 +7,7 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_SETTINGS_ASPEC
 import com.datahub.context.OperationFingerprint;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -112,6 +113,7 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
     return validateSettingsUpserts(
         mcpItems.stream()
             .filter(i -> STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(i.getAspectName()))
+            .filter(i -> !ChangeType.PATCH.equals(i.getChangeType()))
             .collect(Collectors.toList()));
   }
 

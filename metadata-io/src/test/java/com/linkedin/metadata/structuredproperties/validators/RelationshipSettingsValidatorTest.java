@@ -263,26 +263,42 @@ public class RelationshipSettingsValidatorTest {
         2);
   }
 
+  private static RelationshipSettingsValidator patchValidator() {
+    return new RelationshipSettingsValidator()
+        .setGraphEdgesEnabled(true)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RelationshipSettingsValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of("UPSERT", "PATCH"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(Constants.STRUCTURED_PROPERTY_ENTITY_NAME)
+                            .aspectName(Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Test
+  public void testPatchNotCheckedAtRequestStage() {
+    for (boolean alternateValidation : new boolean[] {true, false}) {
+      Assert.assertEquals(
+          patchValidator()
+              .validateProposed(
+                  OperationFingerprint.EMPTY,
+                  Set.of(HidePropertyValidatorTest.invalidSettingsPatch(alternateValidation)),
+                  retrieverContext(searchReturning(), Map.of()),
+                  null)
+              .count(),
+          0);
+    }
+  }
+
   @Test
   public void testAppliedPatchSettingRelationshipWithoutPointerIsRejected() {
-    RelationshipSettingsValidator validator =
-        new RelationshipSettingsValidator()
-            .setGraphEdgesEnabled(true)
-            .setConfig(
-                AspectPluginConfig.builder()
-                    .className(RelationshipSettingsValidator.class.getName())
-                    .enabled(true)
-                    .supportedOperations(List.of("UPSERT", "PATCH"))
-                    .supportedEntityAspectNames(
-                        List.of(
-                            AspectPluginConfig.EntityAspectName.builder()
-                                .entityName(Constants.STRUCTURED_PROPERTY_ENTITY_NAME)
-                                .aspectName(Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME)
-                                .build()))
-                    .build());
-
     Assert.assertTrue(
-        validator
+        patchValidator()
             .validatePreCommit(
                 OperationFingerprint.EMPTY,
                 List.<ChangeMCP>of(
