@@ -11,10 +11,12 @@ import com.linkedin.common.InstitutionalMemoryMetadata;
 import com.linkedin.common.InstitutionalMemoryMetadataArray;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.dataprocess.DataProcessInstanceProperties;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
+import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstancePropertiesTemplate;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
@@ -278,6 +280,48 @@ public class OpenLineageFacetCoverageTest {
     assertTrue(dpiProperties.contains("bigquery"), dpiProperties);
     assertTrue(dpiProperties.contains("could not parse statement"), dpiProperties);
     assertTrue(dpiProperties.contains("extractionErrorFailedTasks"), dpiProperties);
+  }
+
+  @Test
+  public void runDiagnosticsSurviveALaterEventWithoutThemWhenPatching() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    UUID runId = UUID.randomUUID();
+    ZonedDateTime nominal = ZonedDateTime.parse("2024-03-01T00:00:00Z");
+    OpenLineage.RunEvent start =
+        baseEvent(ol)
+            .eventType(OpenLineage.RunEvent.EventType.START)
+            .run(
+                ol.newRunBuilder()
+                    .runId(runId)
+                    .facets(
+                        ol.newRunFacetsBuilder()
+                            .nominalTime(
+                                ol.newNominalTimeRunFacetBuilder()
+                                    .nominalStartTime(nominal)
+                                    .build())
+                            .build())
+                    .build())
+            .build();
+    OpenLineage.RunEvent complete =
+        baseEvent(ol).run(ol.newRunBuilder().runId(runId).build()).build();
+
+    DatahubOpenlineageConfig config = config(true);
+    DataProcessInstancePropertiesTemplate template = new DataProcessInstancePropertiesTemplate();
+    DataProcessInstanceProperties stored = template.getDefault();
+    for (OpenLineage.RunEvent event : new OpenLineage.RunEvent[] {start, complete}) {
+      MetadataChangeProposal mcp =
+          OpenLineageToDataHub.convertRunEventToJob(event, config).toMcps(config).stream()
+              .filter(m -> "dataProcessInstanceProperties".equals(m.getAspectName()))
+              .findFirst()
+              .orElseThrow(() -> new AssertionError("no dataProcessInstanceProperties emitted"));
+      assertEquals(mcp.getChangeType(), ChangeType.PATCH);
+      stored = template.applyPatch(stored, PatchOperationUtils.convertToJsonPatch(mcp).getFirst());
+    }
+
+    assertEquals(stored.getName(), runId.toString());
+    assertTrue(
+        stored.getCustomProperties().values().stream().anyMatch(v -> v.contains("2024-03-01")),
+        "the nominal time from the START event was dropped: " + stored.getCustomProperties());
   }
 
   @Test
