@@ -49,6 +49,38 @@
   },
   {
     "request": {
+      "url": "/openapi/v3/entity/dataset/urn%3Ali%3Adataset%3A%28urn%3Ali%3AdataPlatform%3Apostgres%2Cmy_db.my_schema.smoke_ol_jobevent_src%2CPROD%29",
+      "method": "delete",
+      "description": "Clean slate for the JobEvent input dataset"
+    },
+    "response": {
+      "status_codes": [
+        200,
+        201,
+        202,
+        204,
+        404
+      ]
+    }
+  },
+  {
+    "request": {
+      "url": "/openapi/v3/entity/dataset/urn%3Ali%3Adataset%3A%28urn%3Ali%3AdataPlatform%3Apostgres%2Cmy_db.my_schema.smoke_ol_jobevent_dst%2CPROD%29",
+      "method": "delete",
+      "description": "Clean slate for the JobEvent output dataset"
+    },
+    "response": {
+      "status_codes": [
+        200,
+        201,
+        202,
+        204,
+        404
+      ]
+    }
+  },
+  {
+    "request": {
       "url": "/openapi/openlineage/api/v1/lineage",
       "description": "A JobEvent carries job metadata and edges with no run attached",
       "json": {
@@ -70,13 +102,13 @@
         "inputs": [
           {
             "namespace": "postgres://my-host:5432",
-            "name": "my_db.my_schema.smoke_ol_src"
+            "name": "my_db.my_schema.smoke_ol_jobevent_src"
           }
         ],
         "outputs": [
           {
             "namespace": "postgres://my-host:5432",
-            "name": "my_db.my_schema.smoke_ol_jobout"
+            "name": "my_db.my_schema.smoke_ol_jobevent_dst"
           }
         ],
         "producer": "https://github.com/apache/airflow/tree/1.0.0"
@@ -150,12 +182,12 @@
             "fineGrainedLineages": [],
             "inputDatasetEdges": [
               {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.smoke_ol_src,PROD)"
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.smoke_ol_jobevent_src,PROD)"
               }
             ],
             "outputDatasetEdges": [
               {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.smoke_ol_jobout,PROD)"
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.smoke_ol_jobevent_dst,PROD)"
               }
             ]
           }
