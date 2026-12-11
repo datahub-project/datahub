@@ -5,8 +5,10 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.kafka.InboundMetadataEnvelope;
 import com.linkedin.metadata.kafka.context.inbound.DefaultInboundBatchAffinityResolver;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
@@ -16,6 +18,7 @@ import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -118,14 +121,11 @@ public class MCLBatchKafkaListenerTest {
   @Test
   public void testConsumeBatchHidesSnapshotEventsFromHooksThatDoNotOptIn() throws Exception {
     Urn snapshotUrn =
-        com.linkedin.common.urn.UrnUtils.getUrn(
-            "urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
     MetadataChangeLog live = createTestMCL("datasetProperties", ChangeType.UPSERT);
     MetadataChangeLog snapshot = createTestMCL("datasetProperties", ChangeType.UPSERT);
     snapshot.setEntityUrn(snapshotUrn);
-    snapshot.setSystemMetadata(
-        com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker.mark(
-            new com.linkedin.mxe.SystemMetadata(), snapshotUrn));
+    snapshot.setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
 
     List<ConsumerRecord<String, GenericRecord>> records =
         List.of(createMockConsumerRecord(0), createMockConsumerRecord(1));
@@ -152,13 +152,10 @@ public class MCLBatchKafkaListenerTest {
   @Test
   public void testSingleEventPathSkipsSnapshotEventsForHooksThatDoNotOptIn() throws Exception {
     Urn snapshotUrn =
-        com.linkedin.common.urn.UrnUtils.getUrn(
-            "urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
     MetadataChangeLog snapshot = createTestMCL("datasetProperties", ChangeType.UPSERT);
     snapshot.setEntityUrn(snapshotUrn);
-    snapshot.setSystemMetadata(
-        com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker.mark(
-            new com.linkedin.mxe.SystemMetadata(), snapshotUrn));
+    snapshot.setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
     when(mockHook2.appliesToVersionSnapshots()).thenReturn(true);
 
     try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
