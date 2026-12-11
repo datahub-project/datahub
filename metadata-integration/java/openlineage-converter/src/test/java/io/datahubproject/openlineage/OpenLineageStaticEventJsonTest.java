@@ -85,9 +85,9 @@ public class OpenLineageStaticEventJsonTest {
   }
 
   /**
-   * Producers do omit {@code schemaURL}. The endpoint falls back to the event's shape, so a
-   * JobEvent without it must still deserialize as a JobEvent rather than a RunEvent with a null
-   * run.
+   * Producers do omit {@code schemaURL}. Deserializing such a body as a JobEvent must not depend on
+   * it, and the result must still convert into a DataJob. Choosing JobEvent for a body without
+   * {@code schemaURL} is the endpoint's job and is covered by its own tests.
    */
   @Test
   public void jobEventWithoutSchemaUrlStillDeserializes() throws Exception {
