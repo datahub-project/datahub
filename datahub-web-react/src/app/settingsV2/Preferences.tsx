@@ -1,4 +1,4 @@
-import { PageTitle, Pill, Switch, toast } from '@components';
+import { BetaPill, PageTitle, Switch, toast } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
@@ -103,7 +103,7 @@ export const Preferences = () => {
                             <TextContainer>
                                 <SettingText>
                                     {t('darkMode.title')}
-                                    <Pill label={t('darkMode.beta')} size="xs" color="primary" clickable={false} />
+                                    <BetaPill />
                                 </SettingText>
                                 <DescriptionText>{t('darkMode.description')}</DescriptionText>
                             </TextContainer>
