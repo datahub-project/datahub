@@ -44,8 +44,18 @@ public final class TimeseriesIndexWriter {
       documents =
           TimeseriesAspectTransformer.transform(
               urn, aspect, aspectSpec, systemMetadata, idHashAlgo);
-    } catch (JsonProcessingException e) {
-      log.error("Failed to generate timeseries document from aspect: {}", e.toString());
+    } catch (JsonProcessingException | RuntimeException e) {
+      // The transform does no I/O, so a failure here is a property of this event and a retry
+      // cannot fix it. Skip the event: letting it escape aborts the caller's loop over the batch,
+      // and the events after it would lose their index writes too.
+      log.error(
+          "Failed to generate timeseries document for urn: {} aspect: {}", urn, aspectName, e);
+      opContext
+          .getMetricUtils()
+          .ifPresent(
+              metricUtils ->
+                  metricUtils.increment(
+                      TimeseriesIndexWriter.class, "timeseries_document_transform_failed", 1));
       return;
     }
 
