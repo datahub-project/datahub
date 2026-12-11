@@ -415,14 +415,11 @@ public class OpenLineageToDataHub {
         && mappingConfig.getPathSpecs().containsKey(platform)) {
       List<PathSpec> pathSpecs = mappingConfig.getPathSpecs().get(platform);
       for (PathSpec pathSpec : pathSpecs) {
-        if (pathSpec.getEnv().isPresent()) {
+        Optional<FabricType> pathSpecEnv = pathSpec.envAsFabricType();
+        if (pathSpecEnv.isPresent()) {
           // Built-in values only, as before: an unknown value is ignored rather than used as a
           // custom env, so a misconfigured path spec keeps falling back to the job env.
-          try {
-            return FabricType.valueOf(pathSpec.getEnv().get()).name();
-          } catch (IllegalArgumentException e) {
-            log.warn("Invalid environment value: {}", pathSpec.getEnv().get());
-          }
+          return pathSpecEnv.get().name();
         }
       }
     }
