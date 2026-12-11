@@ -1072,6 +1072,23 @@ class TestDiscoveryMetrics:
         assert [m.name for m in metric.measures] == ["order_total"]
         assert metric.depends_on == ["semantic_model.proj.orders"]
 
+    def test_meta_reaches_the_parsed_metric(self) -> None:
+        # Discovery returns the resolved meta; meta_mapping reads it from here.
+        (metric,) = self._parse(
+            [
+                {
+                    "uniqueId": "metric.proj.revenue",
+                    "name": "revenue",
+                    "type": "SIMPLE",
+                    "typeParams": {"measure": {"name": "order_total"}},
+                    "meta": {"datahub": {"business_term": "sales.revenue"}},
+                    "parents": [{"name": "orders", "resourceType": "semantic_model"}],
+                }
+            ]
+        )
+
+        assert metric.meta == {"datahub": {"business_term": "sales.revenue"}}
+
     def test_a_ratio_keeps_its_numerator_and_denominator(self) -> None:
         (metric,) = self._parse(
             [
