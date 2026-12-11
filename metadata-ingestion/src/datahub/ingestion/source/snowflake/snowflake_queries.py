@@ -38,7 +38,6 @@ from datahub.ingestion.api.source import Source, SourceCapability, SourceReport
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.source.common.audit_log_cache import stale_audit_log_message
 from datahub.ingestion.source.snowflake.constants import (
     INTERACTIVE_TABLE_CREATE_RE,
     SnowflakeObjectDomain,
@@ -528,7 +527,10 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 if not use_cached_audit_log:
                     raise
                 raise ConfigurationError(
-                    stale_audit_log_message("Snowflake", audit_log_file)
+                    f"Failed to load the cached Snowflake audit log at {audit_log_file}. "
+                    "It was probably written by a different version of DataHub. "
+                    "Delete this file, or set local_temp_path to an empty directory, "
+                    "and re-run ingestion."
                 ) from e
 
         with self.report.aggregator_generate_timer:

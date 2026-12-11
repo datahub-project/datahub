@@ -48,7 +48,6 @@ from datahub.ingestion.source.bigquery_v2.common import (
     BigQueryFilter,
     BigQueryIdentifierBuilder,
 )
-from datahub.ingestion.source.common.audit_log_cache import stale_audit_log_message
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantQueriesRunSkipHandler,
 )
@@ -420,7 +419,10 @@ class BigQueryQueriesExtractor(Closeable):
                 if not use_cached_audit_log:
                     raise
                 raise ConfigurationError(
-                    stale_audit_log_message("BigQuery", audit_log_file)
+                    f"Failed to load the cached BigQuery audit log at {audit_log_file}. "
+                    "It was probably written by a different version of DataHub. "
+                    "Delete this file, or set local_temp_path to an empty directory, "
+                    "and re-run ingestion."
                 ) from e
             self.report.num_unique_queries = len(queries_deduped)
             logger.info(f"Found {self.report.num_unique_queries} unique queries")
