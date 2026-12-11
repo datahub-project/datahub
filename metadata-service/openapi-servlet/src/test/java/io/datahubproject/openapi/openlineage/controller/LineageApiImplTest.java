@@ -8,6 +8,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
@@ -190,6 +191,12 @@ public class LineageApiImplTest {
         MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(false)) {
       assertEquals(statusOf(EVENT_WITH_EMPTY_JOB_NAME), HttpStatus.FORBIDDEN);
       assertEquals(statusOf(EVENT_WITHOUT_RUN_ID), HttpStatus.FORBIDDEN);
+      try {
+        controller.postRunEventRaw(EVENT_WITH_EMPTY_JOB_NAME);
+      } catch (UnauthorizedException e) {
+        // The context allows system authentication; the caller must still be the one named.
+        assertTrue(e.getMessage().contains("urn:li:corpuser:testuser"), e.getMessage());
+      }
     }
   }
 

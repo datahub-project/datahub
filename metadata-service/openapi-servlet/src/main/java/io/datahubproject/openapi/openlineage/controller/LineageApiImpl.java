@@ -191,12 +191,14 @@ public class LineageApiImpl implements LineageApi {
    * 403. This type-level check cannot match URN- or domain-scoped policies, which is why it is used
    * only on this failure path and never to gate a write.
    */
+  // The session actor, not getActorContext(): this context allows system authentication, so
+  // getActorContext() would name the system actor in the message.
   private RuntimeException rejectUnconvertible(
       OperationContext opContext, String message, @Nullable Exception cause) {
     if (!EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(
         opContext, ApiOperation.UPDATE, WRITTEN_ENTITY_TYPES)) {
       return new UnauthorizedException(
-          opContext.getActorContext().getActorUrn().toString()
+          opContext.getSessionActorContext().getActorUrn().toString()
               + " is unauthorized to ingest OpenLineage lineage");
     }
     log.warn(message, cause);
