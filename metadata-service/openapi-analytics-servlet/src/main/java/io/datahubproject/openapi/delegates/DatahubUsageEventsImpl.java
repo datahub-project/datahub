@@ -62,7 +62,7 @@ public class DatahubUsageEventsImpl implements DatahubUsageEventsApiDelegate {
   private void checkAnalyticsAuthorized(@Nonnull OperationContext opContext) {
     if (!AuthUtil.isAPIOperationsAuthorized(opContext, PoliciesConfig.GET_ANALYTICS_PRIVILEGE)) {
       throw new UnauthorizedException(
-          opContext.getActorContext().getActorUrn()
+          opContext.getSessionActorContext().getActorUrn()
               + " is unauthorized to query raw analytics data. Requires "
               + PoliciesConfig.GET_ANALYTICS_PRIVILEGE.getType()
               + ".");

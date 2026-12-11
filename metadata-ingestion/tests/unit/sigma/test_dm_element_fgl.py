@@ -1,12 +1,12 @@
 import datetime as dt
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, Tuple
 from unittest.mock import MagicMock
 
 import pytest
 
 from datahub.emitter import mce_builder as builder
 from datahub.ingestion.source.sigma import sigma as sigma_module
-from datahub.ingestion.source.sigma.config import SigmaSourceReport
+from datahub.ingestion.source.sigma.config import SigmaSourceConfig, SigmaSourceReport
 from datahub.ingestion.source.sigma.data_classes import (
     CustomSqlEntry,
     SigmaDataModel,
@@ -28,7 +28,19 @@ def _source() -> SigmaSource:
     source._warehouse_ref_by_url_id = {}
     source.sigma_api = MagicMock()
     source.sigma_api.get_file_metadata.return_value = None
+    # /spec is off unless a test turns it on.
+    source.config = SigmaSourceConfig(
+        client_id="x", client_secret="y", extract_data_model_spec_lineage=False
+    )
+    source._dm_spec_index_cache = {}
+    source._dm_column_lookup_cache = None
+    source._dm_spec_drift_logged = False
+    source._join_partner_cache = None
     return source
+
+
+# A warehouse source whose /files lookup misses (_source() returns None).
+_WH_INODE = "inode-whUrlId000000000000001"
 
 
 def _urn(name: str) -> str:
@@ -91,6 +103,8 @@ def _build(
     entity_level_upstream_urns: Set[str] | None = None,
     upstream_elements: List[SigmaDataModelElement] | None = None,
     discovered_upstreams: Set[str] | None = None,
+    union_upstreams: Set[str] | None = None,
+    join_key_upstreams: Set[str] | None = None,
     warehouse_url_id_map: Dict[str, _WarehouseTableRef] | None = None,
     custom_sql_by_name: Dict[str, CustomSqlEntry] | None = None,
     columns_complete: bool = True,
@@ -110,6 +124,8 @@ def _build(
         discovered_upstreams=set()
         if discovered_upstreams is None
         else discovered_upstreams,
+        union_upstreams=union_upstreams,
+        join_key_upstreams=join_key_upstreams,
     )
 
 
@@ -456,7 +472,8 @@ def test_self_reference_is_warehouse_passthrough_deferred() -> None:
     element = _element(
         "elem-data-csv",
         "data.csv",
-        [_column("c1", "city", "[data.csv/city]")],
+        [_column(f"{_WH_INODE}/CITY", "city", "[data.csv/city]")],
+        source_ids=[_WH_INODE],
     )
 
     lineages = _build(
@@ -549,6 +566,37 @@ def test_cross_dm_ref_resolves_via_source_scoped_index() -> None:
     assert source.reporter.data_model_element_fgl_cross_dm_deferred == 0
     # Cross-DM FGL does not tick the intra-DM emit counter.
     assert source.reporter.data_model_element_fgl_emitted == 0
+
+
+def test_cross_dm_ref_resolves_when_column_id_names_a_foreign_inode() -> None:
+    """An inode- columnId that names none of the element's own sources must
+    not short-circuit the cross-DM lookup."""
+    source = _source()
+    dm_url_id = "other-dm"
+    other_urn = _urn("other-dm-element")
+    downstream_urn = _urn("elem-downstream")
+    element = _element(
+        "elem-downstream",
+        "Downstream",
+        [_column("inode-notOwnSource/CITY", "city", "[other_dm_element/city]")],
+        source_ids=[f"{dm_url_id}/some-suffix"],
+    )
+    source.dm_element_urn_by_name = {dm_url_id: {"other_dm_element": [other_urn]}}
+    source.dm_element_urn_to_cols = {other_urn: {"city": "city"}}
+
+    lineages = _build(
+        source,
+        element,
+        element_dataset_urn=downstream_urn,
+        element_name_to_eids={"downstream": ["elem-downstream"]},
+        elementId_to_dataset_urn={"elem-downstream": downstream_urn},
+        entity_level_upstream_urns={other_urn},
+    )
+
+    assert len(lineages) == 1
+    assert lineages[0].upstreams == [builder.make_schema_field_urn(other_urn, "city")]
+    assert source.reporter.data_model_element_fgl_cross_dm_resolved == 1
+    assert source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 0
 
 
 def test_cross_dm_ref_not_in_source_dm_increments_deferred() -> None:
@@ -778,8 +826,8 @@ def test_self_named_warehouse_element_unaffected_without_cross_dm_sources() -> N
     element = _element(
         "elem-customers",
         "CUSTOMERS",
-        [_column("c1", "id", "[CUSTOMERS/id]")],
-        # source_ids=[] — no cross-DM refs, warehouse-only element
+        [_column(f"{_WH_INODE}/ID", "id", "[CUSTOMERS/id]")],
+        source_ids=[_WH_INODE],  # no cross-DM refs, warehouse-only element
     )
 
     lineages = _build(
@@ -942,8 +990,9 @@ def test_self_named_intra_dm_source_ids_not_treated_as_cross_dm() -> None:
     consumer = _element(
         "consumer-eid",
         "Orders",
-        [_column("c1", "x", "[Orders/x]")],
-        source_ids=["some-intra-dm-eid"],  # bare ID, no "/" — not cross-DM shaped
+        [_column(f"{_WH_INODE}/X", "x", "[Orders/x]")],
+        # bare ID, no "/" — not cross-DM shaped
+        source_ids=["some-intra-dm-eid", _WH_INODE],
     )
 
     lineages = _build(
@@ -1797,3 +1846,920 @@ def test_no_recovery_when_two_unlisted_siblings_own_the_column() -> None:
     assert lineages == []
     assert discovered == set()
     assert source.reporter.data_model_element_fgl_dropped_orphan_upstream == 1
+
+
+# ---------------------------------------------------------------------------
+# Union branches from /spec
+# ---------------------------------------------------------------------------
+
+
+def _union_spec(sources: List[dict], source_columns: List[str]) -> dict:
+    return {
+        "schemaVersion": 1,
+        "dataModelId": "dm-1",
+        "pages": [
+            {
+                "id": "p1",
+                "elements": [
+                    {
+                        "id": "u",
+                        "kind": "table",
+                        "source": {
+                            "kind": "union",
+                            "sources": sources,
+                            "matches": [
+                                {
+                                    "outputColumnName": "Out",
+                                    "sourceColumns": source_columns,
+                                }
+                            ],
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _with_spec(source: SigmaSource, spec: dict | None) -> MagicMock:
+    source.config = SigmaSourceConfig(client_id="x", client_secret="y")
+    source.sigma_api = MagicMock()
+    source.sigma_api.get_data_model_spec.return_value = spec
+    return source.sigma_api
+
+
+_BRANCH_A = {"kind": "table", "elementId": "a"}
+_BRANCH_B = {"kind": "table", "elementId": "b"}
+
+
+# How a union element's column reads the union's output "Out", whatever the
+# element is called.
+_READS_OUT = "[Union of 2 Sources/Out]"
+
+
+def _build_union(
+    source: SigmaSource,
+    union_upstreams: Set[str] | None = None,
+    union_columns: List[SigmaDataModelColumn] | None = None,
+) -> list:
+    union = _element("u", "U", union_columns or [_column("u-out", "Out", _READS_OUT)])
+    return _build(
+        source,
+        union,
+        element_name_to_eids={"a": ["a"], "b": ["b"]},
+        elementId_to_dataset_urn={"a": _urn("a"), "b": _urn("b")},
+        entity_level_upstream_urns={_urn("a")},
+        upstream_elements=[
+            _upstream_element("a", "A", ["a"]),
+            _upstream_element("b", "B", ["b"]),
+        ],
+        union_upstreams=union_upstreams,
+    )
+
+
+def test_a_union_output_column_gets_every_branch() -> None:
+    """The column's formula names the output, not a branch; /spec names them."""
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+    union_upstreams: Set[str] = set()
+
+    lineages = _build_union(source, union_upstreams)
+
+    assert sorted(lin.upstreams[0] for lin in lineages) == [
+        builder.make_schema_field_urn(_urn("a"), "a"),
+        builder.make_schema_field_urn(_urn("b"), "b"),
+    ]
+    assert all(lin.confidenceScore == 1.0 for lin in lineages)
+    assert source.reporter.data_model_element_fgl_union_resolved == 2
+    assert union_upstreams == {_urn("a"), _urn("b")}
+
+
+def test_a_renamed_union_column_still_gets_every_branch() -> None:
+    """Renaming the element's column keeps the output's name in /spec; the
+    column's formula still reads the output by that name."""
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+
+    lineages = _build_union(
+        source, union_columns=[_column("u-out", "Renamed", _READS_OUT)]
+    )
+
+    assert {lin.downstreams[0] for lin in lineages} == {
+        builder.make_schema_field_urn(_urn("u"), "Renamed")
+    }
+    assert len(lineages) == 2
+
+
+def test_a_column_reusing_a_renamed_outputs_name_gets_no_branch() -> None:
+    """After a rename, an unrelated column may take the output's old name: it
+    does not read the output, and a bare [Out] names that column, so neither
+    gets a union edge."""
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+
+    lineages = _build_union(
+        source,
+        union_columns=[
+            _column("u-raw", "Raw Out", "[Out]"),
+            _column("u-out", "Out", '"constant"'),
+        ],
+    )
+
+    assert lineages == []
+    assert source.reporter.data_model_element_fgl_union_unresolved == 2
+
+
+def test_a_bare_ref_to_the_output_gets_no_union_edges() -> None:
+    """A bare ref names the element's own column; Sigma does not resolve it
+    to the union's output."""
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+
+    assert (
+        _build_union(source, union_columns=[_column("u-r", "Renamed", "[Out]")]) == []
+    )
+
+
+def test_a_union_output_ref_is_not_deferred_as_cross_dm() -> None:
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+
+    _build_union(source)
+
+    assert source.reporter.data_model_element_fgl_cross_dm_deferred == 0
+    assert source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 0
+
+
+def test_a_column_reading_a_branch_directly_gets_no_union_edges() -> None:
+    """[A/a] in a union element reads branch A's column, not the output."""
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+
+    lineages = _build_union(source, union_columns=[_column("u-out", "Out", "[A/a]")])
+
+    assert [lin.upstreams[0] for lin in lineages] == [
+        builder.make_schema_field_urn(_urn("a"), "a")
+    ]
+    assert source.reporter.data_model_element_fgl_union_resolved == 0
+
+
+def test_a_branch_column_is_matched_by_id_or_by_name() -> None:
+    source = _source()
+    # Branch B's column id, and branch A's name in another case.
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[A]", "[b-b]"]))
+
+    lineages = _build_union(source)
+
+    assert len(lineages) == 2
+    assert source.reporter.data_model_element_fgl_union_resolved == 2
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        {"kind": "warehouse-table", "connectionId": "c", "path": ["D", "S", "T"]},
+        {"kind": "data-model", "elementId": "b", "dataModelId": "dm-2"},
+    ],
+    ids=["warehouse-table", "another-data-model"],
+)
+def test_a_branch_outside_this_model_is_not_mapped(branch: dict) -> None:
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, branch], ["[a]", "[b]"]))
+
+    lineages = _build_union(source)
+
+    assert [lin.upstreams[0] for lin in lineages] == [
+        builder.make_schema_field_urn(_urn("a"), "a")
+    ]
+    assert source.reporter.data_model_element_fgl_union_resolved == 1
+    assert source.reporter.data_model_element_fgl_union_branch_unmapped == 1
+
+
+def test_no_spec_call_when_the_flag_is_off() -> None:
+    source = _source()
+    api = _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+    source.config = SigmaSourceConfig(
+        client_id="x", client_secret="y", extract_data_model_spec_lineage=False
+    )
+
+    assert _build_union(source) == []
+    api.get_data_model_spec.assert_not_called()
+
+
+def test_a_failed_fetch_is_not_drift() -> None:
+    """The API client counts and reports the failure; nothing was read."""
+    source = _source()
+    _with_spec(source, None)
+
+    assert _build_union(source) == []
+    assert source.reporter.data_model_spec_drift_detected == 0
+
+
+def test_an_unsupported_schema_is_reported_and_adds_no_union_edges() -> None:
+    """The parser's contract: distrust a read whose schemaVersion differs."""
+    source = _source()
+    spec = _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"])
+    spec["schemaVersion"] = 2
+    _with_spec(source, spec)
+
+    assert _build_union(source) == []
+    assert source.reporter.data_model_element_fgl_union_resolved == 0
+    # The output ref is counted, not deferred as a cross-DM ref.
+    assert source.reporter.data_model_element_fgl_union_unresolved == 1
+    assert source.reporter.data_model_element_fgl_cross_dm_deferred == 0
+    assert source.reporter.data_model_spec_drift_detected == 1
+    assert "data_model=dm-1" in str(source.reporter.warnings[0].context)
+
+
+def test_the_spec_is_fetched_once_per_data_model() -> None:
+    source = _source()
+    api = _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+
+    _build_union(source)
+    _build_union(source)
+
+    api.get_data_model_spec.assert_called_once_with("dm-1")
+
+
+def test_a_misaligned_union_adds_no_union_edges() -> None:
+    """More column slots than branches: pairing a slot with a branch is a
+    guess, so the parser marks the union unreadable and nothing is emitted."""
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]", "[c]"]))
+
+    assert _build_union(source) == []
+    assert source.reporter.data_model_element_fgl_union_resolved == 0
+    assert source.reporter.data_model_element_fgl_union_unresolved == 1
+    assert source.reporter.data_model_element_fgl_cross_dm_deferred == 0
+    assert source.reporter.data_model_spec_drift_detected == 1
+
+
+def _build_union_with_branch_b(
+    source: SigmaSource, b_columns: List[Tuple[str, str]]
+) -> list:
+    union = _element("u", "U", [_column("u-out", "Out", _READS_OUT)])
+    branch_b = _element(
+        "b", "B", [_column(col_id, name, None) for col_id, name in b_columns]
+    )
+    return _build(
+        source,
+        union,
+        element_name_to_eids={"a": ["a"], "b": ["b"]},
+        elementId_to_dataset_urn={"a": _urn("a"), "b": _urn("b")},
+        entity_level_upstream_urns={_urn("a")},
+        upstream_elements=[_upstream_element("a", "A", ["a"]), branch_b],
+    )
+
+
+@pytest.mark.parametrize("name_first", [True, False], ids=["name-first", "id-first"])
+def test_a_column_id_is_not_mistaken_for_another_columns_name(name_first: bool) -> None:
+    """Branch B has "Name" and another column whose author-chosen id is
+    "Name" (Sigma's as-code examples use ids like this): the name wins."""
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[Name]"]))
+    columns = [("x1", "Name"), ("Name", "Full Name")]
+
+    lineages = _build_union_with_branch_b(
+        source, columns if name_first else columns[::-1]
+    )
+
+    assert builder.make_schema_field_urn(_urn("b"), "Name") in [
+        lin.upstreams[0] for lin in lineages
+    ]
+
+
+def test_an_ambiguous_case_insensitive_match_claims_nothing() -> None:
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[key]"]))
+
+    lineages = _build_union_with_branch_b(source, [("k1", "Key"), ("k2", "KEY")])
+
+    assert len(lineages) == 1
+    assert source.reporter.data_model_element_fgl_union_unresolved == 1
+
+
+def test_an_output_that_is_not_a_column_of_the_union_is_counted() -> None:
+    """Seen on a real model: /spec keeps an output the element does not have."""
+    source = _source()
+    spec = _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"])
+    spec["pages"][0]["elements"][0]["source"]["matches"][0]["outputColumnName"] = "Gone"
+    _with_spec(source, spec)
+
+    assert _build_union(source) == []
+    assert source.reporter.data_model_element_fgl_union_unresolved == 2
+
+
+def test_an_absent_output_counts_each_branch_by_kind() -> None:
+    source = _source()
+    warehouse = {
+        "kind": "warehouse-table",
+        "connectionId": "c",
+        "path": ["D", "S", "T"],
+    }
+    spec = _union_spec([_BRANCH_A, warehouse], ["[a]", "[b]"])
+    spec["pages"][0]["elements"][0]["source"]["matches"][0]["outputColumnName"] = "Gone"
+    _with_spec(source, spec)
+
+    _build_union(source)
+
+    assert source.reporter.data_model_element_fgl_union_unresolved == 1
+    assert source.reporter.data_model_element_fgl_union_branch_unmapped == 1
+
+
+def test_a_branch_lineage_omits_is_an_upstream_but_not_orphan_recovery() -> None:
+    source = _source()
+    _with_spec(source, _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"]))
+    union = _element("u", "U", [_column("u-out", "Out", _READS_OUT)], ["a"])
+    data_model = _data_model(
+        [union, _upstream_element("a", "A", ["a"]), _upstream_element("b", "B", ["b"])]
+    )
+
+    lineage = source._gen_data_model_element_upstream_lineage(
+        union,
+        data_model,
+        _urn("u"),
+        elementId_to_dataset_urn={"a": _urn("a"), "b": _urn("b")},
+        element_name_to_eids={"a": ["a"], "b": ["b"]},
+        warehouse_url_id_map={},
+    )
+
+    assert lineage is not None
+    assert [u.dataset for u in lineage.upstreams] == [_urn("a"), _urn("b")]
+    assert source.reporter.data_model_element_intra_upstreams_recovered == 0
+    assert source.reporter.data_model_element_union_upstreams_added == 1
+
+
+def test_drift_is_counted_per_model_but_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = _source()
+    spec = _union_spec([_BRANCH_A, _BRANCH_B], ["[a]", "[b]"])
+    spec["schemaVersion"] = 2
+    _with_spec(source, spec)
+    now = dt.datetime.now(dt.timezone.utc)
+
+    with caplog.at_level("WARNING"):
+        for dm_id in ("dm-1", "dm-2"):
+            source._get_dm_spec_index(
+                SigmaDataModel(
+                    dataModelId=dm_id, name="DM", createdAt=now, updatedAt=now
+                )
+            )
+
+    assert source.reporter.data_model_spec_drift_detected == 2
+    assert caplog.text.count("Sigma Data Model spec not fully read") == 1
+
+
+# ---------------------------------------------------------------------------
+# Join keys from /spec
+# ---------------------------------------------------------------------------
+
+_SIDE_A = {"kind": "table", "elementId": "a"}
+_SIDE_B = {"kind": "table", "elementId": "b"}
+_SIDE_C = {"kind": "table", "elementId": "c"}
+_SIDE_X = {"kind": "table", "elementId": "x"}
+
+
+def _join(
+    left: dict,
+    right: dict,
+    *,
+    join_type: str = "inner",
+    left_formula: str = "[Key]",
+    right_formula: str = "[Key]",
+) -> dict:
+    return {
+        "joinType": join_type,
+        "left": left,
+        "right": right,
+        "columns": [{"left": left_formula, "right": right_formula}],
+    }
+
+
+def _spec_of_joins(joins_by_element: Dict[str, List[dict]]) -> dict:
+    """A /spec whose join elements each join their entries in order."""
+    return {
+        "schemaVersion": 1,
+        "dataModelId": "dm-1",
+        "pages": [
+            {
+                "id": "p1",
+                "elements": [
+                    {
+                        "id": element_id,
+                        "kind": "table",
+                        "source": {
+                            "kind": "join",
+                            "primarySource": joins[0]["left"],
+                            "joins": joins,
+                        },
+                    }
+                    for element_id, joins in joins_by_element.items()
+                ],
+            }
+        ],
+    }
+
+
+def _join_spec(
+    *, join_type: str = "inner", right: dict = _SIDE_B, right_formula: str = "[Key]"
+) -> dict:
+    return _spec_of_joins(
+        {"j": [_join(_SIDE_A, right, join_type=join_type, right_formula=right_formula)]}
+    )
+
+
+def _build_join(
+    source: SigmaSource,
+    *,
+    element_id: str = "j",
+    source_ids: List[str] | None = None,
+    listed: Set[str] | None = None,
+    discovered: Set[str] | None = None,
+    join_key_upstreams: Set[str] | None = None,
+    key: str = "Key",
+) -> list:
+    """Element ``element_id`` reads A's key column; J joins A to B on it."""
+    side_a = _upstream_element("a", "A", [key])
+    side_b = _upstream_element("b", "B", [key])
+    join = _element(
+        "j", "J", [_column("j-key", key, f"[A/{key}]")], source_ids=["a", "b"]
+    )
+    elements = [side_a, side_b, join]
+    if element_id == "j":
+        element = join
+    else:
+        element = _element(
+            element_id,
+            element_id.upper(),
+            [_column(f"{element_id}-key", key, f"[A/{key}]")],
+            source_ids=source_ids or [],
+        )
+        elements.append(element)
+    return _build(
+        source,
+        element,
+        element_name_to_eids={"a": ["a"], "b": ["b"], "j": ["j"]},
+        elementId_to_dataset_urn={e.elementId: _urn(e.elementId) for e in elements},
+        entity_level_upstream_urns=(
+            {_urn("a"), _urn("b")} if listed is None else listed
+        ),
+        upstream_elements=[e for e in elements if e is not element],
+        discovered_upstreams=discovered,
+        join_key_upstreams=join_key_upstreams,
+    )
+
+
+def _key_edges(lineages: list) -> Dict[str, float]:
+    return {lin.upstreams[0]: lin.confidenceScore for lin in lineages}
+
+
+def _build_over(
+    source: SigmaSource,
+    element: SigmaDataModelElement,
+    others: List[SigmaDataModelElement],
+    listed: List[str],
+) -> list:
+    """Build ``element`` in a model with ``others``; ``listed`` ids are its
+    /lineage upstreams. Each element id is its lower-cased name."""
+    return _build(
+        source,
+        element,
+        element_name_to_eids={e.elementId: [e.elementId] for e in others},
+        elementId_to_dataset_urn={
+            e.elementId: _urn(e.elementId) for e in [element, *others]
+        },
+        entity_level_upstream_urns={_urn(e) for e in listed},
+        upstream_elements=others,
+    )
+
+
+@pytest.mark.parametrize(("join_type", "score"), [("inner", 0.7), ("left-outer", 0.6)])
+def test_a_join_output_column_gets_the_other_key(join_type: str, score: float) -> None:
+    """The formula names A's key; the ON clause says B's key is equal to it."""
+    source = _source()
+    _with_spec(source, _join_spec(join_type=join_type))
+
+    lineages = _build_join(source)
+
+    assert _key_edges(lineages) == {
+        builder.make_schema_field_urn(_urn("a"), "Key"): 1.0,
+        builder.make_schema_field_urn(_urn("b"), "Key"): score,
+    }
+    assert {lin.upstreams[0]: lin.transformOperation for lin in lineages} == {
+        builder.make_schema_field_urn(_urn("a"), "Key"): None,
+        builder.make_schema_field_urn(_urn("b"), "Key"): "JOIN_KEY",
+    }
+    assert source.reporter.data_model_element_fgl_join_key_resolved == 1
+
+
+@pytest.mark.parametrize(
+    ("left_formula", "right_formula", "bare"),
+    [
+        ("[Key]", "[Key]", True),
+        ("Left([Key], 3)", "[Key]", False),
+        ("[Key]", "Coalesce([Key], 0)", False),
+    ],
+    ids=["bare", "left-transformed", "right-transformed"],
+)
+def test_only_a_bare_key_on_both_sides_gets_the_other_key(
+    left_formula: str, right_formula: str, bare: bool
+) -> None:
+    """Left([Zip], 3) = [Zip3] matches values, but Zip is not Zip3."""
+    source = _source()
+    _with_spec(
+        source,
+        _spec_of_joins(
+            {
+                "j": [
+                    _join(
+                        _SIDE_A,
+                        _SIDE_B,
+                        left_formula=left_formula,
+                        right_formula=right_formula,
+                    )
+                ]
+            }
+        ),
+    )
+
+    edges = _key_edges(_build_join(source))
+
+    assert (builder.make_schema_field_urn(_urn("b"), "Key") in edges) is bare
+    assert source.reporter.data_model_join_key_partner_transformed == (0 if bare else 1)
+
+
+@pytest.mark.parametrize("key", ["Order Id (Orders)", "Revenue, USD"])
+def test_a_key_whose_name_the_field_urn_encodes_gets_the_other_key(key: str) -> None:
+    """A schemaField urn encodes ( ) and , in the column name; Sigma names a
+    join's duplicate key column like "Customer Id (Customers)"."""
+    source = _source()
+    _with_spec(
+        source,
+        _spec_of_joins(
+            {
+                "j": [
+                    _join(
+                        _SIDE_A,
+                        _SIDE_B,
+                        left_formula=f"[{key}]",
+                        right_formula=f"[{key}]",
+                    )
+                ]
+            }
+        ),
+    )
+
+    edges = _key_edges(_build_join(source, key=key))
+
+    assert edges == {
+        builder.make_schema_field_urn(_urn("a"), key): 1.0,
+        builder.make_schema_field_urn(_urn("b"), key): 0.7,
+    }
+
+
+@pytest.mark.parametrize("a_first", [True, False])
+def test_the_best_score_wins_whatever_the_formula_order(a_first: bool) -> None:
+    """A left-joins X, X inner-joins C: reached from A, X's key is outer; from
+    C, inner. The inner reading wins in either argument order."""
+    source = _source()
+    _with_spec(
+        source,
+        _spec_of_joins(
+            {
+                "j": [
+                    _join(_SIDE_A, _SIDE_X, join_type="left-outer"),
+                    _join(_SIDE_X, _SIDE_C),
+                ]
+            }
+        ),
+    )
+    sides = [_upstream_element(e, e.upper(), ["Key"]) for e in ("a", "x", "c")]
+    refs = ["[A/Key]", "[C/Key]"] if a_first else ["[C/Key]", "[A/Key]"]
+    join = _element(
+        "j",
+        "J",
+        [_column("j-key", "Key", f"Coalesce({refs[0]}, {refs[1]})")],
+        source_ids=["a", "x", "c"],
+    )
+
+    edges = _key_edges(_build_over(source, join, sides, ["a", "x", "c"]))
+
+    assert edges[builder.make_schema_field_urn(_urn("x"), "Key")] == 0.7
+
+
+@pytest.mark.parametrize(("first_join", "score"), [("inner", 0.7), ("left-outer", 0.6)])
+def test_chained_join_keys_are_followed(first_join: str, score: float) -> None:
+    """A = B then B = C: C's key reaches A's through B, and an outer hop
+    anywhere on the path scores as outer."""
+    source = _source()
+    _with_spec(
+        source,
+        _spec_of_joins(
+            {
+                "j": [
+                    _join(_SIDE_A, _SIDE_B, join_type=first_join),
+                    _join(_SIDE_B, _SIDE_C),
+                ]
+            }
+        ),
+    )
+    sides = [_upstream_element(e, e.upper(), ["Key"]) for e in ("a", "b", "c")]
+    join = _element(
+        "j", "J", [_column("j-key", "Key", "[A/Key]")], source_ids=["a", "b", "c"]
+    )
+
+    edges = _key_edges(_build_over(source, join, sides, ["a", "b", "c"]))
+
+    assert edges == {
+        builder.make_schema_field_urn(_urn("a"), "Key"): 1.0,
+        builder.make_schema_field_urn(_urn("b"), "Key"): score,
+        builder.make_schema_field_urn(_urn("c"), "Key"): score,
+    }
+    assert source.reporter.data_model_element_fgl_join_key_resolved == 2
+
+
+_ORDERS = {"kind": "table", "elementId": "orders"}
+_DATES = {"kind": "table", "elementId": "dates"}
+
+
+def _orders_and_dates() -> List[SigmaDataModelElement]:
+    return [
+        _upstream_element("orders", "Orders", ["Order Date", "Ship Date"]),
+        _upstream_element("dates", "Dates", ["Date"]),
+    ]
+
+
+def _two_joins_on_dates() -> dict:
+    """J1 joins Dates on Order Date; J2 joins J1 to Dates again on Ship Date."""
+    return _spec_of_joins(
+        {
+            "j1": [
+                _join(
+                    _ORDERS, _DATES, left_formula="[Order Date]", right_formula="[Date]"
+                )
+            ],
+            "j2": [
+                _join(
+                    {"kind": "table", "elementId": "j1"},
+                    _DATES,
+                    left_formula="[Ship Date]",
+                    right_formula="[Date]",
+                )
+            ],
+        }
+    )
+
+
+def _j1() -> SigmaDataModelElement:
+    return _element(
+        "j1",
+        "J1",
+        [
+            _column("j1-od", "Order Date", "[Orders/Order Date]"),
+            _column("j1-sd", "Ship Date", "[Orders/Ship Date]"),
+        ],
+        source_ids=["orders", "dates"],
+    )
+
+
+def test_keys_do_not_chain_across_join_elements_sharing_a_side() -> None:
+    """The two Dates rows differ, so J2's Ship Date is not Order Date."""
+    source = _source()
+    _with_spec(source, _two_joins_on_dates())
+    j2 = _element(
+        "j2",
+        "J2",
+        [_column("j2-sd", "Ship Date", "[J1/Ship Date]")],
+        source_ids=["j1", "dates"],
+    )
+
+    edges = _key_edges(
+        _build_over(source, j2, [*_orders_and_dates(), _j1()], ["j1", "dates"])
+    )
+
+    assert edges == {
+        builder.make_schema_field_urn(_urn("j1"), "Ship Date"): 1.0,
+        builder.make_schema_field_urn(_urn("dates"), "Date"): 0.7,
+    }
+
+
+def test_an_earlier_joins_rule_does_not_apply_to_this_joins_rows() -> None:
+    """J2's Ship Day reads Dates directly; J1's Order Date = Date holds for
+    J1's Dates row, not J2's."""
+    source = _source()
+    _with_spec(source, _two_joins_on_dates())
+    j2 = _element(
+        "j2",
+        "J2",
+        [_column("j2-day", "Ship Day", "[Dates/Date]")],
+        source_ids=["j1", "dates"],
+    )
+
+    edges = _key_edges(
+        _build_over(source, j2, [*_orders_and_dates(), _j1()], ["j1", "dates"])
+    )
+
+    assert edges == {
+        builder.make_schema_field_urn(_urn("dates"), "Date"): 1.0,
+        builder.make_schema_field_urn(_urn("j1"), "Ship Date"): 0.7,
+    }
+
+
+def test_a_self_join_after_a_dropped_first_key_adds_no_keys() -> None:
+    """The first join's key is composite, so no predicate survives to name
+    the primary; Orders is still joined to itself."""
+    orders_ref = {"kind": "table", "elementId": "orders"}
+    source = _source()
+    spec = _spec_of_joins(
+        {
+            "j": [
+                _join(
+                    orders_ref,
+                    {"kind": "table", "elementId": "customers"},
+                    left_formula='Concat([First], " ", [Last])',
+                    right_formula="[Full Name]",
+                ),
+                _join(
+                    orders_ref,
+                    orders_ref,
+                    left_formula="[Parent Id]",
+                    right_formula="[Order Id]",
+                ),
+                _join(
+                    orders_ref,
+                    {"kind": "table", "elementId": "returns"},
+                    left_formula="[Parent Id]",
+                    right_formula="[Order Ref]",
+                ),
+            ]
+        }
+    )
+    _with_spec(source, spec)
+    sides = [
+        _upstream_element("orders", "Orders", ["Order Id", "Parent Id"]),
+        _upstream_element("customers", "Customers", ["Full Name"]),
+        _upstream_element("returns", "Returns", ["Order Ref"]),
+    ]
+    join = _element(
+        "j",
+        "J",
+        [_column("j-id", "Order Id", "[Orders/Order Id]")],
+        source_ids=["orders", "customers", "returns"],
+    )
+
+    edges = _key_edges(
+        _build_over(source, join, sides, ["orders", "customers", "returns"])
+    )
+
+    assert list(edges) == [builder.make_schema_field_urn(_urn("orders"), "Order Id")]
+    assert source.reporter.data_model_join_key_repeated_side_skipped == 1
+
+
+def test_a_join_element_joining_one_side_twice_adds_no_keys() -> None:
+    """/spec join entries have no id, so the two Dates keys cannot be told
+    apart."""
+    source = _source()
+    _with_spec(
+        source,
+        _spec_of_joins(
+            {
+                "j": [
+                    _join(
+                        _ORDERS,
+                        _DATES,
+                        left_formula="[Order Date]",
+                        right_formula="[Date]",
+                    ),
+                    _join(
+                        _ORDERS,
+                        _DATES,
+                        left_formula="[Ship Date]",
+                        right_formula="[Date]",
+                    ),
+                ]
+            }
+        ),
+    )
+    join = _element(
+        "j",
+        "J",
+        [_column("j-sd", "Ship Date", "[Orders/Ship Date]")],
+        source_ids=["orders", "dates"],
+    )
+
+    edges = _key_edges(
+        _build_over(source, join, _orders_and_dates(), ["orders", "dates"])
+    )
+
+    assert list(edges) == [builder.make_schema_field_urn(_urn("orders"), "Ship Date")]
+    assert source.reporter.data_model_join_key_repeated_side_skipped == 1
+
+
+def test_a_compound_key_in_one_entry_is_not_a_repeated_side() -> None:
+    source = _source()
+    spec = _join_spec()
+    spec["pages"][0]["elements"][0]["source"]["joins"][0]["columns"].append(
+        {"left": "[Other]", "right": "[Other]"}
+    )
+    _with_spec(source, spec)
+
+    edges = _key_edges(_build_join(source))
+
+    assert builder.make_schema_field_urn(_urn("b"), "Key") in edges
+    assert source.reporter.data_model_join_key_repeated_side_skipped == 0
+
+
+def test_a_descendant_of_the_join_gets_no_key() -> None:
+    """Only the join element's own columns read its ON clause."""
+    source = _source()
+    _with_spec(source, _join_spec())
+
+    edges = _key_edges(_build_join(source, element_id="d", source_ids=["j"]))
+
+    assert list(edges) == [builder.make_schema_field_urn(_urn("a"), "Key")]
+    assert source.reporter.data_model_element_fgl_join_key_resolved == 0
+
+
+def test_an_element_not_reading_through_the_join_gets_no_key() -> None:
+    """Reading A's key column alone does not apply J's equality."""
+    source = _source()
+    _with_spec(source, _join_spec())
+
+    edges = _key_edges(_build_join(source, element_id="e", source_ids=["a"]))
+
+    assert list(edges) == [builder.make_schema_field_urn(_urn("a"), "Key")]
+    assert source.reporter.data_model_element_fgl_join_key_resolved == 0
+
+
+@pytest.mark.parametrize(
+    ("right", "right_formula", "unmapped", "unresolved"),
+    [
+        (
+            {"kind": "warehouse-table", "connectionId": "c", "path": ["D", "S", "T"]},
+            "[Key]",
+            1,
+            0,
+        ),
+        (
+            {"kind": "data-model", "elementId": "b", "dataModelId": "dm-2"},
+            "[Key]",
+            1,
+            0,
+        ),
+        (_SIDE_B, "[Missing]", 0, 1),
+    ],
+    ids=["warehouse-table", "another-data-model", "column-absent"],
+)
+def test_a_predicate_that_cannot_be_mapped_is_counted(
+    right: dict, right_formula: str, unmapped: int, unresolved: int
+) -> None:
+    source = _source()
+    _with_spec(source, _join_spec(right=right, right_formula=right_formula))
+
+    edges = _key_edges(_build_join(source))
+
+    assert list(edges) == [builder.make_schema_field_urn(_urn("a"), "Key")]
+    assert source.reporter.data_model_join_key_partner_unmapped == unmapped
+    assert source.reporter.data_model_join_key_partner_unresolved == unresolved
+
+
+def test_partners_are_built_once_per_data_model() -> None:
+    """Counted per model, not once per element that asks."""
+    source = _source()
+    _with_spec(source, _join_spec(right_formula="[Missing]"))
+
+    _build_join(source)
+    _build_join(source, element_id="d", source_ids=["j"])
+
+    assert source.reporter.data_model_join_key_partner_unresolved == 1
+
+
+def test_an_unsupported_schema_adds_no_join_keys() -> None:
+    source = _source()
+    spec = _join_spec()
+    spec["schemaVersion"] = 2
+    _with_spec(source, spec)
+
+    assert len(_build_join(source)) == 1
+    assert source.reporter.data_model_element_fgl_join_key_resolved == 0
+
+
+def test_an_unlisted_key_partner_becomes_an_upstream() -> None:
+    """B is not among J's listed upstreams here, so an edge to B's key needs B
+    declared as an upstream too, apart from the siblings orphan recovery
+    adds."""
+    source = _source()
+    _with_spec(source, _join_spec())
+    discovered: Set[str] = set()
+    join_key_upstreams: Set[str] = set()
+
+    _build_join(
+        source,
+        listed={_urn("a")},
+        discovered=discovered,
+        join_key_upstreams=join_key_upstreams,
+    )
+
+    assert join_key_upstreams == {_urn("b")}
+    assert _urn("b") not in discovered

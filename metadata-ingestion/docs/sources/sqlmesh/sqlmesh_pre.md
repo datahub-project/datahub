@@ -79,6 +79,32 @@ must agree on the dataset name. Key config options:
 - **`convert_urns_to_lowercase`** — auto-enabled for Snowflake; set manually for other
   case-folding warehouses.
 
+#### Variables in model names
+
+External models can use SQLMesh variables in their names, e.g. `name: my_db.@{src_schema}.@{src_table}`
+in `external_models/*.yaml`. SQLMesh keeps such a name as written but renders the variables in the
+models that read the table, so the connector renders the name the same way: with the project's
+`variables`, the `variables` of the model's own gateway on top and the built-in `gateway` variable,
+split into parts the way the model's dialect quotes it, and normalized as SQLMesh normalizes table names
+(with the model's own default catalog). The external model then gets the URN of the table it stands
+for, and its dependents' lineage reaches it.
+
+- **Several gateways:** each model is rendered with its own gateway's variables, catalog and dialect, and
+  a dependent is matched only to models in its own gateway's context. A model on another gateway whose
+  SQL uses the same variables reads that gateway's table, as in SQLMesh.
+- **Several repos:** if the SQLMesh Context loads more than one repo, each repo's `variables` apply to
+  its own models.
+- **The same external declared on several gateways** keeps one dataset per gateway. An audit results
+  file that names it by its unrendered name can't be matched to one of the ingested copies; its run
+  events are skipped with a warning, so name such models by their rendered name there.
+
+The name is used as written, with a warning in the run report, when a variable isn't defined for the
+model's gateway, or its value is empty, null, a list or a mapping, or holds a dot (including a decimal
+number) or a quote character, or starts or ends with whitespace (DataHub dataset names separate parts
+with dots), or the gateway's variables can't be read, or the model's repo can't be told, or the name
+can't be rendered, or it renders to another model's name. A value that itself references a variable is
+left as written, as SQLMesh does, with a warning.
+
 #### Column-level lineage
 
 SQLMesh parses all SQL through [SQLGlot](https://github.com/tobymao/sqlglot), so

@@ -19,8 +19,10 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.config.ConfigUtils;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
+import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SearchServiceConfiguration;
 import com.linkedin.metadata.config.search.custom.CustomSearchConfiguration;
+import com.linkedin.metadata.ingestion.IngestionSourceRunEvents;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.AutoCompleteEntity;
@@ -34,6 +36,7 @@ import com.linkedin.metadata.search.AggregationMetadataArray;
 import com.linkedin.metadata.search.FilterValueArray;
 import com.linkedin.metadata.search.IncidentStats;
 import com.linkedin.metadata.search.KeywordRerankExplanation;
+import com.linkedin.metadata.search.LatestIngestionRuns;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -59,11 +62,11 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryUnderstanding;
 import com.linkedin.metadata.search.elasticsearch.query.template.MergedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateBootstrap;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCapabilities;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateContextVariables;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFields;
-import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateHybrid;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateJson;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateKeywordRerank;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLight;
@@ -71,6 +74,9 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateM
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateMustache;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateQueryShape;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRuntimes;
+import com.linkedin.metadata.search.embedding.EmbeddingThrottledException;
+import com.linkedin.metadata.search.embedding.VectorStore;
+import com.linkedin.metadata.search.hybrid.HybridQueryEmbeddingService;
 import com.linkedin.metadata.search.hybrid.HybridRerankPlan;
 import com.linkedin.metadata.search.hybrid.HybridSearchResultReranker;
 import com.linkedin.metadata.search.utils.ESAccessControlUtil;
@@ -91,6 +97,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -139,6 +146,7 @@ import org.opensearch.search.aggregations.bucket.terms.IncludeExclude;
 import org.opensearch.search.aggregations.bucket.terms.Terms;
 import org.opensearch.search.aggregations.bucket.terms.TermsAggregationBuilder;
 import org.opensearch.search.aggregations.metrics.TopHits;
+import org.opensearch.search.aggregations.metrics.TopHitsAggregationBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.sort.SortBuilders;
 import org.opensearch.search.sort.SortOrder;
@@ -203,14 +211,26 @@ public class ESSearchDAO {
   @Nonnull private final EntityDocumentIdHasher entityDocumentIdHasher;
   @Nullable private final HybridSearchResultReranker hybridSearchResultReranker;
 
+  /**
+   * Embeds the query of a search template vector rung. Null when this process cannot run one, which
+   * fails that rung closed.
+   */
+  @Nullable final HybridQueryEmbeddingService vectorQueryEmbedding;
+
+  /**
+   * Adapters for the external vector stores named in {@code semanticSearch.stores}. DataHub ships
+   * none, so a profile served by an external store fails its vector rung closed.
+   */
+  @Nonnull volatile Map<String, VectorStore> vectorStores = Map.of();
+
   private final TemplateSearchExecutor templateSearch = new TemplateSearchExecutor(this);
 
   private final AtomicInteger hybridFailures = new AtomicInteger();
   private final AtomicLong hybridPausedUntilNanos = new AtomicLong(System.nanoTime());
   private final AtomicLong hybridLastFailureNanos = new AtomicLong(System.nanoTime());
   private volatile long hybridPauseNanos = TimeUnit.MILLISECONDS.toNanos(HYBRID_PAUSE_MILLIS);
-  private volatile long hybridTimeoutMillis = HYBRID_TIMEOUT_MILLIS;
-  private volatile ExecutorService hybridExecutor = HYBRID_EXECUTOR;
+  volatile long hybridTimeoutMillis = HYBRID_TIMEOUT_MILLIS;
+  volatile ExecutorService hybridExecutor = HYBRID_EXECUTOR;
 
   public ESSearchDAO(
       boolean pointInTimeCreationEnabled,
@@ -261,6 +281,7 @@ public class ESSearchDAO {
         testLoggingEnabled,
         searchServiceConfig,
         entityDocumentIdHasher,
+        null,
         null);
   }
 
@@ -682,8 +703,6 @@ public class ESSearchDAO {
     if (templateSearch.templateReads(opContext)) {
       final int hybridFetchSize =
           hybridFetchSize(opContext, entityNames, input, sortCriteria, from, size);
-      final int requestFrom = hybridFetchSize > 0 ? 0 : from;
-      final Integer requestSize = hybridFetchSize > 0 ? hybridFetchSize : size;
       final TemplateSearchExecutor.BoundSearch searched =
           templateSearch.searchWithTemplates(
               opContext,
@@ -691,9 +710,12 @@ public class ESSearchDAO {
               input,
               postFilters,
               sortCriteria,
-              requestFrom,
-              requestSize,
+              from,
+              size,
+              hybridFetchSize,
               facets);
+      // A rung that fetched only the page is not sliced again. A keywordRerank rung still reports
+      // why it kept keyword order.
       return finishTemplateHybrid(
           searched.context(),
           entityNames,
@@ -702,7 +724,7 @@ public class ESSearchDAO {
           searched.result(),
           from,
           size,
-          hybridFetchSize);
+          searched.pageFetched() ? 0 : hybridFetchSize);
     }
 
     // A hybrid search fetches the keyword rows from the top to rerank them, then slices the page
@@ -758,15 +780,96 @@ public class ESSearchDAO {
         : result;
   }
 
+  boolean defersMatchedFieldSource() {
+    SearchConfiguration search = searchConfiguration.getSearch();
+    return search != null && search.getV3() != null && search.getV3().isDeferMatchedFieldSource();
+  }
+
   @Nonnull
   private SearchResult applyHighlightCarry(
       @Nonnull OperationContext opContext, @Nonnull SearchResult result) {
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     boolean explain = flags != null && Boolean.TRUE.equals(flags.isIncludeExplain());
     if (result.getEntities() != null) {
-      HighlightCarry.apply(result.getEntities(), explain);
+      HighlightCarry.apply(
+          result.getEntities(),
+          explain,
+          matchedFieldSources(opContext, HighlightCarry.lateFetch(result.getEntities())));
     }
     return result;
+  }
+
+  /**
+   * Reads the matched-field source of the final page's late-fetch rows in one request. A failure
+   * returns no sources, so those rows report only their named-query matches and the search still
+   * returns its page.
+   */
+  @VisibleForTesting
+  @Nonnull
+  Map<HighlightCarry.DocumentKey, Map<String, Object>> matchedFieldSources(
+      @Nonnull OperationContext opContext, @Nonnull HighlightCarry.LateFetch lateFetch) {
+    if (lateFetch.isEmpty()) {
+      return Map.of();
+    }
+    List<HighlightCarry.DocumentKey> documents = lateFetch.documents().stream().distinct().toList();
+    Map<String, List<String>> idsByIndex =
+        documents.stream()
+            .collect(
+                Collectors.groupingBy(
+                    HighlightCarry.DocumentKey::index,
+                    LinkedHashMap::new,
+                    Collectors.mapping(HighlightCarry.DocumentKey::id, Collectors.toList())));
+    // Each clause pairs an index with only its own ids, so the hit count equals the page's
+    // document count and stays under index.max_result_window however many indices the page spans.
+    BoolQueryBuilder query = QueryBuilders.boolQuery().minimumShouldMatch(1);
+    idsByIndex.forEach(
+        (index, ids) ->
+            query.should(
+                QueryBuilders.boolQuery()
+                    .filter(QueryBuilders.termQuery("_index", index))
+                    .filter(QueryBuilders.idsQuery().addIds(ids.toArray(String[]::new)))));
+    SearchRequest request =
+        new SearchRequest(idsByIndex.keySet().toArray(String[]::new))
+            .source(
+                new SearchSourceBuilder()
+                    .query(query)
+                    .size(documents.size())
+                    .fetchSource(lateFetch.paths().toArray(new String[0]), null));
+    try {
+      return opContext.withSpan(
+          "matchedFieldSourceFetch",
+          () -> {
+            SearchResponse response;
+            try {
+              response =
+                  searchClient(opContext, request)
+                      .search(opContext, request, RequestOptions.DEFAULT);
+            } catch (IOException e) {
+              throw new ESQueryException("Matched-field source fetch failed", e);
+            }
+            Map<HighlightCarry.DocumentKey, Map<String, Object>> byDocument = new HashMap<>();
+            for (SearchHit hit : response.getHits().getHits()) {
+              Map<String, Object> source = hit.getSourceAsMap();
+              if (source != null) {
+                byDocument.put(new HighlightCarry.DocumentKey(hit.getIndex(), hit.getId()), source);
+              }
+            }
+            return byDocument;
+          },
+          MetricUtils.DROPWIZARD_NAME,
+          MetricUtils.name(this.getClass(), "matchedFieldSourceFetch"));
+    } catch (RuntimeException e) {
+      log.warn(
+          "Matched-field source fetch for {} page rows failed; reporting named-query matches only",
+          lateFetch.documents().size(),
+          e);
+      opContext
+          .getMetricUtils()
+          .ifPresent(
+              metricUtils ->
+                  metricUtils.increment(ESSearchDAO.class, "matchedFieldSourceFetchFailed", 1));
+      return Map.of();
+    }
   }
 
   @VisibleForTesting
@@ -824,18 +927,26 @@ public class ESSearchDAO {
         result.getEntities() == null ? List.of() : new ArrayList<>(result.getEntities());
     final SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     final Float minScore = flags != null && flags.hasMinScore() ? flags.getMinScore() : null;
-    String reason =
-        templateRerankSkip(
-            opContext, resolved, entityNames, input, sortCriteria, from, size, hybridFetchSize);
+    String reason;
     HybridRerankPlan plan = null;
-    if (reason == null) {
-      try {
-        final SearchTemplateCoordinator coordinator = SearchTemplateRuntimes.coordinator(opContext);
-        final MergedSearchTemplate template =
-            coordinator.loader().load(opContext, resolved.getTemplateRerank());
-        // When the served request applied the rung's own sort, that sort orders the window, so
-        // there is no relevance order to rerank. A sort section that renders empty leaves score
-        // order.
+    try {
+      final SearchTemplateCoordinator coordinator = SearchTemplateRuntimes.coordinator(opContext);
+      final MergedSearchTemplate template =
+          coordinator.loader().load(opContext, resolved.getTemplateRerank());
+      reason =
+          templateRerankSkip(
+              opContext,
+              resolved,
+              template,
+              entityNames,
+              input,
+              sortCriteria,
+              from,
+              size,
+              hybridFetchSize);
+      // When the served request applied the rung's own sort, that sort orders the window, so there
+      // is no relevance order to rerank. A sort section that renders empty leaves score order.
+      if (reason == null) {
         reason =
             resolved.isTemplateSortApplied()
                 ? SearchTemplateKeywordRerank.NOT_APPLICABLE
@@ -845,15 +956,15 @@ public class ESSearchDAO {
                     entityNames,
                     resolved.getSearchSystem(),
                     hybridSearchResultReranker.modelEmbeddingKey());
-        if (reason == null) {
-          plan =
-              SearchTemplateKeywordRerank.plan(
-                  template, coordinator.gates(), entityNames, resolved.getSearchSystem(), minScore);
-        }
-      } catch (RuntimeException e) {
-        log.warn("keywordRerank could not plan its rerank; serving the keyword ranking", e);
-        reason = SearchTemplateKeywordRerank.FAILED;
       }
+      if (reason == null) {
+        plan =
+            SearchTemplateKeywordRerank.plan(
+                template, coordinator.gates(), entityNames, resolved.getSearchSystem(), minScore);
+      }
+    } catch (RuntimeException e) {
+      log.warn("keywordRerank could not plan its rerank; serving the keyword ranking", e);
+      reason = SearchTemplateKeywordRerank.FAILED;
     }
     List<SearchEntity> ranked = rows;
     if (plan != null) {
@@ -909,13 +1020,14 @@ public class ESSearchDAO {
 
   /**
    * Why a keywordRerank rung cannot rerank this request before its window is looked at, or null:
-   * the request ranks no relevance window, hybrid read is off, the request cannot run document
-   * rerank, no requested type has vectors, or hybrid read is paused.
+   * the request ranks no relevance window, hybrid read is off, the rung's scope assigns it no
+   * Document, semantic read is off, no requested type has vectors, or hybrid read is paused.
    */
   @Nullable
   private String templateRerankSkip(
       @Nonnull OperationContext opContext,
       @Nonnull ResolvedSearchTemplate resolved,
+      @Nonnull MergedSearchTemplate template,
       @Nonnull List<String> entityNames,
       @Nonnull String input,
       @Nullable List<SortCriterion> sortCriteria,
@@ -928,10 +1040,12 @@ public class ESSearchDAO {
     if (hybridSearchResultReranker == null) {
       return SearchTemplateKeywordRerank.HYBRID_READ_OFF;
     }
+    // The rung searched only its assigned types, so Document elsewhere in the request is not enough
+    if (!SearchTemplateCapabilities.assignsDocument(template, entityNames)) {
+      return SearchTemplateKeywordRerank.NO_DOCUMENT;
+    }
     if (!resolved.isDocumentRerank()) {
-      return SearchTemplateHybrid.includesDocument(entityNames)
-          ? SearchTemplateKeywordRerank.SEMANTIC_READ_OFF
-          : SearchTemplateKeywordRerank.NO_DOCUMENT;
+      return SearchTemplateKeywordRerank.SEMANTIC_READ_OFF;
     }
     if (hybridSearchResultReranker.vectorEntityNames(opContext, entityNames).isEmpty()) {
       return SearchTemplateKeywordRerank.NO_ELIGIBLE_ROWS;
@@ -1123,7 +1237,13 @@ public class ESSearchDAO {
       countHybrid(opContext, "hybridReadFailed");
       // One line per failed search; the stack trace only at debug, so an outage does not flood logs
       log.warn("Hybrid read failed; serving the keyword ranking: {}", cause.toString());
-      return new WindowRerank(rows, SearchTemplateKeywordRerank.FAILED);
+      // A provider throttle is rejected, as on a vector rung. Unlike a full executor it came from
+      // the provider, so it counts toward the pause and as a failed hybrid read, as it always has
+      return new WindowRerank(
+          rows,
+          cause instanceof EmbeddingThrottledException
+              ? SearchTemplateKeywordRerank.REJECTED
+              : SearchTemplateKeywordRerank.FAILED);
     }
   }
 
@@ -1185,6 +1305,11 @@ public class ESSearchDAO {
   @VisibleForTesting
   void setHybridPauseMillis(long millis) {
     hybridPauseNanos = TimeUnit.MILLISECONDS.toNanos(millis);
+  }
+
+  @VisibleForTesting
+  void setVectorStores(@Nonnull Map<String, VectorStore> stores) {
+    vectorStores = Map.copyOf(stores);
   }
 
   @VisibleForTesting
@@ -2005,6 +2130,195 @@ public class ESSearchDAO {
     return result;
   }
 
+  static final String EXECUTION_REQUEST_INGESTION_SOURCE_FIELD = "ingestionSource.keyword";
+  static final String EXECUTION_REQUEST_STATUS_FIELD = "executionResultStatus.keyword";
+  static final String EXECUTION_REQUEST_TIME_FIELD = "requestTimeMs";
+  static final String BY_INGESTION_SOURCE_AGG = "byIngestionSource";
+  static final String LATEST_RUN_AGG = "latestRun";
+  static final String SUCCESSFUL_RUNS_AGG = "successfulRuns";
+  static final String FAILED_RUNS_AGG = "failedRuns";
+
+  /** Max ingestion sources per request, for the same terms and bucket limits as incident stats. */
+  @VisibleForTesting static final int INGESTION_RUN_STATS_URN_BATCH_SIZE = 1000;
+
+  @WithSpan
+  @Nonnull
+  public Map<Urn, LatestIngestionRuns> getLatestIngestionRuns(
+      @Nonnull OperationContext opContext,
+      @Nonnull Set<Urn> ingestionSourceUrns,
+      @Nonnull Set<Urn> excludedExecutionRequests) {
+    if (ingestionSourceUrns.isEmpty()) {
+      return Map.of();
+    }
+    return opContext.withSpan(
+        "getLatestIngestionRuns_search",
+        () -> {
+          try {
+            final Map<Urn, LatestIngestionRuns> result = new HashMap<>();
+            for (List<Urn> batch :
+                Lists.partition(
+                    new ArrayList<>(ingestionSourceUrns), INGESTION_RUN_STATS_URN_BATCH_SIZE)) {
+              final SearchRequest searchRequest =
+                  buildLatestIngestionRunsRequest(
+                      opContext, new HashSet<>(batch), excludedExecutionRequests);
+              final SearchResponse searchResponse =
+                  SearchTookMetrics.time(
+                      opContext,
+                      SearchOperation.INGESTION_RUN_STATS,
+                      () ->
+                          searchClient(opContext, searchRequest)
+                              .search(opContext, searchRequest, RequestOptions.DEFAULT));
+              result.putAll(extractLatestIngestionRuns(searchResponse));
+            }
+            return result;
+          } catch (Exception e) {
+            log.error("Latest ingestion runs query failed", e);
+            throw new ESQueryException("Latest ingestion runs query failed:", e);
+          }
+        },
+        MetricUtils.DROPWIZARD_NAME,
+        MetricUtils.name(this.getClass(), "getLatestIngestionRuns_search"));
+  }
+
+  @VisibleForTesting
+  public SearchRequest buildLatestIngestionRunsRequest(
+      @Nonnull OperationContext opContext,
+      @Nonnull Set<Urn> ingestionSourceUrns,
+      @Nonnull Set<Urn> excludedExecutionRequests) {
+    final String[] urnStrings =
+        ingestionSourceUrns.stream().map(Urn::toString).toArray(String[]::new);
+    final String sourceField =
+        executionRequestField(
+            opContext, EXECUTION_REQUEST_INGESTION_SOURCE_FIELD, SearchFieldResolver.Intent.FILTER);
+    final String statusField =
+        executionRequestField(
+            opContext, EXECUTION_REQUEST_STATUS_FIELD, SearchFieldResolver.Intent.FILTER);
+    final String timeField =
+        executionRequestField(
+            opContext, EXECUTION_REQUEST_TIME_FIELD, SearchFieldResolver.Intent.SORT);
+
+    final BoolQueryBuilder query =
+        QueryBuilders.boolQuery().filter(QueryBuilders.termsQuery(sourceField, urnStrings));
+    if (!excludedExecutionRequests.isEmpty()) {
+      query.mustNot(
+          QueryBuilders.termsQuery(
+              "urn", excludedExecutionRequests.stream().map(Urn::toString).toList()));
+    }
+    ESUtils.applyDefaultSearchFilters(
+        opContext,
+        List.of(Constants.EXECUTION_REQUEST_ENTITY_NAME),
+        null,
+        query,
+        searchConfiguration.getEntityIndex());
+
+    final TermsAggregationBuilder bySource =
+        AggregationBuilders.terms(BY_INGESTION_SOURCE_AGG)
+            .field(sourceField)
+            .includeExclude(new IncludeExclude(urnStrings, null))
+            .size(ingestionSourceUrns.size())
+            .subAggregation(latestRunAgg(timeField))
+            .subAggregation(
+                AggregationBuilders.filter(
+                        SUCCESSFUL_RUNS_AGG,
+                        QueryBuilders.termsQuery(
+                            statusField, IngestionSourceRunEvents.SUCCESS_STATUSES))
+                    .subAggregation(latestRunAgg(timeField)))
+            .subAggregation(
+                AggregationBuilders.filter(
+                        FAILED_RUNS_AGG,
+                        QueryBuilders.termsQuery(
+                            statusField, IngestionSourceRunEvents.FAILURE_STATUSES))
+                    .subAggregation(latestRunAgg(timeField)));
+
+    final SearchRequest request =
+        new SearchRequest(entityIndexName(opContext, Constants.EXECUTION_REQUEST_ENTITY_NAME));
+    request.source(new SearchSourceBuilder().size(0).query(query).aggregation(bySource));
+    return request;
+  }
+
+  /**
+   * Path of an execution request field. On V3 the keyword fields have no {@code .keyword} subfield,
+   * and {@link SearchFieldResolver} returns the sibling that holds a complete URN.
+   */
+  @Nonnull
+  private String executionRequestField(
+      @Nonnull OperationContext opContext,
+      @Nonnull String v2Field,
+      @Nonnull SearchFieldResolver.Intent intent) {
+    if (!EntitySearchIndexResolver.shouldReadV3(searchConfiguration.getEntityIndex())) {
+      return v2Field;
+    }
+    EntitySpec executionRequest =
+        opContext.getEntityRegistry().getEntitySpec(Constants.EXECUTION_REQUEST_ENTITY_NAME);
+    return new SearchFieldResolver(List.of(executionRequest))
+        .exactPath(V3SearchFields.rootPath(v2Field), intent);
+  }
+
+  private static TopHitsAggregationBuilder latestRunAgg(@Nonnull String timeField) {
+    // Equal request times break on the higher urn, as IngestionSourceRunEvents.merge does, so the
+    // index and the summary agree on the latest run.
+    return AggregationBuilders.topHits(LATEST_RUN_AGG)
+        .size(1)
+        .sort(SortBuilders.fieldSort(timeField).order(SortOrder.DESC))
+        .sort(SortBuilders.fieldSort("urn").order(SortOrder.DESC))
+        .fetchSource("urn", null);
+  }
+
+  private static Map<Urn, LatestIngestionRuns> extractLatestIngestionRuns(
+      @Nonnull SearchResponse searchResponse) {
+    final Map<Urn, LatestIngestionRuns> result = new HashMap<>();
+    if (searchResponse.getAggregations() == null) {
+      return result;
+    }
+    final Terms bySource = searchResponse.getAggregations().get(BY_INGESTION_SOURCE_AGG);
+    if (bySource == null) {
+      return result;
+    }
+    for (Terms.Bucket bucket : bySource.getBuckets()) {
+      final Urn latestRun = latestRunUrn(bucket.getAggregations().get(LATEST_RUN_AGG));
+      if (latestRun == null) {
+        continue;
+      }
+      final TopHits latestSuccess = filteredLatestRun(bucket, SUCCESSFUL_RUNS_AGG);
+      result.put(
+          UrnUtils.getUrn(bucket.getKeyAsString()),
+          new LatestIngestionRuns(
+              latestRun,
+              latestRunUrn(latestSuccess),
+              latestRunUrn(filteredLatestRun(bucket, FAILED_RUNS_AGG)),
+              latestRunTime(latestSuccess)));
+    }
+    return result;
+  }
+
+  @Nullable
+  private static TopHits filteredLatestRun(@Nonnull Terms.Bucket bucket, @Nonnull String aggName) {
+    final org.opensearch.search.aggregations.bucket.filter.Filter filtered =
+        bucket.getAggregations().get(aggName);
+    return filtered != null ? filtered.getAggregations().get(LATEST_RUN_AGG) : null;
+  }
+
+  /** The top hit's request time, which is its first sort value. */
+  @Nullable
+  private static Long latestRunTime(@Nullable TopHits topHits) {
+    if (topHits == null || topHits.getHits().getHits().length == 0) {
+      return null;
+    }
+    final Object[] sortValues = topHits.getHits().getHits()[0].getSortValues();
+    return sortValues.length > 0 && sortValues[0] instanceof Number
+        ? ((Number) sortValues[0]).longValue()
+        : null;
+  }
+
+  @Nullable
+  private static Urn latestRunUrn(@Nullable TopHits topHits) {
+    if (topHits == null || topHits.getHits().getHits().length == 0) {
+      return null;
+    }
+    final Object urnValue = topHits.getHits().getHits()[0].getSourceAsMap().get("urn");
+    return urnValue != null ? UrnUtils.getUrn(urnValue.toString()) : null;
+  }
+
   /**
    * Gets a list of documents that match given search request. The results are aggregated and
    * filters are applied to the search hits and not the aggregation results.
@@ -2347,7 +2661,7 @@ public class ESSearchDAO {
     if (templateSearch.templateReads(opContext)) {
       return templateSearch
           .prepareTemplateSearch(
-              opContext,
+              templateSearch.bindWhole(opContext, "*", List.of(entityName)),
               List.of(entityName),
               "*",
               filters,

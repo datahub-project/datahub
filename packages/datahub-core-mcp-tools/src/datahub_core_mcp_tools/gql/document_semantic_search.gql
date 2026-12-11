@@ -1,0 +1,138 @@
+# Semantic search over Document entities, the embedding leg of search_documents.
+# Returns metadata plus the matched excerpts, not full content.
+#
+# A separate document from document_search.gql: some GMS versions define
+# semanticSearchAcrossEntities only where semantic search is configured, and there a
+# request carrying an operation that selects it fails validation, keyword leg included.
+
+fragment DocumentSearchInfo on Document {
+  urn
+  subType
+  # Shown to the agent as a card (document_card.py).
+  okfProperties { #[since oss=1.10.0]
+    type
+    description
+    status
+    staleAfter
+    conceptId
+    declaredId
+    bundle {
+      location
+      rootPath
+    }
+    frontmatter
+    verified {
+      by
+      at
+    }
+    generated {
+      by
+      at
+    }
+  }
+  platform {
+    urn
+    name
+  }
+  info {
+    title
+    source {
+      sourceType
+      externalUrl
+    }
+    # Shown as a date (see freshness.py).
+    lastModified {
+      time
+    }
+  }
+  domain {
+    domain {
+      urn
+      properties {
+        name
+      }
+    }
+  }
+  tags {
+    tags {
+      tag {
+        urn
+        properties {
+          name
+        }
+      }
+    }
+  }
+  glossaryTerms {
+    terms {
+      term {
+        urn
+        properties {
+          name
+        }
+      }
+    }
+  }
+}
+
+fragment DocumentFacetEntityInfo on Entity {
+  ... on GlossaryTerm {
+    properties {
+      name
+    }
+  }
+  ... on Domain {
+    properties {
+      name
+    }
+  }
+}
+
+query documentSemanticSearch(
+  $query: String!
+  $orFilters: [AndFilterInput!]
+  $count: Int!
+  $start: Int!
+  $viewUrn: String
+  $searchFlags: SearchFlags
+) {
+  semanticSearchAcrossEntities(
+    input: {
+      query: $query
+      count: $count
+      start: $start
+      types: [DOCUMENT]
+      orFilters: $orFilters
+      viewUrn: $viewUrn
+      searchFlags: $searchFlags
+    }
+  ) {
+    start
+    count
+    total
+    searchResults {
+      score #[since cloud=0.3.14]
+      matchedFields {
+        name
+        value
+      }
+      entity {
+        ... on Document {
+          ...DocumentSearchInfo
+        }
+      }
+    }
+    facets {
+      field
+      displayName
+      aggregations {
+        value
+        count
+        displayName
+        entity {
+          ...DocumentFacetEntityInfo
+        }
+      }
+    }
+  }
+}

@@ -1,7 +1,9 @@
 import contextlib
 import json
 import threading
+from concurrent.futures import Future
 from datetime import datetime, timezone
+from typing import List
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,12 +11,20 @@ import requests
 import time_machine
 
 import datahub.metadata.schema_classes as models
+from datahub.configuration.common import (
+    OperationalError,
+    TraceTimeoutError,
+    TraceValidationError,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode
+from datahub.errors import DataHubDeprecationWarning
+from datahub.ingestion.api.common import RecordEnvelope
 from datahub.ingestion.graph.config import DatahubClientConfig
 from datahub.ingestion.sink.datahub_rest import (
     DatahubRestSink,
     DatahubRestSinkConfig,
+    DataHubRestSinkReport,
     RestSinkMode,
 )
 
@@ -54,48 +64,30 @@ basicAuditStamp = models.AuditStampClass(
                     ],
                 ),
             ),
-            "/entities?action=ingest",
+            "/aspects?action=ingestProposalBatch",
             {
-                "entity": {
-                    "value": {
-                        "com.linkedin.metadata.snapshot.DatasetSnapshot": {
-                            "urn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,downstream,PROD)",
-                            "aspects": [
-                                {
-                                    "com.linkedin.dataset.UpstreamLineage": {
-                                        "upstreams": [
-                                            {
-                                                "auditStamp": {
-                                                    "time": 1618987484580,
-                                                    "actor": "urn:li:corpuser:datahub",
-                                                },
-                                                "dataset": "urn:li:dataset:(urn:li:dataPlatform:bigquery,upstream1,PROD)",
-                                                "type": "TRANSFORMED",
-                                            },
-                                            {
-                                                "auditStamp": {
-                                                    "time": 1618987484580,
-                                                    "actor": "urn:li:corpuser:datahub",
-                                                },
-                                                "dataset": "urn:li:dataset:(urn:li:dataPlatform:bigquery,upstream2,PROD)",
-                                                "type": "TRANSFORMED",
-                                            },
-                                        ]
-                                    }
-                                }
-                            ],
-                        }
+                "async": "false",
+                "proposals": [
+                    {
+                        "entityType": "dataset",
+                        "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,downstream,PROD)",
+                        "changeType": "UPSERT",
+                        "aspectName": "upstreamLineage",
+                        "aspect": {
+                            "value": '{"upstreams": [{"auditStamp": {"time": 1618987484580, "actor": "urn:li:corpuser:datahub"}, "dataset": "urn:li:dataset:(urn:li:dataPlatform:bigquery,upstream1,PROD)", "type": "TRANSFORMED"}, {"auditStamp": {"time": 1618987484580, "actor": "urn:li:corpuser:datahub"}, "dataset": "urn:li:dataset:(urn:li:dataPlatform:bigquery,upstream2,PROD)", "type": "TRANSFORMED"}]}',
+                            "contentType": "application/json",
+                        },
+                        "systemMetadata": {
+                            "lastObserved": FROZEN_TIME,
+                            "lastRunId": "no-run-id-provided",
+                            "properties": {
+                                "clientId": "acryl-datahub",
+                                "clientVersion": "1!0.0.0.dev0",
+                            },
+                            "runId": "no-run-id-provided",
+                        },
                     }
-                },
-                "systemMetadata": {
-                    "lastObserved": FROZEN_TIME,
-                    "lastRunId": "no-run-id-provided",
-                    "properties": {
-                        "clientId": "acryl-datahub",
-                        "clientVersion": "1!0.0.0.dev0",
-                    },
-                    "runId": "no-run-id-provided",
-                },
+                ],
             },
         ),
         (
@@ -116,44 +108,30 @@ basicAuditStamp = models.AuditStampClass(
                     ],
                 )
             ),
-            "/entities?action=ingest",
+            "/aspects?action=ingestProposalBatch",
             {
-                "entity": {
-                    "value": {
-                        "com.linkedin.metadata.snapshot.ChartSnapshot": {
-                            "urn": "urn:li:chart:(superset,227)",
-                            "aspects": [
-                                {
-                                    "com.linkedin.chart.ChartInfo": {
-                                        "customProperties": {},
-                                        "title": "Weekly Messages",
-                                        "description": "",
-                                        "lastModified": {
-                                            "created": {
-                                                "time": 1618987484580,
-                                                "actor": "urn:li:corpuser:datahub",
-                                            },
-                                            "lastModified": {
-                                                "time": 1618987484580,
-                                                "actor": "urn:li:corpuser:datahub",
-                                            },
-                                        },
-                                        "type": "SCATTER",
-                                    }
-                                }
-                            ],
-                        }
+                "async": "false",
+                "proposals": [
+                    {
+                        "entityType": "chart",
+                        "entityUrn": "urn:li:chart:(superset,227)",
+                        "changeType": "UPSERT",
+                        "aspectName": "chartInfo",
+                        "aspect": {
+                            "value": '{"customProperties": {}, "title": "Weekly Messages", "description": "", "lastModified": {"created": {"time": 1618987484580, "actor": "urn:li:corpuser:datahub"}, "lastModified": {"time": 1618987484580, "actor": "urn:li:corpuser:datahub"}}, "type": "SCATTER"}',
+                            "contentType": "application/json",
+                        },
+                        "systemMetadata": {
+                            "lastObserved": FROZEN_TIME,
+                            "lastRunId": "no-run-id-provided",
+                            "properties": {
+                                "clientId": "acryl-datahub",
+                                "clientVersion": "1!0.0.0.dev0",
+                            },
+                            "runId": "no-run-id-provided",
+                        },
                     }
-                },
-                "systemMetadata": {
-                    "lastObserved": FROZEN_TIME,
-                    "lastRunId": "no-run-id-provided",
-                    "properties": {
-                        "clientId": "acryl-datahub",
-                        "clientVersion": "1!0.0.0.dev0",
-                    },
-                    "runId": "no-run-id-provided",
-                },
+                ],
             },
         ),
         (
@@ -170,34 +148,30 @@ basicAuditStamp = models.AuditStampClass(
                     ],
                 )
             ),
-            "/entities?action=ingest",
+            "/aspects?action=ingestProposalBatch",
             {
-                "entity": {
-                    "value": {
-                        "com.linkedin.metadata.snapshot.DataJobSnapshot": {
-                            "urn": "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag_abc,PROD),task_456)",
-                            "aspects": [
-                                {
-                                    "com.linkedin.datajob.DataJobInfo": {
-                                        "customProperties": {},
-                                        "name": "User Deletions",
-                                        "description": "Constructs the fct_users_deleted from logging_events",
-                                        "type": {"string": "SQL"},
-                                    }
-                                }
-                            ],
-                        }
+                "async": "false",
+                "proposals": [
+                    {
+                        "entityType": "dataJob",
+                        "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag_abc,PROD),task_456)",
+                        "changeType": "UPSERT",
+                        "aspectName": "dataJobInfo",
+                        "aspect": {
+                            "value": '{"customProperties": {}, "name": "User Deletions", "description": "Constructs the fct_users_deleted from logging_events", "type": {"string": "SQL"}}',
+                            "contentType": "application/json",
+                        },
+                        "systemMetadata": {
+                            "lastObserved": FROZEN_TIME,
+                            "lastRunId": "no-run-id-provided",
+                            "properties": {
+                                "clientId": "acryl-datahub",
+                                "clientVersion": "1!0.0.0.dev0",
+                            },
+                            "runId": "no-run-id-provided",
+                        },
                     }
-                },
-                "systemMetadata": {
-                    "lastObserved": FROZEN_TIME,
-                    "lastRunId": "no-run-id-provided",
-                    "properties": {
-                        "clientId": "acryl-datahub",
-                        "clientVersion": "1!0.0.0.dev0",
-                    },
-                    "runId": "no-run-id-provided",
-                },
+                ],
             },
         ),
         (
@@ -307,6 +281,8 @@ def test_datahub_rest_emitter(requests_mock, record, path, snapshot):
     )
 
     with contextlib.ExitStack() as stack:
+        if isinstance(record, models.MetadataChangeEventClass):
+            stack.enter_context(pytest.warns(DataHubDeprecationWarning))
         if isinstance(record, models.UsageAggregationClass):
             stack.enter_context(
                 pytest.warns(
@@ -425,6 +401,103 @@ def test_emit_batch_wrapper_uses_resolved_emit_mode():
     )
 
 
+def _fail_records(
+    sink: DatahubRestSink, error: Exception, urns: List[str]
+) -> MagicMock:
+    callback = MagicMock()
+    for urn in urns:
+        future: Future[None] = Future()
+        future.set_exception(error)
+        sink.report.pending_requests += 1
+        envelope = RecordEnvelope(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=models.StatusClass(removed=False)
+            ),
+            metadata={"workunit_id": f"wu-{urn}"},
+        )
+        sink._write_done_callback(envelope, callback, future)
+    return callback
+
+
+@pytest.mark.parametrize("as_warnings", [False, True])
+def test_failed_batch_reports_each_record_under_its_own_urn(as_warnings: bool) -> None:
+    """Every record of a failed async batch receives the same exception object."""
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = as_warnings
+    sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
+    stack_trace = "line 1\nline 2\nline 3\nline 4"
+    error = OperationalError(
+        "rejected",
+        {"message": "Invalid format\ndetail", "status": 400, "stackTrace": stack_trace},
+    )
+    urns = ["urn:li:dataset:(urn:li:dataPlatform:foo,a,PROD)", "urn:li:tag:b"]
+    callback = _fail_records(sink, error, urns)
+
+    reported = sink.report.warnings if as_warnings else sink.report.failures
+    assert [r["info"]["urn"] for r in reported] == urns
+    assert [r["info"]["workunit_id"] for r in reported] == [f"wu-{u}" for u in urns]
+    assert all(r["info"]["stackTrace"] == "line 1\nline 2\nline 3" for r in reported)
+    assert all(r["info"]["message"] == "Invalid format" for r in reported)
+    assert [c.args[2]["urn"] for c in callback.on_failure.call_args_list] == urns
+    # The shared exception is left as the server returned it.
+    assert error.info == {
+        "message": "Invalid format\ndetail",
+        "status": 400,
+        "stackTrace": stack_trace,
+    }
+
+
+def test_failed_record_without_stack_trace_still_names_its_urn() -> None:
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = False
+    sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
+    error = OperationalError("rejected", {"status": 500})
+    urns = ["urn:li:tag:a", "urn:li:tag:b"]
+
+    _fail_records(sink, error, urns)
+
+    assert [r["info"] for r in sink.report.failures] == [
+        {"status": 500, "urn": u, "workunit_id": f"wu-{u}"} for u in urns
+    ]
+    assert error.info == {"status": 500}
+
+
+@pytest.mark.parametrize(
+    "mode, error, batch_error",
+    [
+        (
+            RestSinkMode.ASYNC_BATCH,
+            TraceValidationError("Persistence failure for URN 'urn:li:tag:a'"),
+            True,
+        ),
+        (RestSinkMode.ASYNC_BATCH, TraceTimeoutError("timed out"), True),
+        (
+            RestSinkMode.ASYNC_BATCH,
+            OperationalError("rejected", {"status": 400}),
+            False,
+        ),
+        (RestSinkMode.ASYNC, TraceValidationError("failed"), False),
+    ],
+)
+def test_trace_error_in_batch_is_marked_as_batch_error(
+    mode: RestSinkMode, error: OperationalError, batch_error: bool
+) -> None:
+    """A batch trace error fails records whose own writes may have succeeded."""
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = False
+    sink.config = MagicMock(mode=mode)
+
+    _fail_records(sink, error, ["urn:li:tag:a", "urn:li:tag:b"])
+
+    assert [r["info"].get("batch_error", False) for r in sink.report.failures] == [
+        batch_error,
+        batch_error,
+    ]
+
+
 class TestDataHubRestSinkBatchEmission:
     """Tests for DatahubRestSink._emit_batch_wrapper behavior."""
 
@@ -512,3 +585,79 @@ def test_rest_sink_config_accepts_client_config_dump():
     client = DatahubClientConfig(server="http://localhost:8080")
     cfg = DatahubRestSinkConfig(**client.model_dump())
     assert cfg.server == "http://localhost:8080"
+
+
+def test_emit_wrapper_sends_mce_as_one_mcp_batch():
+    status = models.StatusClass(removed=False)
+    properties = models.DatasetPropertiesClass(description="d")
+    mce = models.MetadataChangeEventClass(
+        proposedSnapshot=models.DatasetSnapshotClass(
+            urn="urn:li:dataset:(urn:li:dataPlatform:foo,bar,PROD)",
+            aspects=[status, properties],
+        )
+    )
+    mock_emitter = MagicMock()
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink._emitter_thread_local = threading.local()
+    sink._emitter_thread_local.emitter = mock_emitter
+
+    sink._emit_wrapper(mce, emit_mode=EmitMode.SYNC_PRIMARY)
+
+    mock_emitter.emit.assert_not_called()
+    mock_emitter.emit_mcps.assert_called_once()
+    emitted = mock_emitter.emit_mcps.call_args.args[0]
+    assert all(isinstance(m, MetadataChangeProposalWrapper) for m in emitted)
+    assert [m.aspect for m in emitted] == [status, properties]
+    assert mock_emitter.emit_mcps.call_args.kwargs["emit_mode"] == EmitMode.SYNC_PRIMARY
+
+
+def test_emit_batch_wrapper_expands_mces_in_order():
+    status = models.StatusClass(removed=False)
+    properties = models.DatasetPropertiesClass(description="d")
+    mce = models.MetadataChangeEventClass(
+        proposedSnapshot=models.DatasetSnapshotClass(
+            urn="urn:li:dataset:(urn:li:dataPlatform:foo,bar,PROD)",
+            aspects=[status, properties],
+        )
+    )
+    mcp = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dataset:(urn:li:dataPlatform:foo,baz,PROD)",
+        aspect=models.StatusClass(removed=True),
+    )
+    mock_emitter = MagicMock()
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink._emitter_thread_local = threading.local()
+    sink._emitter_thread_local.emitter = mock_emitter
+    sink.report = DataHubRestSinkReport()
+    sink._gms_emit_mode = EmitMode.ASYNC
+
+    sink._emit_batch_wrapper([(mce,), (mcp,)])
+
+    emitted = mock_emitter.emit_mcps.call_args.args[0]
+    assert [m.aspect for m in emitted] == [status, properties, mcp.aspect]
+    assert all(isinstance(m, MetadataChangeProposalWrapper) for m in emitted)
+
+
+def test_sink_skips_mce_without_aspects() -> None:
+    mce = models.MetadataChangeEventClass(
+        proposedSnapshot=models.DatasetSnapshotClass(
+            urn="urn:li:dataset:(urn:li:dataPlatform:foo,bar,PROD)",
+            aspects=[],
+        )
+    )
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.ASYNC_BATCH
+    )
+    sink.executor = MagicMock()
+    sink.report = DataHubRestSinkReport()
+    callback = MagicMock()
+    envelope: RecordEnvelope = RecordEnvelope(mce, metadata={})
+
+    sink.write_record_async(envelope, callback)
+
+    sink.executor.submit.assert_not_called()
+    callback.on_success.assert_called_once()
+    assert callback.on_success.call_args.args[0] is envelope
+    callback.on_failure.assert_not_called()
+    assert len(sink.report.warnings) == 1

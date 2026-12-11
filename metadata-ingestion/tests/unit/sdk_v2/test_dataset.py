@@ -839,3 +839,26 @@ def test_view_definition_force_parse_in_ingestion_mode() -> None:
         # Lineage should be parsed because we explicitly forced it
         assert view.upstreams is not None
         assert "source_table" in view.upstreams.upstreams[0].dataset
+
+
+def test_dataset_upstream_metrics_golden() -> None:
+    d = Dataset(
+        platform="snowflake",
+        name="analytics.revenue_report",
+        upstreams=models.UpstreamLineageClass(
+            upstreams=[
+                models.UpstreamClass(
+                    dataset="urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders,PROD)",
+                    type=models.DatasetLineageTypeClass.TRANSFORMED,
+                )
+            ]
+        ),
+        upstream_metrics=[
+            "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+        ],
+    )
+    d.add_upstream_metric(
+        "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,order_count)"
+    )
+
+    assert_entity_golden(d, _GOLDEN_DIR / "test_dataset_upstream_metrics_golden.json")

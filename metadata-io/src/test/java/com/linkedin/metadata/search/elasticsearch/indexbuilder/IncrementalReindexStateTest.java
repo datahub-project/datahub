@@ -21,9 +21,47 @@ public class IncrementalReindexStateTest {
   private static final String NEXT_INDEX = "datasetindex_v2_next";
   private static final String OLD_BACKING = "datasetindex_v2_1779165194703";
   private static final String V3_INDEX = "primaryindex_v3";
+  private static final String V3_INDEX_NEXT = "primaryindex_v3_next";
   private static final String V3_OLD_BACKING = "primaryindex_v3_1779165194703";
   private static final IndexConvention INDEX_CONVENTION =
       IndexConventionImpl.noPrefix("md5", SearchTestUtils.DEFAULT_ENTITY_INDEX_CONFIGURATION);
+
+  @Test
+  public void testStartingARowForATargetDropsTheLiveHashOfTheIndexItReplaces() {
+    Map<String, String> completed =
+        IncrementalReindexState.setLiveHash(
+            IncrementalReindexState.setTargetHash(new HashMap<>(), ENTITY_INDEX, "old-target"),
+            ENTITY_INDEX,
+            "old-live");
+
+    Map<String, String> restarted =
+        IncrementalReindexState.setTargetHash(completed, ENTITY_INDEX, "new-target");
+
+    assertEquals(
+        IncrementalReindexState.get(restarted, ENTITY_INDEX, IncrementalReindexState.TARGET_HASH),
+        Optional.of("new-target"));
+    assertTrue(
+        IncrementalReindexState.get(restarted, ENTITY_INDEX, IncrementalReindexState.LIVE_HASH)
+            .isEmpty());
+  }
+
+  @Test
+  public void testStateHashesAreNotTrackedRowProperties() {
+    Map<String, String> state =
+        IncrementalReindexState.setLiveHash(
+            IncrementalReindexState.setTargetHash(
+                timeseriesPhase1State(1000L, 1000L, OLD_BACKING), TIMESERIES_INDEX, "target"),
+            TIMESERIES_INDEX,
+            "live");
+
+    Map<String, String> row =
+        IncrementalReindexState.getAllIndexStates(state).get(TIMESERIES_INDEX);
+
+    assertEquals(
+        IncrementalReindexState.getAllIndexStates(state).keySet(), Set.of(TIMESERIES_INDEX));
+    assertFalse(row.containsKey(IncrementalReindexState.TARGET_HASH));
+    assertFalse(row.containsKey(IncrementalReindexState.LIVE_HASH));
+  }
 
   @Test
   public void testSetAndGetCatchUpStatus() {
@@ -372,6 +410,139 @@ public class IncrementalReindexStateTest {
   }
 
   @Test
+  public void testNewPhase1WindowDropsThePreviousWindowsEndTaskAndCompletion() {
+    Map<String, String> previous =
+        IncrementalReindexState.setPhase1State(
+            null,
+            ENTITY_INDEX,
+            NEXT_INDEX,
+            OLD_BACKING,
+            1000L,
+            10L,
+            "old-task",
+            false,
+            IncrementalReindexState.Status.IN_PROGRESS);
+    previous = IncrementalReindexState.setReindexCompleteTime(previous, ENTITY_INDEX, 1500L);
+    previous = IncrementalReindexState.setPhase1Completed(previous, ENTITY_INDEX);
+    previous = IncrementalReindexState.setDualWriteStartTime(previous, ENTITY_INDEX, 2000L);
+    previous = IncrementalReindexState.setDualWriteStartTime(previous, TIMESERIES_INDEX, 2000L);
+
+    Map<String, String> rebuilt =
+        IncrementalReindexState.setPhase1State(
+            previous,
+            ENTITY_INDEX,
+            NEXT_INDEX + "_2",
+            NEXT_INDEX,
+            3000L,
+            10L,
+            null,
+            false,
+            IncrementalReindexState.Status.IN_PROGRESS);
+
+    for (String property :
+        new String[] {
+          IncrementalReindexState.DUAL_WRITE_START_TIME,
+          IncrementalReindexState.TASK_ID,
+          IncrementalReindexState.REINDEX_COMPLETE_TIME
+        }) {
+      assertEquals(
+          IncrementalReindexState.get(rebuilt, ENTITY_INDEX, property), Optional.empty(), property);
+    }
+    assertEquals(
+        IncrementalReindexState.get(
+            rebuilt, TIMESERIES_INDEX, IncrementalReindexState.DUAL_WRITE_START_TIME),
+        Optional.of("2000"),
+        "another index's window stays");
+  }
+
+  private static Optional<Long> windowStart(Map<String, String> state, String indexName) {
+    return IncrementalReindexState.catchUpWindowStart(
+        IncrementalReindexState.getAllIndexStates(state).get(indexName));
+  }
+
+  private static Map<String, String> filledRow() {
+    Map<String, String> filled =
+        IncrementalReindexState.setPhase1State(
+            null,
+            V3_INDEX,
+            V3_INDEX,
+            null,
+            1000L,
+            0L,
+            null,
+            false,
+            IncrementalReindexState.Status.BACKFILL_PENDING);
+    return IncrementalReindexState.setBackfillPending(filled, V3_INDEX, V3_INDEX, 1000L);
+  }
+
+  private static Map<String, String> rebuildOf(Map<String, String> state) {
+    return IncrementalReindexState.setPhase1State(
+        state,
+        V3_INDEX,
+        V3_INDEX_NEXT,
+        V3_INDEX,
+        5000L,
+        10L,
+        "rebuild-task",
+        false,
+        IncrementalReindexState.Status.IN_PROGRESS);
+  }
+
+  @Test
+  public void testCatchUpWindowOfARebuiltFilledIndexOpensAtTheRebuildOnceTheFillIsDropped() {
+    Map<String, String> rebuilt =
+        rebuildOf(IncrementalReindexState.clearFillStart(filledRow(), V3_INDEX));
+
+    assertEquals(windowStart(rebuilt, V3_INDEX), Optional.of(5000L));
+  }
+
+  @Test
+  public void testCatchUpWindowOfARebuiltFilledIndexStaysAtTheFillWhileTheFillIsKept() {
+    assertEquals(windowStart(rebuildOf(filledRow()), V3_INDEX), Optional.of(1000L));
+  }
+
+  @Test
+  public void testDroppingTheFillStartLeavesOtherIndexesAlone() {
+    Map<String, String> state =
+        IncrementalReindexState.setBackfillPending(filledRow(), "tagindex_v3", "tagindex_v3", 700L);
+
+    Map<String, String> cleared = IncrementalReindexState.clearFillStart(state, V3_INDEX);
+
+    assertEquals(
+        IncrementalReindexState.get(
+            cleared, "tagindex_v3", IncrementalReindexState.BACKFILL_START_TIME),
+        Optional.of("700"));
+  }
+
+  @Test
+  public void testNewPhase1WindowRecordsItsOwnTask() {
+    Map<String, String> rebuilt =
+        IncrementalReindexState.setPhase1State(
+            IncrementalReindexState.setPhase1State(
+                null,
+                ENTITY_INDEX,
+                NEXT_INDEX,
+                null,
+                1000L,
+                0L,
+                "old-task",
+                false,
+                IncrementalReindexState.Status.COMPLETED),
+            ENTITY_INDEX,
+            NEXT_INDEX + "_2",
+            null,
+            3000L,
+            0L,
+            "new-task",
+            false,
+            IncrementalReindexState.Status.IN_PROGRESS);
+
+    assertEquals(
+        IncrementalReindexState.get(rebuilt, ENTITY_INDEX, IncrementalReindexState.TASK_ID),
+        Optional.of("new-task"));
+  }
+
+  @Test
   public void testSkipsMissingOldBackingIndexName() {
     Map<String, String> phase1State =
         IncrementalReindexState.setPhase1State(
@@ -655,6 +826,45 @@ public class IncrementalReindexStateTest {
         IncrementalReindexState.get(
                 replanned, ENTITY_INDEX, IncrementalReindexState.REINDEX_COMPLETE_TIME)
             .isEmpty());
+  }
+
+  @Test
+  public void testPersistDualWriteDisabledMergeOnlyTransitionsFromCompleted() {
+    Map<String, String> completedMap =
+        new HashMap<>(
+            IncrementalReindexState.setPhase1State(
+                null,
+                ENTITY_INDEX,
+                NEXT_INDEX,
+                "datasetindex_v2_old",
+                1000L,
+                0L,
+                null,
+                true,
+                IncrementalReindexState.Status.COMPLETED));
+    IncrementalReindexState.persistDualWriteDisabledMerge(ENTITY_INDEX, null)
+        .apply(completedMap, null);
+    assertEquals(
+        IncrementalReindexState.getStatus(completedMap, ENTITY_INDEX),
+        java.util.Optional.of(IncrementalReindexState.Status.DUAL_WRITE_DISABLED));
+
+    Map<String, String> inProgressMap =
+        new HashMap<>(
+            IncrementalReindexState.setPhase1State(
+                null,
+                ENTITY_INDEX,
+                NEXT_INDEX,
+                "datasetindex_v2_old",
+                2000L,
+                0L,
+                null,
+                true,
+                IncrementalReindexState.Status.IN_PROGRESS));
+    IncrementalReindexState.persistDualWriteDisabledMerge(ENTITY_INDEX, null)
+        .apply(inProgressMap, null);
+    assertEquals(
+        IncrementalReindexState.getStatus(inProgressMap, ENTITY_INDEX),
+        java.util.Optional.of(IncrementalReindexState.Status.IN_PROGRESS));
   }
 
   private static Map<String, String> timeseriesPhase1State(

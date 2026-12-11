@@ -154,7 +154,7 @@ botocore==1.42.61 ; python_full_version >= '3.11' and python_full_version < '3.1
     #   snowflake-connector-python
 botocore-stubs==1.42.41 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via boto3-stubs
-bracex==2.6 ; python_full_version >= '3.11' and python_full_version < '3.14'
+bracex==3.2.4 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via wcmatch
 build==1.4.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via acryl-datahub
@@ -374,7 +374,7 @@ feast==0.47.0 ; python_full_version >= '3.11' and python_full_version < '3.13'
     # via acryl-datahub
 feast==0.67.0 ; python_full_version == '3.13.*'
     # via acryl-datahub
-filelock==4.2.10 ; python_full_version >= '3.11' and python_full_version < '3.14'
+filelock==4.3.3 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
     #   acryl-datahub
     #   huggingface-hub
@@ -643,7 +643,7 @@ jaraco-context==6.1.1 ; python_full_version >= '3.11' and python_full_version < 
     # via keyring
 jaraco-functools==4.4.0 ; python_full_version >= '3.11' and python_full_version < '3.14' and platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via keyring
-jdk4py==21.0.8.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+jdk4py==21.0.13.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via acryl-datahub
 jeepney==0.9.0 ; python_full_version >= '3.11' and python_full_version < '3.14' and platform_machine != 'ppc64le' and platform_machine != 's390x' and sys_platform == 'linux'
     # via
@@ -1132,7 +1132,7 @@ pyparsing==3.3.2 ; python_full_version >= '3.11' and python_full_version < '3.14
     #   httplib2
     #   pyiceberg
     #   rdflib
-pypdf==6.19.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+pypdf==7.2.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via unstructured-client
 pypdfium2==5.6.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via unstructured-client
@@ -1475,7 +1475,7 @@ sqlglot==30.22.0 ; python_full_version >= '3.11' and python_full_version < '3.14
     #   sqlglotc
 sqlglotc==30.22.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via sqlglot
-sqlparse==0.6.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+sqlparse==0.6.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
     #   acryl-datahub
     #   mlflow-skinny
@@ -1742,7 +1742,7 @@ wasabi==1.1.3 ; python_full_version >= '3.11' and python_full_version < '3.14'
     #   weasel
 watchfiles==1.1.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via uvicorn
-wcmatch==10.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
+wcmatch==12.0.4 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via acryl-datahub
 weasel==1.0.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via spacy

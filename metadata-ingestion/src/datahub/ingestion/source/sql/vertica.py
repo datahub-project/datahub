@@ -1,7 +1,7 @@
 import logging
 import traceback
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import pydantic
 from pydantic import field_validator
@@ -31,7 +31,6 @@ from datahub.ingestion.source.common.subtypes import (
 )
 from datahub.ingestion.source.sql.sql_common import (
     SQLAlchemySource,
-    SqlWorkUnit,
     get_schema_metadata,
 )
 from datahub.ingestion.source.sql.sql_config import (
@@ -161,11 +160,12 @@ class VerticaSource(SQLAlchemySource):
         for inspector in super().get_inspectors():
             yield VerticaInspector(inspector)
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         yield from super().get_workunits_internal()
         sql_config = self.config
 
         for inspector in self.get_inspectors():
+            self._sql_object_in_progress = None
             profiler = None
             profile_requests: List["ProfilerRequest"] = []
             if sql_config.is_profiling_enabled():
@@ -199,6 +199,10 @@ class VerticaSource(SQLAlchemySource):
                     profile_requests += list(
                         self.loop_profiler_requests(inspector, schema, sql_config)
                     )
+
+            # As in the base pass: a drop while reading this database's last
+            # projection or model is reported as a failure, not left a warning.
+            self.recover_lost_connection(inspector, context=db_name)
 
             if profiler and profile_requests:
                 yield from self.loop_profiler(
@@ -255,7 +259,7 @@ class VerticaSource(SQLAlchemySource):
         table: str,
         sql_config: SQLCommonConfig,
         data_reader: Optional[DataReader],
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
             dataset_name,
@@ -277,7 +281,7 @@ class VerticaSource(SQLAlchemySource):
         inspector: Inspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         try:
             for view in inspector.get_view_names(schema):
                 dataset_name = self.get_identifier(
@@ -290,6 +294,9 @@ class VerticaSource(SQLAlchemySource):
                     self.report.report_dropped(dataset_name)
                     continue
 
+                if not self.recover_lost_connection(inspector, context=dataset_name):
+                    self.report_skipped_after_connection_loss()
+                    continue
                 try:
                     yield from self._process_view(
                         dataset_name=dataset_name,
@@ -299,6 +306,7 @@ class VerticaSource(SQLAlchemySource):
                         sql_config=sql_config,
                     )
                 except Exception as e:
+                    self.recover_lost_connection(inspector, context=dataset_name)
                     logger.warning(
                         f"Unable to ingest view {schema}.{view} due to an exception.\n {traceback.format_exc()}"
                     )
@@ -355,24 +363,8 @@ class VerticaSource(SQLAlchemySource):
         schema: str,
         view: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
-        """
-        This function is used for performing operation and gets data for every view inside a schema
-
-        Args:
-            dataset_name (str)
-            inspector (Inspector)
-            schema (str): schema name
-            view (str): name of the view to inspect
-            sql_config (SQLCommonConfig)
-            table_tags (Dict[str, str], optional) Defaults to dict().
-
-        Returns:
-            Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]
-
-        Yields:
-            Iterator[Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]]
-        """
+    ) -> Iterable[MetadataWorkUnit]:
+        """Yield the work units for one view in a schema."""
 
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
@@ -430,11 +422,15 @@ class VerticaSource(SQLAlchemySource):
                 if not sql_config.table_pattern.allowed(dataset_name):
                     self.report.report_dropped(dataset_name)
                     continue
+                if not self.recover_lost_connection(inspector, context=dataset_name):
+                    self.report_skipped_after_connection_loss()
+                    continue
                 try:
                     yield from self._process_projections(
                         dataset_name, inspector, schema, projection, sql_config
                     )
                 except Exception as ex:
+                    self.recover_lost_connection(inspector, context=dataset_name)
                     logger.warning(
                         f"Unable to ingest {schema}.{projection} due to an exception %s",
                         ex,
@@ -668,6 +664,9 @@ class VerticaSource(SQLAlchemySource):
                 if not sql_config.table_pattern.allowed(dataset_name):
                     self.report.report_dropped(dataset_name)
                     continue
+                if not self.recover_lost_connection(inspector, context=dataset_name):
+                    self.report_skipped_after_connection_loss()
+                    continue
                 try:
                     yield from self._process_models(
                         dataset_name,
@@ -677,6 +676,7 @@ class VerticaSource(SQLAlchemySource):
                         sql_config,
                     )
                 except Exception as error:
+                    self.recover_lost_connection(inspector, context=dataset_name)
                     logger.warning(
                         f"Unable to ingest {schema}.{models} due to an exception. %s {traceback.format_exc()}"
                     )

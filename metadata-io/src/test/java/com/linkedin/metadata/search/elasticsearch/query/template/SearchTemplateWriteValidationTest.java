@@ -5,12 +5,14 @@ import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_FULLTEXT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIST_URN;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.DataHubSearchConfig;
 import com.linkedin.events.metadata.ChangeType;
@@ -18,6 +20,7 @@ import com.linkedin.metadata.TestEntitySpecBuilder;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.validation.SearchTemplateValidator;
 import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SearchV3Configuration;
@@ -30,7 +33,11 @@ import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
+import com.linkedin.search.template.SearchTemplateProfiles;
 import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateRetrieval;
+import com.linkedin.search.template.StructuredPropertyClause;
+import com.linkedin.search.template.StructuredPropertyQuery;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
@@ -43,6 +50,180 @@ import java.util.stream.Collectors;
 import org.testng.annotations.Test;
 
 public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
+  /**
+   * System update writes the shipped templates as one batch as the system actor, then a revert seed
+   * the same way over them. The write validator accepts each, so the blocking bootstrap step that
+   * writes them does not fail.
+   */
+  @Test
+  public void testValidatorAcceptsTheShippedAndRevertSeeds() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    Map<String, SearchTemplateProperties> shipped = SearchTemplateFixtures.readShipped();
+    List<AspectValidationException> shippedErrors =
+        validateBatch(validator, retrieverContext, shipped);
+    assertTrue(shippedErrors.isEmpty(), String.valueOf(shippedErrors));
+
+    shipped.forEach(this::store);
+    for (String revert :
+        List.of(
+            "/bootstrap_mcps/search-templates-revert.yaml",
+            "/bootstrap_mcps/search-templates-semantic-revert.yaml")) {
+      List<AspectValidationException> revertErrors =
+          validateBatch(validator, retrieverContext, SearchTemplateFixtures.readSeed(revert));
+      assertTrue(revertErrors.isEmpty(), revert + " " + revertErrors);
+    }
+  }
+
+  /**
+   * Custom children written over the shipped fulltext. One that adds a sort stays writable, because
+   * a sorted search keeps keyword order. One that sets only a blend, or sets profiles, relies on
+   * the inherited keywordRerank, so the validator rejects the revert seed until each sets its own
+   * combine.
+   */
+  @Test
+  public void testCustomChildrenOverTheShippedFulltext() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    SearchTemplateFixtures.readShipped().forEach(this::store);
+
+    SearchTemplateProperties sorted = parentOf("Sorted", SEARCH_TEMPLATE_FULLTEXT_URN);
+    sorted.setSort("[{ \"urn\": { \"order\": \"asc\" } }]");
+    assertTrue(validate(validator, retrieverContext, write("sorted", sorted)).isEmpty());
+
+    SearchTemplateProperties blend = parentOf("Blend", SEARCH_TEMPLATE_FULLTEXT_URN);
+    blend.setKnn("{ \"vectorWeight\": 0.5, \"others\": \"keepKeywordPlaces\" }");
+    SearchTemplateProperties profiled = parentOf("Profiled", SEARCH_TEMPLATE_FULLTEXT_URN);
+    profiled.setProfiles(
+        new SearchTemplateProfiles().setReplace(new StringArray(List.of("custom"))));
+    for (Map.Entry<String, SearchTemplateProperties> child :
+        Map.of("blend", blend, "profiled", profiled).entrySet()) {
+      assertTrue(
+          validate(validator, retrieverContext, write(child.getKey(), child.getValue())).isEmpty(),
+          child.getKey());
+      store("urn:li:searchTemplate:" + child.getKey(), child.getValue());
+    }
+    Map<String, SearchTemplateProperties> revert =
+        SearchTemplateFixtures.readSeed("/bootstrap_mcps/search-templates-revert.yaml");
+    assertFalse(validateBatch(validator, retrieverContext, revert).isEmpty());
+
+    // The documented preflight: each child sets its own combine, and the revert is accepted
+    for (Map.Entry<String, SearchTemplateProperties> child :
+        Map.of("blend", blend, "profiled", profiled).entrySet()) {
+      child.getValue().setApiVersion(2);
+      child.getValue().setRetrieval(new SearchTemplateRetrieval().setCombine("keywordRerank"));
+      store("urn:li:searchTemplate:" + child.getKey(), child.getValue());
+    }
+    List<AspectValidationException> fixed = validateBatch(validator, retrieverContext, revert);
+    assertTrue(fixed.isEmpty(), String.valueOf(fixed));
+  }
+
+  /**
+   * A child whose own retrieval replaces the combine does not take the shipped blend: the v17
+   * fulltext write is accepted over it, and it stays a plain keyword rung. The sort exemption
+   * covers only an inherited keywordRerank, so a sorted child of a vector parent with a knn, or of
+   * a parent with a legacy field knn, is rejected.
+   */
+  @Test
+  public void testShippedBlendOverOwnRetrievalAndOtherKnnParents() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    SearchTemplateFixtures.readShipped().forEach(this::store);
+    SearchTemplateFixtures.readSeed("/bootstrap_mcps/search-templates-revert.yaml")
+        .forEach(this::store);
+    SearchTemplateProperties keyword = parentOf("Keyword", SEARCH_TEMPLATE_FULLTEXT_URN);
+    keyword.setRetrieval(new SearchTemplateRetrieval().setMode("keyword"));
+    store("urn:li:searchTemplate:keywordChild", keyword);
+    SearchTemplateProperties reset = parentOf("Reset", SEARCH_TEMPLATE_FULLTEXT_URN);
+    reset.setRetrieval(new SearchTemplateRetrieval());
+    store("urn:li:searchTemplate:resetChild", reset);
+
+    List<AspectValidationException> upgrade =
+        validateBatch(validator, retrieverContext, SearchTemplateFixtures.readShipped());
+    assertTrue(upgrade.isEmpty(), String.valueOf(upgrade));
+    SearchTemplateFixtures.readShipped().forEach(this::store);
+    MergedSearchTemplate child = loader.load(opContext, "urn:li:searchTemplate:keywordChild");
+    assertNull(child.getKnn());
+    assertNull(SearchTemplateCapabilities.effectiveCombine(child));
+    assertNull(loader.load(opContext, "urn:li:searchTemplate:resetChild").getKnn());
+
+    SearchTemplateProperties vector = body("Vector", "{ \"match_all\": {} }", null);
+    vector.setApiVersion(2);
+    vector.setRetrieval(new SearchTemplateRetrieval().setCombine("vector"));
+    vector.setKnn("{ \"vectorWeight\": 0.5 }");
+    store("urn:li:searchTemplate:vectorParent", vector);
+    SearchTemplateProperties sorted = parentOf("Sorted", "urn:li:searchTemplate:vectorParent");
+    sorted.setSort("[{ \"urn\": { \"order\": \"asc\" } }]");
+    assertFalse(validate(validator, retrieverContext, write("sortedVector", sorted)).isEmpty());
+
+    SearchTemplateProperties legacy = body("Legacy", "{ \"match_all\": {} }", null);
+    legacy.setKnn("{ \"field\": \"embeddings.vector\", \"k\": 10 }");
+    store("urn:li:searchTemplate:legacyParent", legacy);
+    SearchTemplateProperties sortedLegacy =
+        parentOf("SortedLegacy", "urn:li:searchTemplate:legacyParent");
+    sortedLegacy.setSort("[{ \"urn\": { \"order\": \"asc\" } }]");
+    assertFalse(
+        validate(validator, retrieverContext, write("sortedLegacy", sortedLegacy)).isEmpty());
+  }
+
+  /**
+   * A child inherits its parent's retrieval, so a parent stored with a retrieval value no build
+   * defines fails the child's write, while the stored parent still loads.
+   */
+  @Test
+  public void testAnInheritedUnknownRetrievalValueFailsTheChildsWrite() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    store("urn:li:searchTemplate:plainParent", body("Plain", "{ \"match_all\": {} }", null));
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                write("plainChild", parentOf("PlainChild", "urn:li:searchTemplate:plainParent")))
+            .isEmpty());
+
+    SearchTemplateProperties paged = body("Paged", "{ \"match_all\": {} }", null);
+    paged.setRetrieval(new SearchTemplateRetrieval().setPage("cursor"));
+    store("urn:li:searchTemplate:pagedParent", paged);
+    assertEquals(
+        loader.load(opContext, "urn:li:searchTemplate:pagedParent").getRetrieval().getPage(),
+        "cursor");
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                write("pagedChild", parentOf("PagedChild", "urn:li:searchTemplate:pagedParent")))
+            .isEmpty());
+  }
+
+  private static ChangeMCP write(String id, SearchTemplateProperties properties) {
+    return item(
+        UrnUtils.getUrn("urn:li:searchTemplate:" + id), USER, ChangeType.UPSERT, properties);
+  }
+
+  /** Both validation phases of one system-actor batch that upserts {@code templates}. */
+  private List<AspectValidationException> validateBatch(
+      SearchTemplateValidator validator,
+      RetrieverContext retrieverContext,
+      Map<String, SearchTemplateProperties> templates) {
+    List<ChangeMCP> writes =
+        templates.entrySet().stream()
+            .map(
+                entry ->
+                    item(
+                        UrnUtils.getUrn(entry.getKey()),
+                        SYSTEM,
+                        ChangeType.UPSERT,
+                        entry.getValue()))
+            .toList();
+    List<AspectValidationException> errors =
+        validator
+            .validateProposed(opContext, writes, retrieverContext, null)
+            .collect(Collectors.toCollection(ArrayList::new));
+    validator.validatePreCommit(opContext, writes, retrieverContext).forEach(errors::add);
+    return errors;
+  }
+
   @Test
   public void testValidator() {
     SearchConfiguration search = new SearchConfiguration();
@@ -280,6 +461,410 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
                     SYSTEM,
                     ChangeType.UPSERT,
                     body("Custom", HOLE_QUERY, null)))
+            .isEmpty());
+  }
+
+  /**
+   * A child's clauses minimum counts the should clauses of the body it inherits, so a parent write
+   * that leaves none is rejected and one that keeps them passes.
+   */
+  @Test
+  public void testParentQueryKeepsTheShouldClauseAChildsMinimumNeeds() {
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    // The second spelling escapes the key, which JSON reads as the same key.
+    for (String key : List.of("minimum_should_match", "minimum\\u005fshould_match")) {
+      store(parent, body("Custom", shouldOnly, null));
+      SearchTemplateProperties child = parentOf("Child", parent);
+      child.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"" + key + "\": 1 }");
+      store("urn:li:searchTemplate:child", child);
+
+      SearchTemplateValidator validator = templateValidator();
+      RetrieverContext retrieverContext = holeContext();
+      assertFalse(
+          validate(
+                  validator,
+                  retrieverContext,
+                  item(
+                      UrnUtils.getUrn(parent),
+                      SYSTEM,
+                      ChangeType.UPSERT,
+                      body("Custom", "{ \"match_all\": {} }", null)))
+              .isEmpty(),
+          key);
+      assertTrue(
+          validate(
+                  validator,
+                  retrieverContext,
+                  item(
+                      UrnUtils.getUrn(parent),
+                      SYSTEM,
+                      ChangeType.UPSERT,
+                      body("Custom", shouldOnly, null)))
+              .isEmpty(),
+          key);
+    }
+  }
+
+  /**
+   * A parent write rechecks only the minimum rule on its children, so a child broken by something
+   * else, such as a deleted structured property, does not block it.
+   */
+  @Test
+  public void testAChildBrokenByOtherDriftDoesNotBlockItsParent() {
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    store(parent, body("Custom", shouldOnly, null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"{{urn:li:structuredProperty:missing}}\": \"x\" } } ],"
+            + " \"minimum_should_match\": 1 }");
+    store("urn:li:searchTemplate:child", child);
+
+    assertTrue(
+        validate(
+                templateValidator(),
+                holeContext(),
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", shouldOnly, null)))
+            .isEmpty());
+  }
+
+  /**
+   * A child whose minimum already had no should clause to count under its stored parent does not
+   * block a parent write that does not cause it.
+   */
+  @Test
+  public void testAChildAlreadyLackingAShouldDoesNotBlockItsParent() {
+    String parent = "urn:li:searchTemplate:custom";
+    store(parent, body("Custom", "{ \"match_all\": {} }", null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    store("urn:li:searchTemplate:child", child);
+
+    assertTrue(
+        validate(
+                templateValidator(),
+                holeContext(),
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", "{ \"match_all\": {} }", null)))
+            .isEmpty());
+  }
+
+  /**
+   * A child that sets its own query and inherits the parent's clauses minimum is judged on its own
+   * body, so a body with no should clause is rejected, and a parent write that adds the minimum is
+   * rejected while such a child inherits it.
+   */
+  @Test
+  public void testAnInheritedClausesMinimumCountsTheChildsOwnBody() {
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String disMax =
+        "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ]";
+    SearchTemplateProperties withMinimum = body("Custom", shouldOnly, null);
+    withMinimum.setClauses(filter + ", \"minimum_should_match\": 1 }");
+    store(parent, withMinimum);
+    SearchTemplateProperties child = body("Child", disMax, null);
+    child.setParent(UrnUtils.getUrn(parent));
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn("urn:li:searchTemplate:child"),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    child))
+            .isEmpty());
+
+    SearchTemplateProperties withoutMinimum = body("Custom", shouldOnly, null);
+    withoutMinimum.setClauses(filter + " }");
+    store(parent, withoutMinimum);
+    store("urn:li:searchTemplate:child", child);
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, withMinimum))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, withoutMinimum))
+            .isEmpty());
+  }
+
+  /**
+   * A child that owns its query and clauses can still take its should clause from a parent's query
+   * fragment, so a parent write that drops the fragment is rejected.
+   */
+  @Test
+  public void testAParentFragmentThatGaveAChildItsShouldIsRechecked() {
+    String parent = "urn:li:searchTemplate:custom";
+    SearchTemplateProperties withFragment = body("Custom", null, null);
+    withFragment.setQueryFragments(
+        new StringMap(Map.of("extraShould", "{ \"term\": { \"urn\": \"{{unquoted}}\" } }")));
+    store(parent, withFragment);
+    SearchTemplateProperties child =
+        body(
+            "Child",
+            "{ \"bool\": { \"must\": [ { \"match_all\": {} } ], \"should\": ["
+                + " {{#extraShould}}{{&extraShould}}{{/extraShould}} ] } }",
+            null);
+    child.setParent(UrnUtils.getUrn(parent));
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    store("urn:li:searchTemplate:child", child);
+
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, body("Custom", null, null)))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, withFragment))
+            .isEmpty());
+  }
+
+  /**
+   * A child that owns its query and clauses can take its should clause from a parent's fragment or
+   * parameter, so its own write is judged on what it inherits and is accepted.
+   */
+  @Test
+  public void testAChildsOwnWriteCountsTheShouldItInherits() {
+    String parent = "urn:li:searchTemplate:custom";
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    SearchTemplateProperties withFragment = body("Custom", null, null);
+    withFragment.setQueryFragments(
+        new StringMap(Map.of("extraShould", "{ \"term\": { \"urn\": \"{{unquoted}}\" } }")));
+    store(parent, withFragment);
+    SearchTemplateProperties fragmentChild =
+        body(
+            "FragmentChild",
+            "{ \"bool\": { \"must\": [ { \"match_all\": {} } ], \"should\": ["
+                + " {{#extraShould}}{{&extraShould}}{{/extraShould}} ] } }",
+            null);
+    fragmentChild.setParent(UrnUtils.getUrn(parent));
+    fragmentChild.setClauses(clauses);
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn("urn:li:searchTemplate:fragmentChild"),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    fragmentChild))
+            .isEmpty());
+
+    String parameterParent = "urn:li:searchTemplate:parameterParent";
+    SearchTemplateProperties withParameter = body("ParameterParent", null, null);
+    withParameter.setParameters(new StringMap(Map.of("longQuery", "")));
+    store(parameterParent, withParameter);
+    SearchTemplateProperties parameterChild =
+        body(
+            "ParameterChild",
+            "{ \"bool\": { \"should\": [ {{^longQuery}}{ \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + "{{/longQuery}} ] } }",
+            null);
+    parameterChild.setParent(UrnUtils.getUrn(parameterParent));
+    parameterChild.setClauses(clauses);
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn("urn:li:searchTemplate:parameterChild"),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    parameterChild))
+            .isEmpty());
+  }
+
+  /**
+   * A child that filters on a structured property is rechecked like any other: its reference
+   * resolves, so a parent write that leaves the child's minimum nothing to count is rejected.
+   */
+  @Test
+  public void testAParentWriteIsRecheckedForAChildFilteringOnAProperty() {
+    definitions.put(
+        UrnUtils.getUrn("urn:li:structuredProperty:certification"),
+        definition("certification", "string", null));
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    store(parent, body("Custom", shouldOnly, null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"{{urn:li:structuredProperty:certification}}\": \"gold\" } } ],"
+            + " \"minimum_should_match\": 1 }");
+    store("urn:li:searchTemplate:child", child);
+
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", "{ \"match_all\": {} }", null)))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", shouldOnly, null)))
+            .isEmpty());
+  }
+
+  /**
+   * A parent write that turns on structured-property clauses for a child whose clauses minimum is
+   * not 1 is rejected, since the child's minimum would then count those clauses too.
+   */
+  @Test
+  public void testAParentWriteThatTurnsOnPropertyClausesUnderAChildsMinimumIsRejected() {
+    String parent = "urn:li:searchTemplate:custom";
+    String twoShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+            + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] } }";
+    store(parent, body("Custom", twoShould, null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    store("urn:li:searchTemplate:child", child);
+
+    SearchTemplateProperties withProperties = body("Custom", twoShould, null);
+    StructuredPropertyQuery propertyQuery = new StructuredPropertyQuery();
+    propertyQuery.setExactValue(new StructuredPropertyClause());
+    withProperties.setStructuredPropertyQuery(propertyQuery);
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, withProperties))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", twoShould, null)))
+            .isEmpty());
+  }
+
+  /**
+   * A parent write that turns a child's inherited should-only body into another shape, while
+   * structured-property clauses run, is rejected: the child's clauses minimum of 1 would then mean
+   * something different with and without those clauses.
+   */
+  @Test
+  public void testAParentWriteThatReshapesTheBodyUnderAChildsPropertyMinimumIsRejected() {
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String disMax =
+        "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    StructuredPropertyQuery propertyQuery = new StructuredPropertyQuery();
+    propertyQuery.setExactValue(new StructuredPropertyClause());
+    SearchTemplateProperties stored = body("Custom", shouldOnly, null);
+    stored.setStructuredPropertyQuery(propertyQuery);
+    store(parent, stored);
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ],"
+            + " \"should\": [ { \"term\": { \"id\": \"{{unquoted}}\" } } ],"
+            + " \"minimum_should_match\": 1 }");
+    store("urn:li:searchTemplate:child", child);
+
+    SearchTemplateProperties reshaped = body("Custom", disMax, null);
+    reshaped.setStructuredPropertyQuery(propertyQuery);
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, reshaped))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, stored))
+            .isEmpty());
+  }
+
+  /**
+   * A parent's parameters can render an inheriting child's clauses minimum into a value every
+   * search rejects, so a parent write that does is rejected.
+   */
+  @Test
+  public void testAParentParameterThatMakesAChildsMinimumInvalidIsRejected() {
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    SearchTemplateProperties valid = body("Custom", shouldOnly, null);
+    valid.setParameters(new StringMap(Map.of("childMinimum", "1")));
+    store(parent, valid);
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ],"
+            + " \"minimum_should_match\": \"{{childMinimum}}\" }");
+    store("urn:li:searchTemplate:child", child);
+
+    SearchTemplateProperties invalid = body("Custom", shouldOnly, null);
+    invalid.setParameters(new StringMap(Map.of("childMinimum", "abc")));
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, invalid))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, valid))
             .isEmpty());
   }
 
