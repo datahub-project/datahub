@@ -2,6 +2,7 @@ import hashlib
 import json as _json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import textwrap
@@ -23,6 +24,7 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.sqlmesh import lineage as datahub_sqlmesh_lineage
 from datahub.ingestion.source.sqlmesh.compat import (
     _TOBIKO_CONVERT_PATCH_SENTINEL,
     _TOBIKO_SNOWFLAKE_APP_PATCH_SENTINEL,
@@ -1288,7 +1290,10 @@ def _install_fake_column_dependencies(
     """
 
     def _column_dependencies(ctx: Any, model_name: str, col: str | exp.Column) -> dict:
-        return deps_by_column.get(col.name if isinstance(col, exp.Column) else col, {})
+        deps = deps_by_column.get(col.name if isinstance(col, exp.Column) else col, {})
+        if isinstance(deps, BaseException):
+            raise deps
+        return deps
 
     try:
         import sqlmesh.core.lineage as lineage_mod
@@ -1352,6 +1357,129 @@ class TestColumnLineageFilter:
         # column-level edge entirely.
         assert any("base_developer" in u for u in upstream_field_urns)
         assert not any("denied_table" in u for u in upstream_field_urns)
+
+
+class TestColumnLineageFailureReport:
+    """A column that can't be resolved is reported once per model, with the
+    reason, and the model's other columns keep their lineage."""
+
+    @staticmethod
+    def _run(
+        monkeypatch: pytest.MonkeyPatch, deps_by_column: dict
+    ) -> "tuple[SqlmeshSource, list]":
+        _install_fake_column_dependencies(monkeypatch, deps_by_column)
+        source = _make_source()
+        model = _make_mock_model(
+            "star.dim_developer",
+            columns={
+                name: MagicMock(__str__=lambda s: "BIGINT") for name in deps_by_column
+            },
+            depends_on={"star.base_developer"},
+        )
+        workunits = _run_project(
+            source,
+            {"star.dim_developer": model},
+            {},
+            extra_models={
+                "star.base_developer": _make_mock_model("star.base_developer")
+            },
+        )
+        return source, workunits
+
+    @staticmethod
+    def _failure_contexts(source: SqlmeshSource) -> List[str]:
+        return [
+            context
+            for warning in source.report.warnings
+            if warning.title == "Column lineage extraction failed"
+            for context in warning.context
+        ]
+
+    def test_one_warning_per_model_names_columns_and_reasons(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source, workunits = self._run(
+            monkeypatch,
+            {
+                "developer_id": {"star.base_developer": {"id"}},
+                "a": ValueError("Unknown column: X"),
+                "b": ValueError("Unknown column: X"),
+                "c": KeyError("y"),
+            },
+        )
+
+        assert len(_column_lineage(workunits)) == 1
+        assert source.report.num_column_lineage_parse_failures == 3
+        [context] = self._failure_contexts(source)
+        assert "Unknown column: X" in context and "KeyError" in context
+        # The reason shared by more columns comes first.
+        assert context.index("Unknown column: X") < context.index("KeyError")
+        assert "developer_id" not in context
+
+    def test_columns_failing_the_same_way_share_one_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # SQLMesh names the column in its error; that mustn't split the group.
+        source, _ = self._run(
+            monkeypatch,
+            {
+                name: ValueError(f"Cannot find column '{name.upper()}' in query.")
+                for name in ("a", "b", "c")
+            },
+        )
+
+        [context] = self._failure_contexts(source)
+        assert context.count("Cannot find column") == 1
+        assert all(name in context for name in ("a", "b", "c"))
+
+    def test_reason_keeps_the_first_line_and_is_bounded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        long_reason = "x" * 500
+        source, _ = self._run(
+            monkeypatch,
+            {"a": RuntimeError(f"{long_reason}\nsecond line of the query")},
+        )
+
+        [context] = self._failure_contexts(source)
+        assert "second line" not in context
+        assert len(context) < 300
+
+    def test_warning_caps_the_reasons_it_names(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shown = datahub_sqlmesh_lineage._MAX_FAILURE_REASONS_SHOWN
+        source, _ = self._run(
+            monkeypatch,
+            {f"c{i}": ValueError(f"reason {i}") for i in range(shown + 2)},
+        )
+
+        assert source.report.num_column_lineage_parse_failures == shown + 2
+        [context] = self._failure_contexts(source)
+        named = set(re.findall(r"\bc\d+\b", context))
+        assert len(named) == shown
+
+    def test_python_model_is_reported_as_python_not_as_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_column_dependencies(
+            monkeypatch, {"developer_id": ValueError("placeholder query")}
+        )
+        source = _make_source()
+        model = _make_mock_model(
+            "star.py_model",
+            columns={"developer_id": MagicMock(__str__=lambda s: "BIGINT")},
+            depends_on={"star.base_developer"},
+        )
+        model.is_python = True
+
+        _run_project(source, {"star.py_model": model}, {})
+
+        assert source.report.num_column_lineage_parse_failures == 0
+        assert not self._failure_contexts(source)
+        assert [
+            list(i.context) for i in source.report.infos if "Python" in (i.title or "")
+        ] == [["star.py_model"]]
 
 
 def _schema_field_paths(workunits: list) -> List[str]:
