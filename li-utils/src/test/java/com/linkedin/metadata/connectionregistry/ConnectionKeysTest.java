@@ -1,6 +1,7 @@
 package com.linkedin.metadata.connectionregistry;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -88,6 +89,20 @@ public class ConnectionKeysTest {
     assertEquals(app, billing);
     assertEquals(app, server);
     assertEquals(app.id(), ConnectionKeys.connectionId("postgres", "postgres://pg.internal:5432"));
+  }
+
+  @Test
+  public void testAddressesTooLongToReadGetNoKeyRatherThanAnError() {
+    assertNull(
+        ConnectionKeys.normalizeNamespace("mysql://db.example.com:" + "9".repeat(5000), null));
+    assertNull(
+        ConnectionKeys.normalizeNamespace(
+            "sqlserver://db.example.com;portNumber=" + "9".repeat(5000), null));
+    // A long braced value once overflowed the stack in the property pattern.
+    assertEquals(
+        ConnectionKeys.normalizeNamespace(
+            "sqlserver://db.example.com;password={" + "a".repeat(100_000) + "}", null),
+        "mssql://db.example.com:1433");
   }
 
   private static String textOrNull(JsonNode node, String field) {
