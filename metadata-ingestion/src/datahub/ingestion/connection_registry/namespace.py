@@ -154,6 +154,13 @@ def make_connection_key(
     return ConnectionKey(key_platform, namespace)
 
 
+def is_keyed_platform(platform: str) -> bool:
+    """Whether a connection on this platform can have a key at all. A platform with
+    none (no server in its addresses, such as BigQuery) is never claimed, so a lookup
+    for it is not a miss."""
+    return _platform_id(platform) not in _PLATFORMS.no_key_platforms
+
+
 def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[str]:
     """Returns ``{platform}://{authority}`` in canonical form, or None."""
     raw = (raw or "").strip(_SPACE)

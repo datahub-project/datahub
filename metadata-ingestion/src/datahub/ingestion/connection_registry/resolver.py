@@ -14,6 +14,7 @@ from datahub.ingestion.api.report import Report
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
+    is_keyed_platform,
     make_connection_key,
 )
 from datahub.utilities.lossy_collections import LossyList, LossySet
@@ -220,8 +221,9 @@ class PlatformInstanceResolver:
         if found.resolved:
             self.report.resolved_from_registry += 1
             return found
-        self.report.unresolved += 1
-        self.report.unresolved_connections.add(label)
+        if is_keyed_platform(platform):
+            self.report.unresolved += 1
+            self.report.unresolved_connections.add(label)
         return UNRESOLVED
 
     def _report_drift(

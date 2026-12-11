@@ -98,6 +98,15 @@ def test_miss_is_reported_and_unresolved() -> None:
     assert list(resolver.report.unresolved_connections) == ["c"]
 
 
+def test_a_platform_that_has_no_keys_is_not_a_miss() -> None:
+    # No BigQuery address names a server, so nothing ever claims one.
+    resolver = _resolver([])
+
+    assert not resolver.resolve("bigquery", "my-project", label="c").resolved
+    assert resolver.report.unresolved == 0
+    assert not resolver.report.unresolved_connections
+
+
 def test_env_from_claim_only_replaces_a_default_env() -> None:
     resolver = _resolver([_entry("snowflake", "acme-prod", "prod_a", env="DEV")])
     res = resolver.resolve("snowflake", "acme-prod", label="c")
