@@ -491,6 +491,10 @@ def test_server_address_takes_the_host_after_the_userinfo(
         "postgresql://db.example.com/tenant@archive",
         # ... and so are a password and a property after a ;.
         "postgres://svc_user;user=x@db.example.com/db",
+        # A host list names no one server, and text after a colon that is not a port
+        # leaves the part before it unexplained.
+        "db1.example.com:9042,db2.example.com",
+        "svc_user:not-a-port",
     ],
 )
 def test_an_address_without_one_readable_host_is_unreadable(server: str) -> None:

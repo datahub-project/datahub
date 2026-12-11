@@ -268,3 +268,44 @@ def test_mapped_connection_is_kept_when_looker_does_not_give_the_host(
         assert definition.platform_instance is None
         assert "warehouse" in resolver.report.not_checked
         assert not reporter.warnings and not reporter.failures
+
+
+def test_ipv6_connection_resolves_and_an_unnamed_one_is_reported_by_its_key(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Looker gives an IPv6 host unbracketed, and may give a missing port as 0.
+    key = make_connection_key("[2001:db8::1]", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"entries": [{"platform": "postgres", "key": key.id, "instance": "pg_a"}]}
+    )
+    found = get_connection_def_based_on_connection_string(
+        connection="pg",
+        source_config=_config(tmp_path, with_map=False),
+        looker_client=_client(
+            DBConnection(
+                dialect_name="postgres", host="2001:db8::1", port="0", database="app"
+            )
+        ),
+        reporter=LookMLSourceReport(),
+        platform_instance_resolver=resolver,
+        checked_connections=set(),
+    )
+    assert found is not None and found.platform_instance == "pg_a"
+
+    missing = get_connection_def_based_on_connection_string(
+        connection="pg_other",
+        source_config=_config(tmp_path, with_map=False),
+        looker_client=_client(
+            DBConnection(
+                dialect_name="postgres", host="2001:db8::2", port="5432", database="app"
+            )
+        ),
+        reporter=LookMLSourceReport(),
+        platform_instance_resolver=resolver,
+        checked_connections=set(),
+    )
+    assert missing is not None and missing.platform_instance is None
+    assert list(resolver.report.unresolved_connections) == [
+        "Looker connection pg_other"
+    ]
