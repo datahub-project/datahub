@@ -52,9 +52,9 @@ class WorkloadRunner(ABC):
     `cancel`, `cancel_all` and `close` are best effort: a run stops only once
     the workload acts on the cancel, and a close can time out while runs are still in
     flight. An exception from `Workload.run` that is not a `WorkloadException`,
-    including one that is re-raised, is logged once, at ERROR with its traceback; a
-    `WorkloadException` is not logged. All
-    methods are thread-safe. Hosts call `run_sync` and `close` only on a thread that
+    including one that is re-raised, or one with a reserved code, is logged once, at
+    ERROR with its traceback; any other `WorkloadException` is not logged. All methods
+    are thread-safe. Hosts call `run_sync` and `close` only on a thread that
     runs no event loop.
 
     A runner does not mask secrets: a host that calls it directly masks
@@ -127,9 +127,8 @@ class InProcessWorkloadRunner(WorkloadRunner):
 
     `run` returning a `WorkloadOutput` is SUCCEEDED. Raising `WorkloadCancelled` is
     CANCELLED, `WorkloadException` is REJECTED or FAILED; both put their error, report
-    and logs on the result, unless a `WorkloadException` other than `WorkloadCancelled`
-    has a reserved `RUNNER_` code: that run is FAILED with RUNNER_INVALID_OUTPUT. Any
-    other exception (including `asyncio.CancelledError`) is FAILED with
+    and logs on the result. A `WorkloadException` with a reserved code (see
+    `ErrorCode`) is FAILED with RUNNER_INVALID_OUTPUT. Any other exception (including `asyncio.CancelledError`) is FAILED with
     RUNNER_UNHANDLED_ERROR and logged at ERROR with its traceback, and returning
     anything else is FAILED with RUNNER_INVALID_OUTPUT. A `BaseException` that is not
     an `Exception` (e.g. `KeyboardInterrupt`) is logged at ERROR with its traceback and
@@ -300,7 +299,7 @@ class InProcessWorkloadRunner(WorkloadRunner):
         try:
             output: object = self._workload.run(request, run.ctx)
         except (Exception, asyncio.CancelledError) as e:
-            if not isinstance(e, WorkloadException):
+            if not isinstance(e, WorkloadException) or _has_reserved_code(e):
                 run.unexpected = e
             result = self._finish(request, started, None, e)
         except BaseException as e:
@@ -405,12 +404,12 @@ def _classify(
     if isinstance(exc, WorkloadCancelled):
         return WorkloadStatus.CANCELLED, exc.error, exc
     if isinstance(exc, WorkloadException):
-        if exc.code.startswith("RUNNER_"):
+        if _has_reserved_code(exc):
             error = _error(
                 ErrorCode.RUNNER_INVALID_OUTPUT,
-                f"run raised the reserved code {exc.code!r}",
+                f"run raised the reserved code {exc.code!r}: {exc.message}",
             )
-            return WorkloadStatus.FAILED, error, None
+            return WorkloadStatus.FAILED, error, exc
         status = WorkloadStatus.REJECTED if exc.rejected else WorkloadStatus.FAILED
         return status, exc.error, exc
     if exc is not None:
@@ -443,6 +442,15 @@ _RETRY: Dict[str, str] = {
 def _error(code: str, message: str, **details: str) -> WorkloadError:
     return WorkloadError(
         code=code, message=message, retry=_RETRY[code], details=details
+    )
+
+
+def _has_reserved_code(exc: WorkloadException) -> bool:
+    error = getattr(exc, "error", None)
+    return (
+        not isinstance(exc, WorkloadCancelled)
+        and isinstance(error, WorkloadError)
+        and error.code.startswith("RUNNER_")
     )
 
 

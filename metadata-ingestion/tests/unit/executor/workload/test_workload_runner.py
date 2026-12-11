@@ -186,6 +186,12 @@ ROWS = [
         id="reserved-code",
     ),
     pytest.param(
+        _raises(WorkloadException("RUNNER_X", "x", retry="SAFE", rejected=True)),
+        WorkloadStatus.FAILED,
+        _error(ErrorCode.RUNNER_INVALID_OUTPUT, RetryClass.NEVER),
+        id="reserved-code-not-in-error-code-rejected",
+    ),
+    pytest.param(
         _raises(ValueError("boom")),
         WorkloadStatus.FAILED,
         _error(
@@ -312,6 +318,20 @@ def test_if_idempotent_resolves_by_the_tasks_the_workload_declares(
 
     assert result.error is not None
     assert result.error.retry == retry
+
+
+def test_a_reserved_code_keeps_the_workloads_message_report_and_logs() -> None:
+    exc = WorkloadException(
+        "RUNNER_X", "query timed out", retry="SAFE", report={"rows": 3}, logs="line 1"
+    )
+
+    result = InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(_request())
+
+    assert result.error is not None
+    assert result.error.code == ErrorCode.RUNNER_INVALID_OUTPUT
+    assert "RUNNER_X" in result.error.message
+    assert "query timed out" in result.error.message
+    assert (result.report, result.logs) == ({"rows": 3}, "line 1")
 
 
 def test_an_unknown_retry_class_is_reported_as_never_with_a_warning(
@@ -492,6 +512,7 @@ def test_base_exception_is_logged_and_propagates_and_the_run_ends(
         (ValueError("boom"), True),
         (_Unprintable(), True),
         (WorkloadException("DOWN", "down", retry="SAFE"), False),
+        (WorkloadException("RUNNER_X", "x", retry="SAFE"), True),
         (WorkloadCancelled(reason=CancelReason.REQUESTED), False),
     ],
 )

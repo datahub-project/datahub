@@ -109,7 +109,9 @@ class ErrorCode(StrEnum):
     The `RUNNER_` prefix is reserved for runners and `WorkloadCancelled`; other runners
     may add codes of their own with it. A workload's own codes must not start with it:
     a `WorkloadException` raised from `run` with such a code, other than
-    `WorkloadCancelled`, ends the run FAILED with RUNNER_INVALID_OUTPUT. A runner
+    `WorkloadCancelled`, ends the run FAILED with RUNNER_INVALID_OUTPUT, whose message
+    names the code and keeps the workload's message; the result keeps the exception's
+    report and logs, and the runner logs it at ERROR. A runner
     cannot check a code raised from `Workload.create`, because the host calls
     `create`, not the runner.
     """
@@ -593,8 +595,8 @@ class Workload(ABC):
         """Run one request. Return a `WorkloadOutput` on success; raise on failure.
 
         The runner logs an exception that is not a `WorkloadException` once, at ERROR
-        with its traceback. It does not log a `WorkloadException`: log what you need
-        before raising one.
+        with its traceback. It does not log a `WorkloadException` (unless its code is
+        reserved, see `ErrorCode`): log what you need before raising one.
         """
 
     def close(self) -> None:  # noqa: B027
