@@ -74,6 +74,9 @@ _DIGITS = frozenset("0123456789")
 _ALPHA = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 _SCHEME_CHARS = _ALPHA | _DIGITS | frozenset("+-.")
 _PROPERTY_NAME_CHARS = _ALPHA | _DIGITS | frozenset("_.")
+# Host and instance names compare without case in ASCII only: DNS and SQL Server fold
+# no further, and full Unicode folding differs between Python and Java versions.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _AUTHORITY_END = frozenset("/?#;")
 _QUERY_START = frozenset("?#;")
 _URL_NETLOC_END = frozenset("/?#")
@@ -240,12 +243,10 @@ def user_info_ends(body: str, netloc_end: FrozenSet[str]) -> List[int]:
     return [0] + [i + 1 for i in range(head_end) if body[i] == "@"]
 
 
-def reading_host(text: str) -> Optional[str]:
-    """The host ``text``, taken as what follows user info up to the end of the
-    authority, names, lowercased: an optional bracketed IPv6 literal, then a numeric
-    port or none. None when it names none: it is empty, or its port is not a number,
-    which no driver could reach. Hosts are not otherwise checked, so a reading fails
-    closed: anything that might be a host competes."""
+def listed_server(text: str) -> Optional[Tuple[str, Optional[str]]]:
+    """One entry of a comma-separated host list as host and port, the host lowercased
+    in ASCII and the port None when absent. None when its port is not a number, as in
+    the ``user:password`` a list entry can also be; an empty host stays empty."""
     if text.startswith("["):
         close = text.find("]")
         if close == -1:
@@ -256,7 +257,7 @@ def reading_host(text: str) -> Optional[str]:
         host, _, port = text.partition(":")
     if port and not all(c in _DIGITS for c in port):
         return None
-    return host.lower() or None
+    return host.translate(_ASCII_LOWER), port or None
 
 
 def identity_parameter_ats(tail: str) -> FrozenSet[int]:
@@ -320,15 +321,16 @@ def uri_authority(scheme: Optional[str], body: str) -> str:
     Each place user info could end is a reading. A driver ends user info at the last
     ``@`` before the query; a URL parser at the last ``@`` before the first ``/`` (and,
     with a scheme, does not stop at ``;``); a password written with an unencoded ``@``
-    was meant to end at another ``@`` still. So every reading that names a host must
-    name the driver reading's. An ``@`` after the host is read by
+    was meant to end at another ``@`` still. So every reading that names a server must
+    name the driver reading's, port and every listed host included. An ``@`` after the
+    host is read by
     ``tail_names_another_server``."""
     reading = driver_reading(body)
     if "@" not in body:
         return reading.authority
     if tail_names_another_server(reading.tail, reading.has_user_info):
         raise UnreadableAddress("an @ after the host in an address")
-    host = host_of_authority(reading.authority)
+    servers = [listed_server(entry) for entry in reading.authority.split(",")]
     # Without a scheme, ; starts the properties (host:port;user=me@corp.com), which a
     # URL parser would not know.
     end_chars = _URL_NETLOC_END if scheme is not None else _AUTHORITY_END
@@ -336,16 +338,17 @@ def uri_authority(scheme: Optional[str], body: str) -> str:
     scan_end = end_chars | {"@"}
     for start in user_info_ends(body, end_chars):
         end = _first_of(body, scan_end, start)
+        named = [listed_server(entry) for entry in body[start:end].split(",")]
         if end < len(body) and body[end] == "@":
-            # User info runs on to a later @: that is another reading. A host list
-            # before it still names servers here: libpq ends user info at the first @
-            # and connects to h1 in user:pw@h1,x@h2.
-            listed = body[start:end].split(",")[:-1]
-            if any(reading_host(h) not in (None, host) for h in listed):
+            # User info runs on to a later @: that is another reading. The hosts listed
+            # before it still name servers here: libpq ends user info at the first @
+            # and connects to h1 in user:pw@h1,x@h2. Each must be the one server the
+            # driver reading names.
+            if any(s is not None and [s] != servers for s in named[:-1]):
                 raise UnreadableAddress("user info and host cannot be told apart")
-            continue
-        other = reading_host(body[start:end])
-        if other is not None and other != host:
+        elif any(s is not None for s in named) and named != servers:
+            # Host and port both count, and a list is one server only as a whole:
+            # h1:5432 and h1:6432 are two, and an empty host is the driver's default.
             raise UnreadableAddress("user info and host cannot be told apart")
     return reading.authority
 
@@ -434,28 +437,34 @@ def sql_server_authority(jtds: bool, body: str) -> str:
         # Such as user:1234;password: the part taken for host and port can be
         # credentials.
         raise UnreadableAddress("malformed properties in a SQL Server address")
-    # The driver connects to the server, instance and port its properties name, and
-    # which of two spellings wins depends on the driver, so they must agree.
-    servers = [
-        _server_name(f"[{text}]" if is_ipv6(text) else text)
-        for text in (server, properties.get("servername"), properties.get("server"))
+    # Each setting can be spelled several ways. A spelling the driver reads names the
+    # server it connects to; one it ignores must agree with that, or the address
+    # names something it does not connect to.
+    reads = _SQL_SERVER_PROPERTIES_READ[jtds]
+    servers: List[Tuple[Tuple[str, Optional[str], Optional[str]], bool]] = [
+        (_server_name(f"[{text}]" if is_ipv6(text) else text), read)
+        for text, read in [(server, True)]
+        + [(properties.get(n), n in reads) for n in ("servername", "server")]
         if text
     ]
     if not servers:
         raise UnreadableAddress("no server in a SQL Server address")
-    host = _one_value(*(h for h, _, _ in servers)) or ""
-    instance = _one_value(
-        *(i for _, i, _ in servers),
-        properties.get("instancename"),
-        properties.get("instance"),
+    if jtds and any(i for (_, i, _), _ in servers):
+        # jTDS takes host\instance for a host name: it reads only the instance property.
+        raise UnreadableAddress("a jTDS server name with an instance")
+    host = _setting("server", [(h, read) for (h, _, _), read in servers]) or ""
+    instance = _setting(
+        "instance",
+        [(i, read) for (_, i, _), read in servers]
+        + [(properties.get(n), n in reads) for n in ("instancename", "instance")],
     )
     if instance and host.startswith("["):
         # Dropping the instance would name another server.
         raise UnreadableAddress("named instance on an IPv6 server")
-    port = _one_value(
-        *(p for _, _, p in servers),
-        properties.get("portnumber"),
-        properties.get("port"),
+    port = _setting(
+        "port",
+        [(p, read) for (_, _, p), read in servers]
+        + [(properties.get(n), n in reads) for n in ("portnumber", "port")],
     )
     authority = (
         host + (f"\\{instance}" if instance else "") + (f":{port}" if port else "")
@@ -465,13 +474,32 @@ def sql_server_authority(jtds: bool, body: str) -> str:
     return authority
 
 
-def _one_value(*values: Optional[str]) -> Optional[str]:
-    """The one value the given spellings of a setting name, or None for none. Raises
-    when two name different ones."""
-    named = [v for v in values if v]
-    if len({v.lower() for v in named}) > 1:
-        raise UnreadableAddress("conflicting servers in a SQL Server address")
-    return named[0] if named else None
+# The server, instance and port properties each driver reads. The Microsoft driver
+# takes server and port as synonyms of serverName and portNumber; jTDS upper-cases a
+# name and knows only SERVERNAME, PORTNUMBER and INSTANCE.
+_SQL_SERVER_PROPERTIES_READ = {
+    False: frozenset({"servername", "server", "instancename", "portnumber", "port"}),
+    True: frozenset({"servername", "portnumber", "instance"}),
+}
+
+
+def _setting(name: str, spellings: List[Tuple[Optional[str], bool]]) -> Optional[str]:
+    """The value the driver uses for one setting, from its spellings as (value, whether
+    the driver reads it). None when none it reads is set. Raises when two disagree, or
+    when one it ignores names another value than it uses."""
+    used: Optional[str] = None
+    for value, read in sorted(spellings, key=lambda spelling: not spelling[1]):
+        if not value:
+            continue
+        if used is None and read:
+            used = value
+        elif used is None:
+            raise UnreadableAddress(
+                f"the SQL Server driver ignores this {name} property"
+            )
+        elif used.translate(_ASCII_LOWER) != value.translate(_ASCII_LOWER):
+            raise UnreadableAddress(f"conflicting {name} in a SQL Server address")
+    return used
 
 
 def _server_name(text: str) -> Tuple[str, Optional[str], Optional[str]]:
