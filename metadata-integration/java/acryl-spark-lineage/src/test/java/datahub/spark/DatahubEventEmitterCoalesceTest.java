@@ -163,4 +163,25 @@ class DatahubEventEmitterCoalesceTest {
     assertEquals(1000L, merged.getOperations().get(0).getTimestampMillis());
     assertEquals(2000L, merged.getOperations().get(1).getTimestampMillis());
   }
+
+  @Test
+  void testRepeatedCoalescingDoesNotReappendPoints() throws URISyntaxException {
+    // Periodic coalescing merges the same stored events into a fresh job on every emission.
+    Set<DatahubDataset> firstEvent =
+        new LinkedHashSet<>(Collections.singletonList(datasetWithOperationAt(1000L)));
+    Set<DatahubDataset> secondEvent =
+        new LinkedHashSet<>(Collections.singletonList(datasetWithOperationAt(2000L)));
+
+    for (int emission = 1; emission <= 3; emission++) {
+      Set<DatahubDataset> coalesced = new LinkedHashSet<>();
+      DatahubEventEmitter.mergeDatasets(firstEvent, coalesced);
+      DatahubEventEmitter.mergeDatasets(secondEvent, coalesced);
+
+      assertEquals(
+          2,
+          coalesced.iterator().next().getOperations().size(),
+          "emission " + emission + " re-appended points from an earlier emission");
+    }
+    assertEquals(1, firstEvent.iterator().next().getOperations().size());
+  }
 }

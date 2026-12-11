@@ -378,9 +378,25 @@ public class DatahubEventEmitter extends EventEmitter {
           oldDataset.get().setProperties(dataset.getProperties());
         }
       } else {
-        datahubJob.add(dataset);
+        // A copy, because the merges above mutate the entry: adding the stored dataset itself
+        // would fold later events into the stored job, and each periodic coalesce would then
+        // re-append the same operation and profile points.
+        datahubJob.add(copyOf(dataset));
       }
     }
+  }
+
+  private static DatahubDataset copyOf(DatahubDataset dataset) {
+    return DatahubDataset.builder()
+        .urn(dataset.getUrn())
+        .schemaMetadata(dataset.getSchemaMetadata())
+        .lineage(dataset.getLineage())
+        .operations(dataset.getOperations())
+        .profiles(dataset.getProfiles())
+        .tags(dataset.getTags())
+        .ownership(dataset.getOwnership())
+        .properties(dataset.getProperties())
+        .build();
   }
 
   private static void mergeDataProcessInstance(DatahubJob datahubJob, DatahubJob storedDatahubJob) {
