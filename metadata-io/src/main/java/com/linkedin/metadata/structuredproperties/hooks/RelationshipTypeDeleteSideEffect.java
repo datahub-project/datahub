@@ -22,6 +22,8 @@ import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.structuredproperties.util.RelationshipProperties;
+import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.mxe.SystemMetadata;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
@@ -100,7 +102,9 @@ public class RelationshipTypeDeleteSideEffect extends MCPSideEffect {
                     .aspectName(STATUS_ASPECT_NAME)
                     .recordTemplate(new Status().setRemoved(removed))
                     .auditStamp(typeStatus.getAuditStamp())
-                    .systemMetadata(typeStatus.getSystemMetadata())
+                    .systemMetadata(
+                        GenericRecordUtils.copy(
+                            typeStatus.getSystemMetadata(), SystemMetadata.class))
                     .build(aspectRetriever));
   }
 

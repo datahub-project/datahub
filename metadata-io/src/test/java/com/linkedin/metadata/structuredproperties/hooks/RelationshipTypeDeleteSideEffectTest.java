@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNotSame;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
@@ -33,6 +34,7 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.test.metadata.aspect.MockAspectRetriever;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
@@ -121,6 +123,20 @@ public class RelationshipTypeDeleteSideEffectTest {
   }
 
   @Test
+  public void testPropertyWriteDoesNotShareTheTypeSystemMetadata() {
+    ChangeMCP typeStatus = statusItem(null, new Status().setRemoved(true));
+
+    ChangeMCP write =
+        SIDE_EFFECT
+            .applyMCPSideEffect(
+                OperationFingerprint.EMPTY, List.of(typeStatus), propertyWithStatus(null))
+            .findFirst()
+            .orElseThrow();
+
+    assertNotSame(write.getSystemMetadata(), typeStatus.getSystemMetadata());
+  }
+
+  @Test
   public void testRepeatedSoftDeleteRepairsAMissedProperty() {
     assertEquals(
         statusSideEffectsOf(
@@ -183,18 +199,20 @@ public class RelationshipTypeDeleteSideEffectTest {
       @Nullable Status previous, Status status, RetrieverContext context) {
     return SIDE_EFFECT
         .applyMCPSideEffect(
-            OperationFingerprint.EMPTY,
-            TestMCP.ofOneMCP(RELATIONSHIP_TYPE_URN, previous, status, TEST_REGISTRY).stream()
-                .map(
-                    item ->
-                        (ChangeMCP)
-                            ((TestMCP) item)
-                                .toBuilder()
-                                    .auditStamp(AuditStampUtils.createDefaultAuditStamp())
-                                    .build())
-                .collect(Collectors.toList()),
-            context)
+            OperationFingerprint.EMPTY, List.of(statusItem(previous, status)), context)
         .collect(Collectors.toList());
+  }
+
+  private static ChangeMCP statusItem(@Nullable Status previous, Status status) {
+    TestMCP item =
+        (TestMCP)
+            TestMCP.ofOneMCP(RELATIONSHIP_TYPE_URN, previous, status, TEST_REGISTRY)
+                .iterator()
+                .next();
+    return item.toBuilder()
+        .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+        .systemMetadata(SystemMetadataUtils.createDefaultSystemMetadata())
+        .build();
   }
 
   private static RetrieverContext propertyWithStatus(@Nullable Status status) {
