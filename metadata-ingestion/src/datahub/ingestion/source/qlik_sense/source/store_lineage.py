@@ -378,11 +378,9 @@ class StoreLineageMixin(OnPremQvdMixin):
             resolved = self._resolve_lineage_sources(
                 source_qris, dataset_urn, own_app_id=None
             )
+            last_writers = remembered.pop(dataset_urn, {})
             writers = self._dataset_writers(
-                dataset_urn,
-                source_qris,
-                resolved.urns,
-                remembered.pop(dataset_urn, {}),
+                dataset_urn, source_qris, resolved.urns, last_writers
             )
             for app_id, table_urns in writers.tables_by_app.items():
                 store_tables.setdefault(app_id, {})[dataset_urn] = table_urns
@@ -435,6 +433,13 @@ class StoreLineageMixin(OnPremQvdMixin):
                         current.fineGrainedLineages or [], stored_fields, removable
                     ):
                         patch.remove_fine_grained_lineage(lineage)
+            else:
+                # Nothing is removed this run, so writers that may no longer
+                # store are remembered for a later run to remove.
+                for app_id, last_urns in last_writers.items():
+                    store_tables.setdefault(app_id, {}).setdefault(
+                        dataset_urn, set()
+                    ).update(last_urns)
             yield from patch_workunits(patch, is_primary_source=True)
         # Datasets whose lineage graph was not read this run keep their
         # tables, unless the dataset is gone.
@@ -512,12 +517,17 @@ class StoreLineageMixin(OnPremQvdMixin):
         if app_id not in self._app_space_ids:
             # Not read: deleted or left out, unless part of the run was unread.
             return LastWriter.KEPT if self.qlik_api.unread_items else LastWriter.GONE
+        stored = self._app_stored_file_names.get(app_id)
+        if stored is None:
+            # A table stored and then dropped may only be named by STOREs this
+            # run could not read, so its absence from the app's tables says
+            # nothing.
+            return LastWriter.KEPT
         if app_id in self._apps_tables_known and table_urn not in (
             self._table_urns_by_app.get(app_id, set())
         ):
             return LastWriter.NO_LONGER_STORES
-        stored = self._app_stored_file_names.get(app_id)
         name = self._dataset_file_names.get(dataset_urn)
-        if stored is None or name is None or name in stored:
+        if name is None or name in stored:
             return LastWriter.KEPT
         return LastWriter.NO_LONGER_STORES

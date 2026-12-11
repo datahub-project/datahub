@@ -590,11 +590,13 @@ CURVE = make_dataset_urn("qlik-sense", "etl-app.curve")
 STORED = make_dataset_urn("qlik-sense", "space-1.stored.qvd")
 
 
-def _etl_app(script: Optional[str]) -> App:
+def _etl_app(script: Optional[str], graph_names_curve: bool = True) -> App:
     app = _cloud_app(
         [],
         script or "",
-        [LineageTable(qri=f"{ETL_APP_QRI}#Curve", label="Curve")],
+        [LineageTable(qri=f"{ETL_APP_QRI}#Curve", label="Curve")]
+        if graph_names_curve
+        else [],
         app_id="etl-app",
     )
     if script is None:
@@ -639,6 +641,11 @@ def _upstream_ops(workunits: List[MetadataWorkUnit], urn: str) -> List[Tuple[str
     [
         pytest.param(_etl_app(STORING_SCRIPT), True, id="last reload skipped store"),
         pytest.param(_etl_app(None), True, id="script unreadable"),
+        pytest.param(
+            _etl_app(None, graph_names_curve=False),
+            True,
+            id="script unreadable and table dropped",
+        ),
         pytest.param(
             _etl_app("Curve:\nLOAD 1 AS day AUTOGENERATE 1;\n"),
             False,
@@ -687,3 +694,45 @@ def test_dataset_keeps_the_app_table_that_stored_into_it_before(
     assert (etl.dataset_store_tables if etl else {}) == (
         {STORED: [CURVE]} if kept else {}
     )
+
+
+def test_dataset_remembers_writers_while_its_lineage_cannot_be_read(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    datasets = [
+        ListedDataset(space_id="space-1", name="stored.qvd", secure_qri=STORED_QVD)
+    ]
+    mock_datahub_graph.get_aspect.side_effect = lambda urn, aspect_type: (
+        UpstreamLineageClass(upstreams=[UpstreamClass(dataset=CURVE, type="COPY")])
+        if aspect_type is UpstreamLineageClass and urn == STORED
+        else None
+    )
+    _cloud_run(
+        mock_datahub_graph,
+        "run-1",
+        [],
+        datasets=datasets,
+        items=[_etl_app(STORING_SCRIPT), _stored_qvd([f"{ETL_APP_QRI}#Curve"])],
+    )
+
+    def lineage_unreadable(urn: str, aspect_type: type) -> None:
+        if aspect_type is UpstreamLineageClass and urn == STORED:
+            raise ConnectionError("DataHub unreachable")
+        return None
+
+    mock_datahub_graph.get_aspect.side_effect = lineage_unreadable
+    no_longer_stores = _etl_app("Curve:\nLOAD 1 AS day AUTOGENERATE 1;\n")
+    second, second_wus = _cloud_run(
+        mock_datahub_graph,
+        "run-2",
+        [],
+        datasets=datasets,
+        items=[no_longer_stores, _stored_qvd([])],
+    )
+
+    assert ("remove", f"/upstreams/{CURVE}") not in _upstream_ops(second_wus, STORED)
+    checkpoint = second.app_state.state_provider.get_current_checkpoint(
+        second.app_state.job_id
+    )
+    assert checkpoint is not None
+    assert checkpoint.state.apps["etl-app"].dataset_store_tables == {STORED: [CURVE]}
