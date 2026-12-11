@@ -2,12 +2,12 @@ package com.linkedin.metadata.connectionregistry;
 
 import com.google.common.net.InetAddresses;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -269,14 +269,15 @@ final class AddressGrammar {
     return ends;
   }
 
+  /** One entry of a comma-separated host list: the host lowercased in ASCII, the port or null. */
+  record ListedServer(String host, @Nullable String port) {}
+
   /**
-   * The host {@code text}, taken as what follows user info up to the end of the authority, names,
-   * lowercased: an optional bracketed IPv6 literal, then a numeric port or none. Null when it names
-   * none: it is empty, or its port is not a number, which no driver could reach. Hosts are not
-   * otherwise checked, so a reading fails closed: anything that might be a host competes.
+   * One entry of a comma-separated host list as host and port. Null when its port is not a number,
+   * as in the {@code user:password} a list entry can also be; an empty host stays empty.
    */
   @Nullable
-  static String readingHost(String text) {
+  static ListedServer listedServer(String text) {
     String host;
     String port;
     if (text.startsWith("[")) {
@@ -297,8 +298,28 @@ final class AddressGrammar {
     if (!port.isEmpty() && !isDigits(port)) {
       return null;
     }
-    host = host.toLowerCase(Locale.ROOT);
-    return host.isEmpty() ? null : host;
+    return new ListedServer(asciiLower(host), port.isEmpty() ? null : port);
+  }
+
+  /**
+   * Lowercases ASCII letters only: DNS and SQL Server fold no further, and full Unicode folding
+   * differs between Python and Java versions.
+   */
+  static String asciiLower(String text) {
+    StringBuilder out = new StringBuilder(text.length());
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+    }
+    return out.toString();
+  }
+
+  private static List<ListedServer> listedServers(String text) {
+    List<ListedServer> servers = new ArrayList<>();
+    for (String entry : text.split(",", -1)) {
+      servers.add(listedServer(entry));
+    }
+    return servers;
   }
 
   /**
@@ -362,27 +383,10 @@ final class AddressGrammar {
   }
 
   /**
-   * The host of an authority {@code readAuthority} returned, lowercased and without the brackets of
-   * an IPv6 literal.
-   */
-  static String hostOfAuthority(String authority) {
-    if (authority.startsWith("[")) {
-      int close = authority.indexOf(']');
-      // Like a Python slice [1:-1] when the bracket is unclosed.
-      int stop = close == -1 ? Math.max(1, authority.length() - 1) : close;
-      return authority.substring(1, stop).toLowerCase(Locale.ROOT);
-    }
-    if (authority.chars().filter(c -> c == ':').count() > 1) {
-      return authority.toLowerCase(Locale.ROOT);
-    }
-    int colon = authority.indexOf(':');
-    return (colon < 0 ? authority : authority.substring(0, colon)).toLowerCase(Locale.ROOT);
-  }
-
-  /**
    * The authority of a {@code uri} or {@code bare} address, the server the driver reading names,
    * once no other reading names another: every place user info could end is a reading, and every
-   * reading that names a host must name the driver reading's.
+   * reading that names a server must name the driver reading's, port and every listed host
+   * included.
    */
   static String uriAuthority(@Nullable String scheme, String body) throws UnreadableAddress {
     Reading reading = driverReading(body);
@@ -392,28 +396,26 @@ final class AddressGrammar {
     if (tailNamesAnotherServer(reading.tail(), reading.hasUserInfo())) {
       throw new UnreadableAddress("an @ after the host in an address");
     }
-    String host = hostOfAuthority(reading.authority());
+    List<ListedServer> servers = listedServers(reading.authority());
     // Without a scheme, ; starts the properties, which a URL parser would not know.
     String endChars = scheme != null ? URL_NETLOC_END : AUTHORITY_END;
     // Each scan stops at the next @ too, so the readings take one pass in all.
     String scanEnd = endChars + "@";
     for (int start : userInfoEnds(body, endChars)) {
       int end = firstOf(body, scanEnd, start);
+      List<ListedServer> named = listedServers(body.substring(start, end));
       if (end < body.length() && body.charAt(end) == '@') {
-        // User info runs on to a later @: that is another reading. A host list before it
-        // still names servers here: libpq ends user info at the first @ and connects to h1
-        // in user:pw@h1,x@h2.
-        String[] listed = body.substring(start, end).split(",", -1);
-        for (int i = 0; i < listed.length - 1; i++) {
-          String listedHost = readingHost(listed[i]);
-          if (listedHost != null && !listedHost.equals(host)) {
+        // User info runs on to a later @: that is another reading. The hosts listed before it
+        // still name servers here: libpq ends user info at the first @ and connects to h1 in
+        // user:pw@h1,x@h2. Each must be the one server the driver reading names.
+        for (ListedServer server : named.subList(0, named.size() - 1)) {
+          if (server != null && !List.of(server).equals(servers)) {
             throw new UnreadableAddress("user info and host cannot be told apart");
           }
         }
-        continue;
-      }
-      String other = readingHost(body.substring(start, end));
-      if (other != null && !other.equals(host)) {
+      } else if (named.stream().anyMatch(Objects::nonNull) && !named.equals(servers)) {
+        // Host and port both count, and a list is one server only as a whole: h1:5432 and
+        // h1:6432 are two, and an empty host is the driver's default.
         throw new UnreadableAddress("user info and host cannot be told apart");
       }
     }
@@ -518,37 +520,52 @@ final class AddressGrammar {
     if (properties == null) {
       throw new UnreadableAddress("malformed properties in a SQL Server address");
     }
-    // The driver connects to the server, instance and port its properties name, and
-    // which of two spellings wins depends on the driver, so they must agree.
+    // Each setting can be spelled several ways. A spelling the driver reads names the server it
+    // connects to; one it ignores must agree with that, or the address names something it does
+    // not connect to.
+    Set<String> reads = jtds ? JTDS_PROPERTIES_READ : MICROSOFT_PROPERTIES_READ;
     List<String[]> servers = new ArrayList<>();
-    for (String text :
-        Arrays.asList(server, properties.get("servername"), properties.get("server"))) {
+    List<Boolean> serverRead = new ArrayList<>();
+    String[][] serverSpellings = {
+      {server, "true"},
+      {properties.get("servername"), String.valueOf(reads.contains("servername"))},
+      {properties.get("server"), String.valueOf(reads.contains("server"))},
+    };
+    for (String[] spelling : serverSpellings) {
+      String text = spelling[0];
       if (text != null && !text.isEmpty()) {
         servers.add(serverName(isIpv6(text) ? "[" + text + "]" : text));
+        serverRead.add(Boolean.parseBoolean(spelling[1]));
       }
     }
     if (servers.isEmpty()) {
       throw new UnreadableAddress("no server in a SQL Server address");
     }
-    List<String> hosts = new ArrayList<>();
-    List<String> instances = new ArrayList<>();
-    List<String> ports = new ArrayList<>();
-    for (String[] parts : servers) {
-      hosts.add(parts[0]);
-      instances.add(parts[1]);
-      ports.add(parts[2]);
+    if (jtds && servers.stream().anyMatch(parts -> parts[1] != null)) {
+      // jTDS takes host\instance for a host name: it reads only the instance property.
+      throw new UnreadableAddress("a jTDS server name with an instance");
     }
-    instances.add(properties.get("instancename"));
-    instances.add(properties.get("instance"));
-    ports.add(properties.get("portnumber"));
-    ports.add(properties.get("port"));
-    String host = oneValue(hosts);
-    String instance = oneValue(instances);
+    List<Spelling> hosts = new ArrayList<>();
+    List<Spelling> instances = new ArrayList<>();
+    List<Spelling> ports = new ArrayList<>();
+    for (int i = 0; i < servers.size(); i++) {
+      hosts.add(new Spelling(servers.get(i)[0], serverRead.get(i)));
+      instances.add(new Spelling(servers.get(i)[1], serverRead.get(i)));
+      ports.add(new Spelling(servers.get(i)[2], serverRead.get(i)));
+    }
+    for (String name : List.of("instancename", "instance")) {
+      instances.add(new Spelling(properties.get(name), reads.contains(name)));
+    }
+    for (String name : List.of("portnumber", "port")) {
+      ports.add(new Spelling(properties.get(name), reads.contains(name)));
+    }
+    String host = setting("server", hosts);
+    String instance = setting("instance", instances);
     if (instance != null && host.startsWith("[")) {
       // Dropping the instance would name another server.
       throw new UnreadableAddress("named instance on an IPv6 server");
     }
-    String port = oneValue(ports);
+    String port = setting("port", ports);
     String authority =
         host + (instance != null ? "\\" + instance : "") + (port != null ? ":" + port : "");
     if (hasAnyOrNotHost(authority, "@?#/;{}")) {
@@ -558,25 +575,44 @@ final class AddressGrammar {
   }
 
   /**
-   * The one value the given spellings of a setting name, or null for none.
-   *
-   * @throws UnreadableAddress when two name different ones
+   * The server, instance and port properties each driver reads. The Microsoft driver takes server
+   * and port as synonyms of serverName and portNumber; jTDS upper-cases a name and knows only
+   * SERVERNAME, PORTNUMBER and INSTANCE.
    */
-  private static String oneValue(List<String> values) throws UnreadableAddress {
-    String first = null;
-    String folded = null;
-    for (String value : values) {
-      if (value == null || value.isEmpty()) {
-        continue;
-      }
-      if (first == null) {
-        first = value;
-        folded = value.toLowerCase(Locale.ROOT);
-      } else if (!value.toLowerCase(Locale.ROOT).equals(folded)) {
-        throw new UnreadableAddress("conflicting servers in a SQL Server address");
+  private static final Set<String> MICROSOFT_PROPERTIES_READ =
+      Set.of("servername", "server", "instancename", "portnumber", "port");
+
+  private static final Set<String> JTDS_PROPERTIES_READ =
+      Set.of("servername", "portnumber", "instance");
+
+  /** One way a setting is written, and whether the driver reads it. */
+  private record Spelling(@Nullable String value, boolean read) {}
+
+  /**
+   * The value the driver uses for one setting, or null when no spelling it reads is set.
+   *
+   * @throws UnreadableAddress when two spellings disagree, or one the driver ignores names another
+   *     value than it uses
+   */
+  @Nullable
+  private static String setting(String name, List<Spelling> spellings) throws UnreadableAddress {
+    String used = null;
+    for (boolean readPass : new boolean[] {true, false}) {
+      for (Spelling spelling : spellings) {
+        String value = spelling.value();
+        if (spelling.read() != readPass || value == null || value.isEmpty()) {
+          continue;
+        }
+        if (used == null && spelling.read()) {
+          used = value;
+        } else if (used == null) {
+          throw new UnreadableAddress("the SQL Server driver ignores this " + name + " property");
+        } else if (!asciiLower(used).equals(asciiLower(value))) {
+          throw new UnreadableAddress("conflicting " + name + " in a SQL Server address");
+        }
       }
     }
-    return first;
+    return used;
   }
 
   /** {@code server-name} read as host, instance and port; instance and port may be null. */
