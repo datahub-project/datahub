@@ -1081,6 +1081,14 @@ For most entity types, creating needs **Create Entity** or **Edit Entity**, so p
 
 **Action:** if a service account creates any of these with a PATCH, grant it the create privilege listed above. An UPSERT of the same item already needed it.
 
+### Platform instance written first for new entities ([#20316](https://github.com/datahub-project/datahub/pull/20316))
+
+For containers, ML models, ML model groups, run records, queries, assertions and platform resources, ingestion now holds an entity's metadata until its platform instance is sent, for up to six writes, and sends the instance first, for every source that sets a platform instance, including sources that process several schemas in parallel. Sources without a platform instance are unchanged. Python SDK containers, ML models and ML model groups do the same (before any `extra_aspects`). Every built-in source that writes a platform instance does so within an entity's first six writes, so a new entity is created with its platform instance already stored. Entities that never receive one, such as dbt model runs, are released after six writes without it. Before, the platform instance could arrive in a later request. An ingestion token that may create any entity but may only edit entities of one platform instance could then create an entity, such as a container, and be denied every later write to it, including the platform instance itself, which left the entity uneditable by that token. Stored metadata is unchanged; only the order of writes within an entity changes. If a run stops early, writes still held for entities whose platform instance hasn't been sent yet (at most 1,000) are not sent.
+
+Datasets, charts, dashboards, data flows and data jobs are not covered. They have the same problem when their platform instance arrives in a later request, but they make up most of every run and carry large metadata such as schemas, so ingestion doesn't hold them.
+
+**Action:** none for new entities. An entity that was already created without its platform instance stays uneditable by such a token until a user with edit access writes its platform instance once.
+
 ### Vertex AI pipelines show every step ([#21614](https://github.com/datahub-project/datahub/pull/21614))
 
 The Vertex AI source now shows a pipeline as it is defined and as it ran. This applies only when `include_pipelines` is on (the default).
