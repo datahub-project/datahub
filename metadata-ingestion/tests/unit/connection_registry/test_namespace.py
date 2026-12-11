@@ -83,3 +83,14 @@ def test_every_database_on_a_server_shares_its_key() -> None:
     billing = make_connection_key("jdbc:postgresql://pg.internal:5432/billing")
     server = make_connection_key("pg.internal", platform="postgres")
     assert app is not None and app == billing == server
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "mysql://db.example.com:" + "9" * 5000,
+        "sqlserver://db.example.com;portNumber=" + "9" * 5000,
+    ],
+)
+def test_a_port_too_long_to_read_gets_no_key(address: str) -> None:
+    assert normalize_namespace(address) is None

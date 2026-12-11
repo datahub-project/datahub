@@ -61,27 +61,39 @@ _PLATFORMS = _load_platform_data()
 # instead of missing silently.
 NORMALIZER_VERSION = _PLATFORMS.normalizer_version
 
-_GLUE_ARN = re.compile(r"^(?:arn:)?aws:glue:([^:]+):(\d+)", re.IGNORECASE)
+# Every pattern spells out its characters: Python's \d, \s, IGNORECASE and str.strip()
+# take in Unicode digits, spaces and case folds that Java's do not, and the Java normalizer
+# must build the same key for every input.
+_GLUE_ARN = re.compile(r"^(?:arn:)?aws:glue:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII)
 # A Glue catalog is one per account and region, so a key needs both. A bare account id gets
 # no key: as an alias it would map every region of the account to one instance.
-_GLUE_AUTHORITY = re.compile(r"^[a-z0-9-]+:\d{12}$")
+_GLUE_AUTHORITY = re.compile(r"^[a-z0-9-]+:[0-9]{12}$")
 # {cluster}.{account-unique id}.{region}.redshift[-serverless].amazonaws.com. The key keeps
 # the whole endpoint, since the cluster name alone is unique only within an account.
 _REDSHIFT_ENDPOINT = re.compile(
-    r"^([^.]+)\.[^.]+\.([^.]+)\.redshift(?:-serverless)?\.amazonaws\.com:(\d+)$"
+    r"^([^.]+)\.[^.]+\.([^.]+)\.redshift(?:-serverless)?\.amazonaws\.com:([0-9]+)$"
 )
 _SNOWFLAKE_DOMAIN = re.compile(r"\.snowflakecomputing\.(?:com|cn)$")
 # Oracle's thin driver URL, jdbc:oracle:thin:..., has no :// before the address.
 ORACLE_THIN_PREFIX = "oracle:thin:"
-_ORACLE_THIN_HOST_PORT = re.compile(r"([^:/?#;@]+)(?::(\d+))?")
+_ORACLE_THIN_HOST_PORT = re.compile(r"([^:/?#;@]+)(?::([0-9]+))?")
 AUTHORITY_END = re.compile(r"[/?#;]")
+# Taken off the ends of an address, and allowed around a property name.
+_SPACE = " \t\n\r\x0b\x0c"
+# Never part of a host: controls, and every Unicode space.
+_NOT_HOST = r"\x00-\x20\x7f-\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+# A scheme as RFC 3986 writes one. Anything else before a :// is part of the address, such
+# as a password or a query value (host?next=http://...) that holds ://.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*")
 # A key is only ever a plain host[:port] list: host names (international ones too), IPv4,
 # bracketed IPv6, and an MSSQL named instance. Anything else is an address this module did
 # not take apart as intended (a driver's key-value host syntax, an unencoded password) and
 # could carry credentials, so it gets no key. URL syntax characters are what rule it out.
-_HOST_CHARS = r"[^\s@/?#;=()%&,:\[\]\\'\"<>{}|^`*+!$~]+"
+_HOST_CHARS = rf"[^{_NOT_HOST}@/?#;=()%&,:\[\]\\'\"<>{{}}|^`*+!$~]+"
 _HOST = rf"(?:{_HOST_CHARS}(?:\\{_HOST_CHARS})?|\[[0-9a-f:.]+\])"
-_PLAIN_AUTHORITY = re.compile(rf"{_HOST}(?::[0-9]+)?(?:,{_HOST}(?::[0-9]+)?)*")
+_PLAIN_AUTHORITY = re.compile(
+    rf"{_HOST}(?::[0-9]{{1,5}})?(?:,{_HOST}(?::[0-9]{{1,5}})?)*"
+)
 # Spanner's OpenLineage namespace is {project}:{instance}; no port follows the colon. Both
 # follow GCP's id syntax, which also keeps a user:password pair from passing for one.
 _SPANNER_AUTHORITY = re.compile(
@@ -94,9 +106,9 @@ _ABS_ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
 # or a Kerberos principal (principal=hive/_HOST@REALM). Only these keys explain an @ after
 # the host; any other could be an unencoded password that happens to hold "=".
 _PARAM_VALUE_AT = re.compile(
-    r"(?:^|[?&;,(/#])\s*(?:user|username|uid|userid|principal|krbprincipal|kerberosprincipal)"
-    r"\s*=[^?&;,(#@]*@",
-    re.IGNORECASE,
+    rf"(?:^|[?&;,(/#])[{_SPACE}]*(?:user|username|uid|userid|principal|krbprincipal|kerberosprincipal)"
+    rf"[{_SPACE}]*=[^?&;,(#@]*@",
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -144,7 +156,7 @@ def make_connection_key(
 
 def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[str]:
     """Returns ``{platform}://{authority}`` in canonical form, or None."""
-    raw = (raw or "").strip()
+    raw = (raw or "").strip(_SPACE)
     if not raw:
         return None
     hint = _platform_id(platform) if platform else None
@@ -164,14 +176,13 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
             return None
         return f"{resolved_oracle}://{authority}"
 
-    scheme: Optional[str] = None
+    try:
+        scheme, rest = _split_scheme(raw)
+    except UnreadableAddress:
+        return None
     scheme_platform: Optional[str] = None
-    rest = raw
-    if "://" in raw:
-        scheme, rest = raw.split("://", 1)
-        scheme = scheme.lower()
-        if scheme not in _PLATFORMS.transport_schemes:
-            scheme_platform = _platform_id(scheme)
+    if scheme is not None and scheme not in _PLATFORMS.transport_schemes:
+        scheme_platform = _platform_id(scheme)
 
     resolved = hint or scheme_platform
     if resolved is None or resolved in _PLATFORMS.no_key_platforms:
@@ -205,7 +216,7 @@ def read_authority(raw: str) -> str:
     address), with any user info taken off. ``raw`` is a URL, a JDBC URL or a bare
     ``host[:port]``. Every client that reads a server address reads it here, so a
     lookup and a claim build the same key. Raises ``UnreadableAddress``."""
-    body = raw.strip()
+    body = raw.strip(_SPACE)
     if body.lower().startswith("jdbc:"):
         body = body[len("jdbc:") :]
     if body.lower().startswith(ORACLE_THIN_PREFIX):
@@ -213,10 +224,22 @@ def read_authority(raw: str) -> str:
         if not authority:
             raise UnreadableAddress("no single host in an Oracle thin address")
         return authority
-    if "://" in body:
-        scheme, rest = body.split("://", 1)
-        return _authority(scheme.lower(), rest)
-    return _authority(None, body)
+    scheme, rest = _split_scheme(body)
+    return _authority(scheme, rest)
+
+
+def _split_scheme(text: str) -> Tuple[Optional[str], str]:
+    """The scheme, lowercased, and what follows its ``://``; no scheme when the part
+    before the first ``://`` is not one. jTDS's ``jtds:sqlserver`` is the one scheme
+    with a colon left here: ``jdbc:`` and ``oracle:thin:`` are taken off before."""
+    prefix, sep, rest = text.partition("://")
+    if not sep:
+        return None, text
+    if not prefix:
+        raise UnreadableAddress("an address with an empty scheme")
+    if _SCHEME.fullmatch(prefix) or prefix.lower() == "jtds:sqlserver":
+        return prefix.lower(), rest
+    return None, text
 
 
 def _authority(scheme: Optional[str], rest: str) -> str:
@@ -238,7 +261,7 @@ def _authority(scheme: Optional[str], rest: str) -> str:
         # nothing tells them apart, so neither reading is used. Without a scheme, ;
         # starts the properties (host:port;user=me@corp.com), which a URL parser would
         # not know.
-        second = _url_hostname(rest if scheme else rest.split(";", 1)[0])
+        second = _url_hostname(rest if scheme is not None else rest.split(";", 1)[0])
         if second is not None and second != _host_of_authority(authority):
             raise UnreadableAddress("user info and host cannot be told apart")
     return authority
@@ -275,7 +298,7 @@ def _host_of_authority(authority: str) -> str:
 SQL_SERVER_SCHEMES = ("sqlserver", "jtds:sqlserver")
 # A property name is an identifier; its value may be braced to hold a ;, as in
 # password={a;b}, with a } inside the braces written }}.
-_PROPERTY_NAME = r"\s*[A-Za-z][A-Za-z0-9_.]*\s*"
+_PROPERTY_NAME = rf"[{_SPACE}]*[A-Za-z][A-Za-z0-9_.]*[{_SPACE}]*"
 _PROPERTY = rf";{_PROPERTY_NAME}=(?:\{{(?:[^}}]|\}}\}})*\}}|[^;{{}}]*)"
 _SQL_SERVER_TAIL = re.compile(rf"(?:{_PROPERTY})*;?")
 _JTDS_TAIL = re.compile(rf"(?:/[^;/?#@]*)?(?:{_PROPERTY})*;?")
@@ -299,7 +322,7 @@ def _sql_server_authority(jtds: bool, rest: str) -> str:
     claimed by: ``host\\instance:port``."""
     end = re.search("[;/]" if jtds else ";", rest)
     authority, tail = (rest[: end.start()], rest[end.start() :]) if end else (rest, "")
-    if re.search(r"[@?#/\s]", authority):
+    if re.search(rf"[@?#/{_NOT_HOST}]", authority):
         # The grammar has no user info, query or fragment, and a server name holds
         # none of these.
         raise UnreadableAddress("malformed server in a SQL Server address")
@@ -308,7 +331,7 @@ def _sql_server_authority(jtds: bool, rest: str) -> str:
         # credentials.
         raise UnreadableAddress("malformed properties in a SQL Server address")
     properties = {
-        key.strip().lower(): _unbrace(value)
+        key.strip(_SPACE).lower(): _unbrace(value)
         for key, value in _PROPERTY_PAIR.findall(tail)
     }
     if not authority:
@@ -332,7 +355,7 @@ def _sql_server_authority(jtds: bool, rest: str) -> str:
         + (f"\\{instance}" if instance else "")
         + (f":{port}" if port else "")
     )
-    if re.search(r"[@?#/\s;{}]", authority):
+    if re.search(rf"[@?#/{_NOT_HOST};{{}}]", authority):
         raise UnreadableAddress("malformed server in a SQL Server address")
     return authority
 
@@ -409,7 +432,7 @@ def oracle_thin_authority(rest: str) -> str:
 
 
 def _platform_id(name: str) -> str:
-    name = name.strip().lower()
+    name = name.strip(_SPACE).lower()
     if name.startswith("urn:li:dataplatform:"):
         name = name[len("urn:li:dataplatform:") :]
     return _PLATFORMS.scheme_aliases.get(name, name)
@@ -417,7 +440,7 @@ def _platform_id(name: str) -> str:
 
 def _split_host_port(authority: str) -> Tuple[str, Optional[int]]:
     host, _, port = authority.rpartition(":")
-    if host and port.isdigit():
+    if host and re.fullmatch("[0-9]{1,5}", port):
         return host, int(port)
     return authority, None
 
@@ -456,7 +479,7 @@ def _normalize_snowflake_account(account: str) -> str:
 
 
 def _normalize_authority(platform: str, authority: str) -> str:
-    authority = authority.strip().lower().rstrip(".")
+    authority = authority.strip(_SPACE).lower().rstrip(".")
     if not authority:
         return ""
 
