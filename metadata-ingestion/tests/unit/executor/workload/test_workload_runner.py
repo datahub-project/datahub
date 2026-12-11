@@ -143,14 +143,14 @@ def raising_log_filter() -> Iterator[None]:
         runner_module.logger.removeFilter(raise_from_warning)
 
 
-UNHANDLED = (ErrorCode.UNHANDLED_ERROR, RetryClass.IF_IDEMPOTENT)
+UNHANDLED = (ErrorCode.RUNNER_UNHANDLED_ERROR, RetryClass.IF_IDEMPOTENT)
 ROWS = [
     pytest.param(_ok, WorkloadStatus.SUCCEEDED, None, id="output"),
     pytest.param(
         lambda r, c: "text",
         WorkloadStatus.FAILED,
         _error(
-            ErrorCode.INVALID_OUTPUT,
+            ErrorCode.RUNNER_INVALID_OUTPUT,
             RetryClass.NEVER,
             details={"returned_type": "builtins.str"},
         ),
@@ -163,16 +163,22 @@ ROWS = [
         id="cancelled",
     ),
     pytest.param(
-        _raises(WorkloadException("BAD_ARGS", "bad", retry="never", rejected=True)),
+        _raises(WorkloadException("BAD_ARGS", "bad", retry="NEVER", rejected=True)),
         WorkloadStatus.REJECTED,
-        _error("BAD_ARGS", "never", message="bad", details={}),
+        _error("BAD_ARGS", "NEVER", message="bad", details={}),
         id="rejected",
     ),
     pytest.param(
-        _raises(WorkloadException("DOWN", "down", retry="safe")),
+        _raises(WorkloadException("DOWN", "down", retry="SAFE")),
         WorkloadStatus.FAILED,
-        _error("DOWN", "safe", message="down", details={}),
+        _error("DOWN", "SAFE", message="down", details={}),
         id="workload-exception",
+    ),
+    pytest.param(
+        _raises(WorkloadException(ErrorCode.RUNNER_CANCELLED, "x", retry="SAFE")),
+        WorkloadStatus.FAILED,
+        _error(ErrorCode.RUNNER_INVALID_OUTPUT, RetryClass.NEVER),
+        id="reserved-code",
     ),
     pytest.param(
         _raises(ValueError("boom")),
@@ -243,7 +249,7 @@ def test_how_a_run_ends_maps_to_one_result(
             WorkloadException(
                 "DOWN",
                 "down",
-                retry="safe",
+                retry="SAFE",
                 details={"host": "db"},
                 report={"rows": 3},
                 logs="line 1",
@@ -258,7 +264,7 @@ def test_how_a_run_ends_maps_to_one_result(
             WorkloadException(
                 "BAD_ARGS",
                 "bad",
-                retry="never",
+                retry="NEVER",
                 rejected=True,
                 report={"rows": 3},
                 logs="line 1",
@@ -281,7 +287,7 @@ def test_a_raised_workload_exception_puts_its_report_and_logs_on_the_result(
 def test_a_report_the_result_cannot_hold_is_dropped_and_the_error_kept(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    exc = WorkloadException("DOWN", "down", retry="never")
+    exc = WorkloadException("DOWN", "down", retry="NEVER")
     exc.report = {1: "x"}  # type: ignore[dict-item]
 
     result = InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(_request())
@@ -308,7 +314,7 @@ def test_a_workload_exception_without_its_fields_fails_as_unhandled(
 
     assert result.status == WorkloadStatus.FAILED
     assert result.error is not None
-    assert result.error.code == ErrorCode.UNHANDLED_ERROR
+    assert result.error.code == ErrorCode.RUNNER_UNHANDLED_ERROR
     records = [r for r in _runner_logs(caplog) if r.levelno > logging.DEBUG]
     assert [r.levelno for r in records] == [logging.ERROR]
 
@@ -317,7 +323,7 @@ def test_the_end_of_a_failed_run_is_logged_at_debug_with_its_code(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG, logger=runner_module.logger.name)
-    exc = WorkloadException("DOWN", "down", retry="never")
+    exc = WorkloadException("DOWN", "down", retry="NEVER")
 
     InProcessWorkloadRunner(_Workload(_raises(exc))).run_sync(_request())
 
@@ -416,7 +422,7 @@ def test_a_returned_coroutine_is_closed() -> None:
     result = InProcessWorkloadRunner(_Workload(behaviour)).run_sync(_request())
 
     assert result.error is not None
-    assert result.error.code == ErrorCode.INVALID_OUTPUT
+    assert result.error.code == ErrorCode.RUNNER_INVALID_OUTPUT
     assert inspect.getcoroutinestate(returned[0]) == inspect.CORO_CLOSED
 
 
@@ -440,7 +446,7 @@ def test_base_exception_is_logged_and_propagates_and_the_run_ends(
     [
         (ValueError("boom"), True),
         (_Unprintable(), True),
-        (WorkloadException("DOWN", "down", retry="safe"), False),
+        (WorkloadException("DOWN", "down", retry="SAFE"), False),
         (WorkloadCancelled(), False),
     ],
 )
@@ -487,11 +493,11 @@ def test_admission_rejects_without_calling_the_workload() -> None:
     assert unknown.status == closed.status == WorkloadStatus.REJECTED
     assert unknown.error is not None and closed.error is not None
     assert (unknown.error.code, unknown.error.retry) == (
-        ErrorCode.INVALID_REQUEST,
+        ErrorCode.RUNNER_INVALID_REQUEST,
         RetryClass.NEVER,
     )
     assert (closed.error.code, closed.error.retry) == (
-        ErrorCode.RUNTIME_UNAVAILABLE,
+        ErrorCode.RUNNER_UNAVAILABLE,
         RetryClass.SAFE,
     )
     assert workload.calls == 0
@@ -631,7 +637,7 @@ def test_close_waits_for_runs_then_closes_the_workload_once() -> None:
         closer.join(TIMEOUT)
 
     assert late.error is not None
-    assert late.error.code == ErrorCode.RUNTIME_UNAVAILABLE
+    assert late.error.code == ErrorCode.RUNNER_UNAVAILABLE
     assert closed == [True]
     assert runner.close(TIMEOUT)
     assert workload.closes == 1

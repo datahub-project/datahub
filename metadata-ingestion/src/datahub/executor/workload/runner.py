@@ -123,12 +123,13 @@ class InProcessWorkloadRunner(WorkloadRunner):
 
     `run` returning a `WorkloadOutput` is SUCCEEDED. Raising `WorkloadCancelled` is
     CANCELLED, `WorkloadException` is REJECTED or FAILED; both put their error, report
-    and logs on the result. Any other
-    exception (including `asyncio.CancelledError`) is FAILED with UNHANDLED_ERROR and
-    logged at ERROR with its traceback, and returning anything else is FAILED with
-    INVALID_OUTPUT. A `BaseException` that is not an `Exception` (e.g.
-    `KeyboardInterrupt`) is logged at ERROR with its traceback and re-raised once the
-    run is no longer in flight.
+    and logs on the result, unless a `WorkloadException` other than `WorkloadCancelled`
+    has a reserved `RUNNER_` code: that run is FAILED with RUNNER_INVALID_OUTPUT. Any
+    other exception (including `asyncio.CancelledError`) is FAILED with
+    RUNNER_UNHANDLED_ERROR and logged at ERROR with its traceback, and returning
+    anything else is FAILED with RUNNER_INVALID_OUTPUT. A `BaseException` that is not
+    an `Exception` (e.g. `KeyboardInterrupt`) is logged at ERROR with its traceback and
+    re-raised once the run is no longer in flight.
 
     The runner takes ownership of the workload and closes it in `close`. All methods
     are thread-safe.
@@ -268,11 +269,11 @@ class InProcessWorkloadRunner(WorkloadRunner):
         with self._cond:
             if not self._accepting:
                 error = _error(
-                    ErrorCode.RUNTIME_UNAVAILABLE, "the runner is closing or closed"
+                    ErrorCode.RUNNER_UNAVAILABLE, "the runner is closing or closed"
                 )
             elif request.task not in self._info.tasks:
                 error = _error(
-                    ErrorCode.INVALID_REQUEST, f"unknown task {request.task!r}"
+                    ErrorCode.RUNNER_INVALID_REQUEST, f"unknown task {request.task!r}"
                 )
             else:
                 ctx = WorkloadContext(request, on_progress=on_progress)
@@ -342,7 +343,7 @@ class InProcessWorkloadRunner(WorkloadRunner):
                 except Exception:
                     pass
             error = _error(
-                ErrorCode.UNHANDLED_ERROR,
+                ErrorCode.RUNNER_UNHANDLED_ERROR,
                 f"could not build the result: {_type_name(e)}",
             )
             return self._result(
@@ -381,11 +382,17 @@ def _classify(
     if isinstance(exc, WorkloadCancelled):
         return WorkloadStatus.CANCELLED, exc.error, exc
     if isinstance(exc, WorkloadException):
+        if exc.code.startswith("RUNNER_"):
+            error = _error(
+                ErrorCode.RUNNER_INVALID_OUTPUT,
+                f"run raised the reserved code {exc.code!r}",
+            )
+            return WorkloadStatus.FAILED, error, None
         status = WorkloadStatus.REJECTED if exc.rejected else WorkloadStatus.FAILED
         return status, exc.error, exc
     if exc is not None:
         error = _error(
-            ErrorCode.UNHANDLED_ERROR, str(exc), exception_type=_type_name(exc)
+            ErrorCode.RUNNER_UNHANDLED_ERROR, str(exc), exception_type=_type_name(exc)
         )
         return WorkloadStatus.FAILED, error, None
     if isinstance(output, WorkloadOutput):
@@ -394,7 +401,7 @@ def _classify(
         output.close()
     returned_type = _type_name(output)
     error = _error(
-        ErrorCode.INVALID_OUTPUT,
+        ErrorCode.RUNNER_INVALID_OUTPUT,
         f"run returned {returned_type}, not a WorkloadOutput",
         returned_type=returned_type,
     )
@@ -402,10 +409,10 @@ def _classify(
 
 
 _RETRY: Dict[str, str] = {
-    ErrorCode.INVALID_REQUEST: RetryClass.NEVER,
-    ErrorCode.RUNTIME_UNAVAILABLE: RetryClass.SAFE,
-    ErrorCode.UNHANDLED_ERROR: RetryClass.IF_IDEMPOTENT,
-    ErrorCode.INVALID_OUTPUT: RetryClass.NEVER,
+    ErrorCode.RUNNER_INVALID_REQUEST: RetryClass.NEVER,
+    ErrorCode.RUNNER_UNAVAILABLE: RetryClass.SAFE,
+    ErrorCode.RUNNER_UNHANDLED_ERROR: RetryClass.IF_IDEMPOTENT,
+    ErrorCode.RUNNER_INVALID_OUTPUT: RetryClass.NEVER,
 }
 
 

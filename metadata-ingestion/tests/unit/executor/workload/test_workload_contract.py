@@ -31,9 +31,9 @@ from datahub.executor.workload.contract import (
 from datahub.utilities.str_enum import StrEnum
 
 V1_ERROR: Dict[str, Any] = {
-    "code": "UNHANDLED_ERROR",
+    "code": "RUNNER_UNHANDLED_ERROR",
     "message": "boom",
-    "retry": "if_idempotent",
+    "retry": "NEVER",
     "details": {"exception_type": "builtins.ValueError"},
 }
 V1_PAYLOADS: Dict[Type[BaseModel], Dict[str, Any]] = {
@@ -74,15 +74,15 @@ WIRE_STRINGS: Dict[Type[StrEnum], Dict[str, str]] = {
         "REJECTED": "REJECTED",
         "CANCELLED": "CANCELLED",
     },
-    RetryClass: {"NEVER": "never", "SAFE": "safe", "IF_IDEMPOTENT": "if_idempotent"},
+    RetryClass: {"NEVER": "NEVER", "SAFE": "SAFE", "IF_IDEMPOTENT": "IF_IDEMPOTENT"},
     ErrorCode: {
-        "INVALID_REQUEST": "INVALID_REQUEST",
-        "RUNTIME_UNAVAILABLE": "RUNTIME_UNAVAILABLE",
-        "CANCELLED": "CANCELLED",
-        "UNHANDLED_ERROR": "UNHANDLED_ERROR",
-        "INVALID_OUTPUT": "INVALID_OUTPUT",
+        "RUNNER_INVALID_REQUEST": "RUNNER_INVALID_REQUEST",
+        "RUNNER_UNAVAILABLE": "RUNNER_UNAVAILABLE",
+        "RUNNER_CANCELLED": "RUNNER_CANCELLED",
+        "RUNNER_UNHANDLED_ERROR": "RUNNER_UNHANDLED_ERROR",
+        "RUNNER_INVALID_OUTPUT": "RUNNER_INVALID_OUTPUT",
     },
-    CancelReason: {"REQUESTED": "requested", "SHUTDOWN": "shutdown"},
+    CancelReason: {"REQUESTED": "REQUESTED", "SHUTDOWN": "SHUTDOWN"},
 }
 
 
@@ -206,7 +206,7 @@ def test_unknown_status_reads_as_not_succeeded() -> None:
 
 def test_result_has_an_error_iff_it_did_not_succeed() -> None:
     payload = V1_PAYLOADS[WorkloadResult]
-    error = WorkloadError(code="X", message="x", retry="never")
+    error = WorkloadError(code="X", message="x", retry="NEVER")
 
     with pytest.raises(ValidationError):
         WorkloadResult.model_validate(
@@ -223,7 +223,7 @@ def test_result_has_an_error_iff_it_did_not_succeed() -> None:
 
 def test_workload_exception_validates_its_error_when_raised() -> None:
     with pytest.raises(ValidationError):
-        WorkloadException(404, "not found", retry="never")  # type: ignore[arg-type]
+        WorkloadException(404, "not found", retry="NEVER")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -235,7 +235,7 @@ def test_a_report_or_logs_that_is_not_valid_is_refused_where_it_is_raised(
     fields: Dict[str, Any],
 ) -> None:
     with pytest.raises(ValidationError):
-        WorkloadException("DOWN", "down", retry="safe", **fields)
+        WorkloadException("DOWN", "down", retry="SAFE", **fields)
     with pytest.raises(ValidationError):
         WorkloadCancelled(**fields)
 
@@ -262,7 +262,7 @@ def test_workload_exception_carries_its_error() -> None:
         details={"source": "gms"},
     )
     assert WorkloadCancelled().error == WorkloadError(
-        code=ErrorCode.CANCELLED,
+        code=ErrorCode.RUNNER_CANCELLED,
         message="cancelled",
         retry=RetryClass.SAFE,
     )
@@ -285,7 +285,7 @@ def test_workload_exception_carries_its_error() -> None:
             report={"rows": 3},
             logs="line 1",
         ),
-        WorkloadCancelled("cancelled (shutdown)", report={"rows": 3}, logs="line 1"),
+        WorkloadCancelled("cancelled (SHUTDOWN)", report={"rows": 3}, logs="line 1"),
     ],
     ids=["exception", "cancelled"],
 )

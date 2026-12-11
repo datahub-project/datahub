@@ -13,6 +13,7 @@ from datahub.executor.request.signal_request import SignalRequest
 from datahub.executor.result.execution_result import Type
 from datahub.executor.workload import executor as executor_module
 from datahub.executor.workload.contract import (
+    CancelReason,
     ErrorCode,
     Workload,
     WorkloadCancelled,
@@ -66,7 +67,7 @@ class _Workload(Workload):
             raise WorkloadException(
                 "DOWN",
                 f"down{suffix}",
-                retry="safe",
+                retry="SAFE",
                 report={"rows": 3, **note},
                 logs=f"failed{suffix}",
             )
@@ -368,7 +369,7 @@ def test_shutdown_cancels_every_run_and_the_last_run_closes_the_workload() -> No
     late = executor.run(WorkloadRequest(task="ok", exec_id="exec-2"))
     assert late.status == WorkloadStatus.REJECTED
     assert late.error is not None
-    assert late.error.code == ErrorCode.RUNTIME_UNAVAILABLE
+    assert late.error.code == ErrorCode.RUNNER_UNAVAILABLE
 
 
 def test_shutdown_does_not_wait_for_a_run_that_ignores_the_cancel(
@@ -419,7 +420,7 @@ class _CallOrder(InProcessWorkloadRunner):
         self.calls.append("close")
         return super().close(timeout)
 
-    def cancel_all(self, reason: str = "shutdown") -> int:
+    def cancel_all(self, reason: str = CancelReason.SHUTDOWN) -> int:
         self.calls.append("cancel_all")
         return super().cancel_all(reason)
 

@@ -104,7 +104,7 @@ class _OneInstanceWorkload(Workload):
                 poll.wait(0.01)
             if task == "block_then_report_not_json":
                 raise WorkloadCancelled(report={"value": object()})
-            raise WorkloadException("STOPPED", "stopped", retry="never")
+            raise WorkloadException("STOPPED", "stopped", retry="NEVER")
         if task == "second_fails":
             with self._lock:
                 self._runs += 1

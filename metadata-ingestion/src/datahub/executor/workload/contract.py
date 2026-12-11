@@ -89,44 +89,49 @@ class WorkloadStatus(StrEnum):
 class RetryClass(StrEnum):
     """Values of `WorkloadError.retry`: whether the same request may be retried.
 
-    An unknown value means `never`.
+    An unknown value means NEVER.
     """
 
-    NEVER = "never"
+    NEVER = "NEVER"
     """The same request cannot succeed."""
-    SAFE = "safe"
+    SAFE = "SAFE"
     """No writes happened, or only idempotent ones."""
-    IF_IDEMPOTENT = "if_idempotent"
+    IF_IDEMPOTENT = "IF_IDEMPOTENT"
     """May be transient, but writes may have happened: retry only idempotent work."""
 
 
 class ErrorCode(StrEnum):
     """The codes `InProcessWorkloadRunner` and `WorkloadCancelled` produce.
 
-    Workloads and other runners add their own. In `RUNTIME_*` codes, the runtime is the
-    runner that runs the workload.
+    The `RUNNER_` prefix is reserved for runners and `WorkloadCancelled`; other runners
+    may add codes of their own with it. A workload's own codes must not start with it:
+    a `WorkloadException` raised from `run` with such a code, other than
+    `WorkloadCancelled`, ends the run FAILED with RUNNER_INVALID_OUTPUT. A runner
+    cannot check a code raised from `Workload.create`, because the host calls
+    `create`, not the runner.
     """
 
-    INVALID_REQUEST = "INVALID_REQUEST"
-    """REJECTED: the task is not one of `WorkloadInfo.tasks`. Retry never."""
-    RUNTIME_UNAVAILABLE = "RUNTIME_UNAVAILABLE"
-    """REJECTED: the runner is closing or closed. Retry safe."""
-    CANCELLED = "CANCELLED"
-    """CANCELLED: the run stopped because it was cancelled. Retry safe."""
-    UNHANDLED_ERROR = "UNHANDLED_ERROR"
+    RUNNER_INVALID_REQUEST = "RUNNER_INVALID_REQUEST"
+    """REJECTED: the task is not one of `WorkloadInfo.tasks`. Retry NEVER."""
+    RUNNER_UNAVAILABLE = "RUNNER_UNAVAILABLE"
+    """REJECTED: the runner is closing or closed. Retry SAFE."""
+    RUNNER_CANCELLED = "RUNNER_CANCELLED"
+    """CANCELLED: the run stopped because it was cancelled. Retry SAFE."""
+    RUNNER_UNHANDLED_ERROR = "RUNNER_UNHANDLED_ERROR"
     """FAILED: `run` raised an exception that is not a `WorkloadException`.
-    Retry if_idempotent. The message is the exception's `str()`, not
+    Retry IF_IDEMPOTENT. The message is the exception's `str()`, not
     truncated and not masked: a host masks it before it stores or shows it."""
-    INVALID_OUTPUT = "INVALID_OUTPUT"
-    """FAILED: `run` returned something that is not a `WorkloadOutput`. Retry never."""
+    RUNNER_INVALID_OUTPUT = "RUNNER_INVALID_OUTPUT"
+    """FAILED: `run` returned something that is not a `WorkloadOutput`, or raised a
+    `WorkloadException` with a reserved code. Retry NEVER."""
 
 
 class CancelReason(StrEnum):
     """Values of `WorkloadContext.cancel_reason`."""
 
-    REQUESTED = "requested"
+    REQUESTED = "REQUESTED"
     """`WorkloadRunner.cancel` was called for the run."""
-    SHUTDOWN = "shutdown"
+    SHUTDOWN = "SHUTDOWN"
     """`WorkloadRunner.cancel_all` was called."""
 
 
@@ -279,7 +284,8 @@ class WorkloadException(Exception):
     is then REJECTED instead of FAILED. `report` and `logs` go on the run's result, as
     a successful output's do. Raises pydantic's `ValidationError` if the fields do not
     make a valid `WorkloadError`, or if `report` or `logs` is not valid. `code`,
-    `message`, `retry` and `details` read from `error`.
+    `message`, `retry` and `details` read from `error`. `code` must not start with
+    `RUNNER_` (see `ErrorCode`).
     """
 
     def __init__(
@@ -356,7 +362,7 @@ class WorkloadCancelled(WorkloadException):
         logs: Optional[str] = None,
     ) -> None:
         super().__init__(
-            ErrorCode.CANCELLED,
+            ErrorCode.RUNNER_CANCELLED,
             message,
             retry=RetryClass.SAFE,
             report=report,
