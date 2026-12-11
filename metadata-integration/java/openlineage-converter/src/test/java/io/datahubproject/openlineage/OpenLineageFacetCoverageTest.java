@@ -467,6 +467,59 @@ public class OpenLineageFacetCoverageTest {
   }
 
   @Test
+  public void aDatasetReadAndWrittenByOneEventEmitsItsFacetAspectsOnce() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    OpenLineage.DatasetFacets facets =
+        ol.newDatasetFacetsBuilder()
+            .tags(
+                ol.newTagsDatasetFacetBuilder()
+                    .tags(
+                        Collections.singletonList(
+                            ol.newTagsDatasetFacetFieldsBuilder()
+                                .key("tier")
+                                .value("gold")
+                                .build()))
+                    .build())
+            .documentation(ol.newDocumentationDatasetFacetBuilder().description("desc").build())
+            .build();
+    OpenLineage.InputDataset input =
+        ol.newInputDatasetBuilder()
+            .namespace("postgres://my-host:5432")
+            .name("my_db.my_schema.events")
+            .facets(facets)
+            .build();
+    OpenLineage.OutputDataset output =
+        ol.newOutputDatasetBuilder()
+            .namespace("postgres://my-host:5432")
+            .name("my_db.my_schema.events")
+            .facets(facets)
+            .outputFacets(
+                ol.newOutputDatasetOutputFacetsBuilder()
+                    .outputStatistics(
+                        ol.newOutputStatisticsOutputDatasetFacetBuilder().rowCount(5L).build())
+                    .build())
+            .build();
+
+    List<MetadataChangeProposal> mcps =
+        mcps(
+            ol,
+            baseEvent(ol)
+                .inputs(Collections.singletonList(input))
+                .outputs(Collections.singletonList(output))
+                .build());
+
+    for (String aspect : new String[] {"globalTags", "datasetProperties"}) {
+      long count =
+          mcps.stream()
+              .filter(m -> aspect.equals(m.getAspectName()) && "dataset".equals(m.getEntityType()))
+              .count();
+      assertEquals(count, 1L, aspect + " was emitted once per side of the event");
+    }
+    // The output side carries facets the input does not; they must not be deduplicated away.
+    assertTrue(hasAspect(mcps, "operation"), "the write's operation was dropped");
+  }
+
+  @Test
   public void lifecycleDetailSurvivesTheOperationTypeCollapse() throws Exception {
     // TRUNCATE has no DataHub equivalent and maps to DELETE; the original word must not be lost.
     OpenLineage ol = new OpenLineage(PRODUCER);
