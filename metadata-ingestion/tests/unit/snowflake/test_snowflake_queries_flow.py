@@ -40,6 +40,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
 )
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    DeserializationError,
     FileBackedList,
 )
 from tests.unit.snowflake.conftest import (
@@ -344,22 +345,19 @@ def test_queries_source_delegates_to_extractor_and_closes_connection() -> None:
     native.close.assert_called_once()
 
 
-def _write_cached_audit_log(path: pathlib.Path, *rows: object) -> pathlib.Path:
+def _write_cached_audit_log(path: pathlib.Path, *rows: bytes) -> pathlib.Path:
     audit_log_file = path / "audit_log.sqlite"
     with (
         ConnectionWrapper(audit_log_file) as conn,
-        FileBackedList[object](
-            conn,
-            serializer=lambda row: row if isinstance(row, bytes) else pickle.dumps(row),
-        ) as cached,
+        FileBackedList[bytes](conn, serializer=lambda row: row) as cached,
     ):
         for row in rows:
             cached.append(row)
     return audit_log_file
 
 
-# Rows of a cache written by a DataHub version whose classes have since moved,
-# been renamed or been removed, and a row that isn't a pickle at all.
+# Hand-written protocol-0 pickles (GLOBAL / REDUCE opcodes) stand in for rows
+# written by an older DataHub whose classes or enum members are gone.
 @pytest.mark.parametrize(
     "stale_row, cause",
     [
@@ -373,7 +371,13 @@ def _write_cached_audit_log(path: pathlib.Path, *rows: object) -> pathlib.Path:
             AttributeError,
             id="class-removed",
         ),
+        pytest.param(
+            b"cdatahub.sql_parsing.sql_parsing_common\nQueryType\n(VGONE\ntR.",
+            ValueError,
+            id="enum-member-removed",
+        ),
         pytest.param(b"not a pickle", pickle.UnpicklingError, id="not-a-pickle"),
+        pytest.param(b"", EOFError, id="empty-row"),
     ],
 )
 def test_stale_cached_audit_log_fails_with_actionable_error(
@@ -392,9 +396,9 @@ def test_stale_cached_audit_log_fails_with_actionable_error(
 
     message = str(excinfo.value)
     assert str(audit_log_file) in message
-    assert "different version of DataHub" in message
-    assert "Delete this file" in message
-    assert isinstance(excinfo.value.__cause__, cause)
+    assert "local_temp_path" in message
+    assert isinstance(excinfo.value.__cause__, DeserializationError)
+    assert isinstance(excinfo.value.__cause__.__cause__, cause)
     # The cache is the user's (explicit local_temp_path): reporting it must not delete it.
     assert audit_log_file.exists()
 
@@ -402,12 +406,13 @@ def test_stale_cached_audit_log_fails_with_actionable_error(
 def test_errors_while_processing_cached_rows_are_not_reported_as_a_stale_cache(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A bug while processing a replayed row keeps its own type."""
     _write_cached_audit_log(
         tmp_path,
-        KnownLineageMapping(
-            upstream_urn="urn:li:dataset:(urn:li:dataPlatform:s3,bucket/path,PROD)",
-            downstream_urn="urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.target,PROD)",
+        pickle.dumps(
+            KnownLineageMapping(
+                upstream_urn="urn:li:dataset:(urn:li:dataPlatform:s3,bucket/path,PROD)",
+                downstream_urn="urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.target,PROD)",
+            )
         ),
     )
     extractor = _make_extractor(

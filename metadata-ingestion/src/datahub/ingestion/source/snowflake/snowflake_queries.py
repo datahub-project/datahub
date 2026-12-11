@@ -4,23 +4,17 @@ import functools
 import json
 import logging
 import pathlib
-import pickle
 import re
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, TypeVar, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Union
 
 import pydantic
 from typing_extensions import Self
 
-from datahub.configuration.common import (
-    AllowDenyPattern,
-    ConfigModel,
-    ConfigurationError,
-    HiddenFromDocs,
-)
+from datahub.configuration.common import AllowDenyPattern, ConfigModel, HiddenFromDocs
 from datahub.configuration.time_window_config import (
     BaseTimeWindowConfig,
     BucketDuration,
@@ -39,6 +33,7 @@ from datahub.ingestion.api.source import Source, SourceCapability, SourceReport
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
+from datahub.ingestion.source.common.audit_log_cache import replay_cached_audit_log
 from datahub.ingestion.source.snowflake.constants import (
     INTERACTIVE_TABLE_CREATE_RE,
     SnowflakeObjectDomain,
@@ -262,34 +257,6 @@ class SnowflakeQueriesSourceReport(SourceReport):
     queries_extractor: Optional[SnowflakeQueriesExtractorReport] = None
 
 
-_T = TypeVar("_T")
-
-
-def _replay_cached_audit_log(
-    queries: Iterable[_T], audit_log_file: pathlib.Path
-) -> Iterator[_T]:
-    """Iterate a cached audit log, turning unpickling failures into a clear error.
-
-    Rows are pickled, so a cache written by a DataHub version whose classes have
-    since moved, been renamed or been removed can't be loaded. Only the read of
-    each row is guarded; errors raised while processing a row propagate as-is.
-    """
-    it = iter(queries)
-    while True:
-        try:
-            query = next(it)
-        except StopIteration:
-            return
-        except (ModuleNotFoundError, AttributeError, pickle.UnpicklingError) as e:
-            raise ConfigurationError(
-                f"Failed to load the cached Snowflake audit log at {audit_log_file}. "
-                "It was probably written by a different version of DataHub. "
-                "Delete this file, or set local_temp_path to an empty directory, "
-                "and re-run ingestion."
-            ) from e
-        yield query
-
-
 class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
     def __init__(
         self,
@@ -467,7 +434,8 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         with self.report.users_fetch_timer:
             users = self.fetch_users()
 
-        # TODO: Add some logic to check if the cached audit log is stale or not.
+        # TODO: A cached audit log is reused without checking that it covers the
+        # configured time window or is complete. Unreadable rows are reported.
         audit_log_file = self.local_temp_path / "audit_log.sqlite"
         self.report.audit_log_path = str(audit_log_file)
         use_cached_audit_log = audit_log_file.exists()
@@ -528,7 +496,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
 
         with self.report.audit_log_load_timer:
             replayed = (
-                _replay_cached_audit_log(queries, audit_log_file)
+                replay_cached_audit_log(queries, audit_log_file, platform="Snowflake")
                 if use_cached_audit_log
                 else queries
             )

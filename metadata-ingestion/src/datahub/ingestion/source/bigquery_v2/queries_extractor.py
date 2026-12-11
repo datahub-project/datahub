@@ -44,6 +44,7 @@ from datahub.ingestion.source.bigquery_v2.common import (
     BigQueryFilter,
     BigQueryIdentifierBuilder,
 )
+from datahub.ingestion.source.common.audit_log_cache import replay_cached_audit_log
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantQueriesRunSkipHandler,
 )
@@ -370,7 +371,8 @@ class BigQueryQueriesExtractor(Closeable):
     def get_workunits_internal(
         self,
     ) -> Iterable[MetadataWorkUnit]:
-        # TODO: Add some logic to check if the cached audit log is stale or not.
+        # TODO: A cached audit log is reused without checking that it covers the
+        # configured time window or is complete. Unreadable rows are reported.
         # The cache key should then also cover capture_job_labels_as_query_properties,
         # since a cache written with the flag off has no labels to replay.
         audit_log_file = self.local_temp_path / "audit_log.sqlite"
@@ -405,7 +407,13 @@ class BigQueryQueriesExtractor(Closeable):
             # Note: FileBackedDict is an ordered dictionary, so the order of execution of
             # queries is inherently maintained
             queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
-                self.deduplicate_queries(queries)
+                self.deduplicate_queries(
+                    replay_cached_audit_log(
+                        queries, audit_log_file, platform="BigQuery"
+                    )
+                    if use_cached_audit_log
+                    else queries
+                )
             )
             self.report.num_unique_queries = len(queries_deduped)
             logger.info(f"Found {self.report.num_unique_queries} unique queries")
@@ -437,7 +445,7 @@ class BigQueryQueriesExtractor(Closeable):
         self._update_state()
 
     def deduplicate_queries(
-        self, queries: FileBackedList[ObservedQuery]
+        self, queries: Iterable[ObservedQuery]
     ) -> FileBackedDict[Dict[int, ObservedQuery]]:
         # This fingerprint based deduplication is done here to reduce performance hit due to
         # repetitive sql parsing while adding observed query to aggregator that would otherwise

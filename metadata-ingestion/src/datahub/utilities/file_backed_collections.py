@@ -172,6 +172,15 @@ class ConnectionWrapper:
 # (2) For simple types like ints, it has slightly worse performance.
 #
 # Overall, pickle seems like the right default choice.
+class DeserializationError(Exception):
+    """A stored row couldn't be turned back into a value.
+
+    Raised only from the deserializer, e.g. when a pickled row refers to a class
+    that has since moved or been removed, or the row isn't valid for this format.
+    Errors from SQLite or a closed collection are never wrapped in this.
+    """
+
+
 def _default_serializer(value: Any) -> SqliteValue:
     return pickle.dumps(value)
 
@@ -354,9 +363,19 @@ class FileBackedDict(MutableMapping[str, _VT], Closeable, Generic[_VT]):
         if result is None:
             raise KeyError(key)
 
-        deserialized_result = self.deserializer(result[0])
+        deserialized_result = self._deserialize(result[0])
         self._add_to_cache(key, deserialized_result, False)
         return deserialized_result
+
+    def _deserialize(self, raw: Any) -> _VT:
+        # Only the deserializer is inside the try, so a broad catch can't mask
+        # SQLite or connection errors.
+        try:
+            return self.deserializer(raw)
+        except Exception as e:
+            raise DeserializationError(
+                f"Failed to deserialize a row of table {self.tablename}: {type(e).__name__}"
+            ) from e
 
     def __setitem__(self, key: str, value: _VT) -> None:
         self._add_to_cache(key, value, True)
@@ -444,7 +463,7 @@ class FileBackedDict(MutableMapping[str, _VT], Closeable, Generic[_VT]):
 
         cursor = self._conn.execute(sql)
         for row in cursor:
-            yield row[0], self.deserializer(row[1])
+            yield row[0], self._deserialize(row[1])
 
     def __len__(self) -> int:
         cursor = self._conn.execute(

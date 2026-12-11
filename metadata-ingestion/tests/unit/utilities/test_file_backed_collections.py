@@ -2,16 +2,18 @@ import dataclasses
 import json
 import os
 import pathlib
+import pickle
 import random
 import sqlite3
 from dataclasses import dataclass
-from typing import Counter, Dict
+from typing import Counter, Dict, Type
 from unittest.mock import patch
 
 import pytest
 
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    DeserializationError,
     FileBackedDict,
     FileBackedList,
 )
@@ -479,3 +481,61 @@ def test_file_backed_dict_with_extra_columns_reopens_on_existing_file(
         cache = open_dict(conn)
         cache.create_indexes()
         assert cache["a"] == 2
+
+
+def _file_with_raw_row(tmp_path: pathlib.Path, raw: bytes) -> pathlib.Path:
+    # Written with an identity serializer and reopened with the default (pickle)
+    # one, as rows from another DataHub version or a corrupt file would be.
+    path = tmp_path / "rows.sqlite"
+    with ConnectionWrapper(path) as conn:
+        FileBackedList[bytes](conn, serializer=lambda b: b).append(raw)
+    return path
+
+
+_UNREADABLE_ROWS = pytest.mark.parametrize(
+    "raw, cause",
+    [(b"not a pickle", pickle.UnpicklingError), (b"", EOFError)],
+    ids=["not-a-pickle", "empty"],
+)
+
+
+@_UNREADABLE_ROWS
+def test_unreadable_row_from_getitem(
+    tmp_path: pathlib.Path, raw: bytes, cause: Type[Exception]
+) -> None:
+    with ConnectionWrapper(_file_with_raw_row(tmp_path, raw)) as conn:
+        cache = FileBackedDict[object](shared_connection=conn)
+        with pytest.raises(DeserializationError) as excinfo:
+            cache["0"]
+    assert isinstance(excinfo.value.__cause__, cause)
+
+
+@_UNREADABLE_ROWS
+def test_unreadable_row_from_items_snapshot(
+    tmp_path: pathlib.Path, raw: bytes, cause: Type[Exception]
+) -> None:
+    with ConnectionWrapper(_file_with_raw_row(tmp_path, raw)) as conn:
+        cache = FileBackedDict[object](shared_connection=conn)
+        with pytest.raises(DeserializationError) as excinfo:
+            list(cache.items_snapshot())
+    assert isinstance(excinfo.value.__cause__, cause)
+
+
+@_UNREADABLE_ROWS
+def test_unreadable_row_from_list_iteration(
+    tmp_path: pathlib.Path, raw: bytes, cause: Type[Exception]
+) -> None:
+    with ConnectionWrapper(_file_with_raw_row(tmp_path, raw)) as conn:
+        rows = FileBackedList[object](shared_connection=conn)
+        with pytest.raises(DeserializationError) as excinfo:
+            list(rows)
+    assert isinstance(excinfo.value.__cause__, cause)
+
+
+def test_closed_dict_is_not_reported_as_unreadable_row() -> None:
+    cache = FileBackedDict[int](cache_max_size=0)
+    cache["a"] = 1
+    cache.close()
+
+    with pytest.raises(AttributeError):
+        cache["a"]
