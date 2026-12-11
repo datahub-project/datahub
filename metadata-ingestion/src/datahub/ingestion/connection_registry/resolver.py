@@ -24,10 +24,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Reported in place of a connection the caller asked not to show.
-NOT_SHOWN = "<connection not shown>"
-
-
 @dataclass(frozen=True)
 class RegistryEntry:
     instance: Optional[str]
@@ -68,7 +64,10 @@ class PlatformInstanceRegistryReport(Report):
     normalizer_version_mismatch: Optional[str] = None
     resolved_from_registry: int = 0
     unresolved: int = 0
-    unresolved_namespaces: LossySet[str] = field(default_factory=LossySet)
+    # Connections that resolved to no claim, named by the caller's own label: the
+    # address itself is never reported, since it was read from text that can carry
+    # credentials.
+    unresolved_connections: LossySet[str] = field(default_factory=LossySet)
     drift: LossyList[str] = field(default_factory=LossyList)
 
 
@@ -88,7 +87,8 @@ class PlatformInstanceResolver:
         self._entries = entries
         self.report = report
         self.registry_overrides_config = registry_overrides_config
-        self._warned_drift: Set[str] = set()
+        # Drift is reported once per server, whichever consumer path saw it first.
+        self._warned_drift: Set[Tuple[str, str, Optional[str]]] = set()
 
     @classmethod
     def empty(
@@ -175,7 +175,8 @@ class PlatformInstanceResolver:
         platform: str,
         connection: Optional[str],
         configured_instance: Optional[str] = None,
-        shown: bool = True,
+        *,
+        label: str,
     ) -> Resolution:
         """Rungs 1 and 2 of the ladder for one connection.
 
@@ -183,18 +184,18 @@ class PlatformInstanceResolver:
         configured nothing for this connection). It wins, and a disagreeing claim is
         reported as drift, unless ``registry_overrides_config`` is set.
 
-        ``shown`` False looks the connection up but reports ``NOT_SHOWN`` in its place:
-        for an address the caller cannot tell from credentials, such as a JDBC string
-        whose host and port may be a user name and password.
+        ``label`` is how the caller names the connection in its own terms, such as a
+        Tableau database id or a Looker connection name. Reports name the connection
+        by it alone: ``connection`` was read from text that can carry credentials, and
+        no reading tells a password from a host in every address.
         """
         key = make_connection_key(connection, platform) if connection else None
         found = self.lookup(key) if key is not None else UNRESOLVED
-        reported = (key.namespace if shown else NOT_SHOWN) if key is not None else None
 
         if configured_instance is not None:
             if found.resolved and found.instance != configured_instance:
-                assert reported is not None
-                self._report_drift(reported, configured_instance, found)
+                assert key is not None
+                self._report_drift(key, label, configured_instance, found)
                 if self.registry_overrides_config:
                     self.report.resolved_from_registry += 1
                     return found
@@ -204,15 +205,17 @@ class PlatformInstanceResolver:
             self.report.resolved_from_registry += 1
             return found
         self.report.unresolved += 1
-        if reported is not None:
-            self.report.unresolved_namespaces.add(reported)
+        self.report.unresolved_connections.add(label)
         return UNRESOLVED
 
-    def _report_drift(self, reported: str, configured: str, found: Resolution) -> None:
-        message = (
-            f"{reported}: configured instance {configured!r}, "
+    def _report_drift(
+        self, key: ConnectionKey, label: str, configured: str, found: Resolution
+    ) -> None:
+        seen = (key.id, configured, found.instance)
+        if seen in self._warned_drift:
+            return
+        self._warned_drift.add(seen)
+        self.report.drift.append(
+            f"{label}: configured instance {configured!r}, "
             f"registry claim {found.instance!r}"
         )
-        if message not in self._warned_drift:
-            self._warned_drift.add(message)
-            self.report.drift.append(message)
