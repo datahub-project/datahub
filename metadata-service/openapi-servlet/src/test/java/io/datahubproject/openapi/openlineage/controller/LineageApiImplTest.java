@@ -22,6 +22,7 @@ import com.linkedin.common.Status;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -141,6 +142,8 @@ public class LineageApiImplTest {
   private static final List<String> VALID_EVENTS =
       List.of(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT, SAMPLE_DATASET_EVENT);
 
+  private static final String TEST_USER = "urn:li:corpuser:testuser";
+
   private static final String SAMPLE_DATASET_URN =
       "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.events,PROD)";
 
@@ -178,8 +181,7 @@ public class LineageApiImplTest {
     properties = new DatahubOpenlineageProperties();
     ReflectionTestUtils.setField(controller, "_properties", properties);
 
-    when(authentication.getActor())
-        .thenReturn(new Actor(ActorType.USER, "urn:li:corpuser:testuser"));
+    when(authentication.getActor()).thenReturn(new Actor(ActorType.USER, "testuser"));
     when(request.getHeader(anyString())).thenReturn("");
   }
 
@@ -482,6 +484,28 @@ public class LineageApiImplTest {
   }
 
   /**
+   * The write context allows system authentication, so its actor context is the system actor. The
+   * audit stamp and the 403 have to name the caller instead, or every batched write would be
+   * attributed to DataHub itself.
+   */
+  @Test
+  public void testBatchStampsAndNamesTheCallerNotTheSystemActor() {
+    postBatch(batch(SAMPLE_START_EVENT, SAMPLE_DATASET_EVENT));
+    for (BatchItem item : ingestedBatch().getItems()) {
+      assertEquals(item.getAuditStamp().getActor().toString(), TEST_USER, item.getUrn().toString());
+    }
+
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(1)) {
+      UnauthorizedException e =
+          expectThrows(
+              UnauthorizedException.class,
+              () -> controller.postEventBatchRaw(batch(SAMPLE_START_EVENT)));
+      assertTrue(e.getMessage().contains(TEST_USER), e.getMessage());
+    }
+  }
+
+  /**
    * The response is the spec's wire contract, and Lombok's getter names are camelCase, so the
    * snake_case field names have to survive serialization.
    */
@@ -517,6 +541,12 @@ public class LineageApiImplTest {
     } catch (IllegalArgumentException e) {
       return GlobalControllerExceptionHandler.handleUrnException(e).getStatusCode();
     }
+  }
+
+  private AspectsBatch ingestedBatch() {
+    ArgumentCaptor<AspectsBatch> captured = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(entityService, times(1)).ingestProposal(any(), captured.capture(), anyBoolean());
+    return captured.getValue();
   }
 
   private static String batch(String... events) {
