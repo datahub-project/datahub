@@ -56,6 +56,12 @@ def test_joining_collapses_runs_of_whitespace():
     )
 
 
+def test_non_breaking_space_delimits_unquoted_tokens() -> None:
+    assert parse_filter_string(
+        "subtype = Fact\u00a0Sheet AND\u00a0platform = notion"
+    ) == F.and_(F.entity_subtype("Fact Sheet"), F.platform("notion"))
+
+
 def test_unquoted_multi_word_urn_is_joined():
     assert parse_filter_string("tag = urn:li:tag:my special tag") == F.tag(
         "urn:li:tag:my special tag"

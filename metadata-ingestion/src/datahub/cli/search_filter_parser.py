@@ -316,7 +316,7 @@ def _tokenize(s: str) -> List[_Token]:
             tokens.append(_Token(_TokenType.STRING, value, start))
         else:
             start = i
-            while i < len(s) and s[i] not in " \t\n\r()=!<>,'\"":
+            while i < len(s) and not s[i].isspace() and s[i] not in "()=!<>,'\"":
                 i += 1
             if i == start:
                 raise ValueError(f"Unexpected character {s[i]!r} at position {i}")
