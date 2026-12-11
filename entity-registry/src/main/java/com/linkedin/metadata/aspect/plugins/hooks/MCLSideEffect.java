@@ -33,7 +33,7 @@ public abstract class MCLSideEffect extends PluginSpec
 
   /**
    * Version snapshots are inert: an MCL side effect doesn't see snapshot events unless it opts in,
-   * as {@link MCPSideEffect} doesn't. Override to return true for one that must.
+   * as {@link MCPSideEffect} already skips them. Override to return true for one that must.
    */
   protected boolean appliesToVersionSnapshots() {
     return false;

@@ -14,10 +14,8 @@ import com.linkedin.metadata.systemmetadata.SystemMetadataService;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -44,22 +42,6 @@ public class UpdateIndicesServiceFactory {
 
   @Value("${elasticsearch.search.graph.graphStatusEnabled}")
   private boolean graphStatusEnabled;
-
-  /**
-   * The version snapshot policy the graph reads for the relationships a snapshot keeps to other
-   * snapshots. Without it, snapshots keep only their VersionOf edges.
-   */
-  @Nullable
-  private static VersionSnapshotRules snapshotRules(
-      @Nonnull ObjectProvider<VersionSnapshotRules> provider) {
-    final VersionSnapshotRules rules = provider.getIfAvailable();
-    if (rules == null) {
-      log.warn(
-          "No version snapshot policy is available; version snapshots keep only VersionOf edges in"
-              + " the graph");
-    }
-    return rules;
-  }
 
   /** Creates a collection of UpdateIndicesStrategy instances based on Spring beans. */
   private Collection<UpdateIndicesStrategy> createStrategies(
@@ -107,7 +89,7 @@ public class UpdateIndicesServiceFactory {
       @Qualifier("updateIndicesV2Strategy") @Nullable UpdateIndicesStrategy v2Strategy,
       @Qualifier("updateIndicesV3Strategy") @Nullable UpdateIndicesStrategy v3Strategy,
       @Qualifier("updateIndicesUpgradeStrategy") @Nullable UpdateIndicesStrategy upgradeStrategy,
-      @Qualifier("versionSnapshotRules") final ObjectProvider<VersionSnapshotRules> snapshotRules) {
+      @Qualifier("versionSnapshotRules") final VersionSnapshotRules snapshotRules) {
 
     Collection<UpdateIndicesStrategy> strategies =
         createStrategies(v2Strategy, v3Strategy, upgradeStrategy);
@@ -118,7 +100,7 @@ public class UpdateIndicesServiceFactory {
             graphDiffMode,
             graphStatusEnabled,
             fineGrainedLineageNotAllowedForPlatforms,
-            snapshotRules(snapshotRules)),
+            snapshotRules),
         entitySearchService,
         systemMetadataService,
         strategies,
@@ -141,7 +123,7 @@ public class UpdateIndicesServiceFactory {
       @Qualifier("updateIndicesV2Strategy") @Nullable UpdateIndicesStrategy v2Strategy,
       @Qualifier("updateIndicesV3Strategy") @Nullable UpdateIndicesStrategy v3Strategy,
       @Qualifier("updateIndicesUpgradeStrategy") @Nullable UpdateIndicesStrategy upgradeStrategy,
-      @Qualifier("versionSnapshotRules") final ObjectProvider<VersionSnapshotRules> snapshotRules) {
+      @Qualifier("versionSnapshotRules") final VersionSnapshotRules snapshotRules) {
 
     Collection<UpdateIndicesStrategy> strategies =
         createStrategies(v2Strategy, v3Strategy, upgradeStrategy);
@@ -153,7 +135,7 @@ public class UpdateIndicesServiceFactory {
                 graphDiffMode,
                 graphStatusEnabled,
                 fineGrainedLineageNotAllowedForPlatforms,
-                snapshotRules(snapshotRules)),
+                snapshotRules),
             entitySearchService,
             systemMetadataService,
             strategies,

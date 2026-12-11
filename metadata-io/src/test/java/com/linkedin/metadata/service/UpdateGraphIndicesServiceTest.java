@@ -1061,11 +1061,9 @@ public class UpdateGraphIndicesServiceTest {
 
   @Test
   public void testUnreadableSnapshotPolicyKeepsOnlyVersionOfAndStillIndexes() {
-    VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
-    when(rules.rule("dataProduct")).thenThrow(new IllegalStateException("policy read failed"));
     VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
     try {
-      serviceWithRules(rules)
+      serviceWithRules(unreadableRules("dataProduct"))
           .handleChangeEvent(
               TEST_OP_CONTEXT,
               snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
@@ -1077,6 +1075,41 @@ public class UpdateGraphIndicesServiceTest {
     } finally {
       VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
     }
+  }
+
+  @Test
+  public void testUnreadableSnapshotPolicyLeavesExistingEdgesOnAForceIndex() {
+    MetadataChangeLog event =
+        snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+            .setAspect(GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT)));
+    event.getSystemMetadata().getProperties().put(FORCE_INDEXING_KEY, "true");
+
+    serviceWithRules(unreadableRules("dataProduct")).handleChangeEvent(TEST_OP_CONTEXT, event);
+
+    verify(mockWriteDAO, never()).deleteByQuery(any(OperationContext.class), any());
+  }
+
+  @Test
+  public void testUnreadableSnapshotPolicyLeavesExistingEdgesOnAnUpdate() {
+    serviceWithRules(unreadableRules("dataProduct"))
+        .handleChangeEvent(
+            TEST_OP_CONTEXT,
+            snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+                .setPreviousAspectValue(
+                    GenericRecordUtils.serializeAspect(
+                        dataProductWithAssets(LIVE_DATASET, DATASET_SNAPSHOT)))
+                .setAspect(
+                    GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT))));
+
+    verify(mockWriteDAO, never()).deleteDocument(any(OperationContext.class), any(String.class));
+    verify(mockWriteDAO, never())
+        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+  }
+
+  private static VersionSnapshotRules unreadableRules(String entityType) {
+    VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
+    when(rules.rule(entityType)).thenThrow(new IllegalStateException("policy read failed"));
+    return rules;
   }
 
   @Test

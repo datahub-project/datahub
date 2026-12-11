@@ -264,6 +264,23 @@ public final class VersionSnapshotMarkers {
   }
 
   /**
+   * {@code diff} limited to its VersionOf edges, for a snapshot whose policy can't be read: its
+   * other edges are left as they are rather than removed, since nothing would draw them again.
+   */
+  @Nonnull
+  public static EdgeDiff versionOfChangesOnly(@Nonnull EdgeDiff diff) {
+    return new EdgeDiff(
+        versionOfEdges(diff.getEdgesToAdd()),
+        versionOfEdges(diff.getEdgesToRemove()),
+        versionOfEdges(diff.getEdgesToUpdate()));
+  }
+
+  @Nonnull
+  private static List<Edge> versionOfEdges(@Nonnull List<Edge> edges) {
+    return edges.stream().filter(VersionSnapshotMarkers::isVersionOf).toList();
+  }
+
+  /**
    * The edge sources a snapshot event may clear by source and relationship type: the snapshot
    * itself and its own column copies. A snapshot's fine-grained lineage can name HEAD's live
    * columns as downstreams (a column with no copy keeps its live reference), and a removal by
