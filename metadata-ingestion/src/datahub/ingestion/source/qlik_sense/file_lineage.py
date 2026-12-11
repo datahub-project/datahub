@@ -12,6 +12,7 @@ from datahub.ingestion.source.data_lake_common.object_store import (
     GCSObjectStore,
     S3ObjectStore,
 )
+from datahub.ingestion.source.qlik_sense.constants import QVD_EXTENSION
 from datahub.utilities.str_enum import StrEnum
 
 # Qlik Cloud names a file a data connection reads as
@@ -247,7 +248,10 @@ def normalized_file_path(path: str) -> str:
 
 
 def file_name(path: str) -> str:
-    return normalized_file_path(path).rpartition("/")[2].lower()
+    # A QVD STORE may leave out the `.qvd` its dataset is named with, so the
+    # suffix is dropped for the two to compare.
+    name = normalized_file_path(path).rpartition("/")[2].lower()
+    return name.removesuffix(QVD_EXTENSION)
 
 
 class FileSourceResolver:

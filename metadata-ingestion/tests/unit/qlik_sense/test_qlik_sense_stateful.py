@@ -640,6 +640,11 @@ def _upstream_ops(workunits: List[MetadataWorkUnit], urn: str) -> List[Tuple[str
     "writer, kept",
     [
         pytest.param(_etl_app(STORING_SCRIPT), True, id="last reload skipped store"),
+        pytest.param(
+            _etl_app(STORING_SCRIPT.replace("stored.qvd]", "stored]")),
+            True,
+            id="store path without the qvd suffix",
+        ),
         pytest.param(_etl_app(None), True, id="script unreadable"),
         pytest.param(
             _etl_app(None, graph_names_curve=False),
