@@ -271,10 +271,11 @@ public class OpenLineageToDataHub {
       // an emitted namespace (trailing slash, omitted port, sqlserver:// vs mssql, case when
       // lowerCaseUrns is off, or an authority-less namespace like hive/bigquery) is diagnosable —
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
-      // The raw namespace can carry user:password@, so only its normalized key is logged.
+      // The namespace can carry user:password@, so the dataset is named instead.
       log.debug(
-          "Connection-instance lookup: {} -> matched={}",
-          PlatformInstanceResolution.loggableNamespace(namespace, platform),
+          "Connection-instance lookup for {} dataset {}: matched={}",
+          platform,
+          datasetName,
           connectionDetail != null);
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
@@ -285,7 +286,12 @@ public class OpenLineageToDataHub {
     if (registry != null && connectionKey != null) {
       PlatformInstanceResolution.Result resolved =
           PlatformInstanceResolution.resolve(
-              registry, connectionKey, platform, platformInstance, resolvedEnv);
+              registry,
+              connectionKey,
+              platform,
+              platformInstance,
+              resolvedEnv,
+              platform + " dataset " + datasetName);
       platformInstance = resolved.platformInstance();
       env = resolved.env();
     }

@@ -38,15 +38,16 @@ public final class PlatformInstanceResolution {
       @Nonnull String connectionKey,
       @Nullable String platform,
       @Nullable String configuredInstance,
-      @Nonnull ResolvedEnv env) {
-    Optional<PlatformInstanceRegistry.Claim> claim = lookup(registry, connectionKey, platform);
+      @Nonnull ResolvedEnv env,
+      @Nonnull String label) {
+    Optional<PlatformInstanceRegistry.Claim> claim =
+        lookup(registry, connectionKey, platform, label);
     if (claim.isEmpty()) {
       return new Result(configuredInstance, env.value());
     }
     if (configuredInstance != null) {
       if (!configuredInstance.equals(claim.get().instance())) {
-        reportDrift(
-            loggableNamespace(connectionKey, platform), configuredInstance, claim.get().instance());
+        reportDrift(label, configuredInstance, claim.get().instance());
       }
       return new Result(configuredInstance, env.value());
     }
@@ -54,22 +55,8 @@ public final class PlatformInstanceResolution {
     return new Result(claim.get().instance(), resolvedEnv);
   }
 
-  /**
-   * The normalized connection key, for logs. OpenLineage namespaces can carry user:password@ (e.g.
-   * from a JDBC URL); the key keeps only platform and host.
-   */
-  @Nonnull
-  public static String loggableNamespace(@Nullable String namespace, @Nullable String platform) {
-    try {
-      String normalized = ConnectionKeys.normalizeNamespace(namespace, platform);
-      return normalized != null ? normalized : "<namespace without a connection key>";
-    } catch (RuntimeException | LinkageError e) {
-      return "<unparseable namespace>";
-    }
-  }
-
   private static Optional<PlatformInstanceRegistry.Claim> lookup(
-      PlatformInstanceRegistry registry, String namespace, String platform) {
+      PlatformInstanceRegistry registry, String namespace, String platform, String label) {
     try {
       ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, platform);
       // A claim covers datasets on its own platform. A postgresql:// or jdbc: namespace keeps that
@@ -84,7 +71,7 @@ public final class PlatformInstanceResolution {
       // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.
       log.warn(
           "Platform instance registry lookup failed for {}: {}",
-          loggableNamespace(namespace, platform),
+          label,
           e.getClass().getSimpleName());
       return Optional.empty();
     }
@@ -95,11 +82,13 @@ public final class PlatformInstanceResolution {
     return claim.env() == null ? fallback : FabricTypeNames.canonical(claim.env()).orElse(fallback);
   }
 
-  private static void reportDrift(String namespace, String configured, String claimed) {
+  // Logs name the dataset, never the connection: a namespace parsed the wrong way could put
+  // user info in the key, so nothing read from it is shown.
+  private static void reportDrift(String label, String configured, String claimed) {
     String message =
         String.format(
             "%s: configured platform instance '%s', registry claim '%s'",
-            namespace, configured, claimed);
+            label, configured, claimed);
     if (REPORTED_DRIFT.size() < MAX_REPORTED_DRIFT && REPORTED_DRIFT.add(message)) {
       log.warn("Platform instance drift (config wins) {}", message);
     } else {
