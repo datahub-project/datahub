@@ -23,13 +23,18 @@ from datahub.configuration.common import (
 from datahub.emitter import rest_emitter
 from datahub.emitter.generic_emitter import MCE_DEPRECATION_MESSAGE, warn_mce_deprecated
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.response_helper import TraceData
+from datahub.emitter.response_helper import (
+    RejectedProposal,
+    TraceData,
+    parse_rejected_proposals,
+)
 from datahub.emitter.rest_emitter import (
     BATCH_INGEST_MAX_PAYLOAD_LENGTH,
     INGEST_MAX_PAYLOAD_BYTES,
     DataHubRestEmitter,
     DatahubRestEmitter,
     EmitMode,
+    RejectedProposalsError,
     RequestsSessionConfig,
     RestSinkEndpoint,
     ServerConfigFetchError,
@@ -3424,6 +3429,222 @@ class TestAsyncUnlessSyncMarker:
             restli_emitter.emit_mcps([plain], emit_mode=EmitMode.ASYNC)
             payload = json.loads(mock_emit.call_args[0][1])
             assert payload.get("async") == "true"
+
+
+class TestRestliRejectedProposals:
+    """GMS answers a Rest.li batch written without some of its proposals with
+    "success; skipped N invalid proposal(s): <json list>". Released older servers
+    always answer "success"."""
+
+    GOOD_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.good,PROD)"
+    BAD_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.bad,NOT_A_FABRIC)"
+    BATCH_URL = f"{MOCK_GMS_ENDPOINT}/aspects?action=ingestProposalBatch"
+    REASON = "Invalid urn: NOT_A_FABRIC is not an enum symbol; see the log"
+
+    @pytest.fixture(autouse=True)
+    def _warn_by_default(self, monkeypatch):
+        monkeypatch.delenv(
+            "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
+        )
+
+    def _mcps(self) -> list:
+        return [
+            MetadataChangeProposalWrapper(entityUrn=urn, aspect=Status(removed=False))
+            for urn in (self.GOOD_URN, self.BAD_URN)
+        ]
+
+    @staticmethod
+    def _skipped(*entries: tuple, count: Optional[int] = None) -> str:
+        listed = [{"urn": u, "aspectName": a, "reason": r} for u, a, r in entries]
+        return (
+            f"success; skipped {len(entries) if count is None else count} "
+            f"invalid proposal(s): {json.dumps(listed)}"
+        )
+
+    def _skipped_value(self) -> str:
+        return self._skipped((self.BAD_URN, "status", self.REASON))
+
+    def _posts(self, requests_mock: Any) -> int:
+        return sum(1 for r in requests_mock.request_history if r.method == "POST")
+
+    def test_parse_names_each_skipped_proposal(self):
+        # Reasons are free text: one contains "; ", the other quotes a sent proposal.
+        quoting = f"conflicts with; {self.GOOD_URN} status: as sent"
+        value = self._skipped(
+            (self.BAD_URN, "status", self.REASON),
+            (self.GOOD_URN, "datasetProperties", quoting),
+        )
+        assert parse_rejected_proposals(value) == [
+            RejectedProposal(
+                urn=self.BAD_URN, aspect_name="status", reason=self.REASON
+            ),
+            RejectedProposal(
+                urn=self.GOOD_URN, aspect_name="datasetProperties", reason=quoting
+            ),
+        ]
+
+    @pytest.mark.parametrize("value", ["success", None, {"unexpected": "shape"}])
+    def test_parse_plain_success_rejects_nothing(self, value):
+        assert parse_rejected_proposals(value) == []
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "success; skipped something we cannot read",
+            # Free text, as unreleased builds sent it.
+            "success; skipped 1 invalid proposal(s): urn:li:tag:a status: bad",
+            'success; skipped 1 invalid proposal(s): {"urn": "urn:li:tag:a"}',
+        ],
+    )
+    def test_parse_unreadable_value_names_none(self, value):
+        assert parse_rejected_proposals(value) == [
+            RejectedProposal(urn=None, aspect_name=None, reason=value)
+        ]
+
+    def test_parse_counts_proposals_the_response_does_not_list(self):
+        value = self._skipped((self.BAD_URN, "status", "bad"), count=3)
+        rejected = parse_rejected_proposals(value)
+        assert [(r.urn, r.aspect_name) for r in rejected] == [
+            (self.BAD_URN, "status"),
+            (None, None),
+        ]
+
+    def test_rejection_names_urn_and_aspect_together(self):
+        with pytest.raises(ValueError):
+            RejectedProposal(urn=self.BAD_URN, aspect_name=None, reason="bad")
+
+    def test_plain_success_unchanged(self, requests_mock, caplog):
+        requests_mock.post(self.BATCH_URL, json={"value": "success"})
+        emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, openapi_ingestion=False)
+        with caplog.at_level("WARNING"):
+            emitter.emit_mcps(self._mcps(), emit_mode=EmitMode.SYNC_PRIMARY)
+        assert "rejected" not in caplog.text
+
+    def test_response_without_value_is_logged(self, requests_mock, caplog):
+        requests_mock.post(
+            self.BATCH_URL,
+            text="<html>ok</html>",
+            headers={"Content-Type": "text/html"},
+        )
+        emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, openapi_ingestion=False)
+        with caplog.at_level("WARNING"):
+            emitter.emit_mcps(self._mcps(), emit_mode=EmitMode.SYNC_PRIMARY)
+        assert "text/html" in caplog.text
+
+    def test_skipped_proposals_warn_by_default(self, requests_mock, caplog):
+        requests_mock.post(self.BATCH_URL, json={"value": self._skipped_value()})
+        emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, openapi_ingestion=False)
+        with caplog.at_level("WARNING"):
+            emitter.emit_mcps(self._mcps(), emit_mode=EmitMode.SYNC_PRIMARY)
+        assert "rejected 1 proposal(s)" in caplog.text
+        assert self.BAD_URN in caplog.text
+
+    def test_skipped_proposals_raise_when_switched_on(self, requests_mock, monkeypatch):
+        monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "true")
+        requests_mock.post(
+            self.BATCH_URL,
+            [
+                {"json": {"value": self._skipped_value()}},
+                {"json": {"value": "success"}},
+            ],
+        )
+        emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, openapi_ingestion=False)
+        with (
+            patch.object(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 2),
+            pytest.raises(RejectedProposalsError) as exc_info,
+        ):
+            emitter.emit_mcps(self._mcps() * 2, emit_mode=EmitMode.SYNC_PRIMARY)
+
+        # Every chunk is still sent before the error is raised.
+        assert self._posts(requests_mock) == 2
+        assert [(r.urn, r.aspect_name) for r in exc_info.value.rejected] == [
+            (self.BAD_URN, "status")
+        ]
+
+    @pytest.mark.parametrize("fail", [False, True])
+    def test_chunk_rejected_as_a_whole_does_not_stop_later_chunks(
+        self, requests_mock, caplog, fail
+    ):
+        requests_mock.post(
+            self.BATCH_URL,
+            [
+                {"json": {"value": self._skipped_value()}},
+                {
+                    "status_code": 400,
+                    "json": {
+                        "status": 400,
+                        "message": f"Every proposal was rejected: {self.BAD_URN} status: bad",
+                    },
+                },
+                {"json": {"value": "success"}},
+            ],
+        )
+        emitter = DataHubRestEmitter(
+            MOCK_GMS_ENDPOINT,
+            openapi_ingestion=False,
+            fail_on_rejected_proposals=fail,
+        )
+        with (
+            patch.object(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 2),
+            caplog.at_level("WARNING"),
+            pytest.raises(OperationalError) as exc_info,
+        ):
+            emitter.emit_mcps(self._mcps() * 3, emit_mode=EmitMode.SYNC_PRIMARY)
+
+        assert self._posts(requests_mock) == 3
+        # The refused request's own error either way, so callers handle one type,
+        # with the other requests' rejections attached.
+        assert not isinstance(exc_info.value, RejectedProposalsError)
+        assert "Every proposal was rejected" in str(exc_info.value)
+        assert exc_info.value.info["rejected"] == [
+            str(RejectedProposal(self.BAD_URN, "status", self.REASON))
+        ]
+        # The refused request's message is logged once, not given to each proposal.
+        assert caplog.text.count("refused a request of 2 proposal(s)") == 1
+        assert "rejected 1 proposal(s)" in caplog.text
+
+    def test_failed_chunk_keeps_earlier_rejections_in_the_log(
+        self, requests_mock, caplog
+    ):
+        requests_mock.post(
+            self.BATCH_URL,
+            [
+                {"json": {"value": self._skipped_value()}},
+                {"status_code": 500, "json": {"status": 500, "message": "boom"}},
+            ],
+        )
+        emitter = DataHubRestEmitter(MOCK_GMS_ENDPOINT, openapi_ingestion=False)
+        with (
+            patch.object(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 2),
+            caplog.at_level("WARNING"),
+            pytest.raises(OperationalError, match="boom"),
+        ):
+            emitter.emit_mcps(self._mcps() * 2, emit_mode=EmitMode.SYNC_PRIMARY)
+        assert self.BAD_URN in caplog.text
+
+    def test_constructor_choice_reaches_graph_sinks(self, requests_mock, monkeypatch):
+        monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "false")
+        requests_mock.get(
+            f"{MOCK_GMS_ENDPOINT}/config",
+            json={
+                "noCode": "true",
+                "versions": {"acryldata/datahub": {"version": "v1.3.0"}},
+            },
+        )
+        requests_mock.post(self.BATCH_URL, json={"value": self._skipped_value()})
+        emitter = DataHubRestEmitter(
+            MOCK_GMS_ENDPOINT,
+            openapi_ingestion=False,
+            fail_on_rejected_proposals=True,
+        )
+        with (
+            pytest.raises(OperationalError),
+            emitter.to_graph().make_rest_sink(
+                extra_sink_config={"mode": "ASYNC_BATCH"}
+            ) as sink,
+        ):
+            sink.emit_async(self._mcps()[1])
+        assert [f["info"]["urn"] for f in sink.report.failures] == [self.BAD_URN]
 
 
 _MCE_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)"

@@ -13,6 +13,9 @@ import com.linkedin.assertion.FieldValuesFailThresholdType;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.dataset.DatasetFilter;
 import com.linkedin.dataset.DatasetFilterType;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.schema.SchemaFieldSpec;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -96,5 +99,48 @@ public class FieldAssertionMapperTest {
     Assert.assertEquals(
         result.getFieldMetricAssertion().getMetric(),
         com.linkedin.datahub.graphql.generated.FieldMetricType.MEDIAN);
+  }
+
+  @Test
+  public void testTransformFromNewerVersionLeavesOutTheFieldValuesAssertion() throws Exception {
+    // The transform applies before the operator, so the assertion isn't shown without it.
+    FieldAssertionInfo info =
+        new FieldAssertionInfo()
+            .setEntity(new Urn("urn:li:dataset:(urn:li:dataPlatform:foo,bar,baz)"))
+            .setFilter(new DatasetFilter().setType(DatasetFilterType.SQL).setSql("x > 5"))
+            .setType(FieldAssertionType.FIELD_VALUES)
+            .setFieldValuesAssertion(
+                new FieldValuesAssertion()
+                    .setExcludeNulls(true)
+                    .setFailThreshold(
+                        new FieldValuesFailThreshold()
+                            .setType(FieldValuesFailThresholdType.COUNT)
+                            .setValue(0L))
+                    .setField(
+                        new SchemaFieldSpec()
+                            .setPath("path")
+                            .setType("STRING")
+                            .setNativeType("VARCHAR"))
+                    .setOperator(AssertionStdOperator.IS_TRUE)
+                    .setTransform(new FieldTransform().setType(FieldTransformType.LENGTH)));
+    info.getFieldValuesAssertion().getTransform().data().put("type", "TRANSFORM_FROM_NEWER_BUILD");
+
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    try {
+      com.linkedin.datahub.graphql.generated.FieldAssertionInfo result =
+          FieldAssertionMapper.mapFieldAssertionInfo(null, info);
+      Assert.assertNull(result.getFieldValuesAssertion());
+      Assert.assertNotNull(result.getFilter());
+    } finally {
+      UnknownDataHandlingsForTests.reset();
+    }
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    try {
+      Assert.assertThrows(
+          IllegalArgumentException.class,
+          () -> FieldAssertionMapper.mapFieldAssertionInfo(null, info));
+    } finally {
+      UnknownDataHandlingsForTests.reset();
+    }
   }
 }

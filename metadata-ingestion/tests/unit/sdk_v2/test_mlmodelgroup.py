@@ -6,6 +6,7 @@ from unittest import mock
 
 import pytest
 
+from datahub.metadata.schema_classes import EdgeClass
 from datahub.metadata.urns import (
     DataProcessInstanceUrn,
     MlModelGroupUrn,
@@ -109,3 +110,47 @@ def test_client_get_mlmodelgroup_():
     assert result.created == now
     assert result.last_modified == now
     mock_entities.get.assert_called_once_with(group_urn)
+
+
+def test_mlmodelgroup_jobs_linked_in_the_ui() -> None:
+    entity = MLModelGroup(id="my_group", platform="mlflow")
+    ingested = "urn:li:dataProcessInstance:ingested"
+    ui_job = "urn:li:dataProcessInstance:ui_run"
+    other_ui_job = "urn:li:dataProcessInstance:other_ui_run"
+    entity.set_training_jobs([ingested])
+    entity._ensure_model_group_props().trainingJobEdges = [
+        EdgeClass(destinationUrn=ui_job),
+        EdgeClass(destinationUrn=other_ui_job),
+    ]
+
+    assert entity.training_jobs == [ingested, ui_job, other_ui_job]
+
+    entity.add_training_job(ui_job)
+    assert entity.training_jobs == [ingested, ui_job, other_ui_job]
+
+    entity.remove_training_job(other_ui_job)
+    assert entity.training_jobs == [ingested, ui_job]
+
+    entity.set_training_jobs([ingested, ui_job])
+    assert entity.training_jobs == [ingested, ui_job]
+    props = entity._ensure_model_group_props()
+    assert props.trainingJobs == [ingested]
+    assert [edge.destinationUrn for edge in props.trainingJobEdges or []] == [ui_job]
+
+    entity.set_training_jobs([ingested])
+    assert entity.training_jobs == [ingested]
+
+
+def test_mlmodelgroup_job_lists_without_ui_links_are_live() -> None:
+    entity = MLModelGroup(id="my_group", platform="mlflow")
+    job = "urn:li:dataProcessInstance:run"
+    entity.set_training_jobs([])
+    entity.set_downstream_jobs([])
+
+    assert entity.training_jobs is not None
+    assert entity.downstream_jobs is not None
+    entity.training_jobs.append(job)
+    entity.downstream_jobs.append(job)
+
+    assert entity._ensure_model_group_props().trainingJobs == [job]
+    assert entity._ensure_model_group_props().downstreamJobs == [job]

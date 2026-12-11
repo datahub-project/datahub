@@ -134,7 +134,8 @@ public class SearchV3FreshInstallTest {
                 Set::of,
                 FIRST_DEPLOY,
                 harness.buildIndicesConfig,
-                mock(UpdateIndicesService.class)));
+                mock(UpdateIndicesService.class),
+                harness.config.getEntityIndex()));
 
     assertEquals(catchUpResult.result(), DataHubUpgradeState.SUCCEEDED);
     Map<String, String> catchUpState = harness.catchUpState(FIRST_DEPLOY);
