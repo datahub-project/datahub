@@ -4944,6 +4944,23 @@
           },
           "deprecated" : true
         }, {
+          "name" : "downstreamJobs",
+          "type" : {
+            "type" : "array",
+            "items" : "com.linkedin.common.Urn"
+          },
+          "doc" : "List of jobs or process instances (if any) that use the model or group.\nDeprecated! Use downstreamJobEdges instead.",
+          "optional" : true,
+          "Relationship" : {
+            "/*" : {
+              "entityTypes" : [ "dataJob", "dataProcessInstance" ],
+              "isLineage" : true,
+              "isUpstream" : false,
+              "name" : "UsedBy"
+            }
+          },
+          "deprecated" : true
+        }, {
           "name" : "trainingJobEdges",
           "type" : {
             "type" : "array",
@@ -4963,23 +4980,6 @@
               "updatedOn" : "trainingJobEdges/*/lastModified/time"
             }
           }
-        }, {
-          "name" : "downstreamJobs",
-          "type" : {
-            "type" : "array",
-            "items" : "com.linkedin.common.Urn"
-          },
-          "doc" : "List of jobs or process instances (if any) that use the model or group.\nDeprecated! Use downstreamJobEdges instead.",
-          "optional" : true,
-          "Relationship" : {
-            "/*" : {
-              "entityTypes" : [ "dataJob", "dataProcessInstance" ],
-              "isLineage" : true,
-              "isUpstream" : false,
-              "name" : "UsedBy"
-            }
-          },
-          "deprecated" : true
         }, {
           "name" : "downstreamJobEdges",
           "type" : {

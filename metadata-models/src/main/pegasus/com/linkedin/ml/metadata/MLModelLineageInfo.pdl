@@ -23,6 +23,21 @@ record MLModelLineageInfo {
     trainingJobs: optional array[Urn]
 
     /**
+    * List of jobs or process instances (if any) that use the model or group.
+    * Deprecated! Use downstreamJobEdges instead.
+    */
+    @Relationship = {
+        "/*": {
+        "name": "UsedBy",
+        "entityTypes": [ "dataJob", "dataProcessInstance" ],
+        "isLineage": true,
+        "isUpstream": false
+        }
+    }
+    @deprecated
+    downstreamJobs: optional array[Urn]
+
+    /**
     * Jobs or process instances (if any) used to train the model or group.
     */
     @Relationship = {
@@ -38,21 +53,6 @@ record MLModelLineageInfo {
         }
     }
     trainingJobEdges: optional array[Edge]
-
-    /**
-    * List of jobs or process instances (if any) that use the model or group.
-    * Deprecated! Use downstreamJobEdges instead.
-    */
-    @Relationship = {
-        "/*": {
-        "name": "UsedBy",
-        "entityTypes": [ "dataJob", "dataProcessInstance" ],
-        "isLineage": true,
-        "isUpstream": false
-        }
-    }
-    @deprecated
-    downstreamJobs: optional array[Urn]
 
     /**
     * Jobs or process instances (if any) that use the model or group.

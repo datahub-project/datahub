@@ -133,3 +133,18 @@ def test_mlmodelgroup_jobs_linked_in_the_ui() -> None:
 
     entity.set_training_jobs([ingested])
     assert entity.training_jobs == [ingested]
+
+
+def test_mlmodelgroup_job_lists_without_ui_links_are_live() -> None:
+    entity = MLModelGroup(id="my_group", platform="mlflow")
+    job = "urn:li:dataProcessInstance:run"
+    entity.set_training_jobs([])
+    entity.set_downstream_jobs([])
+
+    assert entity.training_jobs is not None
+    assert entity.downstream_jobs is not None
+    entity.training_jobs.append(job)
+    entity.downstream_jobs.append(job)
+
+    assert entity._ensure_model_group_props().trainingJobs == [job]
+    assert entity._ensure_model_group_props().downstreamJobs == [job]

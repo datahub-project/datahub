@@ -149,8 +149,10 @@ def merge_ml_jobs(
 ) -> Optional[List[str]]:
     """Ingestion writes an ML model's jobs to the deprecated URN lists and the UI writes
     them as edges, so a reader needs both."""
-    if urns is None and edges is None:
-        return None
+    if not edges:
+        # The stored list itself, so callers that append to it keep saving, as before
+        # the edge lists existed.
+        return urns
     return list(
         dict.fromkeys([*(urns or []), *(edge.destinationUrn for edge in edges or [])])
     )
