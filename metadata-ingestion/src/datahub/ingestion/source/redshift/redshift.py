@@ -1,6 +1,7 @@
 import logging
 from collections import defaultdict
-from typing import Dict, Iterable, List, Optional, Type, Union
+from contextlib import closing
+from typing import Dict, Iterable, List, Optional, Sequence, Type, Union
 
 import humanfriendly
 
@@ -36,6 +37,11 @@ from datahub.ingestion.api.source_helpers import (
     create_dataset_props_patch_builder,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    claim_platform_instance_connections,
+    read_fingerprint_or_report,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationHandler,
     classification_workunit_processor,
@@ -63,6 +69,9 @@ from datahub.ingestion.source.redshift.redshift_schema import (
 )
 from datahub.ingestion.source.redshift.report import RedshiftReport
 from datahub.ingestion.source.redshift.usage import RedshiftUsageExtractor
+from datahub.ingestion.source.sql.sql_connection_claims import (
+    build_sql_connection_claims,
+)
 from datahub.ingestion.source.sql.sql_types import resolve_postgres_modified_type
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
@@ -325,6 +334,33 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         config = RedshiftConfig.model_validate(config_dict)
         return cls(config, ctx)
 
+    def _build_connection_claims(self) -> Sequence[ConnectionClaim]:
+        def read_namespace_id() -> Optional[str]:
+            # On a connection of its own, so a failing or slow query cannot leave the
+            # ingestion connection in a bad state. The namespace id is the same for a
+            # provisioned cluster and a serverless workgroup, survives endpoint
+            # changes and needs no grant.
+            with closing(RedshiftSource.get_redshift_connection(self.config)) as conn:
+                namespace = RedshiftDataDictionary.get_query_result(
+                    conn, "select current_namespace"
+                ).fetchone()
+            if namespace and namespace[0]:
+                return f"redshift:namespace:{namespace[0]}".lower()
+            return None
+
+        # This source connects to host_port without SQLAlchemy and never reads
+        # sqlalchemy_uri; with one set and no connected URL nothing would be claimed.
+        return build_sql_connection_claims(
+            self.config.model_copy(update={"sqlalchemy_uri": None}),
+            "redshift",
+            self.report.platform_instance_claims,
+            fingerprints=read_fingerprint_or_report(
+                self.report.platform_instance_claims,
+                "current_namespace",
+                read_namespace_id,
+            ),
+        )
+
     @staticmethod
     def get_redshift_connection(
         config: RedshiftConfig,
@@ -423,6 +459,14 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         if connection is None:
             # If we failed to establish a connection, short circuit the connector.
             return
+
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            self._build_connection_claims,
+            "Redshift",
+            enabled=self.config.claim_platform_instance_connections,
+        )
 
         database = self.config.database
         logger.info(f"Processing db {database}")

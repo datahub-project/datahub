@@ -15,6 +15,32 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Spark and OpenLineage lineage can pick up the platform instance of the tables it reads and writes ([#21915](https://github.com/datahub-project/datahub/pull/21915))
+
+**Affected:** Spark jobs that send lineage with the DataHub Spark agent and the REST emitter, and
+tools that send OpenLineage events to DataHub's OpenLineage endpoint.
+
+**Before:** a dataset these jobs read or wrote got the platform instance and env from the job's own
+settings only. A table that the job's settings did not map got no platform instance and the job's
+env, usually `PROD`.
+
+**Now:** for a table the job's settings map to no platform instance, DataHub uses the instance that
+the table's own ingestion source recorded for that server, and that source's env when the job does
+not set one itself. Lineage then points at the tables that source ingested instead of at empty
+placeholder datasets. Instances and envs the job sets itself still win. The OpenLineage endpoint
+uses a recorded instance only when the token that sent the event can read it.
+
+The next run of a job writes its lineage with the new dataset URNs. By default it replaces the job's
+inputs and outputs, so the edges to the old URNs go away. With patch mode on
+(`spark.datahub.patch.enabled` in Spark, `DATAHUB_OPENLINEAGE_USE_PATCH` on GMS), the new edges are
+added next to the old ones, which stay until you remove them. Either way, the old placeholder
+datasets are not deleted.
+
+**What to do:** nothing, to take the new behavior. To keep the old one, set
+`spark.datahub.metadata.dataset.resolvePlatformInstancesFromRegistry` to `false` in the Spark job,
+and `DATAHUB_OPENLINEAGE_RESOLVE_PLATFORM_INSTANCES_FROM_REGISTRY=false` on GMS for the OpenLineage
+endpoint.
+
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 **Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.

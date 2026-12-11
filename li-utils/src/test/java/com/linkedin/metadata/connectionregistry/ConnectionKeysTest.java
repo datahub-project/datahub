@@ -1,6 +1,7 @@
 package com.linkedin.metadata.connectionregistry;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -8,6 +9,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 import org.testng.annotations.Test;
 
 public class ConnectionKeysTest {
@@ -43,7 +46,81 @@ public class ConnectionKeysTest {
     }
   }
 
+  @Test
+  public void testNormalizeNamespaceMatchesSharedVectors() throws IOException {
+    JsonNode namespaces = readJson(VECTORS).get("namespaces");
+    assertTrue(namespaces.size() > 0);
+    for (JsonNode vector : namespaces) {
+      assertEquals(
+          ConnectionKeys.normalizeNamespace(
+              vector.get("input").asText(), textOrNull(vector, "platform")),
+          textOrNull(vector, "expected"),
+          vector.toString());
+    }
+  }
+
+  @Test
+  public void testEveryFormConsumersSeeLandsOnAClaim() throws IOException {
+    for (JsonNode account : readJson(VECTORS).get("accounts")) {
+      String platform = account.get("platform").asText();
+      Set<String> claims = new HashSet<>();
+      account.get("claims").forEach(claim -> claims.add(claim.asText()));
+      // A claim must already be canonical, or a consumer's normalized form could never match it.
+      for (String claim : claims) {
+        assertEquals(ConnectionKeys.normalizeNamespace(claim, platform), claim, claim);
+      }
+      for (JsonNode seen : account.get("seen")) {
+        assertTrue(
+            claims.contains(ConnectionKeys.normalizeNamespace(seen.asText(), platform)),
+            account.get("name").asText() + ": " + seen.asText());
+      }
+    }
+  }
+
+  @Test
+  public void testEveryDatabaseOnAServerSharesItsKey() {
+    // A platform instance is the server; dataset names already tell its databases apart.
+    ConnectionKeys.ConnectionKey app =
+        ConnectionKeys.connectionKey("jdbc:postgresql://pg.internal:5432/app", null);
+    ConnectionKeys.ConnectionKey billing =
+        ConnectionKeys.connectionKey("jdbc:postgresql://pg.internal:5432/billing", null);
+    ConnectionKeys.ConnectionKey server = ConnectionKeys.connectionKey("PG.internal", "postgres");
+
+    assertEquals(app, billing);
+    assertEquals(app, server);
+    assertEquals(app.id(), ConnectionKeys.connectionId("postgres", "postgres://pg.internal:5432"));
+  }
+
+  @Test
+  public void testAddressesTooLongToReadGetNoKeyRatherThanAnError() {
+    assertNull(
+        ConnectionKeys.normalizeNamespace("mysql://db.example.com:" + "9".repeat(5000), null));
+    assertNull(
+        ConnectionKeys.normalizeNamespace(
+            "sqlserver://db.example.com;portNumber=" + "9".repeat(5000), null));
+    // A long braced value once overflowed the stack in the property pattern.
+    assertEquals(
+        ConnectionKeys.normalizeNamespace(
+            "sqlserver://db.example.com;password={" + "a".repeat(100_000) + "}", null),
+        "mssql://db.example.com:1433");
+  }
+
+  private static String textOrNull(JsonNode node, String field) {
+    JsonNode value = node.get(field);
+    return value == null || value.isNull() ? null : value.asText();
+  }
+
   private static JsonNode readJson(Path path) throws IOException {
     return new ObjectMapper().readTree(Files.readString(path));
+  }
+
+  /** Addresses reach GMS in OpenLineage events, so a long one must not cost quadratic time. */
+  @Test(timeOut = 5000)
+  public void testLongAddressesAreReadInLinearTime() {
+    assertNull(ConnectionKeys.normalizeNamespace("mysql://" + "@".repeat(1_000_000), "mysql"));
+    assertEquals(
+        ConnectionKeys.normalizeNamespace(
+            "db.example.com;" + "/user=".repeat(200_000) + "@", "postgres"),
+        "postgres://db.example.com:5432");
   }
 }

@@ -60,6 +60,8 @@ import io.datahubproject.openlineage.dataset.DatahubJob;
 import io.datahubproject.openlineage.dataset.HdfsPathDataset;
 import io.datahubproject.openlineage.dataset.HdfsPlatform;
 import io.datahubproject.openlineage.dataset.PathSpec;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
+import io.datahubproject.openlineage.registry.PlatformInstanceResolution;
 import io.datahubproject.openlineage.utils.DatahubUtils;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageClientUtils;
@@ -264,19 +266,35 @@ public class OpenLineageToDataHub {
     // Resolve the per-connection detail once; both platform_instance and env key off it.
     ConnectionInstanceDetail connectionDetail =
         connectionKey == null ? null : mappingConfig.getConnectionInstanceMap().get(connectionKey);
-    if (!mappingConfig.getConnectionInstanceMap().isEmpty()) {
+    if (!mappingConfig.getConnectionInstanceMap().isEmpty() && log.isDebugEnabled()) {
       // Surface every connection-key lookup so a configured `connections` entry that never matches
       // an emitted namespace (trailing slash, omitted port, sqlserver:// vs mssql, case when
       // lowerCaseUrns is off, or an authority-less namespace like hive/bigquery) is diagnosable —
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
+      // The namespace can carry user:password@, so the dataset is named instead.
       log.debug(
-          "Connection-instance lookup: namespace={} -> key={} -> matched={}",
-          namespace,
-          connectionKey,
+          "Connection-instance lookup for {} dataset {}: matched={}",
+          platform,
+          datasetName,
           connectionDetail != null);
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
-    String env = getEnv(mappingConfig, platform, connectionDetail);
+    PlatformInstanceResolution.ResolvedEnv resolvedEnv =
+        getEnv(mappingConfig, platform, connectionDetail);
+    String env = resolvedEnv.value();
+    PlatformInstanceRegistry registry = mappingConfig.getPlatformInstanceRegistry();
+    if (registry != null && connectionKey != null) {
+      PlatformInstanceResolution.Result resolved =
+          PlatformInstanceResolution.resolve(
+              registry,
+              connectionKey,
+              platform,
+              platformInstance,
+              resolvedEnv,
+              platform + " dataset " + datasetName);
+      platformInstance = resolved.platformInstance();
+      env = resolved.env();
+    }
     DatasetUrn urn = DatahubUtils.createDatasetUrn(platform, platformInstance, datasetName, env);
     return Optional.of(urn);
   }
@@ -312,12 +330,12 @@ public class OpenLineageToDataHub {
     return null;
   }
 
-  /** A FabricType value or a registered custom environment. */
-  private static String getEnv(
+  // The env, and whether config set it: a registry claim may only replace a defaulted env.
+  private static PlatformInstanceResolution.ResolvedEnv getEnv(
       DatahubOpenlineageConfig mappingConfig, String platform, ConnectionInstanceDetail detail) {
     if (detail != null && detail.getEnvName().isPresent()) {
       // env is validated at config-load time, so it is used directly here.
-      return detail.getEnvName().get();
+      return new PlatformInstanceResolution.ResolvedEnv(detail.getEnvName().get(), true);
     }
     if (mappingConfig.getPathSpecs() != null
         && mappingConfig.getPathSpecs().containsKey(platform)) {
@@ -327,14 +345,16 @@ public class OpenLineageToDataHub {
           // Built-in values only, as before: an unknown value is ignored rather than used as a
           // custom env, so a misconfigured path spec keeps falling back to the job env.
           try {
-            return FabricType.valueOf(pathSpec.getEnv().get()).name();
+            return new PlatformInstanceResolution.ResolvedEnv(
+                FabricType.valueOf(pathSpec.getEnv().get()).name(), true);
           } catch (IllegalArgumentException e) {
             log.warn("Invalid environment value: {}", pathSpec.getEnv().get());
           }
         }
       }
     }
-    return mappingConfig.getEnv();
+    return new PlatformInstanceResolution.ResolvedEnv(
+        mappingConfig.getEnv(), mappingConfig.isEnvExplicit());
   }
 
   private static String getPlatformInstance(
