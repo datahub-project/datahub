@@ -56,7 +56,11 @@ jobs:
       - name: Compute CI decisions
         id: ci
         env:
-          BASE_REF: ${{ github.base_ref || 'master' }}
+          # The PR's own base branch, read from the event payload. On stacked PRs
+          # (based on another feature branch) github.base_ref resolved to master,
+          # so the diff covered every PR below this one in the stack and ran the
+          # full suite, here and in connector-tests.
+          BASE_REF: ${{ github.event.pull_request.base.ref || github.base_ref || 'master' }}
           EVENT_NAME: ${{ github.event_name }}
           FORCE_ALL: ${{ steps.label-check.outputs.force_all }}
         run: |
@@ -64,6 +68,7 @@ jobs:
           if [ "$EVENT_NAME" != "pull_request" ] || [ "$FORCE_ALL" = "true" ]; then
             python metadata-ingestion/scripts/selective_ci_checks.py --force-all
           else
+            echo "Computing CI decisions against origin/${BASE_REF}"
             python metadata-ingestion/scripts/selective_ci_checks.py \
               --base-ref "$BASE_REF"
           fi

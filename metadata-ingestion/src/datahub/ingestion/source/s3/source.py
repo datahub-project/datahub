@@ -258,6 +258,7 @@ def classify_s3_endpoint(endpoint_url: Optional[str]) -> S3EndpointKind:
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class S3Source(StatefulIngestionSourceBase):
     source_config: DataLakeSourceConfig
     report: DataLakeSourceReport

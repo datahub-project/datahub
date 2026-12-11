@@ -1123,11 +1123,14 @@ class GlueSource(StatefulIngestionSourceBase):
                 message="A Lake Formation resource link's owning catalog is not in "
                 "catalog_to_platform_instance, or is mapped to the same platform_instance/env as "
                 "the ingesting catalog, so the shared table resolves to the link's own URN and no "
-                "upstream lineage or owner schema is emitted for it. Map the owning account "
-                "(arn:<partition>:glue:<region>:<account_id>) in catalog_to_platform_instance to "
-                "the platform_instance/env its own Glue ingestion uses. If both ingestions use "
-                "the same instance and env, give one of them a distinct platform_instance or "
-                "rename the link.",
+                "upstream edge to the owner or owner schema is emitted for it. A link to a view "
+                "instead gets lineage parsed from the view's SQL under this source's "
+                "platform_instance, which can name datasets that do not exist. Map the owning "
+                "account (arn:<partition>:glue:<region>:<account_id>) in "
+                "catalog_to_platform_instance to the platform_instance/env its own Glue ingestion "
+                "uses; for a link to a view, this also replaces the parsed lineage with an edge to "
+                "the owner view. If both ingestions use the same instance and env, give one of "
+                "them a distinct platform_instance or rename the link.",
                 context=f"{dataset_urn} -> owning catalog {target.get('CatalogId')}",
             )
             return None
@@ -2644,7 +2647,12 @@ class GlueSource(StatefulIngestionSourceBase):
             platform_instance=resolved.platform_instance,
         )
 
-        yield from self._extract_record(dataset_urn, table, full_table_name)
+        # Computed once: it bumps counters and reports warnings, and it decides below
+        # whether a resource link to a view has its SQL parsed.
+        link_owner_urn = self._resource_link_upstream_urn(table, dataset_urn)
+        yield from self._extract_record(
+            dataset_urn, table, full_table_name, resource_link_owner_urn=link_owner_urn
+        )
 
         is_view = table.get("TableType") == self._VIRTUAL_VIEW_TABLE_TYPE
 
@@ -2666,7 +2674,11 @@ class GlueSource(StatefulIngestionSourceBase):
                     viewLogic=view_definition.sql if view_definition else "",
                 ),
             ).as_workunit()
-            if view_definition and self.aggregator:
+            # Skip resource links that got a COPY edge to the owner. upstreamLineage is
+            # written as a whole aspect, so the aggregator's parsed lineage (resolved under
+            # this catalog's instance) would replace that edge rather than add to it. The
+            # owner's own ingestion parses the SQL.
+            if view_definition and self.aggregator and link_owner_urn is None:
                 # Glue is a two-level namespace (database.table); the view's Glue
                 # database is the default schema for resolving unqualified tables.
                 # Parse with the view's own dialect (Trino for Athena/Presto views,
@@ -2786,7 +2798,11 @@ class GlueSource(StatefulIngestionSourceBase):
                     self.report.num_dataset_to_dataset_edges_in_job += 1
 
     def _extract_record(
-        self, dataset_urn: str, table: Dict, table_name: str
+        self,
+        dataset_urn: str,
+        table: Dict,
+        table_name: str,
+        resource_link_owner_urn: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         """Extract and yield metadata work units for a Glue table."""
         logger.debug(
@@ -2921,9 +2937,7 @@ class GlueSource(StatefulIngestionSourceBase):
             dataset_urn,
             dataset_properties,
             schema_metadata,
-            resource_link_owner_urn=self._resource_link_upstream_urn(
-                table, dataset_urn
-            ),
+            resource_link_owner_urn=resource_link_owner_urn,
         )
 
         # Add profile if enabled

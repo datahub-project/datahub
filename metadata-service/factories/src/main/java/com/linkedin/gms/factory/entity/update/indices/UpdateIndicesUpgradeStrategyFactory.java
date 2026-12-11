@@ -2,9 +2,9 @@ package com.linkedin.gms.factory.entity.update.indices;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.client.SystemEntityClient;
-import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.search.ElasticSearchServiceFactory;
 import com.linkedin.metadata.boot.BootstrapStep;
+import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultStore;
 import com.linkedin.metadata.entity.upgrade.EntityClientUpgradeResultStore;
@@ -52,7 +52,7 @@ public class UpdateIndicesUpgradeStrategyFactory {
       @Qualifier("systemOperationContext") OperationContext systemOpContext,
       GitVersion gitVersion,
       @Value("#{systemEnvironment['DATAHUB_REVISION'] ?: '0'}") String revision,
-      final ConfigurationProvider configProvider) {
+      final ElasticSearchConfiguration elasticSearchConfiguration) {
 
     final DataHubUpgradeResultStore upgradeResultStore =
         new EntityClientUpgradeResultStore(systemEntityClient);
@@ -64,11 +64,14 @@ public class UpdateIndicesUpgradeStrategyFactory {
 
     return IncrementalReindexWriteTargets.fromUpgradeResult(
         new IncrementalReindexWriteTargets.StateSource(
-            systemOpContext, upgradeResultStore, upgradeIdUrn),
+            systemOpContext,
+            upgradeResultStore,
+            upgradeIdUrn,
+            elasticSearchConfiguration.getEntityIndex()),
         (indexName, startTimeMillis) ->
             persistDualWriteStartTime(
                 upgradeResultStore, systemOpContext, upgradeIdUrn, indexName, startTimeMillis),
-        configProvider.getElasticSearch().getBuildIndices().isRollbackDualWriteEnabled());
+        elasticSearchConfiguration.getBuildIndices().isRollbackDualWriteEnabled());
   }
 
   @Bean("updateIndicesUpgradeStrategy")
