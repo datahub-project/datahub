@@ -183,6 +183,8 @@ Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.10
 
 `propose_create_glossary_term` _(DataHub Cloud only)_ — Submit a proposal to create a new glossary term, pending approval.
 
+`propose_create_domain` / `propose_create_data_product` _(DataHub Cloud only)_ — Submit a proposal to create a domain, or a data product in an existing domain, pending approval by a steward. If a domain with the same name already exists under the same parent, nothing is proposed and the existing domain is returned.
+
 `propose_lifecycle_stage` _(DataHub Cloud only)_ — Submit a proposal to change an entity's lifecycle stage, pending approval.
 
 `accept_or_reject_proposals` _(DataHub Cloud only)_ — Accept or reject pending metadata change proposals.
