@@ -903,7 +903,9 @@ class TestRestSinkRejectedProposals:
     def test_refused_request_gives_each_record_a_short_reason(
         self, requests_mock, monkeypatch
     ):
-        other_errors = "; ".join(f"urn:li:tag:t{i} status: {'x' * 500}" for i in range(9))
+        other_errors = "; ".join(
+            f"urn:li:tag:t{i} status: {'x' * 500}" for i in range(9)
+        )
         report, callback = self._send(
             requests_mock,
             monkeypatch,
@@ -921,6 +923,55 @@ class TestRestSinkRejectedProposals:
             assert failure["info"]["rejected"] == [
                 f"{failure['info']['urn']} status: {REFUSED_REQUEST_REASON}"
             ]
+
+    @staticmethod
+    def _key_only(urn: str) -> models.MetadataChangeProposalClass:
+        # Sent without a urn: GMS derives it from the key aspect.
+        return models.MetadataChangeProposalClass(
+            entityType="dataset",
+            changeType="UPSERT",
+            entityKeyAspect=models.GenericAspectClass(
+                contentType="application/json", value=b"{}"
+            ),
+        )
+
+    def test_refused_request_fails_a_record_without_urn(
+        self, requests_mock, monkeypatch
+    ):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN],
+            lambda sent: "Every proposal was rejected: bad key",
+            make_record=self._key_only,
+            status_code=400,
+        )
+
+        assert report.total_records_written == 0
+        callback.on_failure.assert_called_once()
+        assert len(report.failures) == 1
+        assert len(report.warnings) == 0
+
+    @pytest.mark.parametrize("without_urn", [False, True])
+    def test_unconfirmed_record_does_not_spill_to_another_request(
+        self, requests_mock, monkeypatch, without_urn
+    ):
+        # Two records with the same urn (or both without one) go out in separate
+        # requests; only the second request has a rejection naming nothing.
+        monkeypatch.setattr(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 1)
+        answers = iter(["success", "success; skipped 1 invalid proposal(s): ???"])
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.GOOD_URN],
+            lambda sent: next(answers),
+            make_record=self._key_only if without_urn else None,
+        )
+
+        assert self._posts(requests_mock) == 2
+        assert report.total_records_written == 1
+        callback.on_success.assert_called_once()
+        callback.on_failure.assert_called_once()
 
     def test_unmatched_rejection_leaves_only_its_request_unconfirmed(
         self, requests_mock, monkeypatch

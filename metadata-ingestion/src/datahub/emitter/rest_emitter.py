@@ -11,7 +11,7 @@ import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from enum import auto
+from enum import IntEnum, auto
 from json.decoder import JSONDecodeError
 from typing import (
     TYPE_CHECKING,
@@ -22,7 +22,6 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
-    Set,
     Tuple,
     Type,
     Union,
@@ -531,17 +530,28 @@ REFUSED_REQUEST_REASON = (
 )
 
 
+class ProposalOutcome(IntEnum):
+    """What GMS did with one proposal; a higher value is worse."""
+
+    WRITTEN = 0
+    # Its request had a rejection that names none of its proposals.
+    UNCONFIRMED = 1
+    # GMS left it out of a request it wrote.
+    REJECTED = 2
+    # GMS refused its request as a whole (a 400), so nothing of it was written.
+    REFUSED = 3
+
+
 @dataclass
 class RestliBatchResult:
     trace_data: List[TraceData]
-    # Proposals GMS left out of requests it wrote. A rejection naming no proposal
-    # (urn None) leaves every proposal of its request unconfirmed.
+    # One per proposal sent, in order.
+    outcomes: List[ProposalOutcome] = field(default_factory=list)
+    # Proposals GMS left out of requests it wrote; one naming no proposal (urn
+    # None) leaves its request's proposals unconfirmed.
     rejected: List[RejectedProposal] = field(default_factory=list)
-    # The urns sent in requests with a rejection that names no proposal it was
-    # sent, None standing for a proposal sent without one.
-    unconfirmed_urns: Set[Optional[str]] = field(default_factory=set)
-    # Proposals of requests GMS refused as a whole (a 400), so nothing of them was
-    # written; such a request has always failed the call.
+    # Proposals of requests GMS refused as a whole; such a request has always
+    # failed the call.
     refused: List[RejectedProposal] = field(default_factory=list)
     # The error of the first refused request.
     refused_error: Optional[OperationalError] = None
@@ -1226,7 +1236,7 @@ class DataHubRestEmitter(Closeable, Emitter):
         if self._openapi_ingestion:
             return RestliBatchResult(
                 trace_data=self._emit_openapi_mcps(mcps, emit_mode, wait_timeout),
-                rejected=[],
+                outcomes=[ProposalOutcome.WRITTEN] * len(mcps),
             )
         return self._emit_restli_mcps(mcps, emit_mode)
 
@@ -1389,6 +1399,8 @@ class DataHubRestEmitter(Closeable, Emitter):
 
         result = RestliBatchResult(trace_data=[])
         for chunk_index, (mcp_obj_chunk, mcp_chunk) in enumerate(chunks, start=1):
+            # Chunks hold consecutive mcps, so this chunk's outcomes are appended next.
+            outcomes = [ProposalOutcome.WRITTEN] * len(mcp_chunk)
             # TODO: We're calling json.dumps on each MCP object twice, once to estimate
             # the size when chunking, and again for the actual request.
             payload_dict: dict = {
@@ -1412,18 +1424,20 @@ class DataHubRestEmitter(Closeable, Emitter):
                 )
                 if result.refused_error is None:
                     result.refused_error = e
-                for mcp in mcp_chunk:
-                    if mcp.entityUrn is None or mcp.aspectName is None:
-                        # Can't be named; it is at least not confirmed as written.
-                        result.unconfirmed_urns.add(mcp.entityUrn)
-                    else:
-                        result.refused.append(
-                            RejectedProposal(
-                                urn=mcp.entityUrn,
-                                aspect_name=mcp.aspectName,
-                                reason=REFUSED_REQUEST_REASON,
-                            )
-                        )
+                result.outcomes.extend([ProposalOutcome.REFUSED] * len(mcp_chunk))
+                result.refused.extend(
+                    RejectedProposal(
+                        urn=mcp.entityUrn,
+                        aspect_name=mcp.aspectName,
+                        reason=REFUSED_REQUEST_REASON,
+                    )
+                    if mcp.entityUrn is not None and mcp.aspectName is not None
+                    # A proposal sent without a urn, identified by its key aspect.
+                    else RejectedProposal(
+                        urn=None, aspect_name=None, reason=REFUSED_REQUEST_REASON
+                    )
+                    for mcp in mcp_chunk
+                )
                 continue
             except Exception:
                 _log_rejected_before_failure(result.rejected)
@@ -1446,15 +1460,26 @@ class DataHubRestEmitter(Closeable, Emitter):
             )
             if data is not None:
                 result.trace_data.append(data)
-            sent = {(mcp.entityUrn, mcp.aspectName) for mcp in mcp_chunk}
             for r in parse_rejected_proposals(_restli_response_value(response)):
-                if r.urn is not None and (r.urn, r.aspect_name) not in sent:
-                    # Names a proposal this request didn't send (say, a urn GMS
-                    # spells differently), so it could be any of them.
+                named = [
+                    i
+                    for i, mcp in enumerate(mcp_chunk)
+                    if r.urn is not None
+                    and (mcp.entityUrn, mcp.aspectName) == (r.urn, r.aspect_name)
+                ]
+                if not named:
+                    # Names no proposal this request sent (say, a urn GMS spells
+                    # differently), so it could be any of them.
                     r = RejectedProposal(urn=None, aspect_name=None, reason=str(r))
-                if r.urn is None:
-                    result.unconfirmed_urns.update(mcp.entityUrn for mcp in mcp_chunk)
+                    named = list(range(len(mcp_chunk)))
+                    outcome = ProposalOutcome.UNCONFIRMED
+                else:
+                    # Two proposals with the same urn and aspect both match.
+                    outcome = ProposalOutcome.REJECTED
+                for i in named:
+                    outcomes[i] = max(outcomes[i], outcome)
                 result.rejected.append(r)
+            result.outcomes.extend(outcomes)
 
         return result
 
