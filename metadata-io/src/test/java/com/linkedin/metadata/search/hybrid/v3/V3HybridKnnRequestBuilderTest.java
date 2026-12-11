@@ -1,6 +1,9 @@
 package com.linkedin.metadata.search.hybrid.v3;
 
 import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertThrows;
@@ -9,8 +12,11 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.config.search.ModelEmbeddingConfig;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.elasticsearch.shim.KnnSearchRequest;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ValidationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.time.Duration;
 import java.util.List;
@@ -105,6 +111,44 @@ public class V3HybridKnnRequestBuilderTest {
     assertThrows(IllegalArgumentException.class, () -> V3HybridKnnRequestBuilder.vectorField(" "));
   }
 
+  @Test
+  public void testRerankDedupesASharedIndex() {
+    SemanticSearchConfiguration config = semanticSearch(true);
+    config.setEnabledEntities(Set.of("dataset", "chart"));
+    V3HybridKnnRequestBuilder rerank = new V3HybridKnnRequestBuilder(config);
+    EntityRegistry registry = TestOperationContexts.defaultEntityRegistry();
+    EntitySpec dataset = spy(registry.getEntitySpec("dataset"));
+    EntitySpec chart = spy(registry.getEntitySpec("chart"));
+    doReturn("primary").when(dataset).getSearchGroup();
+    doReturn("primary").when(chart).getSearchGroup();
+    EntityRegistry pinned = spy(registry);
+    doReturn(dataset).when(pinned).getEntitySpec(argThat("dataset"::equalsIgnoreCase));
+    doReturn(chart).when(pinned).getEntitySpec(argThat("chart"::equalsIgnoreCase));
+    OperationContext shared =
+        TestOperationContexts.systemContextNoSearchAuthorization(
+            () -> pinned,
+            null,
+            null,
+            () -> ValidationContext.builder().alternateValidation(true).build());
+
+    KnnSearchRequest request =
+        rerank
+            .build(
+                shared,
+                List.of("dataset", "chart"),
+                MODEL_KEY,
+                new float[] {0.1f, 0.2f},
+                List.of(DOC_A),
+                List.of("urn"),
+                TIMEOUT)
+            .orElseThrow();
+
+    assertFalse(request.indexName().contains(","));
+    assertEquals(
+        request.indexName(),
+        shared.getSearchContext().getIndexConvention().getEntityIndexNameV3(shared, "primary"));
+  }
+
   private KnnSearchRequest build(
       V3HybridKnnRequestBuilder builder, List<String> entityNames, List<Urn> urns) {
     return builder
@@ -139,7 +183,10 @@ public class V3HybridKnnRequestBuilderTest {
   }
 
   public static SemanticSearchConfiguration semanticSearch(boolean enabled) {
-    return new SemanticSearchConfiguration(
-        enabled, Set.of("document"), Map.of(MODEL_KEY, new ModelEmbeddingConfig()), null);
+    SemanticSearchConfiguration config = new SemanticSearchConfiguration();
+    config.setEnabled(enabled);
+    config.setEnabledEntities(Set.of("document"));
+    config.setModels(Map.of(MODEL_KEY, new ModelEmbeddingConfig()));
+    return config;
   }
 }

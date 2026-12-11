@@ -1,11 +1,13 @@
 package com.linkedin.datahub.graphql;
 
+import static com.linkedin.datahub.graphql.GmsGraphQLEngine.interfaceSchemaFiles;
 import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContext;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertTrue;
 
+import com.google.common.collect.Iterables;
 import com.linkedin.common.VersionedUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -86,11 +88,13 @@ public class MapperReadsCoveredByAnnotationsTest {
     "module.graphql",
     "patch.graphql",
     "settings.graphql",
+    "mcp.graphql",
     "files.graphql",
     "documents.graphql",
     "metrics.graphql",
     "runs.graphql",
     "lifecycle.graphql",
+    "customFabricType.graphql",
     "dataProduct.graphql",
     "api.graphql",
     "repository.graphql"
@@ -110,7 +114,7 @@ public class MapperReadsCoveredByAnnotationsTest {
     SchemaParser parser = new SchemaParser();
     TypeDefinitionRegistry typeRegistry = new TypeDefinitionRegistry();
     ClassLoader cl = Thread.currentThread().getContextClassLoader();
-    for (String file : SCHEMA_FILES) {
+    for (String file : Iterables.concat(List.of(SCHEMA_FILES), interfaceSchemaFiles())) {
       try (InputStream is = cl.getResourceAsStream(file)) {
         String sdl =
             IOUtils.toString(Objects.requireNonNull(is, "Missing " + file), StandardCharsets.UTF_8);
@@ -531,6 +535,13 @@ public class MapperReadsCoveredByAnnotationsTest {
             (c, ctx) ->
                 new com.linkedin.datahub.graphql.types.tag.TagType(c)
                     .batchLoad(List.of("urn:li:tag:guard"), ctx)));
+    cases.add(
+        new Case(
+            "CustomFabricType",
+            "urn:li:customFabricType:GUARD_ENV",
+            (c, ctx) ->
+                new com.linkedin.datahub.graphql.types.customfabrictype.CustomFabricTypeType(c)
+                    .batchLoad(List.of("urn:li:customFabricType:GUARD_ENV"), ctx)));
     cases.add(
         new Case(
             "DataHubPageTemplate",

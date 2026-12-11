@@ -8,6 +8,7 @@ from typing import Dict, Iterable, List, Optional, Tuple, Union
 import sqlglot
 import sqlglot.errors
 import sqlglot.optimizer.eliminate_ctes
+from sqlglot.tokens import TokenType
 
 from datahub.configuration.env_vars import get_sql_parse_cache_size
 from datahub.sql_parsing.fingerprint_utils import generate_hash
@@ -355,6 +356,15 @@ def generalize_query(expression: sqlglot.exp.ExpOrStr, dialect: DialectOrStr) ->
     ) -> Optional[sqlglot.exp.Expression]:
         node.comments = None
 
+        if isinstance(node, sqlglot.exp.Is) and node.args.get("negate"):
+            # sqlglot 30.22 keeps Postgres `x IS NOT NULL` as one negated Is, where
+            # earlier versions parsed it as NOT (x IS NULL). The fingerprint is the
+            # query's urn:li:query id on sources without their own query id, so it
+            # keeps the old form.
+            node.set("negate", None)
+            # transform() skips the children of a node it replaces, so strip the
+            # literals inside the Is here.
+            return sqlglot.exp.Not(this=node.transform(_strip_expression, copy=False))
         if isinstance(node, (sqlglot.exp.In, sqlglot.exp.Values)):
             _simplify_node_expressions(node)
         elif isinstance(node, sqlglot.exp.Literal):
@@ -379,6 +389,45 @@ def generalize_query(expression: sqlglot.exp.ExpOrStr, dialect: DialectOrStr) ->
     transformed = expression.transform(_strip_expression, copy=True)
     assert transformed is not None
     return transformed.sql(dialect=dialect)
+
+
+_QUERY_SHAPE_MAX_LENGTH = 300
+
+
+def get_query_shape(sql: str, platform: DialectOrStr) -> Optional[str]:
+    """Describe a query without its data, for reports that leave the source.
+
+    Keywords and punctuation print as written. Names print as <name1>, <name2>, ...,
+    and a repeated name keeps its number. Everything else, values included, prints
+    as ?. Comments are dropped. Returns None if the text does not tokenize.
+    """
+    try:
+        dialect = get_dialect(platform)
+        tokens = dialect.tokenize(sql)
+    except (ValueError, sqlglot.errors.SqlglotError):
+        return None
+
+    keywords = dialect.tokenizer_class.KEYWORDS
+    punctuation = dialect.tokenizer_class.SINGLE_TOKENS
+    names: Dict[str, int] = {}
+    parts = []
+    for token in tokens:
+        if token.token_type in (TokenType.VAR, TokenType.IDENTIFIER):
+            number = names.setdefault(token.text.lower(), len(names) + 1)
+            parts.append(f"<name{number}>")
+        # A value can have the text of a keyword ('DELETE'), so the type must match.
+        elif token.token_type in (
+            keywords.get(token.text.upper()),
+            punctuation.get(token.text),
+        ):
+            parts.append(token.text)
+        else:
+            parts.append("?")
+
+    shape = " ".join(parts)
+    if len(shape) > _QUERY_SHAPE_MAX_LENGTH:
+        return f"{shape[:_QUERY_SHAPE_MAX_LENGTH]} ..."
+    return shape
 
 
 def get_query_fingerprint_debug(

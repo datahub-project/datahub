@@ -96,6 +96,29 @@ describe('CodeBlock', () => {
         await waitFor(() => expect(content().querySelector('.token')).not.toBeNull());
     });
 
+    it.each([
+        ['visible', { showLineNumbers: true }],
+        ['hidden', { hideLineNumbers: true }],
+    ])('keeps each wrapped line in one block next to %s line numbers', (_label, lineNumberProps) => {
+        renderCodeBlock(
+            <CodeBlock
+                code={'CREATE OR REPLACE TABLE pets\nAS select * from orders'}
+                language="sql"
+                wrap
+                {...lineNumberProps}
+            />,
+        );
+
+        const lines = Array.from(content().querySelectorAll('code > span'));
+        expect(lines).toHaveLength(2);
+        lines.forEach((line) => {
+            expect(line.children).toHaveLength(2);
+            expect(line.children[0]).toHaveClass('linenumber');
+        });
+        expect(lines[0].children[1]).toHaveTextContent('CREATE OR REPLACE TABLE pets');
+        expect(lines[1].children[1]).toHaveTextContent('AS select * from orders');
+    });
+
     it('shows an unknown language as plain text', () => {
         renderCodeBlock(<CodeBlock code="hello world" language="not-a-language" />);
 
@@ -344,5 +367,13 @@ describe('CodeBlock', () => {
         const warning = await screen.findByTestId('code-block-warning');
         expect(warning).toHaveTextContent(/SELECT is missing columns/i);
         expect(warning).toHaveTextContent(/FROM is missing a table name/i);
+    });
+
+    it('should wrap footer content in a padded footer region', () => {
+        renderCodeBlock(<CodeBlock code="SELECT 1" language="sql" footer={<span>Related Assets</span>} />);
+
+        const footer = screen.getByTestId('code-block-footer');
+        expect(footer).toHaveTextContent('Related Assets');
+        expect(footer).toHaveStyle({ padding: '8px 12px' });
     });
 });

@@ -45,7 +45,8 @@ public class ScrollAcrossEntitiesResolver implements DataFetcher<CompletableFutu
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(
+            context.getOperationContext(), input.getTypes(), input.getEntityTypeNames());
 
     // escape forward slash since it is a reserved character in Elasticsearch, default to * if
     // blank/empty
@@ -108,10 +109,14 @@ public class ScrollAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                         baseFilter, maybeResolvedView.getDefinition().getFilter())
                     : baseFilter;
 
+            // Whether the caller's own filter, with its view, has a criterion before the defaults
+            final boolean callerFiltered = FilterUtils.hasCriterion(combinedFilter);
+
             // Add default entity filters (e.g. showInGlobalContext for documents).
-            combinedFilter =
-                DefaultEntityFiltersUtil.applyDefaultEntityFilters(
+            final DefaultEntityFiltersUtil.SearchFilters defaults =
+                DefaultEntityFiltersUtil.searchFilters(
                     combinedFilter, finalEntities, searchFlags, context);
+            combinedFilter = defaults.filter();
 
             // Execute scroll and remove default filter fields from aggregations
             com.linkedin.metadata.search.ScrollResult scrollResult =
@@ -120,7 +125,9 @@ public class ScrollAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                         .getOperationContext()
                         .withSearchFlags(flags -> searchFlags != null ? searchFlags : flags)
                         .withCallerOptionalFilterFields(
-                            DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter)),
+                            DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter))
+                        .withCallerFiltered(callerFiltered)
+                        .withAnchorFilter(defaults.anchorFilter()),
                     finalEntities,
                     sanitizedQuery,
                     combinedFilter,

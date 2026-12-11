@@ -1,10 +1,13 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -40,6 +43,7 @@ import javax.annotation.Nullable;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 @Slf4j
 @Builder(toBuilder = true)
@@ -49,16 +53,80 @@ public class AspectsBatchImpl implements AspectsBatch {
   @Nonnull private final Collection<? extends BatchItem> nonRepeatedItems;
   @Getter @Nonnull private final RetrieverContext retrieverContext;
 
+  // Bounds one rejection's reason in an API response, in case an exception quotes a large value.
+  private static final int MAX_REJECTION_REASON_LENGTH = 512;
+  // Bounds the rejections named in an error message or log line.
+  private static final int MAX_DESCRIBED_REJECTIONS = 10;
+  private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
   /**
-   * Proposals left out of the batch, each with its error. Only filled by {@link
-   * AspectsBatchImplBuilder#mcpsRecordingRejected} and {@link
-   * AspectsBatchImplBuilder#buildSkippingRejected}.
+   * Proposals left out of the batch, each with its error. Filled by the {@code mcps} builders and
+   * {@link AspectsBatchImplBuilder#buildSkippingRejected}.
    */
   @Nullable private final List<Pair<MetadataChangeProposal, Exception>> rejectedProposals;
+
+  private final boolean failsOnRejection;
+
+  @Override
+  public boolean failsOnRejection() {
+    return failsOnRejection;
+  }
 
   @Nonnull
   public List<Pair<MetadataChangeProposal, Exception>> getRejectedProposals() {
     return rejectedProposals == null ? List.of() : rejectedProposals;
+  }
+
+  /** The first rejected proposals and their errors, for an error message or a log line. */
+  @Nonnull
+  public String describeRejectedProposals() {
+    List<Pair<MetadataChangeProposal, Exception>> rejected = getRejectedProposals();
+    String described =
+        rejected.stream()
+            .limit(MAX_DESCRIBED_REJECTIONS)
+            .map(
+                r ->
+                    String.format(
+                        "%s %s: %s",
+                        r.getFirst().getEntityUrn(),
+                        r.getFirst().getAspectName(),
+                        StringUtils.abbreviate(
+                            r.getSecond().getMessage(), MAX_REJECTION_REASON_LENGTH)))
+            .collect(Collectors.joining("; "));
+    return rejected.size() > MAX_DESCRIBED_REJECTIONS
+        ? String.format("%s; and %d more", described, rejected.size() - MAX_DESCRIBED_REJECTIONS)
+        : described;
+  }
+
+  /**
+   * Every rejected proposal, as a JSON list of {@code {"urn", "aspectName", "reason"}}, for an API
+   * response that clients parse to match each one to the proposal they sent. None is left out; the
+   * batch is bounded by the request, so this is too.
+   */
+  @Nonnull
+  public String rejectedProposalsJson() {
+    ArrayNode json = OBJECT_MAPPER.createArrayNode();
+    for (Pair<MetadataChangeProposal, Exception> r : getRejectedProposals()) {
+      json.addObject()
+          .put("urn", Objects.toString(r.getFirst().getEntityUrn(), null))
+          .put("aspectName", r.getFirst().getAspectName())
+          .put(
+              "reason",
+              StringUtils.abbreviate(r.getSecond().getMessage(), MAX_REJECTION_REASON_LENGTH));
+    }
+    return json.toString();
+  }
+
+  /**
+   * For an API: fails the request when every proposal was rejected, instead of reporting a write
+   * that did not happen. A batch that keeps some proposals is written without the rejected ones.
+   */
+  public AspectsBatchImpl throwIfAllRejected() {
+    if (nonRepeatedItems.isEmpty() && !getRejectedProposals().isEmpty()) {
+      throw new IllegalArgumentException(
+          Constants.ALL_PROPOSALS_REJECTED_MESSAGE + ": " + describeRejectedProposals());
+    }
+    return this;
   }
 
   @Override
@@ -121,6 +189,16 @@ public class AspectsBatchImpl implements AspectsBatch {
                   final SystemAspect latest =
                       latestAspects.getOrDefault(urnStr, Map.of()).get(item.getAspectName());
 
+                  if (latest == null
+                      && item instanceof MCPItem
+                      && ((MCPItem) item).requiresExistingAspect()) {
+                    log.info(
+                        "Skipped {} for {}: If-Match * and the aspect does not exist",
+                        item.getAspectName(),
+                        urnStr);
+                    return null;
+                  }
+
                   final ChangeItemImpl upsertItem;
                   if (item instanceof ChangeItemImpl) {
                     upsertItem = (ChangeItemImpl) item;
@@ -137,6 +215,7 @@ public class AspectsBatchImpl implements AspectsBatch {
                   return AspectsBatch.incrementBatchVersion(
                       upsertItem, latestAspects, nextVersions, databaseUpsert);
                 })
+            .filter(Objects::nonNull)
             .collect(Collectors.toCollection(LinkedList::new));
 
     // Apply write hooks before side effects
@@ -272,6 +351,7 @@ public class AspectsBatchImpl implements AspectsBatch {
                           trustAttributedActor);
                     } catch (IllegalArgumentException e) {
                       log.error("Invalid proposal, skipping and proceeding with batch: {}", mcp, e);
+                      reject(mcp, e);
                       return null;
                     }
                   })
@@ -399,14 +479,17 @@ public class AspectsBatchImpl implements AspectsBatch {
         this.items = Collections.emptyList();
       }
 
-      // Defense in depth: non-system writers must not retain reserved appSource=systemUpdate.
-      // Auth validators no longer trust that stamp; stripping prevents other consumers from
-      // treating client-supplied provenance as a system-upgrade signal.
+      // A non-system writer must not keep appSource=systemUpdate, semanticApply, or
+      // aspectCreated. Auth validators no longer trust the app-source stamp, the refresh hook
+      // treats semanticApply as a system apply that already set current, and aspectCreated is
+      // server-owned.
       if (operationContext == null || !operationContext.isSystemAuth()) {
         for (BatchItem item : this.items) {
           SystemMetadata systemMetadata = item.getSystemMetadata();
-          if (SystemMetadataUtils.stripReservedAppSource(systemMetadata)
-              && item instanceof MCPItem) {
+          boolean strippedAppSource = SystemMetadataUtils.stripReservedAppSource(systemMetadata);
+          boolean strippedApply = SystemMetadataUtils.stripSemanticApply(systemMetadata);
+          boolean strippedCreated = SystemMetadataUtils.stripAspectCreated(systemMetadata);
+          if ((strippedAppSource || strippedApply || strippedCreated) && item instanceof MCPItem) {
             ((MCPItem) item).setSystemMetadata(systemMetadata);
           }
         }
@@ -430,7 +513,11 @@ public class AspectsBatchImpl implements AspectsBatch {
       }
 
       return new AspectsBatchImpl(
-          this.items, this.nonRepeatedItems, this.retrieverContext, this.rejectedProposals);
+          this.items,
+          this.nonRepeatedItems,
+          this.retrieverContext,
+          this.rejectedProposals,
+          this.failsOnRejection);
     }
 
     private AspectsBatchImpl build() {
@@ -448,7 +535,11 @@ public class AspectsBatchImpl implements AspectsBatch {
       }
       this.nonRepeatedItems = filterRepeats(this.items);
       return new AspectsBatchImpl(
-          this.items, this.nonRepeatedItems, this.retrieverContext, this.rejectedProposals);
+          this.items,
+          this.nonRepeatedItems,
+          this.retrieverContext,
+          this.rejectedProposals,
+          this.failsOnRejection);
     }
   }
 

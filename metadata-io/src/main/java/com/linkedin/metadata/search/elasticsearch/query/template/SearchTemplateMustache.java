@@ -94,7 +94,12 @@ public final class SearchTemplateMustache {
         json(List.of("qualifiedName.text^10.0")));
     context.put(SearchTemplateContextVariables.ID_FIELDS, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.ID_FIELDS_JSON, json(List.of("id.text^10.0")));
+    context.put(SearchTemplateContextVariables.EMAIL_FIELDS, Boolean.TRUE);
+    context.put(SearchTemplateContextVariables.EMAIL_FIELDS_JSON, json(List.of("email.text^10.0")));
     context.put(SearchTemplateContextVariables.LIGHT_FIELDS_JSON, json(fields));
+    context.put(SearchTemplateContextVariables.HAS_DEFAULT_QUERY_FIELDS, Boolean.TRUE);
+    context.put(SearchTemplateContextVariables.HAS_DEFAULT_FIELDS_WITHOUT_IDENTITY, Boolean.TRUE);
+    context.put(SearchTemplateContextVariables.HAS_LIGHT_FIELDS, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.LIGHT_OPERATOR, "OR");
     context.put(
         SearchTemplateContextVariables.ENTITY_TYPES, List.of("dataset", "dashboard", "chart"));
@@ -132,6 +137,9 @@ public final class SearchTemplateMustache {
     context.put(SearchTemplateContextVariables.FUZZY_MAX_EXPANSIONS, 10);
     context.put(SearchTemplateContextVariables.PREFIX_MAX_EXPANSIONS, 50);
     context.put(SearchTemplateContextVariables.PREFIX_FIELD, "name.text");
+    context.put(
+        SearchTemplateContextVariables.PREFIX_KEYWORD,
+        SearchTemplateFields.lowercaseKeywordPath("name"));
     context.put(SearchTemplateContextVariables.STRUCTURED_QUERY, "{\"match_all\":{}}");
     context.put(SearchTemplateContextVariables.BROAD_QUERY, "orders");
     context.put(SearchTemplateContextVariables.LIGHT_QUERY_TEXT, "orders");
@@ -154,6 +162,9 @@ public final class SearchTemplateMustache {
         SearchTemplateContextVariables.DESCRIPTION_TEXT,
         SearchTemplateFields.textPath("description"));
     context.put(SearchTemplateContextVariables.ID_KEYWORD, SearchTemplateFields.keywordPath("id"));
+    context.put(
+        SearchTemplateContextVariables.EMAIL_KEYWORD, SearchTemplateFields.keywordPath("email"));
+    context.put(SearchTemplateContextVariables.EMAIL_TEXT, "email.text");
     context.put(SearchTemplateContextVariables.URN_KEYWORD, "urn");
     context.put(SearchTemplateContextVariables.NORMALIZED_KEYWORD, "orders");
     context.put(SearchTemplateContextVariables.LETTER_DIGIT_QUERY, "orders 2017");
@@ -175,9 +186,13 @@ public final class SearchTemplateMustache {
     List<String> synonyms =
         Collections.nCopies(SearchTemplateNormalizationPolicy.MAX_SYNONYM_CAP, "production");
     context.put(SearchTemplateContextVariables.SYNONYM_QUERIES, synonyms);
-    context.put(SearchTemplateContextVariables.SYNONYMS, synonymElements(synonyms));
+    context.put(SearchTemplateContextVariables.SYNONYMS, synonymElements(synonyms, null));
+    context.put(SearchTemplateContextVariables.EXACT_SYNONYMS, synonymElements(synonyms, null));
     context.put(SearchTemplateContextVariables.SYNONYM_PRIORITY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.MULTI_WORD, Boolean.TRUE);
+    // False, so the multi-word branch renders and its clauses count toward the leaf limit: the
+    // shipped light body adds clauses under {{^nameOnly}}. The key still makes {{#nameOnly}} valid.
+    context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.FALSE);
     context.put(SearchTemplateContextVariables.LONG_QUERY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.LONG_PHRASE, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.DOTTED_QUERY, Boolean.TRUE);
@@ -260,26 +275,69 @@ public final class SearchTemplateMustache {
    * stored template written that way keeps searching the synonym.
    */
   @Nonnull
-  public static List<Map<String, String>> synonymElements(@Nonnull List<String> synonyms) {
+  public static List<Map<String, String>> synonymElements(
+      @Nonnull List<String> synonyms, @Nullable Set<String> read) {
     List<Map<String, String>> elements = new ArrayList<>(synonyms.size());
     for (String synonym : synonyms) {
-      elements.add(new SynonymElement(synonym));
+      elements.add(new SynonymElement(synonym, read));
     }
     return elements;
   }
 
-  /** {@code toString} is the synonym so Mustache {@code {{.}}} writes the text, not the map. */
+  /**
+   * {@code synonyms} as elements a section writes with {@code {{.}}}, each adding its text to
+   * {@code read} when a render writes it, or the strings themselves when {@code read} is null. A
+   * section that never runs, or a branch inside it that does not write the element, reads nothing.
+   */
+  @Nonnull
+  public static List<Object> synonymTexts(
+      @Nonnull List<String> synonyms, @Nullable Set<String> read) {
+    List<Object> texts = new ArrayList<>(synonyms.size());
+    for (String synonym : synonyms) {
+      texts.add(read == null ? synonym : new SynonymText(synonym, read));
+    }
+    return texts;
+  }
+
+  /** A synonym that records itself in {@code read} when a render writes it. */
+  private record SynonymText(@Nonnull String text, @Nonnull Set<String> read) {
+    @Override
+    public String toString() {
+      read.add(text);
+      return text;
+    }
+  }
+
+  /**
+   * {@code toString} is the synonym so Mustache {@code {{.}}} writes the text, not the map. When
+   * {@code read} is set, writing the text, as {@code {{.}}} or {@code {{synonym}}}, records it
+   * there.
+   */
   private static final class SynonymElement extends LinkedHashMap<String, String> {
     private final String text;
+    @Nullable private final transient Set<String> read;
 
-    private SynonymElement(@Nonnull String text) {
+    private SynonymElement(@Nonnull String text, @Nullable Set<String> read) {
       super(1);
       this.text = text;
+      this.read = read;
       put(SearchTemplateContextVariables.SYNONYM, text);
     }
 
     @Override
+    public String get(Object key) {
+      String value = super.get(key);
+      if (value != null && read != null && SearchTemplateContextVariables.SYNONYM.equals(key)) {
+        read.add(text);
+      }
+      return value;
+    }
+
+    @Override
     public String toString() {
+      if (read != null) {
+        read.add(text);
+      }
       return text;
     }
   }

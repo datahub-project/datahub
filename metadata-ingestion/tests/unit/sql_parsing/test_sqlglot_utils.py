@@ -22,6 +22,7 @@ from datahub.sql_parsing.sqlglot_utils import (
     generalize_query_fast,
     get_dialect,
     get_query_fingerprint,
+    get_query_shape,
     is_dialect_instance,
     parse_statement,
     parse_statements_and_pick,
@@ -91,6 +92,31 @@ def test_query_types():
         sqlglot.parse_one("create view foo as select * from bar", dialect="redshift"),
         dialect="redshift",
     ) == (QueryType.CREATE_VIEW, {"kind": "VIEW"})
+
+    assert get_query_type_of_sql(
+        sqlglot.parse_one("COPY INTO t FROM 'gcs://b/p/'", dialect="snowflake"),
+        dialect="snowflake",
+    ) == (QueryType.INSERT, {})
+
+    assert get_query_type_of_sql(
+        sqlglot.parse_one("COPY INTO @stg/out FROM src", dialect="snowflake"),
+        dialect="snowflake",
+    ) == (QueryType.UNKNOWN, {})
+
+    assert get_query_type_of_sql(
+        sqlglot.parse_one("COPY t TO '/f'", dialect="postgres"),
+        dialect="postgres",
+    ) == (QueryType.UNKNOWN, {})
+
+    assert get_query_type_of_sql(
+        sqlglot.parse_one("GRANT SELECT ON v TO ROLE r", dialect="snowflake"),
+        dialect="snowflake",
+    ) == (QueryType.UNKNOWN, {})
+
+    assert get_query_type_of_sql(
+        sqlglot.parse_one("REVOKE SELECT ON v FROM ROLE r", dialect="snowflake"),
+        dialect="snowflake",
+    ) == (QueryType.UNKNOWN, {})
 
 
 class QueryGeneralizationTestMode(Enum):
@@ -228,6 +254,29 @@ def test_query_fingerprint():
     assert get_query_fingerprint(
         "select 1 + 1", platform="postgres"
     ) != get_query_fingerprint("select 2", platform="postgres")
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        pytest.param(
+            "INSERT INTO public.active_users SELECT id, email FROM public.users "
+            "WHERE deleted_at IS NULL AND email IS NOT NULL",
+            "5b074995bf74d4bd7634f63f90f7f2edd18b1985a0a8dc162a70c0567333d49a",
+            id="is_not_null",
+        ),
+        pytest.param(
+            # The literal inside the negated IS still becomes a placeholder.
+            "SELECT a FROM t WHERE COALESCE(a, 1) IS NOT NULL",
+            "7901eee5a53b62eb96c0c1da449aff9ebb33447309524f819a798c1b23f331f1",
+            id="is_not_null_over_literal",
+        ),
+    ],
+)
+def test_postgres_is_not_null_fingerprint_is_stable(sql: str, expected: str) -> None:
+    # The fingerprint is the urn:li:query id for Postgres queries, so a sqlglot
+    # upgrade must not change it. These are the values sqlglot 30.12 produced.
+    assert get_query_fingerprint(sql, platform="postgres") == expected
 
 
 def test_redshift_query_fingerprint():
@@ -547,3 +596,59 @@ def test_parse_statements_and_pick_filters_noop_nodes(sql: str, dialect: str) ->
     """
     result = parse_statements_and_pick(sql, dialect)
     assert not isinstance(result, (sqlglot.exp.Semicolon, sqlglot.exp.EndStatement))
+
+
+def test_query_shape_keeps_syntax_and_numbers_names() -> None:
+    assert (
+        get_query_shape(
+            "SELECT user_id, USER_ID FROM `my_dataset.events` "
+            "WHERE email = 'jane.doe@example.com' AND kind = 'DELETE' AND sep = ',' AND (((",
+            "bigquery",
+        )
+        == "SELECT <name1> , <name1> FROM <name2> "
+        "WHERE <name3> = ? AND <name4> = ? AND <name5> = ? AND ( ( ("
+    )
+
+
+_VALUES = "select 'secret', 12345678, 1.5e10 from t -- secret\n/* secret */ where c = 'secret'"
+
+
+@pytest.mark.parametrize(
+    "platform, extra",
+    [
+        ("bigquery", " or c = r'secret' or c = b'secret' or c = \"secret\""),
+        ("snowflake", " or c = $$secret$$"),
+        ("postgres", " or c = E'secret' or c = $$secret$$"),
+        ("redshift", ""),
+        ("mysql", ' or c = "secret"'),
+        ("mssql", " or c = N'secret'"),
+        ("databricks", ' or c = "secret"'),
+        ("trino", ""),
+    ],
+)
+def test_query_shape_never_prints_values(platform: str, extra: str) -> None:
+    shape = get_query_shape(_VALUES + extra, platform)
+
+    assert shape is not None
+    assert "secret" not in shape
+    assert "1234" not in shape
+
+
+def test_query_shape_is_capped() -> None:
+    columns = ", ".join(f"c{i}" for i in range(200))
+
+    shape = get_query_shape(f"select {columns} from t", "bigquery")
+
+    assert shape is not None
+    assert shape.endswith(" ...")
+    assert len(shape) < 310
+
+
+@pytest.mark.parametrize(
+    "sql, platform",
+    [("select 'unterminated", "bigquery"), ("select 1", "not_a_dialect")],
+)
+def test_query_shape_is_none_when_text_does_not_tokenize(
+    sql: str, platform: str
+) -> None:
+    assert get_query_shape(sql, platform) is None

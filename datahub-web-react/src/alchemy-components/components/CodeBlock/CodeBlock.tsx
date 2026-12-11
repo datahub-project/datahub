@@ -16,6 +16,7 @@ import {
     CodeBlockContent,
     CodeBlockEmptyBody,
     CodeBlockErrorMessage,
+    CodeBlockFooter,
     CodeBlockHeader,
     CodeBlockIssueList,
     CodeBlockRoot,
@@ -35,6 +36,7 @@ import {
 } from '@components/components/CodeBlock/formatCode';
 import { SyntaxHighlighter } from '@components/components/CodeBlock/highlighter';
 import { getCodeBlockPrismStyle } from '@components/components/CodeBlock/prismTheme';
+import { renderHighlightedRows } from '@components/components/CodeBlock/renderHighlightedRows';
 import { CodeBlockProps } from '@components/components/CodeBlock/types';
 import { useHighlightLanguage } from '@components/components/CodeBlock/useHighlightLanguage';
 import {
@@ -368,6 +370,7 @@ export function CodeBlock({
                 wrapLines={!!highlightedLines || !!linePropsProp}
                 lineProps={highlightedLines || linePropsProp ? mergedLineProps : undefined}
                 customStyle={customStyle}
+                renderer={renderHighlightedRows}
             >
                 {code}
             </SyntaxHighlighter>
@@ -472,7 +475,11 @@ export function CodeBlock({
                         <span>{truncatedMessage ?? t('codeBlock.truncated')}</span>
                     </TruncatedBanner>
                 )}
-                {emptyBody ? null : footer}
+                {!emptyBody && footer ? (
+                    <CodeBlockFooter data-testid={getCodeBlockTestId(dataTestId, 'footer', 'code-block-footer')}>
+                        {footer}
+                    </CodeBlockFooter>
+                ) : null}
             </CodeBlockContainer>
             {status.displayError ? (
                 <CodeBlockErrorMessage data-testid={getCodeBlockTestId(dataTestId, 'error', 'code-block-error')}>

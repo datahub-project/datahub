@@ -110,22 +110,22 @@ def _parse_flat_indices_state(result_block: dict) -> dict[str, dict]:
     Real-stack ``BuildIndicesIncremental_<version>.result`` shape::
 
         {
-          "dashboardindex_v2.status": "COMPLETED",
-          "dashboardindex_v2.taskId": "...",
-          "dashboardindex_v2.nextIndexName": "...",
-          "dashboardindex_v2.sourceDocCount": "19",
-          "dashboardindex_v2.requiresDataBackfill": "true",
-          "schemafieldindex_v2.status": "COMPLETED",
+          "dashboardindex_v3.status": "COMPLETED",
+          "dashboardindex_v3.taskId": "...",
+          "dashboardindex_v3.nextIndexName": "...",
+          "dashboardindex_v3.sourceDocCount": "19",
+          "dashboardindex_v3.requiresDataBackfill": "true",
+          "schemafieldindex_v3.status": "COMPLETED",
           ...
         }
 
     Returns the unflattened form::
 
         {
-          "dashboardindex_v2": {"status": "COMPLETED", "taskId": "...",
+          "dashboardindex_v3": {"status": "COMPLETED", "taskId": "...",
                                 "sourceDocCount": 19,
                                 "requiresDataBackfill": True, ...},
-          "schemafieldindex_v2": {...},
+          "schemafieldindex_v3": {...},
         }
     """
     per_alias: dict[str, dict] = {}
@@ -323,8 +323,9 @@ class UpgradeBlockingPhase(Phase):
         # G20a — the JVM inside the one-shot system-update-debug container
         # reads these from process env (Spring application.yaml resolves
         # ${ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED} at boot).
-        # The system-update service has NO env_file directive in the compose
-        # YAML, so zdu-test.env doesn't reach it — must be passed via -e flags.
+        # They are per-run flags, not in the ZDU job layer: the initial
+        # system-update at stack startup must not see them (see
+        # smoke-test/env/zdu/all.env) — so pass via -e flags.
         # Selects BuildIndicesIncrementalStep (which persists state) over the
         # legacy Pre/Step/Post path (which doesn't).
         env_overrides = {

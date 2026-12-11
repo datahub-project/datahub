@@ -903,6 +903,20 @@ public class ApplicationTest extends WithBrowser {
     assertTrue(location.contains("baz=qux"), "Redirect should preserve query; got: " + location);
   }
 
+  /**
+   * A trailing-slash MCP URL with ?token= must get the 400, not a redirect that copies the token
+   * into Location.
+   */
+  @Test
+  public void testMcpTrailingSlashWithTokenParamIsRefusedNotRedirected() {
+    for (String method : List.of(Helpers.GET, Helpers.POST)) {
+      Result result = route(app, fakeRequest(method, "/mcp/?token=secret"));
+      assertEquals(400, result.status(), method);
+      assertFalse(result.redirectLocation().isPresent(), method);
+      assertFalse(Helpers.contentAsString(result).contains("secret"), method);
+    }
+  }
+
   @Test
   public void testAppConfigWithEmptyBasePath() {
     // Create a new application with empty basePath

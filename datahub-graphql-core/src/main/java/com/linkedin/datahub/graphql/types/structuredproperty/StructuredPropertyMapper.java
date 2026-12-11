@@ -29,6 +29,7 @@ import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.structured.PropertyValueArray;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -41,6 +42,14 @@ public class StructuredPropertyMapper
   private static final String ALLOWED_TYPES = "allowedTypes";
 
   public static final StructuredPropertyMapper INSTANCE = new StructuredPropertyMapper();
+
+  /** Every aspect a structured property response is built from. */
+  public static final Set<String> MAPPED_ASPECTS =
+      Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME);
+
+  /** The aspect a response cannot be built without. */
+  public static final Set<String> REQUIRED_ASPECTS =
+      Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME);
 
   public static StructuredPropertyEntity map(
       @Nullable QueryContext context, @Nonnull final EntityResponse entityResponse) {

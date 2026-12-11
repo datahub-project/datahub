@@ -8,6 +8,7 @@ import com.linkedin.common.Embed;
 import com.linkedin.common.InstitutionalMemory;
 import com.linkedin.common.InstitutionalMemoryMetadata;
 import com.linkedin.common.url.Url;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpGroupEditableInfo;
 import com.linkedin.identity.CorpUserEditableInfo;
@@ -32,9 +33,12 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -373,6 +377,29 @@ public class UrlValidator extends AspectPayloadValidator {
       @Nonnull OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.empty();
+    // A PATCH carries no aspect at proposal time, so the picture links it sets are checked on the
+    // patched result. (embed and institutionalMemory are checked from the patch ops instead.) A
+    // stored link the patch left unchanged is not re-checked, so it cannot block other fields.
+    List<ChangeMCP> patchedPictures =
+        changeMCPs.stream()
+            .filter(PatchOperationUtils::isAppliedPatch)
+            .filter(
+                item ->
+                    "corpUserEditableInfo".equals(item.getAspectName())
+                        || "corpGroupEditableInfo".equals(item.getAspectName()))
+            .filter(
+                item ->
+                    !Objects.equals(
+                        pictureLink(item.getRecordTemplate()),
+                        pictureLink(item.getPreviousRecordTemplate())))
+            .collect(Collectors.toList());
+    return patchedPictures.isEmpty()
+        ? Stream.empty()
+        : validateProposedAspects(operationContext, patchedPictures, retrieverContext);
+  }
+
+  @Nullable
+  private static Object pictureLink(@Nullable RecordTemplate aspect) {
+    return aspect == null ? null : aspect.data().get("pictureLink");
   }
 }

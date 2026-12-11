@@ -4,6 +4,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.*;
+import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.mappers.EmbeddedModelMapper;
 import com.linkedin.query.QueryProperties;
 import javax.annotation.Nonnull;
@@ -31,14 +32,14 @@ public class QueryPropertiesMapper
     final com.linkedin.datahub.graphql.generated.QueryProperties result =
         new com.linkedin.datahub.graphql.generated.QueryProperties();
 
-    // Map Query Source
-    result.setSource(QuerySource.valueOf(input.getSource().toString()));
+    // The source and the language are required: a value only a newer version defines (read after
+    // a rollback) throws UnrepresentableValueException, and QueryMapper leaves out the properties.
+    result.setSource(UnknownEnumValues.require(QuerySource.class, input.getSource()));
 
-    // Map Query Statement
     result.setStatement(
         new QueryStatement(
             input.getStatement().getValue(),
-            QueryLanguage.valueOf(input.getStatement().getLanguage().toString())));
+            UnknownEnumValues.require(QueryLanguage.class, input.getStatement().getLanguage())));
 
     // Map optional fields
     result.setName(input.getName(GetMode.NULL));

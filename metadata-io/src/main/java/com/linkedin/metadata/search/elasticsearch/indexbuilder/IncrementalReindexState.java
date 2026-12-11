@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.indexbuilder;
 
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -120,6 +122,20 @@ public final class IncrementalReindexState {
    * checkpointed at, so this is progress reporting, not a document count; nothing is gated on it.
    */
   public static final String BACKFILL_URNS_PROCESSED = "backfillUrnsProcessed";
+
+  /**
+   * {@link ReindexConfig#targetStateHash()} of the target this row was started for. Written at the
+   * start, not the completion: a fill can span runs, and the target by then may not be the one the
+   * index was built from.
+   */
+  public static final String TARGET_HASH = "targetHash";
+
+  /**
+   * {@link ReindexConfig#currentStateHash()} of the index read back once the row completed. With
+   * {@link #TARGET_HASH} it tells a difference that rebuilding cannot remove from a change made
+   * since: a completed row whose target and live index both still match is not rebuilt again.
+   */
+  public static final String LIVE_HASH = "liveHash";
 
   private static final List<String> TRACKED_PROPERTIES =
       List.of(
@@ -290,6 +306,18 @@ public final class IncrementalReindexState {
         .orElse(EntityIndexVersion.V2);
   }
 
+  /** Returns true when {@code version} is disabled in {@code entityIndexConfig}. */
+  public static boolean isIndexVersionDisabled(
+      @Nonnull EntityIndexVersion version, @Nullable EntityIndexConfiguration entityIndexConfig) {
+    if (entityIndexConfig == null) {
+      return false;
+    }
+    return switch (version) {
+      case V3 -> entityIndexConfig.getV3() == null || !entityIndexConfig.getV3().isEnabled();
+      case V2 -> entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled();
+    };
+  }
+
   /** Marks {@code indexName}'s old backing index as holding documents under another id scheme. */
   public static Map<String, String> setOldBackingIndexIdSchemeStale(
       @Nonnull Map<String, String> existing, @Nonnull String indexName) {
@@ -340,6 +368,25 @@ public final class IncrementalReindexState {
   }
 
   /**
+   * Records the target a row is started for and drops the live hash of any earlier completion,
+   * which described an index this row replaces.
+   */
+  public static Map<String, String> setTargetHash(
+      @Nonnull Map<String, String> existing, @Nonnull String indexName, @Nonnull String hash) {
+    Map<String, String> result = new HashMap<>(existing);
+    result.put(key(indexName, TARGET_HASH), hash);
+    result.remove(key(indexName, LIVE_HASH));
+    return result;
+  }
+
+  public static Map<String, String> setLiveHash(
+      @Nonnull Map<String, String> existing, @Nonnull String indexName, @Nonnull String hash) {
+    Map<String, String> result = new HashMap<>(existing);
+    result.put(key(indexName, LIVE_HASH), hash);
+    return result;
+  }
+
+  /**
    * Mark an index as awaiting a historical fill into {@code targetIndex}: the index's own alias for
    * a fresh or empty index, or a next physical index for a rebuild that is swapped in once filled.
    * The baseline generation is pinned separately by the fill when it starts, see {@link
@@ -363,7 +410,11 @@ public final class IncrementalReindexState {
     return result;
   }
 
-  /** Properties of an earlier fill attempt that a fill planned afresh does not inherit. */
+  /**
+   * Properties of an earlier attempt that a fill planned afresh does not inherit. A leftover {@code
+   * dualWriteStartTime} is the previous attempt's window end, and catch-up treats a new window that
+   * opens after it as already closed.
+   */
   private static final List<String> FRESH_FILL_PROPERTIES =
       List.of(
           BACKFILL_CURSOR_ENTITY,
@@ -374,7 +425,10 @@ public final class IncrementalReindexState {
           BACKFILL_GENERATION,
           BACKFILL_COMPLETE_TIME,
           OLD_BACKING_INDEX_ID_SCHEME_STALE,
-          OLD_BACKING_INDEX_INCOMPLETE_MIGRATION);
+          OLD_BACKING_INDEX_INCOMPLETE_MIGRATION,
+          DUAL_WRITE_START_TIME,
+          TASK_ID,
+          REINDEX_COMPLETE_TIME);
 
   /** Pin the baseline generation every document of this fill is written with. */
   public static Map<String, String> setBackfillGeneration(
@@ -533,10 +587,24 @@ public final class IncrementalReindexState {
   /** Returns true when every index with a T0 gap has terminal catch-up status. */
   public static boolean isCatchUpCompleteForAllIndices(
       @Nullable Map<String, String> phase1State, @Nullable Map<String, String> catchUpState) {
+    return isCatchUpCompleteForAllIndices(phase1State, catchUpState, indexName -> true);
+  }
+
+  /**
+   * Returns true when every index matched by {@code includeIndex} with a T0 gap has terminal
+   * catch-up status.
+   */
+  public static boolean isCatchUpCompleteForAllIndices(
+      @Nullable Map<String, String> phase1State,
+      @Nullable Map<String, String> catchUpState,
+      @Nonnull Predicate<String> includeIndex) {
     if (phase1State == null || phase1State.isEmpty()) {
       return true;
     }
     for (Map.Entry<String, Map<String, String>> entry : getAllIndexStates(phase1State).entrySet()) {
+      if (!includeIndex.test(entry.getKey())) {
+        continue;
+      }
       if (hasEmptyCatchUpWindow(entry.getValue())) {
         continue;
       }
@@ -590,7 +658,31 @@ public final class IncrementalReindexState {
     return reindexStartTime >= dualWriteStartTime;
   }
 
-  /** Write Phase 1 state for an index into the result map. */
+  /**
+   * Properties of an earlier window that a Phase 1 window started afresh does not inherit. A
+   * leftover {@code dualWriteStartTime} is the previous window's end: it precedes the new reindex
+   * start, so catch-up would treat the new window as empty and skip the writes made during it.
+   */
+  private static final List<String> FRESH_WINDOW_PROPERTIES =
+      List.of(DUAL_WRITE_START_TIME, TASK_ID, REINDEX_COMPLETE_TIME);
+
+  /**
+   * Drops the fill start of an index whose fill window has been caught up, so that a rebuild of it
+   * opens its own window at its reindex start instead of replaying from the original fill. Only
+   * valid once catch-up of the fill finished: until then the rebuilt generation, copied from one
+   * that lacks those writes, still needs them replayed.
+   */
+  public static Map<String, String> clearFillStart(
+      @Nullable Map<String, String> existing, @Nonnull String indexName) {
+    Map<String, String> result = existing != null ? new HashMap<>(existing) : new HashMap<>();
+    result.remove(key(indexName, BACKFILL_START_TIME));
+    return result;
+  }
+
+  /**
+   * Write Phase 1 state for an index into the result map. Each call starts a new window, so the
+   * {@link #FRESH_WINDOW_PROPERTIES} of an earlier one are dropped.
+   */
   public static Map<String, String> setPhase1State(
       @Nullable Map<String, String> existing,
       @Nonnull String indexName,
@@ -603,9 +695,16 @@ public final class IncrementalReindexState {
       @Nonnull Status status) {
 
     Map<String, String> result = existing != null ? new HashMap<>(existing) : new HashMap<>();
+    for (String property : FRESH_WINDOW_PROPERTIES) {
+      result.remove(key(indexName, property));
+    }
     result.put(key(indexName, NEXT_INDEX_NAME), nextIndexName);
+    // Null means this run has no old generation. Leaving a name from an earlier deploy would make
+    // a recreated index, after its row is COMPLETED, a rollback target for an index that is gone.
     if (oldBackingIndexName != null) {
       result.put(key(indexName, OLD_BACKING_INDEX_NAME), oldBackingIndexName);
+    } else {
+      result.remove(key(indexName, OLD_BACKING_INDEX_NAME));
     }
     result.put(key(indexName, REINDEX_START_TIME), String.valueOf(reindexStartTime));
     result.put(key(indexName, SOURCE_DOC_COUNT), String.valueOf(sourceDocCount));
@@ -662,15 +761,18 @@ public final class IncrementalReindexState {
 
   /**
    * Merge for Phase 1 {@link DataHubUpgradeResult} after disabling dual-write for {@code
-   * indexName}.
+   * indexName}. Only transitions from {@link Status#COMPLETED}; if a concurrent Phase 1 rebuild or
+   * fill has already moved the row to another status, leaves the latest row untouched.
    */
   @Nonnull
   public static DataHubUpgradeResultConditionalPersist.Merge persistDualWriteDisabledMerge(
       @Nonnull String indexName, @Nullable DataHubUpgradeState phaseState) {
     return (map, existingState) -> {
-      Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
-      map.clear();
-      map.putAll(updated);
+      if (getStatus(map, indexName).orElse(null) == Status.COMPLETED) {
+        Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
+        map.clear();
+        map.putAll(updated);
+      }
       return existingState != null ? existingState : phaseState;
     };
   }

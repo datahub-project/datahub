@@ -1,0 +1,87 @@
+# datahub-ai-service: serves MCP, reached through the frontend at /mcp. Listens on the host's loopback
+# only; remote clients go through the frontend. No depends_on: it starts before GMS is healthy
+# and answers 503 until GMS is up. The image has its own healthcheck.
+x-datahub-ai-service: &datahub-ai-service
+  hostname: datahub-ai-service
+  image: ${DATAHUB_AI_IMAGE:-${DATAHUB_REPO:-acryldata}/datahub-ai-service}:${DATAHUB_AI_VERSION:-${DATAHUB_VERSION:-quickstart}}
+  ports:
+    - 127.0.0.1:${DATAHUB_MAPPED_AI_PORT:-9005}:9005
+  # Layer order and variables: env/README.md, section "Docker stack".
+  env_file:
+    - path: ../../env/docker/all.env
+      required: false
+    - ../../env/docker/ai-service.env
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/ai-service.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+      required: false
+    - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/ai-service.env
+      required: false
+    - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  environment: &datahub-ai-service-env
+    # Matches the container port in ports:.
+    DATAHUB_AI_PORT: 9005
+    # The frontend proxies /mcp and names the client host; believe only it. Kept here, not in an
+    # env file, so no later env layer can widen who is trusted.
+    DATAHUB_AI_TRUSTED_PROXIES: datahub-frontend-react
+  restart: on-failure
+  stop_grace_period: 30s
+
+# Runs the checkout's sources over the installed packages, so a restart picks up changes.
+x-datahub-ai-service-dev: &datahub-ai-service-dev
+  <<: *datahub-ai-service
+  image: ${DATAHUB_AI_IMAGE:-${DATAHUB_REPO:-acryldata}/datahub-ai-service}:${DATAHUB_AI_VERSION:-${DATAHUB_VERSION:-debug}}
+  environment:
+    <<: *datahub-ai-service-env
+    PYTHONPATH: /datahub-ai-src/datahub-ai-service:/datahub-ai-src/datahub-core-mcp-tools
+  volumes:
+    - ../../packages/datahub-ai-service/src:/datahub-ai-src/datahub-ai-service:ro
+    - ../../packages/datahub-core-mcp-tools/src:/datahub-ai-src/datahub-core-mcp-tools:ro
+
+services:
+  # `datahub docker quickstart` runs the plain `quickstart` profile with the latest
+  # release's images. Until that release publishes acryldata/datahub-ai-service,
+  # docker/build.gradle's generateQuickstartComposeConfig pins this image to an RC.
+  datahub-ai-service-quickstart:
+    <<: *datahub-ai-service
+    profiles:
+      - quickstart
+      - quickstart-frontend
+      - quickstart-opensearch2
+      - quickstart-opensearch3
+      - quickstart-cassandra
+      - quickstart-consumers
+      - quickstart-consumers-cdc
+      - quickstart-postgres
+      - quickstart-postgres-cdc
+      - quickstart-postgres-consumers
+  datahub-ai-service-debug:
+    <<: *datahub-ai-service-dev
+    profiles:
+      - debug
+      - debug-opensearch2
+      - debug-opensearch3
+      - debug-aws
+      - debug-cassandra
+      - debug-consumers
+      - debug-consumers-cdc
+      - debug-elasticsearch
+      - debug-frontend
+      - debug-neo4j
+      - debug-postgres
+      - debug-postgres-cdc
+      - debug-postgres-consumers

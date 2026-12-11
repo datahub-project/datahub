@@ -12,6 +12,7 @@ entities:
     aspects:
       - roleProperties
       - actors
+      - status
   - name: dataset
     doc: Datasets represent logical or physical data assets stored or represented in various data platforms. Tables, Views, Streams are all instances of datasets.
     category: core
@@ -45,6 +46,7 @@ entities:
       - institutionalMemory
       - ownership
       - editableSchemaMetadata
+      - editablePrimaryKeys
       - globalTags
       - glossaryTerms
       - browsePaths
@@ -60,6 +62,7 @@ entities:
       - assetSettings
       - documentation
       - aliases
+      - aiContext
   - name: dataHubPolicy
     doc: DataHub Policies represent access policies granted to users or groups on metadata operations like edit, view etc.
     category: internal
@@ -356,6 +359,7 @@ entities:
     keyAspect: documentKey
     aspects:
       - documentInfo
+      - okfProperties
       - documentSettings
       - status
       - ownership
@@ -377,6 +381,8 @@ entities:
     keyAspect: dataHubIngestionSourceKey
     aspects:
       - dataHubIngestionSourceInfo
+      - dataHubIngestionSourceRunEvent
+      - dataHubIngestionSourceRunSummary
       - ownership
   - name: dataHubSecret
     category: internal
@@ -404,6 +410,7 @@ entities:
       - status
       - globalTags
       - ownership
+      - structuredProperties
   - name: dataHubRetention
     viewUnrestricted: true
     category: internal
@@ -771,6 +778,16 @@ entities:
     aspects:
       - lifecycleStageTypeInfo
       - status
+  - name: customFabricType
+    viewUnrestricted: true
+    doc: A custom environment (fabric) name, beyond the built-in FabricType values, that entities may use as their env / origin.
+    category: core
+    keyAspect: customFabricTypeKey
+    aspects:
+      - customFabricTypeInfo
+      - status
+      - ownership
+      - deprecation
   - name: businessAttribute
     category: core
     keyAspect: businessAttributeKey

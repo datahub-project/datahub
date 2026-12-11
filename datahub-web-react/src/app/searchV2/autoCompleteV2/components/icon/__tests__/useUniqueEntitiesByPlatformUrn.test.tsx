@@ -1,10 +1,10 @@
 import { MockedProvider } from '@apollo/client/testing';
-import { renderHook } from '@testing-library/react-hooks';
 import React from 'react';
 
 import useUniqueEntitiesByPlatformUrn from '@app/searchV2/autoCompleteV2/components/icon/useUniqueEntitiesByPlatformUrn';
 import { CorpGroup, Dataset, EntityType, FabricType } from '@src/types.generated';
 import TestPageContainer from '@src/utils/test-utils/TestPageContainer';
+import { renderHook } from '@utils/test-utils/renderHook';
 
 function generateSampleEntity(urn: string, platformUrn: string): Dataset {
     return {
@@ -17,6 +17,7 @@ function generateSampleEntity(urn: string, platformUrn: string): Dataset {
             urn: platformUrn,
         },
         origin: FabricType.Test,
+        env: 'TEST',
     };
 }
 
@@ -53,6 +54,7 @@ describe('useUniqueEntitiesByPlatformUrn', () => {
                 name: 'Test',
                 platform: { name: 'Test', type: 'DATA_PLATFORM', urn: 'platform1' },
                 origin: 'TEST',
+                env: 'TEST',
             },
             {
                 urn: 'dataset2',
@@ -60,6 +62,7 @@ describe('useUniqueEntitiesByPlatformUrn', () => {
                 name: 'Test',
                 platform: { name: 'Test', type: 'DATA_PLATFORM', urn: 'platform2' },
                 origin: 'TEST',
+                env: 'TEST',
             },
         ]);
     });
@@ -82,6 +85,7 @@ describe('useUniqueEntitiesByPlatformUrn', () => {
                 name: 'Test',
                 platform: { name: 'Test', type: 'DATA_PLATFORM', urn: 'platform1' },
                 origin: 'TEST',
+                env: 'TEST',
             },
             {
                 urn: 'dataset2',
@@ -89,6 +93,7 @@ describe('useUniqueEntitiesByPlatformUrn', () => {
                 name: 'Test',
                 platform: { name: 'Test', type: 'DATA_PLATFORM', urn: 'platform2' },
                 origin: 'TEST',
+                env: 'TEST',
             },
         ]);
     });

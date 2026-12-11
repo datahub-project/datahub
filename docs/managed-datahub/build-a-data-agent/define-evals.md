@@ -10,7 +10,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 <FeatureAvailability saasOnly />
 
 :::info Context add-on
-This step uses features from the DataHub Cloud **Context** add-on, currently in Public Beta.
+This step uses features from the DataHub Cloud **Context** add-on.
 :::
 
 Before you add any context, decide what "good" looks like. Evals give you a fixed standard, so every change you make afterward can be measured against it.
@@ -34,13 +34,14 @@ Aim for **20 to 50 questions**. That's enough to reveal a trend, and few enough 
 
 For each question, go to **Validation > Evals**, click **Create Question**, and complete the form. Evals created here measure your context through Ask DataHub. If you later create a custom agent, you'll add its evals on the agent's own **Evals** tab.
 
-| Field                         | What to enter                                                                                                                |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| **Type**                      | **SQL Generation** for analytics questions, or **Basic** for questions about where data lives, who owns it, or what it means |
-| **Expected answer**           | The SQL an expert would write. If there are several valid approaches, add each with **Add another answer**.                  |
-| **Must reference assets**     | The tables or metrics a correct answer uses                                                                                  |
-| **Must not reference assets** | Deprecated or look-alike tables that are easy to confuse with the right ones                                                 |
-| **Domain**                    | The domain you're building for                                                                                               |
+| Field                         | What to enter                                                                                                                                                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Type**                      | **SQL Generation** for analytics questions, or **Basic** for questions about where data lives, who owns it, or what it means                                                                         |
+| **Expected answer**           | The SQL an expert would write. If there are several valid approaches, add each with **Add another answer**.                                                                                          |
+| **Must reference assets**     | The tables or metrics a correct answer uses                                                                                                                                                          |
+| **Must not reference assets** | Deprecated or look-alike tables that are easy to confuse with the right ones                                                                                                                         |
+| **Domain**                    | The domain you're building for                                                                                                                                                                       |
+| **Plugins**                   | Optional. [AI plugins](../../features/feature-guides/context/context-evals.md#using-plugins-in-evals) the agent may use, such as your warehouse, so it can run its query and be judged on the result |
 
 Then click **Check for problems**. DataHub flags issues such as a table that doesn't exist, or one that no document mentions yet. The second kind is an early view of where your agent will struggle.
 

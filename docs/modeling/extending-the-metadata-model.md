@@ -446,15 +446,19 @@ It takes the following parameters:
 
 - **hasValuesFieldName**: string (optional) - If set, add an index field of the given name that checks whether the field
   exists. Search V2 and V2.5 index that boolean for every field that declares it, storing both `true` and `false`.
-  Search V3 indexes it only when the field has a `searchLabel`. Every source of that label writes the same boolean.
-  The boolean is stored under the aspect only when the source is populated, and `copy_to` collects those
-  trues onto the shared name. It is not stored as `false`: a false filter matches documents where
-  the field is missing. A Search V3 field with no `searchLabel` has no boolean. Presence is an
-  `EXISTS` or `IS_NULL` query on the field itself. A dedicated URN root stores that value on
-  `<field>_urn`. A filter or sort that still names the old boolean is rewritten onto that field when
-  it is a presence check: a true or `EXISTS` filter becomes `exists`, a false or `IS_NULL` filter
-  matches documents where the field is missing, and a sort reads the field. A contains, range, or
-  other condition is not a boolean check and matches nothing.
+  Search V3 indexes it in one of two ways:
+
+  - **Shared**: the field has a `searchLabel`, so several sources can write the same boolean. Each
+    populated source stores `true` under its aspect, and `copy_to` collects those values onto the
+    root name, so the root is true when any source has a value. It is never stored as `false`: a
+    false filter matches documents where no source has a value.
+  - **Direct**: the field has no `searchLabel`. Exactly one source per entity may declare the name.
+    The root boolean is written as `true` or `false` with no `copy_to`, as in Search V2. A false
+    filter matches documents where the field was written and then cleared. Documents that were
+    never written have no value.
+
+  A name cannot be both shared and direct, and two direct sources on one entity cannot share a
+  name. A contains filter on either kind is not a text match, so it is dropped from the query.
 
 - **numValuesFieldName**: string (optional) - If set, add an index field of the given name that checks the number of
   elements
@@ -661,7 +665,7 @@ keeps its keyword, number or date field for filters and facets only.
 
 A shared field fed by several fields holds all of their values, so an ingested description and an edited
 description are both searchable, and an edited display name is searched as `name` with the ingested
-name. A label that declares `text` and `stemmed` is analyzed on those subfields (an identifier such as `customer_id` is indexed whole and by its parts, and short parts such as `id` are dropped like any short word). `other` is a search-only keyword plus `text` and `stemmed`, because no PDL field owns it. A label whose root is an indexed keyword stays exact for sorts and filters; analyzer subfields do not replace that root. Matches in `name` and
+name. A label that declares `text` and `stemmed` is analyzed on those subfields (an identifier such as `customer_id` is indexed whole and by its parts, a camelCase name such as `SampleKafkaDataset` is indexed whole and by its words, and short parts such as `id` are dropped like any short word). `other` is a search-only keyword plus `text` and `stemmed`, because no PDL field owns it. A label whose root is an indexed keyword stays exact for sorts and filters; analyzer subfields do not replace that root. Matches in `name` and
 `qualifiedName` weigh 10, in `other` 0.5, and in every other
 shared field 1. A structured property's `.text` subfield weighs its `boostScore`, or 0.8 when that is unset. A field configuration names every opted-in property with `structuredProperties`, or one property with its full field path. A search field
 configuration (`fieldConfigurations` in the search configuration) names a shared field either directly or by any field
@@ -789,6 +793,72 @@ it must follow stricter Urn encoding logic, and it can only be of entity type `d
     }
     valueType: Urn
 ```
+
+#### Referencing a plugin entity from existing URN fields
+
+`@Relationship` and `@UrnValidation` limit a URN field to the entity types they list. A model plugin can let fields of
+existing aspects hold its own entity type by listing them under `referenceableFrom` on that entity in its
+`entity-registry.yml`:
+
+```yaml
+entities:
+  - name: sampleAsset
+    keyAspect: sampleAssetKey
+    aspects:
+      - sampleAssetKey
+      - dataProducts
+    referenceableFrom:
+      - aspect: dataProductProperties
+        path: /assets/*/destinationUrn
+      - aspect: dataJobInputOutput
+        path: /outputDatasetEdges/*/destinationUrn
+```
+
+- `aspect` is the aspect that has the field, and `path` is the field's path inside it, as the annotations name it. An
+  array element is `*`.
+- `sampleAsset` is added to every `@Relationship` and `@UrnValidation` on that field, on every entity that carries the
+  aspect. Writes accept `urn:li:sampleAsset:...` there, graph edges are kept for it and removed when it is deleted, and
+  a lineage relationship (`isLineage: true`) gives `sampleAsset` lineage edges. An `@UrnValidation` with no
+  `entityTypes` already accepts every type and stays as it is.
+- Only an entity the plugin defines can declare `referenceableFrom`; a core entity type cannot.
+
+Whether a field can take the type is read from the model. The plugin fails to load when:
+
+- the aspect or the path does not exist;
+- the field's schema type names one entity type, such as `DatasetUrn` or `GlossaryTermUrn`, or is a union without a
+  `Urn` member. For example `upstreamLineage` `/upstreams/*/dataset` is typed `DatasetUrn` and cannot take another
+  type until the core model changes it to `Urn`;
+- the field has `@SearchableRef`, which indexes a single entity type;
+- the field has neither `@Relationship` nor `@UrnValidation`. It already accepts every entity type, and there is no
+  relationship to extend;
+- adding the type creates a second edge with the same name between the same two entity types;
+- an entry has no `aspect` or no `path`.
+
+A declaration also holds for plugins loaded after it. If a later plugin brings its own copy of the aspect and the field
+there cannot take the type, the later plugin fails to load, and the error names it.
+
+A plugin that fails to load is handled like any other plugin load error. When
+`IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true (the default), the whole plugin version is skipped: its
+entities, aspects, `referenceableFrom` entries, and hooks and validators. The error is logged, and GMS and the other
+services start without it. When it is false, startup fails.
+
+Outside a plugin, these mistakes would fail the build. Because plugins are loaded at runtime, they surface when GMS
+starts, and can also appear after a DataHub upgrade or next to another plugin. If the plugin's entities are critical to
+your deployment, set `IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` to false, or check after every start that
+the plugin loaded: GMS `/config` lists each plugin version under `models` with its load result.
+
+Some behaviour comes from convention, not from the annotations, and stays the plugin's responsibility:
+
+- Side effects that write back onto the referenced entity need that entity to carry the aspect they write. Data
+  product membership is mirrored into the asset's `dataProducts` aspect, so an entity referenced from
+  `dataProductProperties` should list `dataProducts`. Without it, the mirror is skipped.
+- GraphQL fields and UI views typed to a specific entity are unchanged.
+- Lineage edges are read from the registry when the graph service starts. A plugin loaded later, or reloaded, does not
+  change them until a restart.
+- Declarations only add types. Removing a `referenceableFrom` entry, or the plugin entity itself, is not undone by
+  a plugin reload: it takes effect once every plugin version that declares it is removed and GMS restarts. Stored
+  aspects that still hold the plugin entity's URNs are not cleaned up, and the next write of such an aspect fails until
+  those URNs are removed. Plan the removal: remove the URNs first, then the declaration.
 
 #### Annotating Collections & Annotation Overrides
 

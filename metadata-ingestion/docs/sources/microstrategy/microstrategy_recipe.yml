@@ -61,6 +61,11 @@ source:
     #     platform_instance: my_snowflake_instance
     #     env: PROD
     #     convert_urns_to_lowercase: true
+    #   "Snowflake Sales":
+    #     platform: snowflake
+    #     # Used only where neither the datasource nor the connection names a database or schema.
+    #     default_database: SALES_DB
+    #     default_schema: SALES
 
     # Disabled by default to keep DataHub lineage graphs focused on
     # dataset -> visualization edges.
@@ -72,6 +77,10 @@ source:
     stateful_ingestion:
       enabled: true
       remove_stale_metadata: true
+
+    # Skip dashboards and reports unchanged since the last run. Needs
+    # stateful ingestion and a DataHub sink.
+    # skip_unchanged_objects: true
 
 sink:
   type: datahub-rest

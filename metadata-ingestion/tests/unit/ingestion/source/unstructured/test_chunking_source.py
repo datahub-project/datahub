@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
 
 if TYPE_CHECKING:
     from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -24,11 +25,17 @@ from datahub.ingestion.source.unstructured.chunking_source import (
 )
 from datahub.ingestion.source.unstructured.embedding_providers.base import (
     EmbeddingResult,
+    EmbeddingTask,
+)
+from datahub.ingestion.source.unstructured.embedding_target import (
+    resolve_embedding_target,
 )
 from datahub.metadata.schema_classes import (
     EmbeddingChunkClass,
     EmbeddingModelDataClass,
     SemanticContentClass,
+    SemanticRefreshMarkerClass,
+    SemanticSourceTokenClass,
 )
 
 
@@ -644,7 +651,7 @@ def test_generate_embeddings_invokes_provider_with_text(pipeline_context):
 
     embeddings = source._generate_embeddings([{"text": "hello world"}])
     assert embeddings == [[0.1, 0.2, 0.3]]
-    provider.embed.assert_called_once_with(["hello world"])
+    provider.embed.assert_called_once_with(["hello world"], task=EmbeddingTask.DOCUMENT)
 
 
 def test_generate_embeddings_creates_provider_from_config(pipeline_context):
@@ -670,8 +677,12 @@ def test_generate_embeddings_creates_provider_from_config(pipeline_context):
         embeddings = source._generate_embeddings([{"text": "hello world"}])
 
     assert embeddings == [[0.1, 0.2, 0.3]]
-    mock_factory.assert_called_once_with(source.config.embedding)
-    fake_provider.embed.assert_called_once_with(["hello world"])
+    mock_factory.assert_called_once_with(
+        source.config.embedding, graph=None, target=source.resolved_target
+    )
+    fake_provider.embed.assert_called_once_with(
+        ["hello world"], task=EmbeddingTask.DOCUMENT
+    )
 
 
 def test_test_embedding_capability_uses_factory_and_returns_dimension():
@@ -693,7 +704,13 @@ def test_test_embedding_capability_uses_factory_and_returns_dimension():
 
     assert report.capable
     assert "dimension: 3" in (report.mitigation_message or "")
-    mock_factory.assert_called_once_with(config)
+    assert mock_factory.call_count == 1
+    assert mock_factory.call_args.args[0] is config
+    assert mock_factory.call_args.kwargs["graph"] is None
+    # The provider is built from the same resolved target a run uses.
+    assert mock_factory.call_args.kwargs["target"] == resolve_embedding_target(config)
+    # A provider built only for the check is closed afterwards.
+    fake_provider.close.assert_called_once_with()
 
 
 # ---------------------------------------------------------------------------
@@ -1318,6 +1335,54 @@ def test_batch_success_recorded_in_state(pipeline_context, chunking_config):
     assert doc["urn"] in source.document_state
 
 
+@pytest.mark.parametrize("force_reprocess", [False, True])
+def test_server_wide_failure_keeps_state_for_documents_already_embedded(
+    pipeline_context, chunking_config, tmp_path, force_reprocess
+):
+    """A server-wide failure ends the run, but documents embedded before it keep
+    their state, so the next run does not embed (and bill) them again. With
+    force_reprocess there is no state file, and the failure still propagates."""
+    with patch("datahub.ingestion.source.unstructured.chunking_source.DataHubGraph"):
+        source = DocumentChunkingSource(
+            ctx=pipeline_context, config=chunking_config, standalone=True, graph=None
+        )
+    source.config.incremental_mode = True
+    source.config.force_reprocess = force_reprocess
+    if not force_reprocess:
+        source.state_file_path = tmp_path / "state.json"
+
+    def document(name: str) -> dict:
+        return {
+            "urn": f"urn:li:document:(test,{name},PROD)",
+            "custom_properties": {
+                "unstructured_elements": '[{"type": "Title", "text": "Test Title"}]'
+            },
+        }
+
+    first, second, third = document("doc1"), document("doc2"), document("doc3")
+    with (
+        patch.object(source, "_fetch_documents", return_value=[first, second, third]),
+        patch.object(source, "_save_state") as save_state,
+        patch.object(
+            source,
+            "_generate_embeddings",
+            side_effect=[
+                [[0.1] * 4],
+                ServerEmbeddingRunError("embedding credits are exhausted"),
+                [[0.1] * 4],
+            ],
+        ) as generate,
+        pytest.raises(ServerEmbeddingRunError),
+    ):
+        list(source._process_batch())
+
+    assert save_state.call_count == int(not force_reprocess)
+    assert first["urn"] in source.document_state
+    assert second["urn"] not in source.document_state
+    # The run stopped at the failure instead of trying the next document.
+    assert generate.call_count == 2
+
+
 def test_malformed_elements_json_not_recorded_in_state(
     pipeline_context, chunking_config
 ):
@@ -1396,7 +1461,7 @@ class TestSkipMarkersAndEmbedAccounting:
         source = self._source(pipeline_context, chunking_config)
         vectors = {"alpha": [1.0, 0.0], "gamma": [0.0, 1.0]}
         provider = MagicMock()
-        provider.embed.side_effect = lambda texts: EmbeddingResult(
+        provider.embed.side_effect = lambda texts, task: EmbeddingResult(
             embeddings=[vectors[t] for t in texts]
         )
         source._provider = provider
@@ -1605,6 +1670,163 @@ class TestSkipMarkersAndEmbedAccounting:
         assert aspect.embeddings["other_model"].modelVersion == "other/model-v1"
         assert own_key not in aspect.embeddings
 
+    def test_skip_marker_patches_one_profile_when_the_server_supports_it(
+        self, pipeline_context, chunking_config
+    ):
+        source = self._source(pipeline_context, chunking_config)
+        source.config.embedding._semantic_content_patch_supported = True
+        graph = MagicMock()
+        source.graph = graph
+
+        wu = source.build_skip_marker_workunit("urn:li:document:multi", "EMPTY_TEXT")
+
+        graph.get_aspect.assert_not_called()
+        payload = json.loads(wu.metadata.aspect.value)
+        assert len(payload) == 1
+        profile = payload[0]["value"]
+        assert payload[0]["path"].startswith("/embeddings/")
+        assert profile["modelVersion"]
+        assert profile["generatedAt"]
+        assert profile.get("vectorState") == "SKIPPED"
+        assert profile.get("stateReason") == "EMPTY_TEXT"
+        assert "skipReason" not in profile
+        assert "skippedAt" not in profile
+        assert all(op["path"] != "/skipReason" for op in payload)
+        assert all(op["path"] != "/skippedAt" for op in payload)
+
+    def test_skip_marker_without_a_loaded_model_writes_the_full_aspect(
+        self, pipeline_context, chunking_config
+    ):
+        source = self._source(pipeline_context, chunking_config)
+        source.config.embedding._semantic_content_patch_supported = True
+        source.embedding_model = None
+        graph = MagicMock()
+        graph.get_aspect.return_value = None
+        source.graph = graph
+
+        wu = source.build_skip_marker_workunit("urn:li:document:multi", "EMPTY_TEXT")
+
+        aspect = wu.metadata.aspect
+        assert isinstance(aspect, SemanticContentClass)
+        assert aspect.skipReason == "EMPTY_TEXT"
+
+    def test_skip_marker_carries_the_refresh_marker_only_when_given(
+        self, pipeline_context, chunking_config
+    ):
+        source = self._source(pipeline_context, chunking_config)
+        source.config.embedding._semantic_content_patch_supported = True
+        source.graph = MagicMock()
+        marker = SemanticRefreshMarkerClass(
+            sources={
+                "documentInfo#contents.text": SemanticSourceTokenClass(
+                    createdTime=1_000, version=4
+                )
+            }
+        )
+
+        with_marker = json.loads(
+            source.build_skip_marker_workunit(
+                "urn:li:document:multi", "EMPTY_TEXT", refresh_marker=marker
+            ).metadata.aspect.value
+        )[0]["value"]
+        without_marker = json.loads(
+            source.build_skip_marker_workunit(
+                "urn:li:document:multi", "EMPTY_TEXT"
+            ).metadata.aspect.value
+        )[0]["value"]
+
+        assert with_marker["refreshMarker"] == {
+            "sources": {
+                "documentInfo#contents.text": {"createdTime": 1000, "version": 4}
+            }
+        }
+        assert "refreshMarker" not in without_marker
+
+    def test_no_indexable_skip_carries_the_refresh_marker(
+        self, pipeline_context, chunking_config
+    ):
+        source = self._source(pipeline_context, chunking_config)
+        source.config.embedding._semantic_content_patch_supported = True
+        source.graph = MagicMock()
+        marker = SemanticRefreshMarkerClass(
+            sources={
+                "documentInfo#contents.text": SemanticSourceTokenClass(
+                    createdTime=1_000, version=4
+                )
+            }
+        )
+
+        (wu,) = list(
+            source.process_elements_inline(
+                "urn:li:document:no-elements", [], refresh_marker=marker
+            )
+        )
+
+        profile = json.loads(wu.metadata.aspect.value)[0]["value"]
+        assert profile["stateReason"] == "NO_INDEXABLE_CONTENT"
+        assert profile["refreshMarker"]["sources"]["documentInfo#contents.text"] == {
+            "createdTime": 1000,
+            "version": 4,
+        }
+
+    def test_embed_patch_removes_legacy_skip_fields(
+        self, pipeline_context, chunking_config
+    ):
+        source = self._source(pipeline_context, chunking_config)
+        source.config.embedding._semantic_content_patch_supported = True
+
+        wus = list(
+            source._emit_semantic_content(
+                "urn:li:document:embedded",
+                [{"text": "hello"}],
+                [[0.1, 0.2]],
+            )
+        )
+
+        assert len(wus) == 1
+        payload = json.loads(wus[0].metadata.aspect.value)
+        ops = {(op["op"], op["path"]) for op in payload}
+        assert ("remove", "/skipReason") in ops
+        assert ("remove", "/skippedAt") in ops
+        assert any(
+            op["op"] == "add" and op["path"].startswith("/embeddings/")
+            for op in payload
+        )
+
+    def test_embed_patch_carries_the_refresh_marker_on_the_profile(
+        self, pipeline_context, chunking_config
+    ):
+        source = self._source(pipeline_context, chunking_config)
+        source.config.embedding._semantic_content_patch_supported = True
+        marker = SemanticRefreshMarkerClass(
+            sources={
+                "documentInfo#contents.text": SemanticSourceTokenClass(
+                    createdTime=1_000, version=4
+                )
+            }
+        )
+
+        wus = list(
+            source._emit_semantic_content(
+                "urn:li:document:embedded",
+                [{"text": "hello"}],
+                [[0.1, 0.2]],
+                refresh_marker=marker,
+            )
+        )
+
+        payload = json.loads(wus[0].metadata.aspect.value)
+        profile = next(
+            op["value"]
+            for op in payload
+            if op["op"] == "add" and op["path"].startswith("/embeddings/")
+        )
+        assert profile["refreshMarker"] == {
+            "sources": {
+                "documentInfo#contents.text": {"createdTime": 1000, "version": 4}
+            }
+        }
+
     def test_skip_marker_read_failure_raises_instead_of_erasing(
         self, pipeline_context, chunking_config
     ):
@@ -1630,7 +1852,7 @@ def _per_input_provider(dim: int = 4) -> MagicMock:
     multiple batches.
     """
     provider = MagicMock()
-    provider.embed.side_effect = lambda batch: EmbeddingResult(
+    provider.embed.side_effect = lambda batch, task: EmbeddingResult(
         embeddings=[[0.1] * dim for _ in batch]
     )
     return provider
@@ -2016,3 +2238,65 @@ def test_exact_cap_with_trailing_blanks_not_counted_truncated(
     assert len(semantic_wus) == 1
     assert len(_semantic_embeddings(semantic_wus[0])["cohere_embed_v3"].chunks) == 3
     assert source.report.num_documents_truncated_oversized == 0
+
+
+def test_content_hash_ignores_generated_at():
+    from datahub.ingestion.source.unstructured.chunking_source import (
+        _stamp_profile_payload,
+    )
+
+    def stamped(generated_at: int) -> str:
+        profile = EmbeddingModelDataClass(
+            modelVersion="model",
+            generatedAt=generated_at,
+            sourceTextSha256="abc",
+            totalChunks=1,
+            chunks=[EmbeddingChunkClass(position=0, vector=[0.1, 0.2], text="hello")],
+        )
+        _stamp_profile_payload(profile, False)
+        assert profile.contentHash is not None
+        return profile.contentHash
+
+    assert stamped(1) == stamped(2)
+
+
+@pytest.mark.parametrize(
+    "patch_supported, extra_chunks, expected_partial",
+    [
+        (True, 1, True),
+        (True, 0, False),
+        (False, 1, True),
+        (False, 0, False),
+    ],
+)
+def test_count_cap_truncation_is_stamped_partial(
+    pipeline_context, chunking_config, patch_supported, extra_chunks, expected_partial
+):
+    """A document cut by the chunk-count cap is stamped partial on both emit paths. The
+    size-ceiling check cannot see this cut, since the aspect is already under the ceiling."""
+    source = DocumentChunkingSource(
+        ctx=pipeline_context, config=chunking_config, standalone=False, graph=None
+    )
+    source._provider = _per_input_provider()
+    source.config.embedding._semantic_content_patch_supported = patch_supported
+
+    cap = source.config.chunking.max_chunks_per_document
+    chunks = [
+        {"text": f"chunk {i}", "type": "NarrativeText"}
+        for i in range(cap + extra_chunks)
+    ]
+    with patch.object(source, "_chunk_elements", return_value=chunks):
+        (workunit,) = list(
+            source.process_elements_inline(
+                "urn:li:document:count-capped",
+                [{"type": "NarrativeText", "text": "x"}],
+            )
+        )
+
+    if patch_supported:
+        payload = json.loads(workunit.metadata.aspect.value)  # type: ignore[union-attr]
+        (profile_op,) = [op for op in payload if op["path"].startswith("/embeddings/")]
+        profile = profile_op["value"]
+    else:
+        profile = _semantic_embeddings(workunit)["cohere_embed_v3"]
+    assert profile.get("partial", False) is expected_partial

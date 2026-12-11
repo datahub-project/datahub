@@ -2,6 +2,7 @@ package com.linkedin.metadata.service;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultStore;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
@@ -44,6 +45,12 @@ import lombok.extern.slf4j.Slf4j;
  * applied to the index the fill is building; otherwise the deleted entity would come back with the
  * swap. Fill targets are tracked whether or not rollback dual-write is enabled.
  *
+ * <p><b>Fills in place.</b> A fill of a new or empty index writes the alias itself, alongside live
+ * writes. The fill creates only absent documents, so while it is in flight a hard delete must leave
+ * a tombstone in the alias rather than remove the document, or the fill would bring the entity
+ * back. Such an index is tracked as a fill target that is the alias, and reported by {@link
+ * #activeFillTargetFor} rather than {@link #fillTargetFor}.
+ *
  * <p>Loaded once at startup and kept current by polling the persisted upgrade state for the life of
  * the process: an index swapped after startup (a fill rebuilt in the non-blocking phase) is added,
  * an index marked DUAL_WRITE_DISABLED is removed, and a fill's target is dropped once the fill has
@@ -76,7 +83,8 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
   public record StateSource(
       @Nonnull OperationContext opContext,
       @Nonnull DataHubUpgradeResultStore upgradeResultStore,
-      @Nonnull Urn upgradeIdUrn) {}
+      @Nonnull Urn upgradeIdUrn,
+      @Nullable EntityIndexConfiguration entityIndexConfig) {}
 
   public record RollbackTarget(
       @Nonnull String indexName,
@@ -112,8 +120,7 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
       log.info("Rollback dual-write targets: {}", rollbackTargets.values());
     }
     if (!fillTargets.isEmpty()) {
-      log.info(
-          "Live deletes are mirrored into the indices these fills are building: {}", fillTargets);
+      log.info("Fills in flight, by alias and the index each is building: {}", fillTargets);
     }
     this.statePoller = stateSource == null ? null : startPoller();
   }
@@ -139,7 +146,7 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
     }
     return new IncrementalReindexWriteTargets(
         rollbackDualWriteEnabled ? rollbackTargetsIn(phase1State) : Map.of(),
-        fillTargetsIn(phase1State),
+        fillTargetsIn(phase1State, stateSource.entityIndexConfig()),
         dualWriteStartTimeCallback,
         stateSource,
         rollbackDualWriteEnabled);
@@ -194,20 +201,35 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
   }
 
   /**
-   * Indices whose fill is in flight and writes a physical index other than the alias, keyed by
-   * alias. A fill that writes the alias itself needs no mirror: live writes already reach it.
+   * Indices whose fill is in flight, keyed by alias, each mapped to the index the fill writes. That
+   * is the alias itself for a fill in place.
    */
   @Nonnull
   public static Map<String, String> fillTargetsIn(@Nullable final Map<String, String> phase1State) {
+    return fillTargetsIn(phase1State, null);
+  }
+
+  /**
+   * Indices whose fill is in flight and whose index version is enabled in {@code
+   * entityIndexConfig}, keyed by alias, each mapped to the index the fill writes.
+   */
+  @Nonnull
+  public static Map<String, String> fillTargetsIn(
+      @Nullable final Map<String, String> phase1State,
+      @Nullable final EntityIndexConfiguration entityIndexConfig) {
     final Map<String, String> found = new HashMap<>();
     for (String indexName : IncrementalReindexState.getAllIndexStates(phase1State).keySet()) {
       if (!IncrementalReindexState.isBackfillStatus(
           IncrementalReindexState.getStatus(phase1State, indexName).orElse(null))) {
         continue;
       }
+      if (IncrementalReindexState.isIndexVersionDisabled(
+          IncrementalReindexState.getIndexVersion(phase1State, indexName), entityIndexConfig)) {
+        continue;
+      }
       IncrementalReindexState.get(
               phase1State, indexName, IncrementalReindexState.BACKFILL_TARGET_INDEX)
-          .filter(target -> !target.isEmpty() && !target.equals(indexName))
+          .filter(target -> !target.isEmpty())
           .ifPresent(target -> found.put(indexName, target));
     }
     return found;
@@ -225,9 +247,22 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
         .map(RollbackTarget::oldBackingIndexName);
   }
 
-  /** Index a fill is building for the alias {@code indexName}, while that fill is in flight. */
+  /**
+   * Index other than the alias a fill is building for the alias {@code indexName}, while that fill
+   * is in flight. Empty for a fill in place: live writes already reach the alias.
+   */
   @Nonnull
   public Optional<String> fillTargetFor(@Nonnull final String indexName) {
+    return Optional.ofNullable(fillTargets.get(indexName))
+        .filter(target -> !target.equals(indexName));
+  }
+
+  /**
+   * Index a fill in flight writes for the alias {@code indexName}, including the alias itself when
+   * the fill writes it in place. Empty when nothing is being filled.
+   */
+  @Nonnull
+  public Optional<String> activeFillTargetFor(@Nonnull final String indexName) {
     return Optional.ofNullable(fillTargets.get(indexName));
   }
 
@@ -286,7 +321,7 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
           }
         }
       }
-      refreshFillTargets(fillTargetsIn(phase1State));
+      refreshFillTargets(fillTargetsIn(phase1State, stateSource.entityIndexConfig()));
       for (String indexName : rollbackTargets.keySet()) {
         final boolean disabled =
             IncrementalReindexState.getStatus(phase1State, indexName)
@@ -306,10 +341,16 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
     current.forEach(
         (indexName, target) -> {
           if (!target.equals(fillTargets.put(indexName, target))) {
-            log.info(
-                "Mirroring live deletes for index '{}' into the index its fill is building ('{}')",
-                indexName,
-                target);
+            if (target.equals(indexName)) {
+              log.info(
+                  "Index '{}' is being filled in place; live hard deletes leave tombstones",
+                  indexName);
+            } else {
+              log.info(
+                  "Mirroring live deletes for index '{}' into the index its fill is building ('{}')",
+                  indexName,
+                  target);
+            }
           }
         });
     fillTargets
@@ -318,9 +359,7 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
             indexName -> {
               final boolean gone = !current.containsKey(indexName);
               if (gone) {
-                log.info(
-                    "Fill for index '{}' is no longer in flight; stopped mirroring live deletes",
-                    indexName);
+                log.info("Fill for index '{}' is no longer in flight", indexName);
               }
               return gone;
             });

@@ -17,7 +17,10 @@ from tests.test_helpers.docker_helpers import wait_for_port
 logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.integration_batch_4
-DB2_PORT = 50000
+# Host side of the port mapping in docker-compose.yml. Kept below 32768, outside the
+# runner's ephemeral port range, so an outgoing connection can't already hold it.
+DB2_PORT = 25000
+DB2_CONTAINER_PORT = 50000
 DB2_URL = f"db2+ibm_db://db2inst1:password@localhost:{DB2_PORT}/testdb"
 
 
@@ -143,7 +146,7 @@ def db2_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         wait_for_port(
             docker_services,
             "testdb2",
-            DB2_PORT,
+            DB2_CONTAINER_PORT,
             timeout=600,
             checker=is_db2_up,
         )
@@ -152,10 +155,13 @@ def db2_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         statements = _split_statements(open(setup_filename).read())
 
         engine = sqlalchemy.create_engine(DB2_URL)
-        with engine.begin() as conn:
-            for statement in statements:
-                logger.info("Executing SQL: " + statement)
-                conn.execute(sqlalchemy.text(statement))
+        try:
+            with engine.begin() as conn:
+                for statement in statements:
+                    logger.info("Executing SQL: " + statement)
+                    conn.execute(sqlalchemy.text(statement))
+        finally:
+            engine.dispose()
 
         yield docker_services
 
@@ -186,10 +192,9 @@ def test_db2_ingest(
     config_file = (test_resources_dir / config_filename).resolve()
     print(f"Config file: {config_file}")
 
-    output_path = str(tmp_path / (os.path.splitext(config_filename)[0] + "_mces.json"))
+    output_path = str(tmp_path / (os.path.splitext(config_filename)[0] + ".json"))
     golden_path = str(
-        test_resources_dir
-        / (os.path.splitext(config_filename)[0] + "_mces_golden.json")
+        test_resources_dir / (os.path.splitext(config_filename)[0] + "_golden.json")
     )
 
     source = yaml.safe_load(open(config_file))
@@ -218,11 +223,11 @@ def test_db2_ingest(
     # Verify the output.
     mce_helpers.check_golden_file(
         pytestconfig,
+        fail_on_output_mces=True,
         output_path=output_path,
         golden_path=golden_path,
         ignore_paths=[
             r"root\[\d+\]\['aspect'\]\['json'\]\['lastUpdatedTimestamp'\]",
             r"root\[\d+\]\['aspect'\]\['json'\].+\[\d+\]\['auditStamp'\]\['time'\]",
-            r"root\[\d+\]\['proposedSnapshot'\].+\['aspects'\].+\['created'\]\['time'\]",
         ],
     )

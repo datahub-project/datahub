@@ -7,7 +7,6 @@ from pydantic import model_validator
 from pydantic.fields import Field
 
 from datahub.configuration.common import (
-    AllowDenyPattern,
     HiddenFromDocs,
     Qualifier,
 )
@@ -36,7 +35,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.ingestion.source.usage.usage_common import BaseUsageConfig
 
-logger = logging.Logger(__name__)
+logger = logging.getLogger(__name__)
 
 
 # A view must pass view_pattern, then table_pattern (redshift.py
@@ -261,7 +260,7 @@ class RedshiftConfig(
     def backward_compatibility_configs_set(self) -> "RedshiftConfig":
         if (
             self.schema_pattern is not None
-            and self.schema_pattern != AllowDenyPattern.allow_all()
+            and not self.schema_pattern.is_allow_all()
             and self.match_fully_qualified_names is not None
             and not self.match_fully_qualified_names
         ):

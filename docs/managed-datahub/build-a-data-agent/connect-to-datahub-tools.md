@@ -1,6 +1,6 @@
 ---
 title: "c. Connect Your Agent to DataHub Tools"
-description: "Give your agent DataHub's search and context tools over MCP, and let it run SQL through your warehouse's MCP server."
+description: "Give your agent DataHub's search and context tools over MCP, and let it run SQL through the same server or your warehouse's own."
 ---
 
 import FeatureAvailability from '@site/src/components/FeatureAvailability';
@@ -10,16 +10,16 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 <FeatureAvailability saasOnly />
 
 :::info Context add-on
-Scoped MCP servers and the SQL context tools are part of the DataHub Cloud **Context** add-on, currently in Public Beta.
+Scoped MCP servers and the SQL context tools are part of the DataHub Cloud **Context** add-on.
 :::
 
-Your agent, such as Claude, Cursor, a LangChain or CrewAI app, or a custom agent, gets DataHub's search and context tools. It decides what to look up in DataHub (tables, metrics, definitions, and past queries), then runs SQL through your warehouse's own MCP server.
+Your agent, such as Claude, Cursor, a LangChain or CrewAI app, or a custom agent, gets DataHub's search and context tools. It decides what to look up in DataHub (tables, metrics, definitions, and past queries), then runs SQL, either through a warehouse AI plugin exposed on the same DataHub MCP server or through your warehouse's own MCP server.
 
 **Choose this option if** you need full control over how your agent reasons. Because there's no intermediate agent, it can also be faster and less costly per question.
 
 **Keep in mind:** this option doesn't apply the instructions you've given Ask DataHub or your custom agents. Your agent carries that knowledge itself. For most teams with their own agent, we recommend [option b](./connect-to-datahub-agent.md), which keeps data expertise in DataHub, where your data team maintains it.
 
-**What you'll set up:** a DataHub MCP connection, a skill that teaches your agent how to use it, and your warehouse's MCP server.
+**What you'll set up:** a DataHub MCP connection, a skill that teaches your agent how to use it, and a way to run SQL.
 
 ## 1. Connect to DataHub
 
@@ -44,13 +44,14 @@ Choose how to install the skills:
 The DataHub Cloud plugin always connects to your **default** MCP server, so use it only for a global agent. For a domain agent, connect your scoped server instead and install `datahub-skills`.
 :::
 
-| Your agent                                              | How to get the skills                                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Claude**                                              | Global agent: install the DataHub Cloud plugin, which includes the DataHub connector and skills ([Setup](../../dev-guides/agent-context/plugins.md#claude)). Domain agent: add your scoped server as a custom connector, then install `datahub-skills` from **Customize → Plugins**.              |
-| **ChatGPT**                                             | Global agent: install the DataHub Cloud plugin, which includes the DataHub connector and skills ([Setup](../../dev-guides/agent-context/plugins.md#chatgpt-and-codex)). Domain agent: add your scoped server as a [custom connector](../../features/feature-guides/mcp.md#configure-your-client). |
-| **Claude Code**                                         | Run `claude plugin install datahub-skills@claude-plugins-official`.                                                                                                                                                                                                                               |
-| **Cursor, Codex, GitHub Copilot, Gemini CLI, Windsurf** | Run `npx skills add datahub-project/datahub-skills -a <agent>`, for example `-a cursor`.                                                                                                                                                                                                          |
-| **LangChain, CrewAI, or a custom agent**                | Add the contents of the skill files from the [repository](https://github.com/datahub-project/datahub-skills) to your agent's system prompt. They're plain Markdown.                                                                                                                               |
+| Your agent                                       | How to get the skills                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Claude**                                       | Global agent: search for **DataHub** in **Customize → Plugins** and install the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) ([Setup](../../dev-guides/agent-context/plugins.md#claude)). Domain agent: add your scoped server as a custom connector, then install `datahub-skills` from **Customize → Plugins**.                                                                 |
+| **ChatGPT**                                      | Global agent: search for **DataHub** in **Plugins** in the sidebar and install the [DataHub Cloud plugin](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88) ([Setup](../../dev-guides/agent-context/plugins.md#chatgpt)). Domain agent: add your scoped server as a [custom connector](../../features/feature-guides/mcp.md#configure-your-client).                       |
+| **Claude Code**                                  | Global agent: run `/plugin`, search for **DataHub**, and install the [DataHub Cloud plugin](https://claude.com/plugins/datahub-cloud) ([Setup](../../dev-guides/agent-context/plugins.md#claude)). Domain agent: [add your scoped server](../../features/feature-guides/mcp.md#configure-your-client) with `claude mcp add`, then run `claude plugin install datahub-skills@claude-plugins-official`. |
+| **Codex**                                        | Global agent: run `/plugins`, search for **DataHub**, and install the DataHub Cloud plugin ([Setup](../../dev-guides/agent-context/plugins.md#codex)). Domain agent: [add your scoped server](../../features/feature-guides/mcp.md#configure-your-client) with `codex mcp add`, then run `npx skills add datahub-project/datahub-skills -a codex`.                                                    |
+| **Cursor, GitHub Copilot, Gemini CLI, Windsurf** | Run `npx skills add datahub-project/datahub-skills -a <agent>`, for example `-a cursor`.                                                                                                                                                                                                                                                                                                              |
+| **LangChain, CrewAI, or a custom agent**         | Add the contents of the skill files from the [repository](https://github.com/datahub-project/datahub-skills) to your agent's system prompt. They're plain Markdown.                                                                                                                                                                                                                                   |
 
 :::note
 If you use a scoped MCP server, leave its **Tools** empty to include everything, or make sure the SQL context tools are selected. The skill depends on them.
@@ -58,14 +59,31 @@ If you use a scoped MCP server, leave its **Tools** empty to include everything,
 
 ## 3. Let your agent run SQL
 
-Connect your agent to your warehouse's MCP server alongside DataHub's, using a read-only role:
+Your agent needs a way to run the query once DataHub has told it what to query. There are two ways to provide one.
+
+### Through DataHub's MCP server (recommended)
+
+_Available in DataHub Cloud v2.5.0 and later._
+
+Connect your warehouse to DataHub as an [AI plugin](../../features/feature-guides/ask-datahub-plugins/overview.md), then turn that plugin on for the MCP server your agent uses:
+
+1. Under **Settings > AI > Plugins**, set up the plugin for your warehouse with a read-only role. Use **User OAuth** so each person queries as themselves, or a **Shared API Key** for a single service account.
+2. Under **Settings > AI > MCP Servers**, edit your server, open the **Plugins** tab, and turn the plugin on.
+
+Your agent keeps a single connection. DataHub's tools and the warehouse's tools arrive from the same MCP server, and the warehouse credentials stay in DataHub. With a per-user plugin, each person connects it once under **Settings > My AI Settings**. See [Expose AI Plugin Tools](../../features/feature-guides/scoped-mcp-servers.md#expose-ai-plugin-tools).
+
+### Through your warehouse's own MCP server
+
+Alternatively, connect your agent to your warehouse's MCP server alongside DataHub's, using a read-only role:
 
 - [Snowflake](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp)
 - [BigQuery](https://docs.cloud.google.com/bigquery/docs/use-bigquery-mcp)
 - [Databricks](https://docs.databricks.com/aws/en/generative-ai/mcp/managed-mcp)
 - [Redshift](https://github.com/awslabs/mcp)
 
-Your agent now has two connections: DataHub to decide what to query, and your warehouse to run it. The skill always consults DataHub first.
+Your agent then has two connections: DataHub to decide what to query, and your warehouse to run it.
+
+Either way, the skill always consults DataHub first.
 
 ## 4. Test with evals
 

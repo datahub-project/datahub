@@ -16,8 +16,10 @@ import com.datahub.authentication.AuthenticationContext;
 import com.datahub.plugins.auth.authorization.Authorizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.aspect.GetTimeseriesAspectValuesResponse;
+import com.linkedin.aspect.IngestProposalBatchResponse;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.entity.EntityResponseArray;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
 import com.linkedin.metadata.aspect.VersionedAspect;
@@ -27,9 +29,8 @@ import com.linkedin.metadata.authorization.SensitiveAspectAuthUtil;
 import com.linkedin.metadata.authorization.TimeseriesAuthUtil;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.IngestResult;
+import com.linkedin.metadata.entity.PersistedAspects;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
-import com.linkedin.metadata.aspect.batch.AspectsBatch;
-import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.resources.operations.Utils;
@@ -60,6 +61,7 @@ import java.time.Clock;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -76,6 +78,8 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
   private static final String ACTION_GET_TIMESERIES_ASPECT = "getTimeseriesAspectValues";
   private static final String ACTION_INGEST_PROPOSAL = "ingestProposal";
   private static final String ACTION_INGEST_PROPOSAL_BATCH = "ingestProposalBatch";
+  private static final String ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN =
+      "ingestProposalBatchReturningWritten";
   private static final String ACTION_GET_COUNT = "getCount";
   private static final String PARAM_ENTITY = "entity";
   private static final String PARAM_ASPECT = "aspect";
@@ -133,6 +137,11 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
     this.entitySearchService = entitySearchService;
   }
 
+  @VisibleForTesting
+  void setTimeseriesAspectService(TimeseriesAspectService timeseriesAspectService) {
+    this.timeseriesAspectService = timeseriesAspectService;
+  }
+
   /**
    * Retrieves the value for an entity that is made up of latest versions of specified aspects.
    * TODO: Get rid of this and migrate to getAspect.
@@ -169,7 +178,6 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
           final VersionedAspect aspect =
               _entityService.getVersionedAspect(opContext, urn, aspectName, version);
           if (aspect == null) {
-              log.warn("Did not find urn: {} aspect: {} version: {}", urn, aspectName, version);
               throw RestliUtils.nonExceptionResourceNotFound();
           }
           if (aspectName != null
@@ -227,7 +235,9 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
           }
           if (latestValue) {
             response.setLimit(1);
-          } else {
+          } else if (limit != null) {
+            // The response field is a long, so an omitted limit would be unboxed into
+            // setLimit(long) and fail the request with an NPE. Omitting it means the server default.
             response.setLimit(limit);
           }
           List<EnvelopedAspect> values =
@@ -263,7 +273,11 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
     } else {
       asyncBool = Boolean.parseBoolean(async);
     }
-    return ingestProposals(List.of(metadataChangeProposal), asyncBool);
+    return ingestProposals(
+        List.of(metadataChangeProposal),
+        asyncBool,
+        ACTION_INGEST_PROPOSAL,
+        (batch, results) -> skippedOrSuccess(batch));
   }
 
   @Action(name = ACTION_INGEST_PROPOSAL_BATCH)
@@ -280,13 +294,41 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
             asyncBool = Boolean.parseBoolean(async);
         }
 
-        return ingestProposals(Arrays.asList(metadataChangeProposals), asyncBool);
+        return ingestProposals(
+            Arrays.asList(metadataChangeProposals),
+            asyncBool,
+            ACTION_INGEST_PROPOSAL,
+            (batch, results) -> skippedOrSuccess(batch));
+  }
+
+  /**
+   * Ingests the proposals synchronously and returns the aspects this call committed, so the caller
+   * does not have to read them back. Authorization and validation are the same as ingestProposalBatch.
+   * The response only holds what the caller just proposed, as stored.
+   */
+  @Action(name = ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN)
+  @Nonnull
+  @WithSpan
+  public Task<IngestProposalBatchResponse> ingestProposalBatchReturningWritten(
+      @ActionParam(PARAM_PROPOSALS) @Nonnull MetadataChangeProposal[] metadataChangeProposals)
+      throws URISyntaxException {
+    return ingestProposals(
+        Arrays.asList(metadataChangeProposals),
+        false,
+        ACTION_INGEST_PROPOSAL_BATCH_RETURNING_WRITTEN,
+        (batch, results) ->
+            new IngestProposalBatchResponse()
+                .setWritten(
+                    new EntityResponseArray(
+                        PersistedAspects.fromIngestResults(results).values())));
   }
 
 
-  private Task<String> ingestProposals(
+  private <T> Task<T> ingestProposals(
           @Nonnull List<MetadataChangeProposal> metadataChangeProposals,
-          boolean asyncBool)
+          boolean asyncBool,
+          @Nonnull String actionName,
+          @Nonnull BiFunction<AspectsBatchImpl, List<IngestResult>, T> toResponse)
   throws URISyntaxException {
     Authentication authentication = AuthenticationContext.getAuthentication();
     String actorUrnStr = authentication.getActor().toUrnStr();
@@ -296,15 +338,26 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
                                                      .collect(Collectors.toSet());
     final OperationContext opContext = RestliUtils.asSession(
               systemOperationContext, RequestContext.builder().buildRestli(actorUrnStr, getContext(),
-                    ACTION_INGEST_PROPOSAL, entityTypes)
+                    actionName, entityTypes)
                   .withUsageOperation(UsageOperation.METADATA_INGEST)
                   .withUsageQuantity(metadataChangeProposals.size()), _authorizer, authentication, true);
 
+    // A proposal for an entity type the registry doesn't know (e.g. sent by a client built for a
+    // newer version) is a bad request; the authorization checks below would fail on it with a 500.
+    for (MetadataChangeProposal mcp : metadataChangeProposals) {
+      if (mcp.getEntityType() != null
+          && opContext.getEntityRegistry().findEntitySpec(mcp.getEntityType()).isEmpty()) {
+        throw new RestLiServiceException(
+            HttpStatus.S_400_BAD_REQUEST,
+            String.format("Unknown entity type %s", mcp.getEntityType()));
+      }
+    }
+
     // Ingest Authorization Checks
-    List<Pair<MetadataChangeProposal, Integer>> exceptions = isAPIAuthorizedIngest(opContext,
-             opContext.getEntityRegistry(), metadataChangeProposals)
-             .stream().filter(p -> p.getSecond() != HttpStatus.S_200_OK.getCode())
-             .collect(Collectors.toList());
+    final List<Pair<MetadataChangeProposal, Integer>> exceptions =
+        isAPIAuthorizedIngest(opContext, opContext.getEntityRegistry(), metadataChangeProposals)
+            .stream().filter(p -> p.getSecond() != HttpStatus.S_200_OK.getCode())
+            .collect(Collectors.toList());
     if (!exceptions.isEmpty()) {
         String errorMessages = exceptions.stream()
                  .map(ex -> String.format("HttpStatus: %s Urn: %s", ex.getSecond(), ex.getFirst().getEntityUrn()))
@@ -317,12 +370,14 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
 
     return RestliUtils.toTask(opContext, () -> {
       log.debug("Proposals: {}", metadataChangeProposals);
-      try {
-        final AspectsBatch batch = AspectsBatchImpl.builder()
+        // A proposal that cannot be built (e.g. a malformed urn) is left out of the batch; fail the
+        // request if that leaves nothing to write, and name the left-out ones otherwise.
+        final AspectsBatchImpl batch = AspectsBatchImpl.builder()
                 .mcps(metadataChangeProposals, auditStamp, opContext.getRetrieverContext(),
                     opContext.getValidationContext().isAlternateValidation(),
                     opContext.isSystemAuth())
-                .build(opContext);
+                .build(opContext)
+                .throwIfAllRejected();
 
         batch.getMCPItems().forEach(item ->
             log.debug(
@@ -337,13 +392,20 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
         List<IngestResult> results =
                 _entityService.ingestProposal(opContext, batch, asyncBool);
 
-            // TODO: We don't actually use this return value anywhere. Maybe we should just stop returning it altogether?
-            return RESTLI_SUCCESS;
-          } catch (ValidationException e) {
-            throw new RestLiServiceException(HttpStatus.S_422_UNPROCESSABLE_ENTITY, e.getMessage());
-          }
-        },
+        return toResponse.apply(batch, results);
+      },
         MetricRegistry.name(this.getClass(), "ingestProposal"));
+  }
+
+  // Clients read this value: RestliEntityClient matches the "success" prefix of a batch
+  // written without some of its proposals, and the Python emitter parses the JSON list after
+  // the colon. Keep the format.
+  private static String skippedOrSuccess(@Nonnull AspectsBatchImpl batch) {
+    if (!batch.getRejectedProposals().isEmpty()) {
+      return String.format("%s; skipped %d invalid proposal(s): %s", RESTLI_SUCCESS,
+          batch.getRejectedProposals().size(), batch.rejectedProposalsJson());
+    }
+    return RESTLI_SUCCESS;
   }
 
   @Action(name = ACTION_GET_COUNT)

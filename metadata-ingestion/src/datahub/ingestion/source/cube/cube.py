@@ -275,7 +275,7 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
                 config=self.config,
                 path=self._deployment,
                 cube_dataset_urn_fn=self._dataset_urn,
-                container_urn=str(container.urn),
+                container_key=self._container_key,
                 report=self.report,
             )
             # From `entities` (all fetched views), not `to_emit`: a view
@@ -287,10 +287,12 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
             self.report.warning(
                 title="Some config options do not apply in semantic-model mode",
                 message=(
-                    "tag_measures_and_dimensions, column_meta_mapping, "
-                    "emit_member_details, and fine-grained include_column_lineage "
-                    "are not applied to semanticModel/metric entities; only coarse "
-                    "view->cube lineage is emitted for views in this mode."
+                    "tag_measures_and_dimensions, column_meta_mapping and "
+                    "emit_member_details are not applied to semanticModel/metric "
+                    "entities, and only coarse view->cube lineage is emitted for "
+                    "views in this mode. include_column_lineage controls each "
+                    "metric's column lineage to its logical dataset and, when a "
+                    "warehouse platform is set, the cubes' warehouse column lineage."
                 ),
                 context="emit_semantic_model_entities=true",
             )

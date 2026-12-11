@@ -3,16 +3,16 @@ import { render, screen } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useBaseEntity } from '@app/entity/shared/EntityContext';
+import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
 import QueriesTab from '@app/entityV2/shared/tabs/Dataset/Queries/QueriesTab';
 import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
-vi.mock('@app/entity/shared/EntityContext', async (importOriginal) => ({
+vi.mock('@app/entityV2/shared/EntityContext', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     useBaseEntity: vi.fn(),
 }));
 
-vi.mock('@app/entity/shared/siblingUtils', async (importOriginal) => ({
+vi.mock('@app/entityV2/shared/siblingUtils', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     useIsSeparateSiblingsMode: vi.fn().mockReturnValue(false),
 }));
@@ -99,11 +99,11 @@ describe('QueriesTab (v2)', () => {
 
         renderQueriesTab();
 
-        expect(screen.getByTestId('empty-queries-section')).toBeInTheDocument();
-        expect(screen.getByTestId('empty-text')).toHaveTextContent(/don't have permission to view queries/);
+        expect(screen.getByText(/don't have permission to view queries/)).toBeInTheDocument();
+        expect(screen.queryByTestId('add-query-button')).not.toBeInTheDocument();
     });
 
-    it('should show empty section when canViewQueries is true but no queries exist', () => {
+    it('should show the empty state with an add action when canViewQueries is true but no queries exist', () => {
         (useBaseEntity as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
             dataset: {
                 urn: 'urn:li:dataset:test',
@@ -116,8 +116,9 @@ describe('QueriesTab (v2)', () => {
 
         renderQueriesTab();
 
-        expect(screen.getByTestId('empty-queries-section')).toBeInTheDocument();
-        expect(screen.getByTestId('section-name')).toHaveTextContent('Highlighted Queries');
+        expect(screen.getByText('No queries yet')).toBeInTheDocument();
+        expect(screen.getByTestId('add-query-button')).toBeDisabled();
+        expect(screen.queryByTestId('empty-queries-section')).not.toBeInTheDocument();
     });
 
     it('should show permission denied section when privileges is undefined (fails closed)', () => {
@@ -129,7 +130,7 @@ describe('QueriesTab (v2)', () => {
 
         renderQueriesTab();
 
-        expect(screen.getByTestId('empty-queries-section')).toBeInTheDocument();
-        expect(screen.getByTestId('empty-text')).toHaveTextContent(/don't have permission to view queries/);
+        expect(screen.getByText(/don't have permission to view queries/)).toBeInTheDocument();
+        expect(screen.queryByTestId('add-query-button')).not.toBeInTheDocument();
     });
 });

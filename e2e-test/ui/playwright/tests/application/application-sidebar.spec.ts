@@ -24,7 +24,7 @@ import { test } from '../../fixtures/base-test';
 import { Page } from '@playwright/test';
 import { ApplicationsPage } from '../../pages/applications.page';
 import { isDataHubGraphqlUrl } from '../../utils/api-mock';
-import { TIMEOUTS, LOAD_STATES } from '../../utils/constants';
+import { LOAD_STATES } from '../../utils/constants';
 import { DomainTag, TestTag } from '../../utils/test-tags';
 
 const APP_URN = 'urn:li:application:d63587c6-cacc-4590-851c-4f51ca429b51';
@@ -87,40 +87,52 @@ test.describe('Application Sidebar Integration', () => {
     },
   );
 
-  test('should show application sidebar section always when filled', async ({ page, logger }) => {
-    logger?.info('Test: Show sidebar when filled (flag OFF)');
-    logger?.info('Setting feature flag to false');
-    await setApplicationFeatureFlag(page, false);
-    logger?.info(`Navigating to dataset: ${DATASET_WITH_APP_NAME}`);
-    await applicationsPage.navigateToDataset(DATASET_WITH_APP_URN);
-    logger?.info('Verifying application section is visible');
-    await applicationsPage.verifyApplicationSectionVisible();
-    logger?.info(`Verifying application visible: ${TEST_APP_NAME}`);
-    await applicationsPage.verifyApplicationVisible(TEST_APP_NAME);
-    logger?.info('✓ Test passed');
-  });
+  test(
+    'should show application sidebar section always when filled',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.info('Test: Show sidebar when filled (flag OFF)');
+      logger?.info('Setting feature flag to false');
+      await setApplicationFeatureFlag(page, false);
+      logger?.info(`Navigating to dataset: ${DATASET_WITH_APP_NAME}`);
+      await applicationsPage.navigateToDataset(DATASET_WITH_APP_URN);
+      logger?.info('Verifying application section is visible');
+      await applicationsPage.verifyApplicationSectionVisible();
+      logger?.info(`Verifying application visible: ${TEST_APP_NAME}`);
+      await applicationsPage.verifyApplicationVisible(TEST_APP_NAME);
+      logger?.info('✓ Test passed');
+    },
+  );
 
-  test('should show application sidebar section when empty if feature flag is on', async ({ page, logger }) => {
-    logger?.info('Test: Show sidebar when empty (flag ON)');
-    logger?.info('Setting feature flag to true');
-    await setApplicationFeatureFlag(page, true);
-    logger?.info(`Navigating to dataset without app: ${DATASET_WITHOUT_APP_NAME}`);
-    await applicationsPage.navigateToDataset(DATASET_WITHOUT_APP_URN);
-    logger?.info('Verifying "No application yet" text');
-    await applicationsPage.verifyNoApplicationYetText();
-    logger?.info('✓ Test passed');
-  });
+  test(
+    'should show application sidebar section when empty if feature flag is on',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.info('Test: Show sidebar when empty (flag ON)');
+      logger?.info('Setting feature flag to true');
+      await setApplicationFeatureFlag(page, true);
+      logger?.info(`Navigating to dataset without app: ${DATASET_WITHOUT_APP_NAME}`);
+      await applicationsPage.navigateToDataset(DATASET_WITHOUT_APP_URN);
+      logger?.info('Verifying "No application yet" text');
+      await applicationsPage.verifyNoApplicationYetText();
+      logger?.info('✓ Test passed');
+    },
+  );
 
-  test('should hide application sidebar section when empty if feature flag is off', async ({ page, logger }) => {
-    logger?.info('Test: Hide sidebar when empty (flag OFF)');
-    logger?.info('Setting feature flag to false');
-    await setApplicationFeatureFlag(page, false);
-    logger?.info(`Navigating to dataset without app: ${DATASET_WITHOUT_APP_NAME}`);
-    await applicationsPage.navigateToDataset(DATASET_WITHOUT_APP_URN);
-    logger?.info('Verifying "No application yet" text is NOT visible');
-    await applicationsPage.verifyNoApplicationYetTextNotVisible();
-    logger?.info('✓ Test passed');
-  });
+  test(
+    'should hide application sidebar section when empty if feature flag is off',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.info('Test: Hide sidebar when empty (flag OFF)');
+      logger?.info('Setting feature flag to false');
+      await setApplicationFeatureFlag(page, false);
+      logger?.info(`Navigating to dataset without app: ${DATASET_WITHOUT_APP_NAME}`);
+      await applicationsPage.navigateToDataset(DATASET_WITHOUT_APP_URN);
+      logger?.info('Verifying "No application yet" text is NOT visible');
+      await applicationsPage.verifyNoApplicationYetTextNotVisible();
+      logger?.info('✓ Test passed');
+    },
+  );
 
   test(
     'should add and remove application from dataset',
@@ -135,8 +147,6 @@ test.describe('Application Sidebar Integration', () => {
       logger?.info(`Navigating to dataset: ${DATASET_WITHOUT_APP_NAME}`);
       await applicationsPage.navigateToDataset(DATASET_WITHOUT_APP_URN);
       await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
-      // eslint-disable-next-line playwright/no-wait-for-timeout
-      await page.waitForTimeout(TIMEOUTS.OPERATION);
 
       logger?.info(`Adding application: ${TEST_APP_NAME}`);
       await applicationsPage.addApplicationToDataset(TEST_APP_NAME);

@@ -1,8 +1,10 @@
 import React from 'react';
 import styled from 'styled-components';
 
+import { DATAHUB_MENTION_ATTRS } from '@components/components/Editor/extensions/mentions/constants';
+
+import { Editor } from '@app/sharedV2/editor/Editor';
 import { Alert } from '@src/alchemy-components';
-import { Editor } from '@src/alchemy-components/components/Editor/Editor';
 
 import { Post } from '@types';
 
@@ -25,6 +27,16 @@ const DescriptionEditor = styled(Editor)`
             h5,
             h6 {
                 color: inherit;
+            }
+
+            /* Links match the brand alert's text color, so underline them. Mention chips are links that already look clickable. */
+            a:not([${DATAHUB_MENTION_ATTRS.urn}] a) {
+                text-decoration: underline;
+                text-underline-offset: 2px;
+
+                &:hover {
+                    text-decoration-thickness: 2px;
+                }
             }
         }
     }

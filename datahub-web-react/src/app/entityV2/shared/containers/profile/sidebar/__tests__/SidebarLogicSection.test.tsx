@@ -2,7 +2,7 @@ import { MockedProvider } from '@apollo/client/testing';
 import { fireEvent, render } from '@testing-library/react';
 import React from 'react';
 
-import { EntityContext } from '@app/entity/shared/EntityContext';
+import { EntityContext } from '@app/entityV2/shared/EntityContext';
 import { getDataForEntityType } from '@app/entityV2/shared/containers/profile/entityData';
 import {
     SidebarDataJobTransformationLogicSection,
@@ -269,52 +269,6 @@ describe('Sidebar Logic Components', () => {
             expect(codeElement?.textContent).toContain('my_source_table');
         });
 
-        it.skip('handles modal interaction for transformation logic', () => {
-            const { getByText, queryByRole } = render(
-                <MockedProvider addTypename={false}>
-                    <TestPageContainer initialEntries={['/dataJob/urn:li:dataJob:1']}>
-                        <EntityContext.Provider
-                            value={{
-                                urn: 'urn:li:dataJob:1',
-                                entityType: EntityType.DataJob,
-                                entityData: getDataForEntityType({
-                                    data: dataJobWithTransformLogic,
-                                    entityType: EntityType.DataJob,
-                                    getOverrideProperties: () => ({}),
-                                }),
-                                baseEntity: { dataJob: dataJobWithTransformLogic },
-                                updateEntity: vi.fn(),
-                                routeToTab: vi.fn(),
-                                refetch: vi.fn(),
-                                lineage: undefined,
-                                loading: false,
-                                dataNotCombinedWithSiblings: null,
-                            }}
-                        >
-                            <SidebarDataJobTransformationLogicSection />
-                        </EntityContext.Provider>
-                    </TestPageContainer>
-                </MockedProvider>,
-            );
-
-            // Modal should not be visible initially
-            expect(queryByRole('dialog')).not.toBeInTheDocument();
-
-            // Click "See Full" button
-            const seeFullButton = getByText('See Full');
-            fireEvent.click(seeFullButton);
-
-            // Modal should now be visible
-            expect(queryByRole('dialog')).toBeInTheDocument();
-
-            // Close modal
-            const dismissButton = getByText('Dismiss');
-            fireEvent.click(dismissButton);
-
-            // Modal should be hidden again
-            expect(queryByRole('dialog')).not.toBeInTheDocument();
-        });
-
         it('returns null when no transformation logic is present', () => {
             const { container } = render(
                 <MockedProvider addTypename={false}>
@@ -500,8 +454,8 @@ describe('Sidebar Logic Components', () => {
             expect(getByText('Logic')).toBeInTheDocument();
         });
 
-        it('shows copy inline without a modal affordance', () => {
-            const { getByTestId, queryByText } = render(
+        it('opens the full query in a modal from See Full', () => {
+            const { getByRole, getByText } = render(
                 <MockedProvider mocks={mocks} addTypename={false}>
                     <TestPageContainer initialEntries={['/query/urn:li:query:1']}>
                         <EntityContext.Provider
@@ -528,8 +482,8 @@ describe('Sidebar Logic Components', () => {
                 </MockedProvider>,
             );
 
-            expect(getByTestId('code-block-copy')).toBeInTheDocument();
-            expect(queryByText('See Full')).not.toBeInTheDocument();
+            fireEvent.click(getByText('See Full'));
+            expect(getByRole('dialog')).toHaveTextContent('SELECT * FROM my_table WHERE id = 123');
         });
 
         it('preserves navigation to the full profile when embedded', () => {

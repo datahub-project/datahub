@@ -3,10 +3,10 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from google.api_core.exceptions import GoogleAPICallError, NotFound
+from google.api_core.exceptions import GoogleAPICallError, NotFound, PermissionDenied
 from google.cloud.aiplatform import PipelineJob
-from google.cloud.aiplatform_v1 import PipelineTaskDetail
-from google.cloud.aiplatform_v1.types import Execution, PipelineJob as PipelineJobType
+from google.cloud.aiplatform_v1.types import Execution
+from google.rpc.error_details_pb2 import ErrorInfo
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -19,6 +19,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     TrainingJobMetadata,
 )
 from datahub.metadata.schema_classes import (
+    DataProcessInstancePropertiesClass,
     DataProcessInstanceRelationshipsClass,
     MLModelGroupPropertiesClass,
     MLModelPropertiesClass,
@@ -30,6 +31,9 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_experiment_run,
     gen_mock_model,
     gen_mock_model_version,
+    gen_mock_pipeline_resource,
+    gen_mock_root_task_detail,
+    gen_mock_task_detail,
 )
 
 PROJECT_ID = "acryl-poc"
@@ -126,11 +130,14 @@ def test_training_job_external_lineage_edges() -> None:
     )
 
     job = _Job()
-    job_meta = source.training_extractor._get_training_job_metadata(cast(Any, job))
+    job_meta = source.training_extractor._get_training_job_metadata(
+        cast(Any, job), job_config=None
+    )
     uris = source.uri_parser.extract_external_uris_from_job(cast(Any, job))
     job_meta.external_input_urns = uris.input_urns
     job_meta.external_output_urns = uris.output_urns
-    mcps = list(source.training_extractor._gen_training_job_mcps(job_meta))
+    lookup = source.training_extractor._look_up_job(cast(Any, job))
+    mcps = list(source.training_extractor._gen_training_job_mcps(job_meta, lookup))
     has_ext_inputs = any(
         getattr(m.metadata.aspect, "inputEdges", None)
         and any(
@@ -203,27 +210,16 @@ def test_model_downstream_lineage_from_pipeline_tasks(source: VertexAISource) ->
     mock_pipeline.update_time = datetime(2024, 1, 2, tzinfo=timezone.utc)
     mock_pipeline.location = "us-central1"
 
-    gca_resource = MagicMock(spec=PipelineJobType)
+    gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
     mock_pipeline.gca_resource = gca_resource
 
-    task_detail = MagicMock(spec=PipelineTaskDetail)
-    task_detail.task_name = "prediction_task"
-    task_detail.task_id = 1
-    task_detail.state = MagicMock()
-    task_detail.start_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    task_detail.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    task_detail.end_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    task_detail = gen_mock_task_detail(
+        "prediction_task",
+        task_id=1,
+        input_uris=["projects/test-project/locations/us-central1/models/123456"],
+    )
 
-    model_artifact = MagicMock()
-    model_artifact.uri = "projects/test-project/locations/us-central1/models/123456"
-
-    model_input = MagicMock()
-    model_input.artifacts = [model_artifact]
-
-    task_detail.inputs = {"model": model_input}
-    task_detail.outputs = {}
-
-    mock_pipeline.task_details = [task_detail]
+    mock_pipeline.task_details = [task_detail, gen_mock_root_task_detail()]
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -366,27 +362,16 @@ def test_model_group_downstream_lineage_from_pipeline_tasks(
     mock_pipeline.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
     mock_pipeline.update_time = datetime(2024, 1, 2, tzinfo=timezone.utc)
 
-    mock_task_detail = MagicMock(spec=PipelineTaskDetail)
-    mock_task_detail.task_name = "prediction_task"
-    mock_task_detail.task_id = 1
-    mock_task_detail.state = PipelineTaskDetail.State.SUCCEEDED
-    mock_task_detail.start_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_task_detail.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_task_detail.end_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
-
-    mock_artifact = MagicMock()
-    mock_artifact.uri = "projects/test-project/locations/us-central1/models/123456789"
-
-    mock_input_entry = MagicMock()
-    mock_input_entry.artifacts = [mock_artifact]
-
-    mock_task_detail.inputs = {"model": mock_input_entry}
-    mock_task_detail.outputs = {}
+    mock_task_detail = gen_mock_task_detail(
+        "prediction_task",
+        task_id=1,
+        input_uris=["projects/test-project/locations/us-central1/models/123456789"],
+    )
 
     # Set up the pipeline spec
-    gca_resource = MagicMock(spec=PipelineJobType)
+    gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
     mock_pipeline.gca_resource = gca_resource
-    mock_pipeline.task_details = [mock_task_detail]
+    mock_pipeline.task_details = [mock_task_detail, gen_mock_root_task_detail()]
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -533,11 +518,20 @@ def test_logged_training_jobs_emitted_as_upstream_instances(
 
 
 @pytest.mark.parametrize(
-    "error",
-    [NotFound("no jobs"), GoogleAPICallError("permission denied")],
+    "error,warnings",
+    [
+        (NotFound("logged job deleted"), 1),
+        (GoogleAPICallError("bad request"), 1),
+        (
+            PermissionDenied(
+                "no role", error_info=ErrorInfo(reason="IAM_PERMISSION_DENIED")
+            ),
+            1,
+        ),
+    ],
 )
 def test_logged_training_jobs_api_error_skips_upstream_instances(
-    source: VertexAISource, error: Exception
+    source: VertexAISource, error: Exception, warnings: int
 ) -> None:
     run = gen_mock_experiment_run()
     cast(MagicMock, run.get_logged_custom_jobs).side_effect = error
@@ -545,6 +539,12 @@ def test_logged_training_jobs_api_error_skips_upstream_instances(
     mcps = _run_experiment_run_mcps(source, run)
 
     assert _upstream_instance_aspects(mcps) == []
+    assert any(
+        isinstance(m.metadata, MetadataChangeProposalWrapper)
+        and isinstance(m.metadata.aspect, DataProcessInstancePropertiesClass)
+        for m in mcps
+    )
+    assert len(source.report.warnings) == warnings
 
 
 def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> None:
@@ -565,7 +565,8 @@ def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> N
         output_model_version=mock_version,
     )
 
-    list(source.training_extractor._gen_training_job_mcps(job_meta))
+    lookup = source.training_extractor._look_up_job(job_meta.job)
+    list(source.training_extractor._gen_training_job_mcps(job_meta, lookup))
 
     model_urn = source.urn_builder.make_ml_model_urn(
         mock_version, source.name_formatter.format_model_name(mock_model.name)

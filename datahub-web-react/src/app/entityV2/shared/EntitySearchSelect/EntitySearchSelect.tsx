@@ -12,9 +12,9 @@ import SelectActionButtons from '@components/components/Select/private/SelectAct
 import SelectLabelRenderer from '@components/components/Select/private/SelectLabelRenderer/SelectLabelRenderer';
 import { SelectOption, SelectSizeOptions } from '@components/components/Select/types';
 
-import { extractTypeFromUrn } from '@app/entity/shared/utils';
 import { EntitySearchDropdown } from '@app/entityV2/shared/EntitySearchSelect/EntitySearchDropdown';
 import { getEntityDisplayName as getEntityDisplayNameUtil } from '@app/entityV2/shared/EntitySearchSelect/utils';
+import { extractTypeFromUrn } from '@app/entityV2/shared/utils';
 import { buildEntityCache, isEntityResolutionRequired } from '@app/entityV2/shared/utils/selectorUtils';
 import EntityIcon from '@app/searchV2/autoCompleteV2/components/icon/EntityIcon';
 import { getUserFilters } from '@app/sharedV2/userSearchUtils';
@@ -39,6 +39,7 @@ interface EntitySearchSelectProps {
     showClear?: boolean;
     isRequired?: boolean;
     icon?: any;
+    ariaDescribedBy?: string;
 }
 
 const addToCache = (cache: Map<string, Entity>, entity: Entity) => {
@@ -66,6 +67,7 @@ export const EntitySearchSelect: React.FC<EntitySearchSelectProps> = ({
     showClear = true,
     isRequired = false,
     icon,
+    ariaDescribedBy,
 }) => {
     const { t } = useTranslation(['entity.shared.selectors', 'common.feedback']);
     const entityRegistry = useEntityRegistry();
@@ -149,7 +151,7 @@ export const EntitySearchSelect: React.FC<EntitySearchSelectProps> = ({
     // Apply user filters when searching for CorpUser entities
     const defaultFilters = useMemo(() => {
         if (entityTypes.includes(EntityType.CorpUser)) {
-            return getUserFilters();
+            return getUserFilters(entityTypes);
         }
         return undefined;
     }, [entityTypes]);
@@ -210,6 +212,7 @@ export const EntitySearchSelect: React.FC<EntitySearchSelectProps> = ({
             fontSize={size}
             width={width}
             data-testid="entity-search-select-select"
+            aria-describedby={ariaDescribedBy}
         >
             <SelectLabelContainer>
                 {icon && <StyledIcon icon={icon} size="lg" />}

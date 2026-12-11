@@ -6,17 +6,22 @@ import static com.linkedin.metadata.search.utils.ESUtils.FIELDS;
 import static com.linkedin.metadata.search.utils.ESUtils.IGNORE_ABOVE;
 import static com.linkedin.metadata.search.utils.ESUtils.PROPERTIES;
 import static com.linkedin.metadata.search.utils.ESUtils.TYPE;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.MapDifference;
 import com.google.common.collect.Maps;
+import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexSettingsComparison;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.util.Pair;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -53,6 +58,11 @@ public class ReindexConfig {
   public static final List<String> SETTINGS_DYNAMIC = ImmutableList.of("refresh_interval");
   // These setting require reindex
   public static final List<String> SETTINGS_STATIC = ImmutableList.of("number_of_shards", "knn");
+  private static final String URN_STOP_FILTER = "urn_stop_filter";
+
+  /** Flattened settings key prefix of the urn stop filter, as stored on the live index. */
+  private static final String URN_STOP_FILTER_PATH = "filter." + URN_STOP_FILTER + ".";
+
   public static final List<String> SETTINGS =
       Stream.concat(SETTINGS_DYNAMIC.stream(), SETTINGS_STATIC.stream())
           .collect(Collectors.toList());
@@ -90,6 +100,9 @@ public class ReindexConfig {
   private final String version;
 
   /* Calculated */
+  /** The settings comparison the decision used, as one input of {@link #targetStateHash()}. */
+  private final String settingsComparisonMode;
+
   private boolean requiresReindex;
   private boolean requiresApplySettings;
   private boolean requiresApplyMappings;
@@ -132,6 +145,16 @@ public class ReindexConfig {
    * backfill already-copied values, so the difference requires a full reindex.
    */
   private final boolean hasStructuredPropertyCopyToMismatch;
+
+  /**
+   * True when this is a V2 base entity index whose live mapping declares a semantic-only root field
+   * ({@code embeddings}, {@code skipReason}, {@code skippedAt}) that the target does not. The
+   * semantic sidecar holds those, and a base index that maps them dynamically rejects multi-chunk
+   * vectors on Elasticsearch 8. A field only the live index has never shows up as a mapping diff,
+   * so without this flag the index would keep it and its stored vectors until some other change
+   * rebuilt it.
+   */
+  private final boolean hasLeakedSemanticFields;
 
   /**
    * True when the mapping diff contains new or modified fields that are NOT structured properties.
@@ -215,6 +238,142 @@ public class ReindexConfig {
     return copy;
   }
 
+  /**
+   * Copy of {@code targetMappings} for a put-mapping onto an index whose live mappings are {@code
+   * currentMappings}, without the structured-property fields the index already maps. Put-mapping
+   * cannot change a mapped field's type or analyzer, and an index can hold a field dynamically
+   * mapped as text, float or long where its definition maps keyword or double, so sending the
+   * definition mapping would fail the request. A left-out field keeps its live mapping until a
+   * reindex rebuilds the index from the target, so only new structured-property fields are added in
+   * place; a parameter change to a mapped field, such as {@code ignore_above} or a new subfield,
+   * waits for that reindex too. Fields match by id: a versioned field the target names with one
+   * dotted key matches the nested objects the index reports for it.
+   */
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> mappingsWithoutMappedStructuredPropertyFields(
+      @Nonnull Map<String, Object> targetMappings, @Nullable Map<String, Object> currentMappings) {
+    Set<String> mapped = structuredPropertyFieldIds(currentMappings);
+    if (mapped.isEmpty()
+        || !(targetMappings.get(PROPERTIES) instanceof Map<?, ?> properties)
+        || !(properties.get(STRUCTURED_PROPERTY_MAPPING_FIELD) instanceof Map<?, ?> container)) {
+      return targetMappings;
+    }
+    Map<String, Object> newFields = new HashMap<>();
+    CalculatedBuilder.structuredPropertyFieldMappings(targetMappings)
+        .forEach(
+            (field, mapping) -> {
+              if (!mapped.contains(field)) {
+                newFields.put(field, mapping);
+              }
+            });
+    Map<String, Object> structuredProperties = new HashMap<>((Map<String, Object>) container);
+    structuredProperties.put(PROPERTIES, newFields);
+    Map<String, Object> putProperties = new HashMap<>((Map<String, Object>) properties);
+    putProperties.put(STRUCTURED_PROPERTY_MAPPING_FIELD, structuredProperties);
+    Map<String, Object> putMappings = new HashMap<>(targetMappings);
+    putMappings.put(PROPERTIES, putProperties);
+    return putMappings;
+  }
+
+  /**
+   * Put-mapping body holding only the target's structured-property container, with its {@code type}
+   * and {@code dynamic} parameters and the fields {@code targetMappings} declares and {@code
+   * currentMappings} does not map, or an empty map when there are none. Put-mapping merges, so
+   * every field the body leaves out keeps its live mapping.
+   */
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> unmappedStructuredPropertyFieldsOnly(
+      @Nonnull Map<String, Object> targetMappings, @Nullable Map<String, Object> currentMappings) {
+    Map<String, Object> putMappings =
+        mappingsWithoutMappedStructuredPropertyFields(targetMappings, currentMappings);
+    if (structuredPropertyFieldIds(putMappings).isEmpty()) {
+      return Map.of();
+    }
+    Object container =
+        ((Map<String, Object>) putMappings.get(PROPERTIES)).get(STRUCTURED_PROPERTY_MAPPING_FIELD);
+    return Map.of(PROPERTIES, Map.of(STRUCTURED_PROPERTY_MAPPING_FIELD, container));
+  }
+
+  /**
+   * Ids of the structured-property fields {@code mappings} declares, as the mapping diff names
+   * them.
+   */
+  static Set<String> structuredPropertyFieldIds(@Nullable Map<String, Object> mappings) {
+    return CalculatedBuilder.structuredPropertyFieldMappings(mappings).keySet();
+  }
+
+  /**
+   * Fields present in both current and target structured-property mappings with the same {@code
+   * type} whose {@code ignore_above} differs, or whose subfields other than {@code text} and {@code
+   * stemmed} differ in name, {@code type} or {@code ignore_above}: for example after the keyword
+   * length limit changes. Other parameters are not compared, so how an engine reports a mapping
+   * cannot make every run log a difference.
+   */
+  static Set<String> structuredPropertyParameterDifferences(
+      Map<String, Object> current, Map<String, Object> target) {
+    Map<String, Object> targetFields = CalculatedBuilder.structuredPropertyFieldMappings(target);
+    Set<String> differences = new TreeSet<>();
+    CalculatedBuilder.structuredPropertyFieldMappings(current)
+        .forEach(
+            (field, currentMapping) -> {
+              Object targetMapping = targetFields.get(field);
+              if (targetMapping == null
+                  || !Objects.equals(
+                      CalculatedBuilder.extractMappingType(currentMapping),
+                      CalculatedBuilder.extractMappingType(targetMapping))) {
+                return;
+              }
+              Object currentIgnoreAbove = ignoreAbove(currentMapping);
+              Object targetIgnoreAbove = ignoreAbove(targetMapping);
+              Map<String, String> currentSubfields = otherSubfields(currentMapping);
+              Map<String, String> targetSubfields = otherSubfields(targetMapping);
+              if (!Objects.equals(currentIgnoreAbove, targetIgnoreAbove)
+                  || !currentSubfields.equals(targetSubfields)) {
+                differences.add(
+                    String.format(
+                        "%s (current ignore_above=%s subfields=%s, target ignore_above=%s"
+                            + " subfields=%s)",
+                        field,
+                        currentIgnoreAbove,
+                        currentSubfields,
+                        targetIgnoreAbove,
+                        targetSubfields));
+              }
+            });
+    return differences;
+  }
+
+  /** A field's {@code ignore_above} as a string, since engines may report it as one. */
+  @Nullable
+  private static String ignoreAbove(Object mapping) {
+    return mapping instanceof Map<?, ?> fieldMapping && fieldMapping.get(IGNORE_ABOVE) != null
+        ? String.valueOf(fieldMapping.get(IGNORE_ABOVE))
+        : null;
+  }
+
+  /**
+   * The subfields under a field's {@code fields} map other than {@code text} and {@code stemmed},
+   * each with its {@code type} and {@code ignore_above}.
+   */
+  private static Map<String, String> otherSubfields(Object mapping) {
+    if (!(mapping instanceof Map<?, ?> fieldMapping)
+        || !(fieldMapping.get("fields") instanceof Map<?, ?> fieldsMap)) {
+      return Map.of();
+    }
+    Map<String, String> subfields = new TreeMap<>();
+    fieldsMap.forEach(
+        (name, subfieldMapping) -> {
+          if (!"text".equals(name) && !"stemmed".equals(name)) {
+            String ignoreAbove = ignoreAbove(subfieldMapping);
+            subfields.put(
+                String.valueOf(name),
+                CalculatedBuilder.extractMappingType(subfieldMapping)
+                    + (ignoreAbove == null ? "" : " ignore_above=" + ignoreAbove));
+          }
+        });
+    return subfields;
+  }
+
   public static boolean mappingHasProperties(@Nullable Map<String, Object> mappings) {
     if (mappings == null) {
       return false;
@@ -280,6 +439,10 @@ public class ReindexConfig {
   public static class ReindexConfigBuilder {
 
     // hide calculated fields
+    private ReindexConfigBuilder settingsComparisonMode(String ignored) {
+      return this;
+    }
+
     private ReindexConfigBuilder requiresReindex(boolean ignored) {
       return this;
     }
@@ -325,6 +488,10 @@ public class ReindexConfig {
     }
 
     private ReindexConfigBuilder hasStructuredPropertyCopyToMismatch(boolean ignored) {
+      return this;
+    }
+
+    private ReindexConfigBuilder hasLeakedSemanticFields(boolean ignored) {
       return this;
     }
 
@@ -423,6 +590,111 @@ public class ReindexConfig {
       } else {
         return String.valueOf(item);
       }
+    }
+  }
+
+  /**
+   * Fingerprint of the target side of {@link #requiresReindex}: the compared mapping properties,
+   * the settings that require a reindex, and the switches that turn a difference into one. {@code
+   * _meta}, dynamic settings and the {@code urn_stop_filter} are left out because they never
+   * require a reindex.
+   */
+  @SuppressWarnings("unchecked")
+  @Nonnull
+  public String targetStateHash() {
+    Map<String, Object> indexSettings =
+        targetSettings != null && targetSettings.get("index") instanceof Map<?, ?> index
+            ? (Map<String, Object>) index
+            : Map.of();
+    Map<String, Object> staticSettings = new TreeMap<>();
+    for (String key : SETTINGS_STATIC) {
+      Object value = indexSettings.get(key);
+      staticSettings.put(key, value == null ? null : value.toString());
+    }
+    Map<String, Object> switches = new TreeMap<>();
+    switches.put("enableIndexMappingsReindex", enableIndexMappingsReindex);
+    switches.put("enableIndexSettingsReindex", enableIndexSettingsReindex);
+    switches.put("enableStructuredPropertiesReindex", enableStructuredPropertiesReindex);
+    switches.put(
+        "enableStructuredPropertyTypeMismatchReindex", enableStructuredPropertyTypeMismatchReindex);
+    switches.put(
+        "enableStructuredPropertyCopyToMismatchReindex",
+        enableStructuredPropertyCopyToMismatchReindex);
+    switches.put("toleratesUnknownEntityAspect", handling().toleratesUnknownEntityAspect());
+    switches.put("settingsComparison", settingsComparisonMode);
+    if (hasLeakedSemanticFields) {
+      // The target mapping is unchanged by this cleanup. Without the marker, a row that completed
+      // a rebuild against the same target and live state would read the rebuild as repeating and
+      // never run it.
+      switches.put("dropsLeakedSemanticFields", true);
+    }
+    Object analysis = indexSettings.get("analysis");
+    Map<String, Object> normalizedAnalysis =
+        ReindexConfigBuilder.normalizeMapForComparison(
+            analysis instanceof Map<?, ?> ? (Map<String, Object>) analysis : null);
+    if (normalizedAnalysis.get("filter") instanceof Map<?, ?> filters) {
+      Map<String, Object> remaining = (Map<String, Object>) filters;
+      remaining.remove(URN_STOP_FILTER);
+      if (remaining.isEmpty()) {
+        normalizedAnalysis.remove("filter");
+      }
+    }
+    return stateHash(
+        hashableProperties(targetMappings), staticSettings, normalizedAnalysis, switches);
+  }
+
+  /**
+   * Fingerprint of the live side of {@link #requiresReindex}: the compared mapping properties and
+   * the stored values of the settings that require a reindex. Volatile settings such as the uuid
+   * and creation date, and the {@code urn_stop_filter}, are left out.
+   */
+  @Nonnull
+  public String currentStateHash() {
+    Map<String, Object> staticSettings = new TreeMap<>();
+    Map<String, Object> analysis = new TreeMap<>();
+    if (currentSettings != null) {
+      for (String key : SETTINGS_STATIC) {
+        staticSettings.put(key, currentSettings.get("index." + key));
+      }
+      Settings stored = currentSettings.getByPrefix("index.analysis.");
+      for (String key : stored.keySet()) {
+        if (!key.startsWith(URN_STOP_FILTER_PATH)) {
+          analysis.put(key, stored.get(key));
+        }
+      }
+    }
+    return stateHash(hashableProperties(currentMappings), staticSettings, analysis, Map.of());
+  }
+
+  /**
+   * The mapping properties {@link #requiresReindex} compares, on either side. Dynamic fields and
+   * the structuredProperties subtree are left out, as the mapping diff leaves them out: a
+   * structured property added live changes the live mappings but never requires a reindex, so
+   * hashing it would rebuild the index on every new property.
+   */
+  private Map<String, Object> hashableProperties(Map<String, Object> mappings) {
+    TreeMap<String, Object> target = comparableProperties(targetMappings);
+    Set<String> dynamicFields = CalculatedBuilder.findDynamicFields(target, "");
+    dynamicFields.add(STRUCTURED_PROPERTY_MAPPING_FIELD);
+    return CalculatedBuilder.removeDynamicFields(comparableProperties(mappings), dynamicFields);
+  }
+
+  private static String stateHash(
+      Map<String, Object> properties,
+      Map<String, Object> staticSettings,
+      Map<String, Object> analysis,
+      Map<String, Object> switches) {
+    Map<String, Object> state = new TreeMap<>();
+    state.put(PROPERTIES, properties);
+    state.put("settings", staticSettings);
+    state.put("analysis", analysis);
+    state.put("switches", switches);
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(OBJECT_MAPPER.writeValueAsBytes(state)));
+    } catch (JsonProcessingException | NoSuchAlgorithmException e) {
+      throw new IllegalStateException("Cannot fingerprint index state", e);
     }
   }
 
@@ -572,20 +844,38 @@ public class ReindexConfig {
 
     @Override
     public ReindexConfig build() {
+      super.settingsComparisonMode = super.settingsComparison.comparisonId();
       if (super.exists) {
         /* Consider mapping changes */
+        final Map<String, Object> currentProperties =
+            normalizeMapForComparison(getOrDefault(super.currentMappings, List.of(PROPERTIES)));
+        final Map<String, Object> targetProperties =
+            normalizeMapForComparison(getOrDefault(super.targetMappings, List.of(PROPERTIES)));
         MapDifference<String, Object> mappingsDiff =
             calculateMapDifference(
-                normalizeMapForComparison(getOrDefault(super.currentMappings, List.of(PROPERTIES))),
-                normalizeMapForComparison(getOrDefault(super.targetMappings, List.of(PROPERTIES))));
+                handling().toleratesUnknownEntityAspect()
+                    ? withoutFieldsMissingFromTarget(currentProperties, targetProperties)
+                    : currentProperties,
+                targetProperties);
 
         super.requiresApplyMappings =
             !mappingsDiff.entriesDiffering().isEmpty()
                 || !mappingsDiff.entriesOnlyOnRight().isEmpty();
+        // A new property under an object differs as the parent object. On a non-V3 index,
+        // Elasticsearch accepts a new embeddings profile key in place. A Search V3 index does not:
+        // the key is a mapping change that requires a rebuild, so the documents are backfilled from
+        // primary storage. A changed type or parameter on a field that already exists still
+        // reindexes on every index.
+        final Set<String> nestedPropertyAdditions =
+            nestedPropertyAdditionFields(super.name, mappingsDiff.entriesDiffering());
+        final boolean onlyNestedAdditions =
+            !mappingsDiff.entriesDiffering().isEmpty()
+                && nestedPropertyAdditions.size() == mappingsDiff.entriesDiffering().size();
         super.isPureMappingsAddition =
             super.requiresApplyMappings
-                && mappingsDiff.entriesDiffering().isEmpty()
-                && !mappingsDiff.entriesOnlyOnRight().isEmpty();
+                && ((mappingsDiff.entriesDiffering().isEmpty()
+                        && !mappingsDiff.entriesOnlyOnRight().isEmpty())
+                    || onlyNestedAdditions);
         Set<String> inPlaceApplyableFields =
             inPlaceApplyableDifferingFields(mappingsDiff.entriesDiffering());
         super.isInPlaceMappingParameterUpdate =
@@ -598,7 +888,13 @@ public class ReindexConfig {
         Pair<Long, Long> spDiffCount =
             structuredPropertiesDiffCount(super.currentMappings, super.targetMappings);
         super.hasNewStructuredProperty = spDiffCount.getSecond() > 0;
-        super.hasRemovedStructuredProperty = spDiffCount.getFirst() > 0;
+        // A target without the structuredProperties container does not manage structured
+        // properties (LoadIndices builds its configs from empty targets), so the live fields are
+        // not removals there.
+        super.hasRemovedStructuredProperty =
+            spDiffCount.getFirst() > 0
+                && getOrDefault(super.targetMappings, List.of(PROPERTIES))
+                    .containsKey(STRUCTURED_PROPERTY_MAPPING_FIELD);
         // calculateMapDifference strips the structuredProperties subtree from mappingsDiff (by
         // name via isKnownDynamicField). Detect type conflicts (e.g. float vs double) separately
         // so system-update can reindex indices that locked the wrong type via dynamic mapping on
@@ -620,6 +916,31 @@ public class ReindexConfig {
               "Index: {} - Structured property copy_to mismatch(es): {}",
               super.name,
               mismatchedStructuredPropertyCopyTo);
+        }
+        Set<String> leakedSemanticFields =
+            EntityIndexVersion.V2.matches(super.name) && super.currentMappings != null
+                ? new TreeSet<>(
+                    RetiredEmbeddingProfiles.declaredV2BaseExcludedFields(super.currentMappings))
+                : new TreeSet<>();
+        leakedSemanticFields.removeIf(targetProperties::containsKey);
+        super.hasLeakedSemanticFields = !leakedSemanticFields.isEmpty();
+        if (super.hasLeakedSemanticFields) {
+          log.info(
+              "Index: {} - V2 base index maps semantic-only field(s) {} that only the semantic"
+                  + " sidecar should hold",
+              super.name,
+              leakedSemanticFields);
+        }
+        // Put-mapping leaves mapped structured property fields alone, and these differences start
+        // no reindex, so only a reindex for another reason applies them.
+        Set<String> structuredPropertyParameterDifferences =
+            structuredPropertyParameterDifferences(super.currentMappings, super.targetMappings);
+        if (!structuredPropertyParameterDifferences.isEmpty()) {
+          log.info(
+              "Index: {} - Structured property field parameter difference(s), applied only by a"
+                  + " reindex: {}",
+              super.name,
+              structuredPropertyParameterDifferences);
         }
         // True when the only mapping change is adding structured properties.
         // Covers both cases: SP visible in mappingsDiff (no dynamic flag) and
@@ -661,6 +982,7 @@ public class ReindexConfig {
             mappingsDiff.entriesDiffering().keySet().stream()
                 .filter(key -> !STRUCTURED_PROPERTY_MAPPING_FIELD.equals(key))
                 .filter(key -> !inPlaceApplyableFields.contains(key))
+                .filter(key -> !onlyNestedAdditions || !nestedPropertyAdditions.contains(key))
                 .collect(Collectors.toSet());
         super.requiresDataBackfill =
             !newNonStructuredPropertyFields.isEmpty()
@@ -731,22 +1053,30 @@ public class ReindexConfig {
             super.requiresApplyMappings = true;
             super.requiresReindex = true;
           } else {
-            if (!super.enableIndexMappingsReindex) {
+            if (!super.enableIndexMappingsReindex
+                && (reindexForRemoval || reindexForTypeMismatch || reindexForCopyToMismatch)) {
               log.warn(
                   "Index: {} - There's diff between new mappings, however reindexing is DISABLED.",
                   super.name);
             }
             if (super.hasRemovedStructuredProperty && !super.enableStructuredPropertiesReindex) {
-              log.warn(
+              // Deleting a property leaves its field mapped, which is harmless, so this repeats on
+              // every run at INFO and leaves WARN for differences an operator has to act on.
+              log.info(
                   "Index: {} - There's a removed Structured Property, however Structured Property"
-                      + " reindexing is DISABLED.",
+                      + " reindexing is DISABLED. It needs"
+                      + " ENABLE_STRUCTURED_PROPERTIES_SYSTEM_UPDATE=true and"
+                      + " ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true.",
                   super.name);
             }
             if (super.hasStructuredPropertyTypeMismatch
                 && !super.enableStructuredPropertyTypeMismatchReindex) {
               log.warn(
                   "Index: {} - Structured Property field type mismatch(es) detected ({}), however"
-                      + " Structured Property type-mismatch reindexing is DISABLED.",
+                      + " Structured Property type-mismatch reindexing is DISABLED. It needs"
+                      + " ENABLE_STRUCTURED_PROPERTIES_SYSTEM_UPDATE,"
+                      + " ENABLE_STRUCTURED_PROPERTIES_TYPE_MISMATCH_REINDEX and"
+                      + " ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX set to true.",
                   super.name,
                   mismatchedStructuredPropertyFields);
             }
@@ -754,10 +1084,30 @@ public class ReindexConfig {
                 && !super.enableStructuredPropertyCopyToMismatchReindex) {
               log.warn(
                   "Index: {} - Structured Property copy_to mismatch(es) detected ({}), however"
-                      + " Structured Property copy_to reindexing is DISABLED.",
+                      + " Structured Property copy_to reindexing is DISABLED. It needs"
+                      + " ENABLE_STRUCTURED_PROPERTIES_SYSTEM_UPDATE,"
+                      + " ENABLE_STRUCTURED_PROPERTIES_COPY_TO_MISMATCH_REINDEX and"
+                      + " ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX set to true.",
                   super.name,
                   mismatchedStructuredPropertyCopyTo);
             }
+          }
+        }
+
+        // The live-only fields are not a mapping diff, so the branches above never see them. The
+        // rebuild drops them: the destination is built from a target that does not declare them
+        // and the reindex script removes them from the copied documents.
+        if (super.hasLeakedSemanticFields && !super.requiresReindex) {
+          if (super.enableIndexMappingsReindex) {
+            super.requiresApplyMappings = true;
+            super.requiresReindex = true;
+          } else {
+            // The fields are harmless once nothing writes them, so this repeats on every run at
+            // INFO and leaves WARN for differences an operator has to act on.
+            log.info(
+                "Index: {} - V2 base index still holds semantic-only fields, however reindexing is"
+                    + " DISABLED. It needs ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true.",
+                super.name);
           }
         }
 
@@ -992,10 +1342,15 @@ public class ReindexConfig {
      * index is rebuilt each time, and type and copy_to mismatches are never detected for it.
      */
     private static Map<String, Object> structuredPropertyFieldMappings(
-        Map<String, Object> mappings) {
+        @Nullable Map<String, Object> mappings) {
       Map<String, Object> fields = new LinkedHashMap<>();
-      getOrDefault(mappings, List.of("properties", STRUCTURED_PROPERTY_MAPPING_FIELD, "properties"))
-          .forEach((key, value) -> collectStructuredPropertyFields(key, value, fields));
+      if (mappings != null
+          && mappings.get(PROPERTIES) instanceof Map<?, ?> properties
+          && properties.get(STRUCTURED_PROPERTY_MAPPING_FIELD) instanceof Map<?, ?> container
+          && container.get(PROPERTIES) instanceof Map<?, ?> structuredProperties) {
+        structuredProperties.forEach(
+            (key, value) -> collectStructuredPropertyFields(String.valueOf(key), value, fields));
+      }
       return fields;
     }
 
@@ -1117,6 +1472,136 @@ public class ReindexConfig {
               (Map<String, Object>) indexSettings.get("analysis"),
               super.currentSettings.getByPrefix("index.analysis."),
               super.settingsComparison));
+    }
+
+    /**
+     * Drops field definitions (keys of a {@code properties} map, at any depth) that the live
+     * mapping has and the target doesn't. After a rollback the live index was built by a newer
+     * version whose mapping is a superset of this version's: fields of aspects only it knows, or
+     * fields it added to aspects this version knows. Applied only while unknown data is tolerated.
+     * Those fields don't need this version's reindex; top-level ones were already ignored, and this
+     * applies the same rule to nested objects such as {@code _aspects}. Field parameters are not
+     * dropped, so removing one (e.g. {@code ignore_above}) still counts as a change.
+     */
+    @SuppressWarnings("unchecked")
+    @VisibleForTesting
+    static Map<String, Object> withoutFieldsMissingFromTarget(
+        @Nonnull Map<String, Object> currentProperties,
+        @Nonnull Map<String, Object> targetProperties) {
+      final Map<String, Object> result = new TreeMap<>();
+      for (Map.Entry<String, Object> field : currentProperties.entrySet()) {
+        final Object targetField = targetProperties.get(field.getKey());
+        if (targetField == null) {
+          continue;
+        }
+        Object currentField = field.getValue();
+        if (currentField instanceof Map
+            && targetField instanceof Map
+            && ((Map<String, Object>) currentField).get(PROPERTIES) instanceof Map
+            && ((Map<String, Object>) targetField).get(PROPERTIES) instanceof Map) {
+          final Map<String, Object> pruned = new TreeMap<>((Map<String, Object>) currentField);
+          pruned.put(
+              PROPERTIES,
+              withoutFieldsMissingFromTarget(
+                  (Map<String, Object>) ((Map<String, Object>) currentField).get(PROPERTIES),
+                  (Map<String, Object>) ((Map<String, Object>) targetField).get(PROPERTIES)));
+          currentField = pruned;
+        }
+        result.put(field.getKey(), currentField);
+      }
+      return result;
+    }
+
+    /**
+     * Fields whose only difference is a property the target adds under {@code properties}. The
+     * parent object is what {@link Maps#difference} reports, because it does not walk into the
+     * nested map.
+     *
+     * <p>A Search V3 index is excluded. A new embeddings profile there is rebuilt and backfilled,
+     * not applied in place: the copied documents would not contain the profile.
+     */
+    private static Set<String> nestedPropertyAdditionFields(
+        @Nullable String indexName, Map<String, MapDifference.ValueDifference<Object>> differing) {
+      if (EntityIndexVersion.V3.matches(indexName)) {
+        return Set.of();
+      }
+      Set<String> additions = new HashSet<>();
+      for (Map.Entry<String, MapDifference.ValueDifference<Object>> entry : differing.entrySet()) {
+        // Other objects keep today's comparison. A new embedding profile is the addition this
+        // recognizes: the parent embeddings object is the diff, and the new key is only a property.
+        if (!SemanticEmbeddingMappings.EMBEDDINGS_FIELD.equals(entry.getKey())) {
+          continue;
+        }
+        if (equalsAllowingAddedProperties(
+            entry.getValue().leftValue(), entry.getValue().rightValue())) {
+          additions.add(entry.getKey());
+        }
+      }
+      return additions;
+    }
+
+    /**
+     * True when {@code target} has every field {@code current} has, those fields match, and any
+     * extra target keys are new names under a {@code properties} map, or a {@code dynamic: false}
+     * that stops an object from inferring new fields. A new {@code type} or any other changed
+     * parameter is not an addition.
+     */
+    @SuppressWarnings("unchecked")
+    private static boolean equalsAllowingAddedProperties(Object current, Object target) {
+      if (!(current instanceof Map) || !(target instanceof Map)) {
+        return Objects.equals(current, target);
+      }
+      Map<String, Object> currentMap = (Map<String, Object>) current;
+      Map<String, Object> targetMap = (Map<String, Object>) target;
+      Set<String> keys = new HashSet<>();
+      keys.addAll(currentMap.keySet());
+      keys.addAll(targetMap.keySet());
+      for (String key : keys) {
+        boolean inCurrent = currentMap.containsKey(key);
+        boolean inTarget = targetMap.containsKey(key);
+        if (inCurrent && !inTarget) {
+          return false;
+        }
+        if (!inCurrent && inTarget) {
+          // Closing an object is applied in place and leaves the fields it already inferred as
+          // they are, so an index built before the model entries were closed needs no reindex.
+          if (!PROPERTIES.equals(key) && !closesDynamicMapping(key, targetMap.get(key))) {
+            return false;
+          }
+          continue;
+        }
+        if (PROPERTIES.equals(key)) {
+          if (!propertiesEqualAllowingAdditions(currentMap.get(key), targetMap.get(key))) {
+            return false;
+          }
+        } else if (!equalsAllowingAddedProperties(currentMap.get(key), targetMap.get(key))) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    private static boolean closesDynamicMapping(String key, Object value) {
+      return "dynamic".equals(key) && (Boolean.FALSE.equals(value) || "false".equals(value));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean propertiesEqualAllowingAdditions(Object current, Object target) {
+      if (!(current instanceof Map) || !(target instanceof Map)) {
+        return Objects.equals(current, target);
+      }
+      Map<String, Object> currentProperties = (Map<String, Object>) current;
+      Map<String, Object> targetProperties = (Map<String, Object>) target;
+      for (Map.Entry<String, Object> entry : currentProperties.entrySet()) {
+        if (!targetProperties.containsKey(entry.getKey())) {
+          return false;
+        }
+        if (!equalsAllowingAddedProperties(
+            entry.getValue(), targetProperties.get(entry.getKey()))) {
+          return false;
+        }
+      }
+      return true;
     }
 
     /**
