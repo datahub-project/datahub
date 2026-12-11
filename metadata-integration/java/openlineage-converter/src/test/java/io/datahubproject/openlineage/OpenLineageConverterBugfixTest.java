@@ -79,6 +79,10 @@ public class OpenLineageConverterBugfixTest {
     assertTrue(OpenLineageToDataHub.convertOlFieldTypeToDHFieldType("array<string>").isArrayType());
     assertTrue(
         OpenLineageToDataHub.convertOlFieldTypeToDHFieldType("map<string,long>").isMapType());
+    // Hive spells unions "uniontype"
+    assertTrue(
+        OpenLineageToDataHub.convertOlFieldTypeToDHFieldType("uniontype<int,string>")
+            .isUnionType());
     // genuinely unknown types still fall back to NullType
     assertTrue(
         OpenLineageToDataHub.convertOlFieldTypeToDHFieldType("some_weird_type").isNullType());

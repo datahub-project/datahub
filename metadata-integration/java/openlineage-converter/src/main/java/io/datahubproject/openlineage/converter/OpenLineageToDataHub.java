@@ -1793,6 +1793,7 @@ public class OpenLineageToDataHub {
       case "row":
         return SchemaFieldDataType.Type.create(new MapType());
       case "union":
+      case "uniontype":
         return SchemaFieldDataType.Type.create(new UnionType());
       case "enum":
         return SchemaFieldDataType.Type.create(new EnumType());
