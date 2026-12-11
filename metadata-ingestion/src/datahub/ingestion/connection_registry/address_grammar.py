@@ -36,19 +36,20 @@ The parts a key is built from::
 
 User info is the one part the grammars cannot delimit. Drivers end it at the last
 ``@`` before the query or properties; a URL parser ends it at the last ``@`` before the
-first ``/``. A password written with an unencoded ``@``, ``/``, ``?``, ``#`` or ``;``
-makes those readings differ, and the part one of them takes for the host is then a
-piece of the password. So the reader parses every reading the address allows
-(``readings``) and names a server only when they agree. An ``@`` that the parse tree
-places in the value of an identity parameter (``user=me@corp.com``,
-``principal=hive/_HOST@REALM``) is the parameter's, not the end of user info.
+first ``/``; a password written with an unencoded ``@`` was meant to end at yet another.
+The part one reading takes for the host is then a piece of another's password. So each
+place user info could end is a reading (``user_info_ends``), and an address names a
+server only when every reading that names a host names the same one. After the host,
+an ``@`` that the parsed parameters place in an identity parameter's value
+(``user=me@corp.com``, ``principal=hive/_HOST@REALM``) is the parameter's; any other
+could end user info, so the address names no server.
 
 Nothing here puts an address into a message: an address can carry credentials.
 """
 
 import ipaddress
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 # Taken off the ends of an address, and allowed around a property or parameter name.
 # Spelled out: Python's str.strip() and \s take in Unicode spaces Java's do not.
@@ -62,8 +63,8 @@ _JTDS_SCHEME = "jtds:sqlserver"
 _NOT_HOST = frozenset(
     [chr(c) for c in range(0x00, 0x21)]
     + [chr(c) for c in range(0x7F, 0xA1)]
-    + [" ", *(chr(c) for c in range(0x2000, 0x200B))]
-    + [" ", " ", " ", " ", "　", "﻿"]
+    + [chr(c) for c in (0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029)]
+    + [chr(c) for c in (0x202F, 0x205F, 0x3000, 0xFEFF)]
 )
 # URL and connection-string syntax: a host holding one is an address this module did not
 # take apart as intended, and could carry credentials.
@@ -74,12 +75,15 @@ _ALPHA = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 _SCHEME_CHARS = _ALPHA | _DIGITS | frozenset("+-.")
 _PROPERTY_NAME_CHARS = _ALPHA | _DIGITS | frozenset("_.")
 _AUTHORITY_END = frozenset("/?#;")
+_QUERY_START = frozenset("?#;")
+_URL_NETLOC_END = frozenset("/?#")
 # Where a parameter starts, in a query, a path or JDBC properties.
 _PARAMETER_START = frozenset("?&;,(/#")
 # Ends an identity parameter's value.
 _PARAMETER_VALUE_END = frozenset("?&;,(#@")
 # Parameters whose value legitimately holds an @: a user name that is an email address,
-# or a Kerberos principal. Any other could be an unencoded password that holds "=".
+# or a Kerberos principal (principal=hive/_HOST@REALM). Any other could be an unencoded
+# password that holds "=".
 _IDENTITY_PARAMETERS = frozenset(
     {
         "user",
@@ -185,13 +189,6 @@ def is_ipv6(text: str) -> bool:
     return True
 
 
-def could_name_a_server(text: str) -> bool:
-    """Whether ``text`` could name a server under any address grammar a key accepts: a
-    host with an optional port, a SQL Server ``host\\instance``, a host list, or an
-    IPv6 literal with or without its brackets."""
-    return is_ipv6(text) or server_list(text) is not None
-
-
 # --- scheme -------------------------------------------------------------------------
 
 
@@ -227,7 +224,7 @@ def driver_reading(body: str) -> Reading:
     """The reading drivers use: user info ends at the last ``@`` before the query or
     properties (``?``, ``#`` or ``;``), not at the first ``/``: passwords written
     unencoded often hold ``/``."""
-    head_end = _first_of(body, frozenset("?#;"))
+    head_end = _first_of(body, _QUERY_START)
     user_info_end = body.rfind("@", 0, head_end) + 1
     authority_end = _first_of(body, _AUTHORITY_END, user_info_end)
     return Reading(
@@ -235,37 +232,44 @@ def driver_reading(body: str) -> Reading:
     )
 
 
-def url_parser_host(body: str, semicolon_ends_authority: bool) -> Optional[str]:
-    """The host a URL parser reads from ``body``, lowercased: user info ends at the last
-    ``@`` before the first ``/``, ``?`` or ``#``. None when there is no host, or when the
-    port it would read is not a number: no driver could reach that server, so it is no
-    reading of the address. Without a scheme, ``;`` starts the properties."""
-    if semicolon_ends_authority:
-        body = body[: _first_of(body, frozenset(";"))]
-    netloc = body[: _first_of(body, frozenset("/?#"))]
-    host = netloc[netloc.rfind("@") + 1 :]
-    if host.startswith("["):
-        close = host.find("]")
+def user_info_ends(body: str, netloc_end: FrozenSet[str]) -> List[int]:
+    """Every place user info could end, as the position the rest starts at: none at
+    all, and after each ``@`` before the query or properties (where drivers stop) or
+    before the first ``netloc_end`` character (where a URL parser stops)."""
+    head_end = max(_first_of(body, _QUERY_START), _first_of(body, netloc_end))
+    return [0] + [i + 1 for i in range(head_end) if body[i] == "@"]
+
+
+def reading_host(text: str) -> Optional[str]:
+    """The host ``text``, taken as what follows user info up to the end of the
+    authority, names, lowercased: an optional bracketed IPv6 literal, then a numeric
+    port or none. None when it names none: it is empty, or its port is not a number,
+    which no driver could reach. Hosts are not otherwise checked, so a reading fails
+    closed: anything that might be a host competes."""
+    if text.startswith("["):
+        close = text.find("]")
         if close == -1:
-            host, port = "", ""
-        else:
-            host, port = host[1:close], host[close + 1 :]
-            port = port[1:] if port.startswith(":") else port
+            return None
+        host, port = text[1:close], text[close + 1 :]
+        port = port[1:] if port.startswith(":") else port
     else:
-        colon = host.find(":")
-        host, port = (host, "") if colon == -1 else (host[:colon], host[colon + 1 :])
+        host, _, port = text.partition(":")
     if port and not all(c in _DIGITS for c in port):
         return None
     return host.lower() or None
 
 
-def identity_parameter_ats(tail: str) -> frozenset:
+def identity_parameter_ats(tail: str) -> FrozenSet[int]:
     """Positions in ``tail`` of each ``@`` that is part of an identity parameter's
     value: a ``name = value`` that starts at a parameter delimiter (or at the start),
     whose name is an identity parameter, and whose value runs to that ``@``."""
+    # Where each value would end, found once: a value scanned from every start would
+    # make "/user=/user=...@" quadratic.
+    value_end = [len(tail)] * (len(tail) + 1)
+    for k in range(len(tail) - 1, -1, -1):
+        value_end[k] = k if tail[k] in _PARAMETER_VALUE_END else value_end[k + 1]
     ats = set()
-    starts = [-1] + [i for i, c in enumerate(tail) if c in _PARAMETER_START]
-    for start in starts:
+    for start in [-1] + [i for i, c in enumerate(tail) if c in _PARAMETER_START]:
         i = start + 1
         while i < len(tail) and tail[i] in SPACE:
             i += 1
@@ -278,19 +282,19 @@ def identity_parameter_ats(tail: str) -> frozenset:
             i += 1
         if i >= len(tail) or tail[i] != "=":
             continue
-        i = _first_of(tail, _PARAMETER_VALUE_END, i + 1)
+        i = value_end[i + 1]
         if i < len(tail) and tail[i] == "@":
             ats.add(i)
     return frozenset(ats)
 
 
-def tail_at_is_ambiguous(tail: str, after_user_info: bool) -> bool:
-    """Whether an ``@`` in the tail starts a competing reading, one in which user info
-    runs to it: a password holding ``@`` and then ``?``, ``#`` or ``;`` unencoded. After
-    user info, any further ``@`` does. So does one in a query that starts right after
-    the host, where ``user:1234?k=v@host`` would otherwise pass for a host and port.
-    Otherwise only an ``@`` the parse places in an identity parameter's value is the
-    parameter's."""
+def tail_names_another_server(tail: str, after_user_info: bool) -> bool:
+    """Whether an ``@`` in ``tail``, what follows the authority, could end user info,
+    making the host a piece of it: a password that holds ``?``, ``#`` or ``;`` and then
+    ``@`` unencoded. After user info any further ``@`` could. So could one in a query
+    that starts right after the host, where ``user:1234?k=v@host`` would otherwise pass
+    for a host and port. Otherwise an ``@`` the parse places in an identity parameter's
+    value (``user=me@corp.com``, ``principal=hive/_HOST@REALM``) is the parameter's."""
     if "@" not in tail:
         return False
     if after_user_info or tail[0] in "?#":
@@ -299,7 +303,9 @@ def tail_at_is_ambiguous(tail: str, after_user_info: bool) -> bool:
     return any(c == "@" and i not in explained for i, c in enumerate(tail))
 
 
-def _host_of_authority(authority: str) -> str:
+def host_of_authority(authority: str) -> str:
+    """The host of an authority ``read_authority`` returned, lowercased and without the
+    brackets of an IPv6 literal."""
     if authority.startswith("["):
         return authority[1 : authority.find("]")].lower()
     if authority.count(":") > 1:
@@ -308,23 +314,43 @@ def _host_of_authority(authority: str) -> str:
 
 
 def uri_authority(scheme: Optional[str], body: str) -> str:
-    """The authority of a ``uri`` or ``bare`` address, once its readings agree."""
+    """The authority of a ``uri`` or ``bare`` address, the server the driver reading
+    names, once no other reading names another.
+
+    Each place user info could end is a reading. A driver ends user info at the last
+    ``@`` before the query; a URL parser at the last ``@`` before the first ``/`` (and,
+    with a scheme, does not stop at ``;``); a password written with an unencoded ``@``
+    was meant to end at another ``@`` still. So every reading that names a host must
+    name the driver reading's. An ``@`` after the host is read by
+    ``tail_names_another_server``."""
     reading = driver_reading(body)
-    if tail_at_is_ambiguous(reading.tail, reading.has_user_info):
-        raise UnreadableAddress("ambiguous user info in an address")
-    if "@" in body:
-        other = url_parser_host(body, semicolon_ends_authority=scheme is None)
-        if other is not None and other != _host_of_authority(reading.authority):
+    if "@" not in body:
+        return reading.authority
+    if tail_names_another_server(reading.tail, reading.has_user_info):
+        raise UnreadableAddress("an @ after the host in an address")
+    host = host_of_authority(reading.authority)
+    # Without a scheme, ; starts the properties (host:port;user=me@corp.com), which a
+    # URL parser would not know.
+    end_chars = _URL_NETLOC_END if scheme is not None else _AUTHORITY_END
+    # Each scan stops at the next @ too, so the readings take one pass in all.
+    scan_end = end_chars | {"@"}
+    for start in user_info_ends(body, end_chars):
+        end = _first_of(body, scan_end, start)
+        if end < len(body) and body[end] == "@":
+            # User info runs on to a later @: that is another reading.
+            continue
+        other = reading_host(body[start:end])
+        if other is not None and other != host:
             raise UnreadableAddress("user info and host cannot be told apart")
     return reading.authority
 
 
 def abs_authority(body: str) -> Optional[str]:
     """The authority of an Azure storage address, ``container@account.host``: there the
-    ``@`` is part of the authority, not the end of user info. None when an ``@`` in the
-    tail could end user info instead."""
+    ``@`` is part of the authority, not the end of user info. None when an ``@`` after
+    it could end user info instead."""
     end = _first_of(body, _AUTHORITY_END)
-    if tail_at_is_ambiguous(body[end:], after_user_info=False):
+    if tail_names_another_server(body[end:], after_user_info=False):
         return None
     return body[:end]
 
@@ -455,34 +481,49 @@ def _server_name(text: str) -> Tuple[str, Optional[str], Optional[str]]:
 # --- oracle-thin --------------------------------------------------------------------
 
 
+def _oracle_server(body: str, start: int) -> Optional[Tuple[str, Optional[str], int]]:
+    """The ``[ "//" ] host [ ":" port ]`` at ``start`` as host, port and the position
+    after them; None when none starts there, or when its host runs into another ``@``,
+    which is another reading's."""
+    i = start + 2 if body.startswith("//", start) else start
+    host_end = _first_of(body, _ORACLE_HOST_END, i)
+    if host_end == i or body.startswith("(", i):
+        return None
+    if host_end < len(body) and body[host_end] == "@":
+        return None
+    end, port = host_end, None
+    if end < len(body) and body[end] == ":":
+        k = end + 1
+        while k < len(body) and body[k] in _DIGITS:
+            k += 1
+        if k > end + 1:
+            port, end = body[end + 1 : k], k
+    return body[i:host_end], port, end
+
+
 def oracle_thin_authority(body: str) -> str:
     """The host and port of an ``oracle-thin`` body: ``[user/password]@host:port:SID``
     or ``[user/password]@//host[:port]/service``. A TNS descriptor can list several
     addresses, so it gets none rather than one picked at random. The driver requires the
     ``@`` before the host; without one ahead of any parameters the body may be just
-    ``user/password``, so it gets none. Empty when there is none."""
+    ``user/password``, so it gets none. As for any address, every ``@`` before the
+    driver's is another place the user info could end, and must name the same host; an
+    ``@`` after the host is read as for any address. Empty when there is none."""
     reading = driver_reading(body)
     if not reading.has_user_info:
         return ""
-    rest = body[reading.user_info_end :]
-    rest = rest[2:] if rest.startswith("//") else rest
-    if rest.startswith("("):
+    server = _oracle_server(body, reading.user_info_end)
+    if server is None:
         return ""
-    host_end = _first_of(rest, _ORACLE_HOST_END)
-    if host_end == 0:
-        return ""
-    end = host_end
-    port: Optional[str] = None
-    if end < len(rest) and rest[end] == ":":
-        k = end + 1
-        while k < len(rest) and rest[k] in _DIGITS:
-            k += 1
-        if k > end + 1:
-            port, end = rest[end + 1 : k], k
+    host, port, end = server
     # A non-empty user info is followed by the host; an @ alone is no user info.
-    if tail_at_is_ambiguous(rest[end:], after_user_info=reading.user_info_end > 1):
+    if tail_names_another_server(body[end:], reading.user_info_end > 1):
         return ""
-    return f"{rest[:host_end]}:{port}" if port else rest[:host_end]
+    for start in user_info_ends(body, _QUERY_START)[1:-1]:
+        other = _oracle_server(body, start)
+        if other is not None and other[0].lower() != host.lower():
+            return ""
+    return f"{host}:{port}" if port else host
 
 
 # --- address ------------------------------------------------------------------------
