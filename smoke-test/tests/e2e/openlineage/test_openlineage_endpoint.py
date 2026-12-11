@@ -208,7 +208,9 @@ JOB_EVENT_SCHEMA = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/Jo
 
 
 def _job_urn(namespace: str, job_name: str) -> str:
-    return f"urn:li:dataJob:(urn:li:dataFlow:(airflow,{job_name},{namespace}),{job_name})"
+    return (
+        f"urn:li:dataJob:(urn:li:dataFlow:(airflow,{job_name},{namespace}),{job_name})"
+    )
 
 
 @with_test_retry()
@@ -275,7 +277,9 @@ def test_job_event_creates_no_run(auth_session):
         for job_name in ("static_job", "run_job"):
             _delete_entity(auth_session, "datajob", _job_urn(namespace, job_name))
             _delete_entity(
-                auth_session, "dataflow", f"urn:li:dataFlow:(airflow,{job_name},{namespace})"
+                auth_session,
+                "dataflow",
+                f"urn:li:dataFlow:(airflow,{job_name},{namespace})",
             )
         _delete_entity(
             auth_session, "dataprocessinstance", f"urn:li:dataProcessInstance:{run_id}"
