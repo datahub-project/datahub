@@ -32,6 +32,7 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
           ConnectionKeys.NORMALIZER_VERSION);
     }
     Map<String, Claim> claims = new HashMap<>();
+    int otherVersion = 0;
     JSONArray entries = snapshot.optJSONArray("entries");
     for (int i = 0; entries != null && i < entries.length(); i++) {
       JSONObject entry = entries.getJSONObject(i);
@@ -41,7 +42,21 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
         claims.put(
             index(platform, key),
             new Claim(nullableString(entry, "instance"), nullableString(entry, "env")));
+        // A claim keyed by other rules may be under another key for the same server.
+        if (entry.has("normalizerVersion")
+            && !entry.isNull("normalizerVersion")
+            && entry.getInt("normalizerVersion") != ConnectionKeys.NORMALIZER_VERSION) {
+          otherVersion++;
+        }
       }
+    }
+    if (otherVersion > 0) {
+      log.warn(
+          "{} platform instance claims were keyed by another normalizer version than this"
+              + " client's ({}): some of their connections may not resolve. Run the producing"
+              + " pipelines with a matching DataHub version.",
+          otherVersion,
+          ConnectionKeys.NORMALIZER_VERSION);
     }
     return new SnapshotPlatformInstanceRegistry(claims);
   }
