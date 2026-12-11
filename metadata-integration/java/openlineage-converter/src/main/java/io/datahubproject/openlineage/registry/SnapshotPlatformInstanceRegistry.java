@@ -38,7 +38,9 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
       JSONObject entry = entries.getJSONObject(i);
       String platform = entry.optString("platform", null);
       String key = entry.optString("key", null);
-      if (platform != null && key != null) {
+      if (platform != null
+          && key != null
+          && !isWithdrawn(nullableString(entry, "state"), nullableString(entry, "instance"))) {
         claims.put(
             index(platform, key),
             new Claim(nullableString(entry, "instance"), nullableString(entry, "env")));
@@ -59,6 +61,14 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
           ConnectionKeys.NORMALIZER_VERSION);
     }
     return new SnapshotPlatformInstanceRegistry(claims);
+  }
+
+  /**
+   * A retired claim with no instance: the pipeline that claimed the connection dropped its
+   * platform_instance, so the claim no longer says anything and resolves like no claim at all.
+   */
+  public static boolean isWithdrawn(@Nullable String state, @Nullable String instance) {
+    return "RETIRED".equals(state) && instance == null;
   }
 
   @Nonnull
