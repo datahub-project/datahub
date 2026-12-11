@@ -596,6 +596,56 @@ public class LineageApiImplTest {
   }
 
   /**
+   * A caller who could not write these entity types must not learn how its events convert, which a
+   * per-event reason in a 200 would tell it; the single-event path answers 403 for the same reason.
+   * When every event fails, no per-URN check would run at all.
+   */
+  @Test
+  public void testUnconvertibleBatchGets403ForANonWriter() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(false)) {
+      assertEquals(
+          batchStatusOf(batch(EVENT_WITH_EMPTY_JOB_NAME, EVENT_WITHOUT_RUN_ID)),
+          HttpStatus.FORBIDDEN);
+      assertEquals(
+          batchStatusOf(batch(SAMPLE_START_EVENT, JOB_EVENT_WITHOUT_JOB_NAME)),
+          HttpStatus.FORBIDDEN);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  /** A malformed event is a 400 on the single path whoever asks, so it reveals nothing. */
+  @Test
+  public void testMalformedBatchEventIsReportedToANonWriter() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(false)) {
+      LineageBatchResult result = controller.postEventBatchRaw(batch("1")).getBody();
+      assertEquals(failedIndexes(result), List.of(0));
+    }
+  }
+
+  /**
+   * A converter bug is a server fault: reporting it as a non-retriable per-event failure would make
+   * the producer drop an event a fixed server could store.
+   */
+  @Test
+  public void testConverterBugFailsTheWholeBatch() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0);
+        MockedConstruction<RunEventMapper> mapper =
+            Mockito.mockConstruction(
+                RunEventMapper.class,
+                (mock, ctx) ->
+                    when(mock.map(any(OpenLineage.RunEvent.class), any()))
+                        .thenThrow(new NullPointerException()))) {
+      expectThrows(
+          NullPointerException.class,
+          () -> controller.postEventBatchRaw(batch(SAMPLE_START_EVENT)));
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  /**
    * The write context allows system authentication, so its actor context is the system actor. The
    * audit stamp and the 403 have to name the caller instead, or every batched write would be
    * attributed to DataHub itself.
@@ -633,9 +683,11 @@ public class LineageApiImplTest {
     assertTrue(json.contains("\"non_retriable\""), json);
   }
 
+  /** Posts the batch as a caller allowed to write everything it touches. */
   private LineageBatchResult postBatch(String body) {
     try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
         MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0)) {
+      allowTypeLevelWrite(authUtil, true);
       ResponseEntity<LineageBatchResult> response = controller.postEventBatchRaw(body);
       assertEquals(response.getStatusCode(), HttpStatus.OK);
       return response.getBody();
@@ -778,10 +830,15 @@ public class LineageApiImplTest {
   private static MockedStatic<EntityAuthorizationUtils> mockTypeLevelWrite(boolean allowed) {
     MockedStatic<EntityAuthorizationUtils> authUtil =
         Mockito.mockStatic(EntityAuthorizationUtils.class);
+    allowTypeLevelWrite(authUtil, allowed);
+    return authUtil;
+  }
+
+  private static void allowTypeLevelWrite(
+      MockedStatic<EntityAuthorizationUtils> authUtil, boolean allowed) {
     authUtil
         .when(() -> EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(any(), any(), any()))
         .thenReturn(allowed);
-    return authUtil;
   }
 
   private static List<Pair<MetadataChangeProposal, Integer>> authorize(
