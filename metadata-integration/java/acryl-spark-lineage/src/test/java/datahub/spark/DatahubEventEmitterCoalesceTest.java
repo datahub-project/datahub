@@ -3,6 +3,7 @@ package datahub.spark;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.InstitutionalMemory;
@@ -17,11 +18,14 @@ import com.linkedin.common.OwnershipType;
 import com.linkedin.common.TagAssociation;
 import com.linkedin.common.TagAssociationArray;
 import com.linkedin.common.url.Url;
+import com.linkedin.common.urn.DataJobUrn;
 import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.dataprocess.DataProcessInstanceProperties;
 import com.linkedin.dataset.DatasetProperties;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
@@ -210,5 +214,35 @@ class DatahubEventEmitterCoalesceTest {
     assertEquals("iceberg", merged.getCustomProperties().get("storageLayer"));
     assertEquals("2", merged.getCustomProperties().get("version"), "the later value should win");
     assertEquals("1", first.getCustomProperties().get("version"), "a stored event was mutated");
+  }
+
+  @Test
+  void testRunDiagnosticsFromEveryEventSurviveCoalescing() throws URISyntaxException {
+    DatahubJob first = DatahubJob.builder().build();
+    first.setEventTime(1000L);
+    first.setDataProcessInstanceProperties(
+        runProperties(Map.of("nominalStartTime", "2024-03-01T00:00Z", "state", "START")));
+    DatahubJob last = DatahubJob.builder().build();
+    last.setEventTime(2000L);
+    last.setDataProcessInstanceProperties(runProperties(Map.of("state", "COMPLETE")));
+
+    DatahubJob coalesced = DatahubJob.builder().build();
+    coalesced.setJobUrn(
+        DataJobUrn.createFromString("urn:li:dataJob:(urn:li:dataFlow:(spark,my_app,PROD),my_app)"));
+    DatahubEventEmitter.mergeDataProcessInstance(coalesced, first);
+    DatahubEventEmitter.mergeDataProcessInstance(coalesced, last);
+
+    Map<String, String> merged = coalesced.getDataProcessInstanceProperties().getCustomProperties();
+    assertEquals("2024-03-01T00:00Z", merged.get("nominalStartTime"), "a diagnostic was dropped");
+    assertEquals("COMPLETE", merged.get("state"), "the latest event's value should win");
+    assertEquals(1, last.getDataProcessInstanceProperties().getCustomProperties().size());
+  }
+
+  private static DataProcessInstanceProperties runProperties(Map<String, String> custom) {
+    return new DataProcessInstanceProperties()
+        .setName("run")
+        .setCreated(
+            new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:datahub")))
+        .setCustomProperties(new StringMap(custom));
   }
 }

@@ -16,6 +16,7 @@ import com.linkedin.common.urn.DataJobUrn;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.template.JacksonDataTemplateCodec;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.dataprocess.DataProcessInstanceProperties;
 import com.linkedin.dataprocess.DataProcessInstanceRelationships;
 import com.linkedin.dataprocess.RunResultType;
 import com.linkedin.dataset.DatasetProfile;
@@ -429,7 +430,7 @@ public class DatahubEventEmitter extends EventEmitter {
         .build();
   }
 
-  private static void mergeDataProcessInstance(DatahubJob datahubJob, DatahubJob storedDatahubJob) {
+  static void mergeDataProcessInstance(DatahubJob datahubJob, DatahubJob storedDatahubJob) {
     // To merge multiple events into one DataProcess we should do the following steps:
     // 1. A run is only in SUCCESS if all the process instance status are SUCCESS
     // 2. A run is in failed state if any of the run events is in FAILED/UNKNOWN/SKIPPED state
@@ -444,12 +445,19 @@ public class DatahubEventEmitter extends EventEmitter {
     if (storedDatahubJob.getEventTime() > datahubJob.getEventTime()) {
       datahubJob.setEventTime(storedDatahubJob.getEventTime());
       datahubJob.setDataProcessInstanceProperties(
-          storedDatahubJob.getDataProcessInstanceProperties());
+          mergeRunProperties(
+              storedDatahubJob.getDataProcessInstanceProperties(),
+              datahubJob.getDataProcessInstanceProperties()));
       DataProcessInstanceRelationships dataProcessInstanceRelationships =
           new DataProcessInstanceRelationships();
       dataProcessInstanceRelationships.setParentTemplate(datahubJob.getJobUrn());
       dataProcessInstanceRelationships.setUpstreamInstances(new UrnArray());
       datahubJob.setDataProcessInstanceRelationships(dataProcessInstanceRelationships);
+    } else {
+      datahubJob.setDataProcessInstanceProperties(
+          mergeRunProperties(
+              datahubJob.getDataProcessInstanceProperties(),
+              storedDatahubJob.getDataProcessInstanceProperties()));
     }
     log.info("DataProcessInstanceRunEvent: {}", storedDatahubJob.getDataProcessInstanceRunEvent());
     if ((storedDatahubJob.getDataProcessInstanceRunEvent() != null)
@@ -465,6 +473,30 @@ public class DatahubEventEmitter extends EventEmitter {
       }
     }
     log.info("DataProcessInstanceRunEvent: {}", datahubJob.getDataProcessInstanceRunEvent());
+  }
+
+  /**
+   * Run diagnostics such as nominal time, external query and extraction errors arrive on whichever
+   * event carried their facet, so the custom properties of every event in the run are kept. The
+   * preferred event's fields and values win; neither input is modified.
+   */
+  static DataProcessInstanceProperties mergeRunProperties(
+      DataProcessInstanceProperties preferred, DataProcessInstanceProperties other) {
+    if (preferred == null || other == null || other.getCustomProperties() == null) {
+      return preferred != null ? preferred : other;
+    }
+    DataProcessInstanceProperties merged;
+    try {
+      merged = preferred.copy();
+    } catch (CloneNotSupportedException e) {
+      throw new IllegalStateException(e);
+    }
+    StringMap customProperties = new StringMap(other.getCustomProperties());
+    if (preferred.getCustomProperties() != null) {
+      customProperties.putAll(preferred.getCustomProperties());
+    }
+    merged.setCustomProperties(customProperties);
+    return merged;
   }
 
   private void mergeCustomProperties(DatahubJob datahubJob, DatahubJob storedDatahubJob) {
