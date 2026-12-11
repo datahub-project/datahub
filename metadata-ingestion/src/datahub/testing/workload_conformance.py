@@ -20,6 +20,7 @@ from typing import Callable, Generic, List, Optional, Sequence, Tuple, TypeVar
 from datahub.executor.workload.contract import (
     CancelReason,
     ContextControl,
+    ErrorCode,
     Workload,
     WorkloadContext,
     WorkloadInfo,
@@ -109,8 +110,9 @@ class WorkloadConformance:
     def blocking_request(self) -> Optional[WorkloadRequest]:
         """A request whose run keeps going until it is cancelled, then raises
         `WorkloadCancelled` with the context's reason, e.g. through
-        `raise_if_cancelled`. The run may poll `is_cancelled` or wait in
-        `wait_cancelled`. None skips the cancel case."""
+        `raise_if_cancelled`. The cancel cases stop it with `cancel` and with
+        `cancel_all`. The run may poll `is_cancelled` or wait in `wait_cancelled`.
+        None skips the cancel cases."""
         return None
 
     def test_ok_request_succeeds(self) -> None:
@@ -134,8 +136,27 @@ class WorkloadConformance:
             result.status in (WorkloadStatus.FAILED, WorkloadStatus.REJECTED),
             f"failing_request did not fail: {result}",
         )
+        _expect(
+            result.error is not None
+            and result.error.code != ErrorCode.RUNNER_INVALID_OUTPUT,
+            f"failing_request raised a reserved code or returned no output: {result}",
+        )
 
     def test_cancel_during_run(self) -> None:
+        self._cancel_during_run(
+            lambda runner, exec_id: runner.cancel(exec_id, CancelReason.REQUESTED),
+            CancelReason.REQUESTED,
+        )
+
+    def test_cancel_all_during_run(self) -> None:
+        self._cancel_during_run(
+            lambda runner, exec_id: runner.cancel_all(CancelReason.SHUTDOWN),
+            CancelReason.SHUTDOWN,
+        )
+
+    def _cancel_during_run(
+        self, cancel: Callable[[WorkloadRunner, str], object], reason: str
+    ) -> None:
         request = self.blocking_request()
         if request is None:
             raise unittest.SkipTest("blocking_request() returned None")
@@ -148,7 +169,7 @@ class WorkloadConformance:
             while not (runner.in_flight or pending.done()):
                 _expect(time.monotonic() < deadline, "blocking_request never ran")
                 time.sleep(0.001)
-            if not runner.cancel(request.exec_id):
+            if not cancel(runner, request.exec_id):
                 raise AssertionError(
                     "blocking_request ended before it was cancelled: "
                     f"{pending.result(_TIMEOUT_SECONDS)}"
@@ -161,8 +182,7 @@ class WorkloadConformance:
             f"blocking_request was not cancelled: {result}",
         )
         _expect(
-            result.error is not None
-            and result.error.cancel_reason == CancelReason.REQUESTED,
+            result.error is not None and result.error.cancel_reason == reason,
             f"blocking_request did not pass the cancel reason on: {result}",
         )
         _expect_unchanged_by_json(result)

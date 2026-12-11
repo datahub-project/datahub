@@ -8,6 +8,7 @@ from typing_extensions import Self
 
 from datahub.executor.workload.contract import (
     CancelReason,
+    ErrorCode,
     RetryClass,
     Workload,
     WorkloadCancelled,
@@ -33,6 +34,7 @@ class _Abort(BaseException):
 
 _TASKS = {"ok", "fail", "block", "not_json", "second_fails", "progress"} | {
     "block_then_wrong_reason",
+    "fail_reserved",
     "fail_not_json",
     "fail_report_not_json",
     "report_not_plain_json",
@@ -79,6 +81,13 @@ class _OneInstanceWorkload(Workload):
                 "bad input",
                 retry=RetryClass.NEVER,
             )
+        if task == "fail_reserved":
+            raise WorkloadException(
+                ErrorCode.RUNNER_INVALID_REQUEST,
+                "bad input",
+                retry=RetryClass.NEVER,
+                rejected=True,
+            )
         if task == "fail_not_json":
             raise WorkloadException(
                 "BAD_INPUT",
@@ -113,7 +122,12 @@ class _OneInstanceWorkload(Workload):
                     reason=CancelReason.REQUESTED, report={"value": object()}
                 )
             if task == "block_then_wrong_reason":
-                raise WorkloadCancelled(reason=CancelReason.SHUTDOWN)
+                wrong = (
+                    CancelReason.SHUTDOWN
+                    if ctx.cancel_reason == CancelReason.REQUESTED
+                    else CancelReason.REQUESTED
+                )
+                raise WorkloadCancelled(reason=wrong)
             raise WorkloadException("STOPPED", "stopped", retry="NEVER")
         if task == "second_fails":
             with self._lock:
@@ -156,7 +170,12 @@ class TestOneInstanceWorkload(_MinimalConformance):
 
 
 @pytest.mark.parametrize(
-    "case", ["test_failing_request_fails", "test_cancel_during_run"]
+    "case",
+    [
+        "test_failing_request_fails",
+        "test_cancel_during_run",
+        "test_cancel_all_during_run",
+    ],
 )
 def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
     with pytest.raises(unittest.SkipTest):
@@ -176,10 +195,12 @@ def test_optional_cases_are_skipped_without_their_request(case: str) -> None:
         ("failing_request", "fail_not_json", "test_failing_request_fails"),
         ("failing_request", "fail_report_not_json", "test_failing_request_fails"),
         ("failing_request", "cancelled", "test_failing_request_fails"),
+        ("failing_request", "fail_reserved", "test_failing_request_fails"),
         ("blocking_request", "ok", "test_cancel_during_run"),
         ("blocking_request", "block_then_fail", "test_cancel_during_run"),
         ("blocking_request", "block_then_report_not_json", "test_cancel_during_run"),
         ("blocking_request", "block_then_wrong_reason", "test_cancel_during_run"),
+        ("blocking_request", "block_then_wrong_reason", "test_cancel_all_during_run"),
     ],
 )
 def test_a_wrong_workload_fails_the_case_and_is_closed(
