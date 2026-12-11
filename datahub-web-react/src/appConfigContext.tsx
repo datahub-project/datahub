@@ -105,6 +105,7 @@ export const DEFAULT_APP_CONFIG = {
         showIntroducePage: false,
         showLineageExpandMore: false,
         showLineageFilterNodes: false,
+        lineageToolbarEnabled: true,
         showDefaultExternalLinks: true,
         showStatsTabRedesign: false,
         showHomePageRedesign: false,

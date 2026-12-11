@@ -478,7 +478,8 @@ class UnityCatalogSourceConfig(
 
     include_column_lineage: bool = pydantic.Field(
         default=True,
-        description="Option to enable/disable lineage generation. Currently we have to call a rest call per column to get column level lineage due to the Databrick api which can slow down ingestion. ",
+        description="Option to enable/disable lineage generation. Currently we have to call a rest call per column to get column level lineage due to the Databrick api which can slow down ingestion. "
+        "Also controls the column lineage of metric views and their metrics.",
     )
 
     include_federation_lineage: bool = pydantic.Field(

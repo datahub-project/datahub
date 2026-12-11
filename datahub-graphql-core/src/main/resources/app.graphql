@@ -876,6 +876,12 @@ type FeatureFlagsConfig {
   showLineageFilterNodes: Boolean!
 
   """
+  If enabled, the lineage graph shows its controls (search, filters, time range) in a toolbar
+  above the graph instead of the collapsible controls panel on it.
+  """
+  lineageToolbarEnabled: Boolean!
+
+  """
   If turned on, show the re-designed home page
   """
   showHomePageRedesign: Boolean!
