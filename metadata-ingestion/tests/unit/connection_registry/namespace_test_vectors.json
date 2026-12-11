@@ -778,6 +778,77 @@
       "input": "db.example.com:1234;u\u017fer=a@b",
       "platform": "mysql",
       "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com;instanceName=inst;databaseName=app",
+      "expected": "mssql://db.example.com\\inst:1433"
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com\\inst:1500;user=me@corp.com",
+      "expected": "mssql://db.example.com\\inst:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://;serverName={db.example.com};portNumber=1500",
+      "expected": "mssql://db.example.com:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com;portNumber=1500",
+      "expected": "mssql://db.example.com:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com;password={a;b}}c}",
+      "expected": "mssql://db.example.com:1433"
+    },
+    {
+      "input": "jdbc:sqlserver://2001:db8::1;databaseName=app",
+      "expected": "mssql://[2001:db8::1]:1433"
+    },
+    {
+      "input": "jdbc:sqlserver://[2001:db8::1]\\inst",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://[2001:db8::1];instanceName=inst",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://;serverName={db;x}",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://svc;@db.example.com?sslmode=require",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://db.example.com:1433/app;instance=inst",
+      "expected": "mssql://db.example.com\\inst:1433"
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://db.example.com/app?x=1",
+      "expected": null
+    },
+    {
+      "input": "postgresql://db.example.com/tenant@archive",
+      "expected": null
+    },
+    {
+      "input": "db.example.com/tenant@archive",
+      "platform": "postgres",
+      "expected": null
+    },
+    {
+      "input": "db.example.com:5432;user=me@corp.com",
+      "platform": "postgres",
+      "expected": "postgres://db.example.com:5432"
+    },
+    {
+      "input": "hive2://hs2.example.com:10000/db;principal=hive/_HOST@EXAMPLE.COM",
+      "platform": "hive",
+      "expected": "hive://hs2.example.com:10000"
     }
   ],
   "keys": [
