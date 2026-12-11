@@ -28,6 +28,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from datahub.ingestion.source.informatica.config import (
+    ACTIVITY_LOG_PAGE_SIZE,
     DEFAULT_LOGIN_TIMEOUT_SECS,
     DEFAULT_SESSION_VALIDATION_TIMEOUT_SECS,
     InformaticaSourceConfig,
@@ -35,6 +36,7 @@ from datahub.ingestion.source.informatica.config import (
 from datahub.ingestion.source.informatica.models import (
     ExportJobState,
     ExportJobStatus,
+    IdmcActivityLogEntry,
     IdmcConnection,
     IdmcMapping,
     IdmcMappingTask,
@@ -488,6 +490,33 @@ class InformaticaClient:
             extra="v2-connections",
         )
         return connections
+
+    def iter_activity_log(self) -> Iterator[IdmcActivityLogEntry]:
+        """Page through completed jobs in the activity log.
+
+        The API has no time filter and does not document its sort order, so
+        every page is read and the caller filters by time.
+        """
+        offset = 0
+        while True:
+            data = self._get_v2(
+                "/api/v2/activity/activityLog",
+                params={"offset": offset, "rowLimit": ACTIVITY_LOG_PAGE_SIZE},
+            )
+            rows = data if isinstance(data, list) else []
+            self.report.report_api_response(
+                method="GET",
+                url=f"{self._base_url}/api/v2/activity/activityLog?offset={offset}",
+                status=200,
+                item_count=len(rows),
+                extra="v2-activity-log",
+            )
+            for row in rows:
+                if isinstance(row, dict):
+                    yield IdmcActivityLogEntry.from_api_response(row)
+            if len(rows) < ACTIVITY_LOG_PAGE_SIZE:
+                return
+            offset += len(rows)
 
     def list_mapping_tasks(self) -> Iterator[IdmcMappingTask]:
         """Iterate mapping tasks via the v3 objects API (type=MTT).

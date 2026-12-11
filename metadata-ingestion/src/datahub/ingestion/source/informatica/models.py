@@ -1,7 +1,7 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, NewType, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -313,6 +313,9 @@ class IdmcMappingTask(BaseModel):
     mapping_id: Optional[V2Id] = None
     mapping_name: str = ""
     connection_id: str = ""
+    # ``id`` from ``/api/v2/mttask``, which the activity log reports as
+    # ``objectId``. ``v2_id`` holds the v3 object id despite its name.
+    task_id: Optional[str] = None
     created_by: Optional[str] = None
     updated_by: Optional[str] = None
     create_time: Optional[datetime] = None
@@ -346,6 +349,103 @@ class IdmcMappingTask(BaseModel):
             self.mapping_id = V2Id(new_mapping_id)
         self.mapping_name = data.get("mappingName") or self.mapping_name
         self.connection_id = data.get("connectionId") or self.connection_id
+        self.task_id = data.get("id") or self.task_id
+
+
+class ActivityRunState(StrEnum):
+    """``state`` of a completed job in ``/api/v2/activity/activityLog``."""
+
+    SUCCESS = "1"
+    WARNING = "2"
+    FAILED = "3"
+    UNKNOWN = "unknown"
+
+    @classmethod
+    def from_api_value(cls, raw: Optional[Union[int, str]]) -> "ActivityRunState":
+        try:
+            return cls(str(raw))
+        except ValueError:
+            return cls.UNKNOWN
+
+
+def _parse_utc_datetime(v: Optional[str]) -> Optional[datetime]:
+    # Python 3.10's fromisoformat rejects the trailing "Z" IDMC sends.
+    if not v:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        logger.debug("Could not parse UTC datetime value: %r", v)
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _optional_int(v: object) -> Optional[int]:
+    if v is None or v == "":
+        return None
+    try:
+        return int(str(v))
+    except ValueError:
+        return None
+
+
+class IdmcActivityLogEntry(BaseModel):
+    """One completed job from ``/api/v2/activity/activityLog``.
+
+    ``task_id`` is the v2 task id (``objectId``), matching
+    :attr:`IdmcMappingTask.task_id`.
+    """
+
+    model_config = _IDMC_MODEL_CONFIG
+
+    log_id: str
+    task_type: str
+    task_id: str
+    task_name: str = ""
+    run_id: str
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+    state: ActivityRunState = ActivityRunState.UNKNOWN
+    success_source_rows: Optional[int] = None
+    failed_source_rows: Optional[int] = None
+    success_target_rows: Optional[int] = None
+    failed_target_rows: Optional[int] = None
+    error_message: Optional[str] = None
+    started_by: Optional[str] = None
+    run_context_type: Optional[str] = None
+    schedule_name: Optional[str] = None
+
+    @classmethod
+    def from_api_response(cls, data: Dict[str, Any]) -> "IdmcActivityLogEntry":
+        # errorMsg, startedBy and runContextType are documented on the child
+        # entries; fall back to the first child that has them.
+        children = [c for c in data.get("entries") or [] if isinstance(c, dict)]
+
+        def first(key: str) -> Optional[str]:
+            for item in (data, *children):
+                value = item.get(key)
+                if value:
+                    return str(value)
+            return None
+
+        return cls(
+            log_id=str(data.get("id") or ""),
+            task_type=str(data.get("type") or ""),
+            task_id=str(data.get("objectId") or ""),
+            task_name=str(data.get("objectName") or ""),
+            run_id=str(data.get("runId") if data.get("runId") is not None else ""),
+            start_time=_parse_utc_datetime(data.get("startTimeUtc")),
+            end_time=_parse_utc_datetime(data.get("endTimeUtc")),
+            state=ActivityRunState.from_api_value(data.get("state")),
+            success_source_rows=_optional_int(data.get("successSourceRows")),
+            failed_source_rows=_optional_int(data.get("failedSourceRows")),
+            success_target_rows=_optional_int(data.get("successTargetRows")),
+            failed_target_rows=_optional_int(data.get("failedTargetRows")),
+            error_message=first("errorMsg"),
+            started_by=first("startedBy"),
+            run_context_type=first("runContextType"),
+            schedule_name=first("scheduleName"),
+        )
 
 
 class LineageTable(BaseModel):
@@ -449,6 +549,17 @@ class InformaticaSourceReport(StaleEntityRemovalSourceReport):
     export_jobs_failed: LossyList[str] = field(default_factory=LossyList)
 
     objects_failed: LossyList[str] = field(default_factory=LossyList)
+
+    activity_log_entries_read: int = 0
+    execution_runs_emitted: int = 0
+    execution_runs_outside_window: int = 0
+    # Runs of tasks this recipe did not emit, or of task types other than
+    # Mapping Tasks; no DataJob to attach them to.
+    execution_runs_skipped_unknown_task: int = 0
+    execution_runs_skipped_ambiguous_task: LossyList[str] = field(
+        default_factory=LossyList
+    )
+    execution_runs_invalid: LossyList[str] = field(default_factory=LossyList)
 
     api_call_count: int = 0
 
