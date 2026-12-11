@@ -181,11 +181,12 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             self.source_config.strip_user_ids_from_email,
             match_nested_props=True,
         )
-        # Protobuf value-schema annotations by schema text digest; `get_document_schema_meta`
-        # cannot recompute them because SchemaMetadata does not carry the references.
-        # Topic-level meta that needs the referenced schemas: Protobuf options, and
-        # a JSON Schema whose root is a $ref. Keyed by topic and schema text, since
-        # the same text can reference different schemas from topic to topic.
+        # Topic-level meta that needs the referenced schemas (Protobuf options, and
+        # a JSON Schema whose root is a $ref), which `get_document_schema_meta`
+        # can't recompute from SchemaMetadata. Keyed by topic and schema text, since
+        # the same text can reference different schemas from topic to topic. One
+        # small entry per topic, alongside the batch of schema fields fetched for
+        # every topic before any is emitted.
         self._document_meta: Dict[Tuple[str, str], DocumentSchemaMeta] = {}
 
     @classmethod
