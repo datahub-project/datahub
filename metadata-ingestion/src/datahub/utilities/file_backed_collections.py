@@ -221,11 +221,6 @@ class FileBackedDict(MutableMapping[str, _VT], Closeable, Generic[_VT]):
     cache_eviction_batch_size: int = _DEFAULT_MEMORY_CACHE_EVICTION_BATCH_SIZE
     delay_index_creation: bool = False
     should_compress_value: bool = False
-    # Lets a caller that knows what the file holds raise its own, actionable error.
-    # The returned exception is raised chained to the DeserializationError.
-    on_deserialization_error: Optional[Callable[[DeserializationError], Exception]] = (
-        None
-    )
 
     _conn: ConnectionWrapper = field(init=False, repr=False)
     indexes_created: bool = field(init=False, default=False)
@@ -385,11 +380,7 @@ class FileBackedDict(MutableMapping[str, _VT], Closeable, Generic[_VT]):
         try:
             return self.deserializer(raw)
         except Exception as e:
-            error = DeserializationError(self._conn.filename, self.tablename)
-            if self.on_deserialization_error is None:
-                raise error from e
-            error.__cause__ = e
-            raise self.on_deserialization_error(error) from error
+            raise DeserializationError(self._conn.filename, self.tablename) from e
 
     def __setitem__(self, key: str, value: _VT) -> None:
         self._add_to_cache(key, value, True)
@@ -561,9 +552,6 @@ class FileBackedList(Generic[_VT], Closeable):
         extra_columns: Optional[Dict[str, Callable[[_VT], SqliteValue]]] = None,
         cache_max_size: Optional[int] = None,
         cache_eviction_batch_size: Optional[int] = None,
-        on_deserialization_error: Optional[
-            Callable[[DeserializationError], Exception]
-        ] = None,
     ) -> None:
         self._dict = FileBackedDict[_VT](
             shared_connection=shared_connection,
@@ -574,7 +562,6 @@ class FileBackedList(Generic[_VT], Closeable):
             cache_max_size=cache_max_size or _DEFAULT_MEMORY_CACHE_MAX_SIZE,
             cache_eviction_batch_size=cache_eviction_batch_size
             or _DEFAULT_MEMORY_CACHE_EVICTION_BATCH_SIZE,
-            on_deserialization_error=on_deserialization_error,
         )
 
         if shared_connection:

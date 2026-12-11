@@ -12,7 +12,11 @@ from pydantic import Field, PositiveInt, model_validator
 from sqlglot.tokens import Token, TokenType
 from typing_extensions import NotRequired, TypedDict
 
-from datahub.configuration.common import AllowDenyPattern, HiddenFromDocs
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigurationError,
+    HiddenFromDocs,
+)
 from datahub.configuration.time_window_config import (
     BaseTimeWindowConfig,
     get_time_bucket,
@@ -44,7 +48,7 @@ from datahub.ingestion.source.bigquery_v2.common import (
     BigQueryFilter,
     BigQueryIdentifierBuilder,
 )
-from datahub.ingestion.source.common.audit_log_cache import stale_audit_log_error
+from datahub.ingestion.source.common.audit_log_cache import stale_audit_log_message
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantQueriesRunSkipHandler,
 )
@@ -62,6 +66,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
 from datahub.sql_parsing.sqlglot_utils import get_dialect, get_query_fingerprint
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    DeserializationError,
     FileBackedDict,
     FileBackedList,
 )
@@ -382,10 +387,7 @@ class BigQueryQueriesExtractor(Closeable):
         if use_cached_audit_log:
             logger.info("Using cached audit log")
             shared_connection = ConnectionWrapper(audit_log_file)
-            queries = FileBackedList(
-                shared_connection,
-                on_deserialization_error=stale_audit_log_error("BigQuery"),
-            )
+            queries = FileBackedList(shared_connection)
         else:
             audit_log_file.unlink(missing_ok=True)
 
@@ -409,9 +411,17 @@ class BigQueryQueriesExtractor(Closeable):
             # Preprocessing stage that deduplicates the queries using query hash per usage bucket
             # Note: FileBackedDict is an ordered dictionary, so the order of execution of
             # queries is inherently maintained
-            queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
-                self.deduplicate_queries(queries)
-            )
+            try:
+                queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
+                    self.deduplicate_queries(queries)
+                )
+            except DeserializationError as e:
+                # A file written in this run can't be from another DataHub version.
+                if not use_cached_audit_log:
+                    raise
+                raise ConfigurationError(
+                    stale_audit_log_message("BigQuery", audit_log_file)
+                ) from e
             self.report.num_unique_queries = len(queries_deduped)
             logger.info(f"Found {self.report.num_unique_queries} unique queries")
 
