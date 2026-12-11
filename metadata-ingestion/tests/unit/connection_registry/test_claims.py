@@ -1,6 +1,6 @@
 import json
 import pathlib
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Type
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Type
 
 import requests
 from requests import HTTPError
@@ -16,7 +16,11 @@ from datahub.ingestion.connection_registry.claims import (
     claim_connections,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
-from datahub.ingestion.graph.client import ClaimedConnectionUrns, DataHubGraph
+from datahub.ingestion.graph.client import (
+    ClaimedConnectionUrns,
+    DataHubGraph,
+    PlatformInstanceSnapshot,
+)
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
@@ -43,7 +47,7 @@ class _FakeGraph:
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[PlatformInstanceSnapshot]:
         if self.registry_unreachable:
             raise ConnectionError("connection refused")
         return {"entries": []} if self.has_registry else None
@@ -333,6 +337,16 @@ def test_version_conflict_is_retried() -> None:
 
     assert len(report.claims_written) == 1
     assert graph.store[_claim("prod_a").key.urn][0].instance is not None
+
+
+def test_a_retried_write_reports_what_it_found_once() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", env="PROD"), pipeline="sf-prod")
+    graph.conflict_once = True
+
+    report = _run(graph, _claim("prod_a", env="DEV"), pipeline="sf-dev")
+
+    assert len(report.claims_env_conflicts) == 1
 
 
 def test_without_graph_nothing_is_claimed() -> None:

@@ -10,7 +10,6 @@ import ipaddress
 import logging
 from dataclasses import dataclass, field
 from typing import (
-    Any,
     Callable,
     Dict,
     List,
@@ -37,7 +36,10 @@ from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
 )
-from datahub.ingestion.graph.client import ClaimedConnectionUrns
+from datahub.ingestion.graph.client import (
+    ClaimedConnectionUrns,
+    PlatformInstanceSnapshot,
+)
 from datahub.ingestion.source_report.ingestion_stage import (
     PLATFORM_INSTANCE_CLAIMS,
     IngestionHighStage,
@@ -90,7 +92,7 @@ class ClaimsGraph(Protocol):
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[Dict[str, Any]]: ...
+    ) -> Optional[PlatformInstanceSnapshot]: ...
 
     def get_connections_claimed_by(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
@@ -353,8 +355,25 @@ def claim_platform_instance_connections(
     if not enabled and (ctx.graph is None or ctx.pipeline_name is None):
         return
     with report.new_stage(PLATFORM_INSTANCE_CLAIMS):
-        _claim_and_report(
-            ctx, report, build_claims if enabled else lambda: [], platform_name
+        if enabled:
+            _claim_and_report(ctx, report, build_claims, platform_name)
+        else:
+            _release_when_disabled(ctx, report)
+
+
+def _release_when_disabled(ctx: PipelineContext, report: _ClaimingSourceReport) -> None:
+    """Releases the claims an earlier run of this pipeline made. Claiming is often
+    turned off because the registry fails, so a failure here is only noted: the
+    option must not leave the run with warnings."""
+    claims_report = report.platform_instance_claims
+    claim_connections(ctx.graph, [], claims_report, pipeline_name=ctx.pipeline_name)
+    if claims_report.claims_failed:
+        report.info(
+            title="Platform instance claims not released",
+            message="Claiming is turned off, and the claims an earlier run of this "
+            "pipeline made could not be released. They stay until a run releases them "
+            "or they are edited by hand.",
+            context=str(list(claims_report.claims_failed)),
         )
 
 
@@ -557,6 +576,14 @@ def _dedupe(claims: Sequence[ConnectionClaim]) -> List[ConnectionClaim]:
     return unique
 
 
+@dataclass(frozen=True)
+class _WriteResult:
+    # The claim written; None when nothing was.
+    written: Optional[DataPlatformConnectionInfoClass] = None
+    # What stopped the write.
+    error: Optional[OperationalError] = None
+
+
 def _write_versioned(
     graph: ClaimsGraph,
     urn: str,
@@ -564,18 +591,17 @@ def _write_versioned(
         [Optional[DataPlatformConnectionInfoClass]],
         Optional[DataPlatformConnectionInfoClass],
     ],
-) -> Tuple[Optional[DataPlatformConnectionInfoClass], Optional[OperationalError]]:
+) -> _WriteResult:
     """Reads the claim, writes what ``build`` returns for it with If-Version-Match, and
     starts over when another writer got in between. ``build`` returns None to write
-    nothing. Returns the claim written (None when nothing was), or the error that
-    stopped the write."""
+    nothing; it runs once per attempt, so it must not report anything itself."""
     for attempt in range(_MAX_ATTEMPTS):
         existing, version = graph.get_aspect_with_version(
             urn, DataPlatformConnectionInfoClass
         )
         desired = build(existing)
         if desired is None:
-            return None, None
+            return _WriteResult()
         mcp = MetadataChangeProposalWrapper(entityUrn=urn, aspect=desired)
         mcp.headers = {"If-Version-Match": version}
         try:
@@ -583,9 +609,9 @@ def _write_versioned(
         except OperationalError as e:
             if graph.is_version_conflict(e) and attempt < _MAX_ATTEMPTS - 1:
                 continue
-            return None, e
-        return desired, None
-    return None, None
+            return _WriteResult(error=e)
+        return _WriteResult(written=desired)
+    return _WriteResult()
 
 
 def _claim_one(
@@ -603,10 +629,21 @@ def _claim_one(
         report.claims_deleted.append(claim.key.namespace)
         return
     listed_on_rejected = False
+    # What the last attempt found, reported once the write is done: a version conflict
+    # runs build again.
+    rejected: List[str] = []
+    outranked: List[str] = []
+    env_conflicts: List[str] = []
+    unchanged = False
 
     def build(
         existing: Optional[DataPlatformConnectionInfoClass],
     ) -> Optional[DataPlatformConnectionInfoClass]:
+        nonlocal unchanged
+        rejected.clear()
+        outranked.clear()
+        env_conflicts.clear()
+        unchanged = False
         desired = _desired_claim(claim, existing, pipeline_name, origin)
         if (
             existing is not None
@@ -618,7 +655,7 @@ def _claim_one(
                 pipeline_name in existing.claimedBy
             )
             # The server would reject it too; checking first gives a clearer report.
-            report.claims_rejected.append(
+            rejected.append(
                 f"{claim.key.namespace}: already claimed for "
                 f"{existing.instance or 'no instance'} ({existing.origin}); this recipe "
                 f"claims {desired.instance or 'no instance'}"
@@ -632,7 +669,7 @@ def _claim_one(
         ):
             # The server accepts this write (the higher origin is carried forward), but
             # it would clear the env or reactivate a claim someone retired by hand.
-            report.claims_outranked.append(
+            outranked.append(
                 f"{claim.key.namespace}: {existing.origin} claim for "
                 f"{existing.instance or 'no instance'} is {existing.state} with env "
                 f"{existing.env}; this recipe uses env {claim.env}"
@@ -643,24 +680,32 @@ def _claim_one(
                 origin
             ):
                 # Not another recipe disagreeing: the higher-origin claim keeps its env.
-                report.claims_outranked.append(
+                outranked.append(
                     f"{claim.key.namespace}: {existing.origin} claim for "
                     f"{existing.instance or 'no instance'} has env {existing.env}; this "
                     f"recipe uses env {claim.env}"
                 )
             else:
-                report.claims_env_conflicts.append(
+                env_conflicts.append(
                     f"{claim.key.namespace}: env cleared; this recipe uses {claim.env}"
                 )
         if existing == desired:
-            report.claims_unchanged += 1
+            unchanged = True
             return None
         return desired
 
-    written, error = _write_versioned(graph, claim.key.urn, build)
-    if error is not None:
-        _record_failure(report, f"{claim.key.namespace}: {error}", error)
-    elif written is not None:
+    result = _write_versioned(graph, claim.key.urn, build)
+    for entry in rejected:
+        report.claims_rejected.append(entry)
+    for entry in outranked:
+        report.claims_outranked.append(entry)
+    for entry in env_conflicts:
+        report.claims_env_conflicts.append(entry)
+    if unchanged:
+        report.claims_unchanged += 1
+    if result.error is not None:
+        _record_failure(report, f"{claim.key.namespace}: {result.error}", result.error)
+    elif result.written is not None:
         report.claims_written.append(
             f"{claim.key.namespace} -> {claim.instance or 'no instance'}"
         )
@@ -707,10 +752,10 @@ def _withdraw_instance(
         withdrawn.state = DataPlatformConnectionClaimStateClass.RETIRED
         return withdrawn
 
-    written, error = _write_versioned(graph, claim.key.urn, build)
-    if error is not None:
-        _record_failure(report, f"{claim.key.namespace}: {error}", error)
-    elif written is not None:
+    result = _write_versioned(graph, claim.key.urn, build)
+    if result.error is not None:
+        _record_failure(report, f"{claim.key.namespace}: {result.error}", result.error)
+    elif result.written is not None:
         report.claims_retired.append(claim.key.namespace)
     elif drop_out:
         # Shared or manual: this pipeline stops holding it, the claim stays.
@@ -790,9 +835,10 @@ def _release_one(
             released.state = DataPlatformConnectionClaimStateClass.RETIRED
         return released
 
-    released, error = _write_versioned(graph, urn, build)
-    if error is not None:
-        _record_failure(report, f"{namespace}: {error}", error)
+    result = _write_versioned(graph, urn, build)
+    released = result.written
+    if result.error is not None:
+        _record_failure(report, f"{namespace}: {result.error}", result.error)
     elif released is not None:
         if released.state == DataPlatformConnectionClaimStateClass.RETIRED:
             report.claims_retired.append(released.connectionNamespace)

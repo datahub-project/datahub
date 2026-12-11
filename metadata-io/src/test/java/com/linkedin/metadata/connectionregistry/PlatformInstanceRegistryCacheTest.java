@@ -214,6 +214,27 @@ public class PlatformInstanceRegistryCacheTest {
   }
 
   @Test
+  public void testAnUnreadableClaimDoesNotKeepTheOthersFromLoading() throws Exception {
+    // Written before the validator checked the instance's shape.
+    DataPlatformConnectionInfo unreadable =
+        info("snowflake://b").setInstance(UrnUtils.getUrn("urn:li:dataPlatformInstance:core"));
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = mock(EntityService.class);
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
+        .thenReturn(page(List.of(info(), unreadable), List.of(LIVE, OTHER), false, 0));
+    when(entityService.exists(eq(opContext), anyCollection(), eq(false)))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), any(), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(Map.of(LIVE, stored(info()), OTHER, stored(unreadable)));
+
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(entityService, opContext, 0, 0, Clock.systemUTC())) {
+      assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
+    }
+  }
+
+  @Test
   public void testClaimsKeepTheirUrnWhenAPageDropsARow() throws Exception {
     // A row a newer version wrote is dropped from a page's values but not from its metadata, so
     // pairing them by position would give every later claim the wrong connection.

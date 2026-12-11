@@ -199,7 +199,13 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
                   ? aspect.getCreated().getTime()
                   : null;
           if (!expired(info, written)) {
-            loaded.put(urn, toClaim(urn, info));
+            try {
+              loaded.put(urn, toClaim(urn, info));
+            } catch (RuntimeException e) {
+              // A claim written before the validator checked its shape must not keep every
+              // other claim from loading.
+              log.warn("Skipping unreadable platform instance claim {}: {}", urn, e.toString());
+            }
           }
         }
       }

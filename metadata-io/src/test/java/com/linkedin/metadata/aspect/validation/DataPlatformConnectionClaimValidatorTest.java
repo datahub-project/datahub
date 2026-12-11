@@ -263,6 +263,16 @@ public class DataPlatformConnectionClaimValidatorTest {
     assertEquals(validate(wrongUrn, proposed, null).size(), 1);
   }
 
+  @Test
+  public void testInstanceMustBeAnInstanceOfTheClaimsPlatform() {
+    Urn postgresInstance =
+        UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,core)");
+
+    assertEquals(
+        validate(claim(postgresInstance, DataPlatformConnectionClaimOrigin.MANUAL), null).size(),
+        1);
+  }
+
   private static DataPlatformConnectionInfo claim(
       @Nullable Urn instance, DataPlatformConnectionClaimOrigin origin) {
     DataPlatformConnectionInfo info =

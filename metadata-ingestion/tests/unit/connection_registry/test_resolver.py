@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 from unittest.mock import MagicMock
 
 from datahub.ingestion.connection_registry.namespace import (
@@ -9,6 +9,7 @@ from datahub.ingestion.connection_registry.resolver import (
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
 )
+from datahub.ingestion.graph.client import PlatformInstanceSnapshotEntry
 
 
 def _entry(
@@ -16,14 +17,15 @@ def _entry(
     connection: str,
     instance: Optional[str],
     env: Optional[str] = "PROD",
-) -> Dict[str, Any]:
+) -> PlatformInstanceSnapshotEntry:
     key = make_connection_key(connection, platform=platform)
     assert key is not None
     return {"platform": platform, "key": key.id, "instance": instance, "env": env}
 
 
 def _resolver(
-    entries: List[Dict[str, Any]], registry_overrides_config: bool = False
+    entries: List[PlatformInstanceSnapshotEntry],
+    registry_overrides_config: bool = False,
 ) -> PlatformInstanceResolver:
     return PlatformInstanceResolver.from_snapshot(
         {"normalizerVersion": 1, "entries": entries},
@@ -96,6 +98,21 @@ def test_miss_is_reported_and_unresolved() -> None:
     assert not res.resolved
     assert resolver.report.unresolved == 1
     assert list(resolver.report.unresolved_connections) == ["c"]
+
+
+def test_a_withdrawn_claim_resolves_like_no_claim() -> None:
+    # The recipe that claimed it dropped its platform_instance: the claim is retired
+    # with no instance, and must not drift against or replace a consumer's instance.
+    withdrawn = _entry("snowflake", "acme-prod", None)
+    withdrawn["state"] = "RETIRED"
+    resolver = _resolver([withdrawn], registry_overrides_config=True)
+
+    res = resolver.resolve(
+        "snowflake", "acme-prod", configured_instance="core", label="c"
+    )
+
+    assert res.instance == "core"
+    assert not resolver.report.drift
 
 
 def test_a_platform_that_has_no_keys_is_not_a_miss() -> None:

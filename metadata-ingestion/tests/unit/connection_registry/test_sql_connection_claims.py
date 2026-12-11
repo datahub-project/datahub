@@ -237,6 +237,35 @@ def test_turning_claims_off_retires_the_pipelines_claims() -> None:
     assert info.claimedBy == []
 
 
+def test_a_failed_release_with_claiming_turned_off_is_no_warning() -> None:
+    # Claiming is often turned off because the registry fails; the option must not
+    # leave every run with warnings.
+    graph = _FakeGraph()
+    claiming = MySQLSource(
+        MySQLConfig(host_port="db.internal:3306", platform_instance="core"),
+        PipelineContext(run_id="t", pipeline_name="mysql-core"),
+    )
+    claiming.ctx.graph = graph  # type: ignore[assignment]
+    claiming._claim_platform_instance_connections()
+    graph.fail_writes = True
+
+    turned_off = MySQLSource(
+        MySQLConfig(
+            host_port="db.internal:3306",
+            platform_instance="core",
+            claim_platform_instance_connections=False,
+        ),
+        PipelineContext(run_id="t2", pipeline_name="mysql-core"),
+    )
+    turned_off.ctx.graph = graph  # type: ignore[assignment]
+    turned_off._claim_platform_instance_connections()
+
+    assert not turned_off.report.warnings
+    assert [i.title for i in turned_off.report.infos] == [
+        "Platform instance claims not released"
+    ]
+
+
 def test_failed_claim_write_is_a_warning() -> None:
     graph = _FakeGraph()
     graph.fail_writes = True
