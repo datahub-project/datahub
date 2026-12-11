@@ -38,23 +38,32 @@ class RateLimiter(AbstractContextManager):
         self._lock = threading.Lock()
         # Calls still running hold a slot however long they last.
         self._running = 0
+        # End stamps removed from the front so far, so a waiter can tell
+        # whether the stamp it waited for is still the oldest.
+        self._retired = 0
 
     def __enter__(self) -> "RateLimiter":
         slept_from: Optional[float] = None
+        waited_for: Optional[int] = None
         while True:
             with self._lock:
                 now = time.monotonic()
                 while self.calls and now - self.calls[0] >= self.period:
                     self.calls.popleft()
-                # A test tool that freezes the monotonic clock would never free
-                # the window, so after one sleep a call proceeds regardless.
+                    self._retired += 1
+                # If the clock did not move across the sleep, retire the oldest call
+                # this waiter slept for, unless another waiter already retired one.
                 clock_stalled = slept_from is not None and now <= slept_from
-                if len(self.calls) + self._running < self.max_calls or clock_stalled:
+                if clock_stalled and self.calls and waited_for == self._retired:
+                    self.calls.popleft()
+                    self._retired += 1
+                if len(self.calls) + self._running < self.max_calls:
                     self._running += 1
                     return self
                 # With every slot still running there is no end time to wait
                 # for. Check again after one period: a call that ends meanwhile
                 # frees its slot no sooner than that.
+                waited_for = self._retired if self.calls else None
                 sleeptime = (
                     self.calls[0] + self.period - now if self.calls else self.period
                 )

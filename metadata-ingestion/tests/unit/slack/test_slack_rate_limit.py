@@ -57,3 +57,8 @@ def test_public_channel_listing_finishes_at_one_request_a_minute(
     }
     # One request a minute: the second and third pages each wait one minute.
     assert sleep_calls == [60, 60]
+    assert [c.kwargs["cursor"] for c in client.conversations_list.call_args_list] == [
+        None,
+        "page-2",
+        "page-3",
+    ]
