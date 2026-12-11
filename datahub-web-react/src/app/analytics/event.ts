@@ -1362,7 +1362,7 @@ export interface DeleteDocumentEvent extends BaseEvent {
  */
 export interface ImportDocumentsEvent extends BaseEvent {
     type: EventType.ImportDocumentsEvent;
-    source: 'FILE_UPLOAD' | 'GITHUB' | 'GITLAB' | 'NOTION' | 'CONFLUENCE';
+    source: 'FILE_UPLOAD' | 'GITHUB' | 'GITLAB' | 'NOTION' | 'CONFLUENCE' | 'SHAREPOINT';
     createdCount: number;
     updatedCount: number;
     failedCount: number;

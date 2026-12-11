@@ -74,13 +74,13 @@ From **Documents**, click **Import**, choose a source, and configure the connect
 
 By default, all sources create **Native** (editable) documents in DataHub. Switch **Document import mode** to **External** in the data source configuration if you want read-only documents that stay linked to the source system.
 
-| Source         | Direction                               | Notes                                                                                                        | Guide                                            |
-| -------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
-| **Notion**     | One-way (Notion → DataHub)              | Native by default; optionally External (read-only). No sync-back.                                            | [Import from Notion](./import-notion.md)         |
-| **Confluence** | One-way (Confluence → DataHub)          | Native by default; optionally External (read-only). No sync-back.                                            | [Import from Confluence](./import-confluence.md) |
-| **GitHub**     | Import; sync-back on DataHub Cloud only | Native by default; optionally External (read-only). Sync-back is **DataHub Cloud only**.                     | [Import from GitHub](./import-github.md)         |
-| **GitLab**     | One-way (GitLab → DataHub)              | Native by default; optionally External (read-only). No sync-back.                                            | [Import from GitLab](./import-gitlab.md)         |
-| **SharePoint** | One-way (SharePoint → DataHub)          | External (read-only) only. Set up from **Data Sources** with `mode: document`; not in the Import picker yet. | [Import from SharePoint](./import-sharepoint.md) |
+| Source         | Direction                               | Notes                                                                                    | Guide                                            |
+| -------------- | --------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| **Notion**     | One-way (Notion → DataHub)              | Native by default; optionally External (read-only). No sync-back.                        | [Import from Notion](./import-notion.md)         |
+| **Confluence** | One-way (Confluence → DataHub)          | Native by default; optionally External (read-only). No sync-back.                        | [Import from Confluence](./import-confluence.md) |
+| **GitHub**     | Import; sync-back on DataHub Cloud only | Native by default; optionally External (read-only). Sync-back is **DataHub Cloud only**. | [Import from GitHub](./import-github.md)         |
+| **GitLab**     | One-way (GitLab → DataHub)              | Native by default; optionally External (read-only). No sync-back.                        | [Import from GitLab](./import-gitlab.md)         |
+| **SharePoint** | One-way (SharePoint → DataHub)          | External (read-only) only. No sync-back.                                                 | [Import from SharePoint](./import-sharepoint.md) |
 
 <p align="center">
   <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/context-document-import.png"/>

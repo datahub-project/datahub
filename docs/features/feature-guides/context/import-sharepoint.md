@@ -26,13 +26,12 @@ The same `sharepoint` source can also ingest structured files (CSV, Parquet, JSO
 
 ## Set Up Import
 
-SharePoint is not in the **Documents** → **Import** picker yet. Set it up as a data source instead:
-
-1. Open **Data Sources** (Ingestion), create a source and choose **SharePoint**.
+1. Open **Documents** → **Import** → **SharePoint**.
 2. Enter the tenant ID, client ID and client secret, and the SharePoint hostname.
-3. Set `mode: document`. The default, `data_lake`, ingests Datasets rather than Documents; `both` does both in one run.
-4. Optionally restrict the sites with `site_pattern` and the file types with `file_types`.
-5. Save and run (or schedule) the source.
+3. Optionally restrict the sites with `site_pattern` and the file types with `file_types`.
+4. Save and run (or schedule) the source.
+
+The import sets `mode: document`. A SharePoint source created from **Data Sources** instead defaults to `data_lake`, which ingests Datasets rather than Documents; set `mode: document` there (or `both` for both in one run):
 
 ```yaml
 source:
