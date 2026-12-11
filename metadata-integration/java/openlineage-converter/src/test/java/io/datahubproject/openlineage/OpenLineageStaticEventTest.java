@@ -5,16 +5,26 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.FabricType;
+import com.linkedin.data.template.StringMap;
+import com.linkedin.datajob.DataFlowInfo;
+import com.linkedin.datajob.DataJobInfo;
+import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.patch.template.dataflow.DataFlowInfoTemplate;
+import com.linkedin.metadata.aspect.patch.template.datajob.DataJobInfoTemplate;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
 import io.datahubproject.openlineage.dataset.DatahubJob;
 import io.openlineage.client.OpenLineage;
+import jakarta.json.Json;
+import jakarta.json.JsonPatch;
+import java.io.StringReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.testng.annotations.Test;
 
 /**
@@ -126,6 +136,58 @@ public class OpenLineageStaticEventTest {
     assertFalse(hasAspect(mcps, "dataProcessInstanceRunEvent"), "no run event without a run");
   }
 
+  /**
+   * A JobEvent knows a job's name and jobType facet, not the flow description or the properties a
+   * RunEvent derived from its run. Upserting the info aspects from it wiped those, so they are
+   * patched instead, and a patch onto a missing aspect must still yield a valid one.
+   */
+  @Test
+  public void jobEventPatchesTheInfoAspectsInsteadOfReplacingThem() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    OpenLineage.JobEvent event =
+        ol.newJobEventBuilder()
+            .eventTime(ZonedDateTime.parse("2024-03-01T10:00:00Z"))
+            .job(ol.newJobBuilder().namespace("my_namespace").name("my_job").build())
+            .build();
+
+    List<MetadataChangeProposal> mcps =
+        OpenLineageToDataHub.convertJobEventToJob(event, config()).toMcps(config());
+
+    MetadataChangeProposal flowInfo = single(mcps, "dataFlowInfo");
+    MetadataChangeProposal jobInfo = single(mcps, "dataJobInfo");
+    assertEquals(flowInfo.getChangeType(), ChangeType.PATCH);
+    assertEquals(jobInfo.getChangeType(), ChangeType.PATCH);
+
+    DataJobInfoTemplate jobTemplate = new DataJobInfoTemplate();
+    DataJobInfo existingJob =
+        new DataJobInfo()
+            .setName("my_job")
+            .setType(DataJobInfo.Type.create("airflow"))
+            .setDescription("Described by a run")
+            .setCustomProperties(new StringMap(Map.of("startTime", "2024-03-01T09:00:00Z")));
+    DataJobInfo patchedJob = jobTemplate.applyPatch(existingJob, toJsonPatch(jobInfo));
+    assertEquals(patchedJob.getDescription(), "Described by a run");
+    assertEquals(patchedJob.getCustomProperties().get("startTime"), "2024-03-01T09:00:00Z");
+
+    DataJobInfo createdJob = jobTemplate.applyPatch(jobTemplate.getDefault(), toJsonPatch(jobInfo));
+    assertEquals(createdJob.getName(), "my_job");
+    assertTrue(createdJob.hasType(), "type is required on a DataJobInfo the patch creates");
+
+    DataFlowInfoTemplate flowTemplate = new DataFlowInfoTemplate();
+    DataFlowInfo existingFlow =
+        new DataFlowInfo()
+            .setName("my_job")
+            .setDescription("Described by a DAG")
+            .setCustomProperties(new StringMap(Map.of("owner", "my_team")));
+    DataFlowInfo patchedFlow = flowTemplate.applyPatch(existingFlow, toJsonPatch(flowInfo));
+    assertEquals(patchedFlow.getDescription(), "Described by a DAG");
+    assertEquals(patchedFlow.getCustomProperties().get("owner"), "my_team");
+
+    DataFlowInfo createdFlow =
+        flowTemplate.applyPatch(flowTemplate.getDefault(), toJsonPatch(flowInfo));
+    assertEquals(createdFlow.getName(), "my_job");
+  }
+
   @Test
   public void datasetEventProducesDatasetAspectsOnly() throws Exception {
     OpenLineage ol = new OpenLineage(PRODUCER);
@@ -181,6 +243,18 @@ public class OpenLineageStaticEventTest {
     OpenLineage.DatasetEvent event =
         ol.newDatasetEventBuilder().eventTime(ZonedDateTime.now()).build();
     OpenLineageToDataHub.convertDatasetEventToMcps(event, config());
+  }
+
+  private static MetadataChangeProposal single(List<MetadataChangeProposal> mcps, String aspect) {
+    List<MetadataChangeProposal> matches =
+        mcps.stream().filter(m -> aspect.equals(m.getAspectName())).toList();
+    assertEquals(matches.size(), 1, aspect);
+    return matches.get(0);
+  }
+
+  private static JsonPatch toJsonPatch(MetadataChangeProposal mcp) {
+    String payload = mcp.getAspect().getValue().asString(StandardCharsets.UTF_8);
+    return Json.createPatch(Json.createReader(new StringReader(payload)).readArray());
   }
 
   private static boolean hasAspect(List<MetadataChangeProposal> mcps, String aspectName) {
