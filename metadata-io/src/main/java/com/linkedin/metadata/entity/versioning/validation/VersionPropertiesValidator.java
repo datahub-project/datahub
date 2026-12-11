@@ -89,9 +89,10 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
   /**
    * Rejects deleting HEAD's versionProperties through any API: it would leave HEAD's set pointing
    * at an entity that is no longer versioned. Only the snapshot service and the version set delete
-   * (both exempt) and system-update may do it. HEAD is the entity its stored set names as {@code
-   * head}; the HEAD label only pre-filters, so deleting an ordinary version's properties reads no
-   * set.
+   * (both exempt) and system-update may do it ({@link
+   * VersionSnapshotWriters#mayUnlinkSnapshotSet}); an ingestion rollback or remediation delete is
+   * refused like any other. HEAD is the entity its stored set names as {@code head}; the HEAD label
+   * only pre-filters, so deleting an ordinary version's properties reads no set.
    *
    * @param operationFingerprint the write's context
    * @param deletes versionProperties deletes
@@ -104,13 +105,10 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> deletes,
       @Nonnull RetrieverContext retrieverContext) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    if (deletes.isEmpty() || VersionSnapshotWriters.isExempt(operationFingerprint)) {
-      return exceptions.streamAllExceptions();
-    }
     for (BatchItem item : deletes) {
-      final boolean isSystemUpdate =
-          VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
-      if (!isSystemUpdate && isHead(operationFingerprint, item.getUrn(), retrieverContext)) {
+      final boolean mayUnlink =
+          VersionSnapshotWriters.mayUnlinkSnapshotSet(operationFingerprint, item);
+      if (!mayUnlink && isHead(operationFingerprint, item.getUrn(), retrieverContext)) {
         exceptions.addException(
             item,
             "HEAD's versionProperties can't be deleted; delete the whole version set instead.");
