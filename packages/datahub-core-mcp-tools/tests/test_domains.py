@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
-from datahub.configuration.common import GraphError
+from datahub.configuration.common import GraphError, OperationalError
 from datahub.metadata.schema_classes import DomainPropertiesClass
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
@@ -114,6 +114,21 @@ def test_a_write_without_a_reply_has_an_unknown_outcome(graph: MagicMock) -> Non
 
     assert "may or may not have been applied" in str(raised.value)
     assert graph.execute_graphql.call_count == 1
+
+
+def test_a_5xx_write_has_an_unknown_outcome(graph: MagicMock) -> None:
+    # The SDK raises an HTTP failure as OperationalError, a GraphError subclass.
+    response = requests.Response()
+    response.status_code = 502
+    error = OperationalError("Unable to get metadata from DataHub", {})
+    error.__cause__ = requests.HTTPError("bad gateway", response=response)
+    graph.execute_graphql.side_effect = error
+
+    with pytest.raises(ToolError) as raised:
+        set_domains(domain_urn=MARKETING, entity_urns=[USERS])
+
+    assert "may or may not have been applied" in str(raised.value)
+    assert "rejected" not in str(raised.value)
 
 
 def test_an_unknown_remove_says_why_a_retry_is_safe(graph: MagicMock) -> None:

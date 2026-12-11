@@ -7,17 +7,20 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.CreateDataProductInput;
 import com.linkedin.datahub.graphql.generated.DataProduct;
 import com.linkedin.datahub.graphql.generated.OwnerEntityType;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.util.OwnerUtils;
 import com.linkedin.datahub.graphql.types.dataproduct.mappers.DataProductMapper;
-import com.linkedin.entity.EntityResponse;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.DataProductService;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +29,9 @@ import org.apache.commons.lang3.StringUtils;
 @Slf4j
 @RequiredArgsConstructor
 public class CreateDataProductResolver implements DataFetcher<CompletableFuture<DataProduct>> {
+
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME);
 
   private final DataProductService _dataProductService;
   private final EntityService _entityService;
@@ -93,15 +99,16 @@ public class CreateDataProductResolver implements DataFetcher<CompletableFuture<
             }
             OwnerUtils.addCreatorAsOwner(
                 context, dataProductUrn.toString(), OwnerEntityType.CORP_USER, _entityService);
-            EntityResponse response =
-                _dataProductService.getDataProductEntityResponse(
-                    context.getOperationContext(), dataProductUrn);
-            if (response != null) {
-              return DataProductMapper.map(context, response);
-            }
-            // should never happen
-            log.error(String.format("Unable to find data product with urn %s", dataProductUrn));
-            return null;
+            return DataProductMapper.map(
+                context,
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    WrittenEntity.withoutAspects(dataProductUrn),
+                    REQUIRED_ASPECTS,
+                    REQUIRED_ASPECTS,
+                    _dataProductService::getDataProductEntityResponse));
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to create a new DataProduct from input %s", input), e);

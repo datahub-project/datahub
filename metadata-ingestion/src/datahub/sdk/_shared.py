@@ -52,6 +52,7 @@ from datahub.metadata.urns import (
     Urn,
     VersionSetUrn,
 )
+from datahub.sdk._semantic_shared import AiContextInput, build_ai_context
 from datahub.sdk._utils import DEFAULT_ACTOR_URN, add_list_unique, remove_list_unique
 from datahub.sdk.entity import Entity
 from datahub.utilities.urns.error import InvalidUrnError
@@ -1052,3 +1053,25 @@ class HasStructuredProperties(Entity):
                 propertyUrn=str(property_urn), values=[]
             ),
         )
+
+
+class HasAiContext(Entity):
+    __slots__ = ()
+
+    @property
+    def ai_context(self) -> Optional[models.AiContextClass]:
+        return self._get_aspect(models.AiContextClass)
+
+    def set_ai_context(self, ai_context: AiContextInput) -> None:
+        built = build_ai_context(ai_context)
+        if built is not None:
+            self._set_aspect(built)
+            return
+        # Empty input clears it. On a graph-hydrated entity that previously had
+        # an aiContext, emit an empty aspect to overwrite the server value —
+        # as_mcps only emits present aspects, so a plain pop would leave the
+        # server copy intact.
+        if models.AiContextClass.ASPECT_NAME in (self._prev_aspects or {}):
+            self._set_aspect(models.AiContextClass())
+        else:
+            self._aspects.pop(models.AiContextClass.ASPECT_NAME, None)  # type: ignore

@@ -49,6 +49,7 @@ from datahub.sdk._semantic_shared import (
 from datahub.sdk._shared import (
     BrowsePathInputType,
     DomainInputType,
+    HasAiContext,
     HasBrowsePath,
     HasDomain,
     HasInstitutionalMemory,
@@ -150,6 +151,7 @@ class SemanticModel(
     HasTerms,
     HasDomain,
     HasStructuredProperties,
+    HasAiContext,
     Entity,
 ):
     """A semantic model: a container of logical datasets, relationships, and metrics.
@@ -513,24 +515,6 @@ class SemanticModel(
                         f"(known: {sorted(field_paths)}).",
                         definitive=not hydrated,
                     )
-
-    @property
-    def ai_context(self) -> Optional[AiContextClass]:
-        return self._get_aspect(AiContextClass)
-
-    def set_ai_context(self, ai_context: AiContextInput) -> None:
-        built = build_ai_context(ai_context)
-        if built is not None:
-            self._set_aspect(built)
-            return
-        # Empty input clears it. On a graph-hydrated model that previously had
-        # an aiContext, emit an empty aspect to overwrite the server value —
-        # as_mcps only emits present aspects, so a plain pop would leave the
-        # server copy intact.
-        if AiContextClass.ASPECT_NAME in (self._prev_aspects or {}):
-            self._set_aspect(AiContextClass())
-        else:
-            self._aspects.pop(AiContextClass.ASPECT_NAME, None)  # type: ignore
 
     def as_mcps(
         self,

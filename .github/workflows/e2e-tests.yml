@@ -39,7 +39,8 @@ on:
       - ".github/actions/smoke-test-retry"
       - ".github/actions/report-test-results/**"
   pull_request:
-    # labeled: adding docker-free:pytests starts the Docker-free lane (see docker_free).
+    # labeled: adding docker-free:pytests or docker-free:playwright starts the Docker-free
+    # lane (see docker_free).
     types: [opened, synchronize, reopened, labeled]
     branches:
       - "**"
@@ -79,7 +80,7 @@ concurrency:
   #   as that makes reproducing issues easier
   # Any other label gets its own group, so adding it does not cancel a running build; its
   # run skips every job.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'docker-free:pytests' && format('-{0}', github.run_id) || '' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'docker-free:pytests' && github.event.label.name != 'docker-free:playwright' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -95,7 +96,8 @@ jobs:
     runs-on: depot-ubuntu-24.04-small
     if: >-
       ${{ github.event_name == 'pull_request'
-        && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests') }}
+        && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests'
+          || github.event.label.name == 'docker-free:playwright') }}
     outputs:
       backend_change: ${{ steps.ci-optimize.outputs.backend-change == 'true' }}
       ingestion_only: ${{ steps.ci-optimize.outputs.ingestion-only == 'true' }}
@@ -315,11 +317,12 @@ jobs:
   # empty classifier inputs as smart testing off.
   docker:
     needs: [classify_pr]
-    # Adding docker-free:pytests restarts the whole run (it shares the PR's concurrency
-    # group), so this lane runs again too; other labels run nothing.
+    # Adding docker-free:pytests or docker-free:playwright restarts the whole run (it shares
+    # the PR's concurrency group), so this lane runs again too; other labels run nothing.
     if: >-
       ${{ !cancelled()
-        && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests') }}
+        && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests'
+          || github.event.label.name == 'docker-free:playwright') }}
     # A called workflow cannot raise its caller's permissions: this is the
     # union of what docker-unified's jobs and its reusable workflows request.
     permissions:
@@ -343,8 +346,9 @@ jobs:
   # The Docker-free lane runs on every push to master for now, to build up a record of
   # stable runs before it runs on every pull request. PRs opt in with the
   # docker-free:pytests label (adding it starts a run), at the PR's tier and smart-testing
-  # selection, as the Docker lane. Running it on every PR means replacing the label check
-  # with `needs.setup.outputs.run_pytest == 'true'`. Fork PRs fall back to GitHub-hosted
+  # selection, as the Docker lane, and to the Playwright suite with docker-free:playwright.
+  # Running pytest on every PR means replacing its label check with
+  # `needs.setup.outputs.run_pytest == 'true'`. Fork PRs fall back to GitHub-hosted
   # runners, no Depot cache, smart testing off and no sticky comment.
   docker_free:
     # Prefix of the lane's job names: docker-free / <job>.
@@ -355,13 +359,21 @@ jobs:
         && ((github.event_name == 'push' && github.ref == 'refs/heads/master')
           || (github.event_name == 'pull_request'
             && needs.setup.result == 'success'
-            && contains(github.event.pull_request.labels.*.name, 'docker-free:pytests'))) }}
+            && (contains(github.event.pull_request.labels.*.name, 'docker-free:pytests')
+              || contains(github.event.pull_request.labels.*.name, 'docker-free:playwright')))) }}
     permissions:
       contents: read
       actions: read
       pull-requests: write
+      # The Playwright report job publishes to S3 through OIDC.
+      id-token: write
     uses: ./.github/workflows/docker-free-e2e.yml
     with:
+      # Pushes run both suites; pull requests run each suite only with its label. Playwright
+      # runs on push so its runtimes can be compared with the Docker lane's before it runs on
+      # pull requests by default.
+      run_pytest: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'docker-free:pytests') }}
+      run_playwright: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'docker-free:playwright') }}
       playwright_mode: ${{ needs.classify_pr.outputs.playwright_mode }}
       smart_tags: ${{ needs.classify_pr.outputs.smart_tags }}
       confidence: ${{ needs.classify_pr.outputs.confidence }}

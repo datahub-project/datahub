@@ -7,11 +7,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Creating Custom Lenses
 
-<FeatureAvailability saasOnly stage="public-beta"/>
-
-:::caution Public Beta
-Group by is in Public Beta. Features, UI, and configuration options are subject to change.
-:::
+<FeatureAvailability saasOnly />
 
 The built-in lenses group by every platform, domain, or glossary term. Custom lenses are useful when only a subset of values is relevant. For example, if your glossary has hundreds of terms but you want to see how data moves between the Bronze, Silver, and Gold tiers, a custom lens can group by just those three terms.
 

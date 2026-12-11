@@ -7,6 +7,7 @@ import styled from 'styled-components';
 import { AvatarType } from '@components/components/AvatarStack/types';
 
 import { HoverEntityTooltip } from '@app/recommendations/renderer/component/HoverEntityTooltip';
+import { HoverCardOwnershipRole } from '@app/sharedV2/hoverCard/EntityHoverCard';
 import { AttributionDetails } from '@app/sharedV2/propagation/types';
 import { useEmbeddedProfileLinkProps } from '@app/sharedV2/useEmbeddedProfileLinkProps';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -44,6 +45,8 @@ interface Props {
     propagationDetails?: AttributionDetails;
     onClick?: () => void;
     hideHoverCard?: boolean;
+    /** A role the actor holds on the asset this pill sits on, shown as a section of the hover card. */
+    ownershipRole?: HoverCardOwnershipRole;
 }
 
 export default function ActorPill({
@@ -54,6 +57,7 @@ export default function ActorPill({
     propagationDetails,
     onClick,
     hideHoverCard,
+    ownershipRole,
 }: Props) {
     const entityRegistry = useEntityRegistry();
     const name = actor && entityRegistry.getDisplayName(actor.type, actor);
@@ -70,6 +74,7 @@ export default function ActorPill({
             canOpen={!hideHoverCard}
             showArrow={false}
             previewContext={{ propagationDetails }}
+            ownershipRole={ownershipRole}
         >
             <Link
                 to={hideLink ? null : `${entityRegistry.getEntityUrl(actor.type, actor.urn)}`}

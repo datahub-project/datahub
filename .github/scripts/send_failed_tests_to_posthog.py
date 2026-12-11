@@ -425,6 +425,8 @@ def build_workflow_metadata(args: argparse.Namespace) -> Dict[str, Any]:
         "workflow_name": args.workflow_name,
         "head_branch": args.branch,
         "run_id": args.run_id,
+        # Empty outside the E2E Tests lanes, so every event carries the property.
+        "lane": args.lane,
     }
 
     # Add optional fields if provided
@@ -559,6 +561,11 @@ Examples:
     parser.add_argument(
         '--timezone',
         help='Timezone (for build-and-test matrix)'
+    )
+    parser.add_argument(
+        '--lane',
+        default='',
+        help='E2E Tests lane the run belongs to: docker or docker-free (empty outside a lane)'
     )
     parser.add_argument(
         '--smart-mode',

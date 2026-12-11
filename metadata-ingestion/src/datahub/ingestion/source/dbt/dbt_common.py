@@ -445,6 +445,18 @@ class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionRepor
     total_jobs_processed_skipped: int = 0
     processed_jobs_list: List[int] = field(default_factory=list)
 
+    # dbt Cloud auto-discovery: reconciling the copies of a node that several
+    # jobs returned (auto_discovery.node_merge_strategy = latest_build).
+    auto_discovery_node_copies_seen: int = 0
+    auto_discovery_nodes_merged: int = 0
+    auto_discovery_padding_rows_dropped: int = 0
+    auto_discovery_nodes_not_built_by_any_job: int = 0
+    auto_discovery_nodes_not_built_by_any_job_list: LossyList[str] = field(
+        default_factory=LossyList
+    )
+    auto_discovery_test_results_merged: int = 0
+    auto_discovery_exposures_deduplicated: int = 0
+
     sql_parser_parse_failures_list: LossyList[str] = field(default_factory=LossyList)
     sql_parser_detach_ctes_failures_list: LossyList[str] = field(
         default_factory=LossyList
@@ -3334,7 +3346,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             self.report.warning(
                 title="Superseded dbt test failures not emitted",
                 message="A newer result exists for these dbt tests, so older non-passing "
-                "results from other run_results files were not emitted. Set "
+                "results from other runs were not emitted. Set "
                 "`only_emit_latest_test_result: false` to emit every result.",
                 context=f"{node.dbt_name} ({test_result.invocation_id}: {test_result.status})",
                 log=False,
@@ -4019,6 +4031,29 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             schema_info[simple_field_path] = column.nativeDataType
         return schema_info
 
+    @staticmethod
+    def _restore_downstream_column_casing(
+        sql_result: SqlParsingResult, schema_fields: List[SchemaField]
+    ) -> None:
+        # dbt compiled code is a bare SELECT, so the SQL parser has no output table
+        # to resolve casing against and, for case-insensitive dialects (e.g. BigQuery),
+        # emits lowercased downstream columns. Map them back to the node's known
+        # schema so fine-grained lineage points at fields that actually exist.
+        casing_by_lower: Dict[str, Optional[str]] = {}
+        for column_name in DBTSourceBase._to_schema_info(schema_fields):
+            key = column_name.lower()
+            # None marks names that differ only by case; those are left untouched.
+            casing_by_lower[key] = (
+                None
+                if key in casing_by_lower and casing_by_lower[key] != column_name
+                else column_name
+            )
+
+        for column_lineage in sql_result.column_lineage or []:
+            restored = casing_by_lower.get(column_lineage.downstream.column.lower())
+            if restored:
+                column_lineage.downstream.column = restored
+
     def _determine_cll_required_nodes(
         self, all_nodes_map: Dict[str, DBTNode]
     ) -> Tuple[Set[str], Set[str]]:
@@ -4255,6 +4290,27 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         depends_on_ephemeral_models = True
 
                     sql_result = self._parse_cll(node, cte_mapping, schema_resolver)
+                    # Restore against the names the schema aspect will emit: the
+                    # catalog's columns when it has them, else the graph's. The
+                    # emitted schema is lowercased in lowercase mode, so skip it.
+                    if not self.config.convert_column_urns_to_lowercase:
+                        emitted_fields = (
+                            [
+                                SchemaField(
+                                    fieldPath=column.name,
+                                    type=column.datahub_data_type
+                                    or SchemaFieldDataType(type=NullTypeClass()),
+                                    nativeDataType=column.data_type,
+                                )
+                                for column in node.columns
+                            ]
+                            if node.columns
+                            else schema_fields
+                        )
+                        if emitted_fields:
+                            self._restore_downstream_column_casing(
+                                sql_result, emitted_fields
+                            )
                 else:
                     self.report.sql_parser_skipped_missing_code.append(node.dbt_name)
                     if self.config.include_column_lineage:
