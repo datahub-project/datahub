@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 from typing import Optional, Set
 
@@ -123,12 +124,13 @@ def _resolve_platform_instance(
     mapped is kept; the resolver reports a claim that disagrees with it as drift."""
     if not looker_connection.host:
         return
-    host = looker_connection.host
-    if ":" in host and not host.startswith("["):
+    host = looker_connection.host.strip()
+    if _is_ipv6(host):
         host = f"[{host}]"
     port = (looker_connection.port or "").strip()
-    # Looker may report a missing port as 0 or -1, as Tableau does.
-    if port.isascii() and port.isdigit() and int(port) > 0:
+    # Looker may report a missing port as 0 or -1, as Tableau does. A host that already
+    # carries its port keeps it.
+    if port.isascii() and port.isdigit() and int(port) > 0 and _has_no_port(host):
         host = f"{host}:{port}"
     resolution = resolver.resolve(
         platform=connection_def.platform,
@@ -143,3 +145,15 @@ def _resolve_platform_instance(
         connection_def.platform_env,
         env_is_default and connection_def.platform_env is None,
     )
+
+
+def _is_ipv6(text: str) -> bool:
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _has_no_port(host: str) -> bool:
+    return ":" not in (host.rpartition("]")[2] if host.startswith("[") else host)
