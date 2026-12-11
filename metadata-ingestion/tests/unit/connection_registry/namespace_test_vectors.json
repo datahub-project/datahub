@@ -545,6 +545,56 @@
       "expected": "mssql://mssql.internal:1433"
     },
     {
+      "input": "postgresql://svc@pg.internal:5432,x@pg.internal:6432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://svc@,x@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://svc@:5433,x@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://svc@pg.internal:5432,other.internal/x@pg.internal",
+      "expected": null
+    },
+    {
+      "input": "jdbc:mysql://svc@mysql.internal:3306,x@mysql.internal:3307/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal;port=1500",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal;instanceName=B",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal\\A",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal/app;instance=A;portNumber=1500",
+      "platform": "mssql",
+      "expected": "mssql://mssql.internal\\a:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal;instance=B",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://;server=mssql.internal;port=1500",
+      "platform": "mssql",
+      "expected": "mssql://mssql.internal:1500"
+    },
+    {
       "input": "postgresql://etl_user:test_password@x?etl_pass@pg.internal:5432/app",
       "expected": null
     },

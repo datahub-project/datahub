@@ -307,10 +307,13 @@ def test_a_sql_server_instance_and_port_read_alike_wherever_written(
     def value(text: str) -> str:
         return "{" + text.replace("}", "}}") + "}" if braced else text
 
-    instance_key = "instance" if "jtds" in scheme else "instanceName"
+    jtds = "jtds" in scheme
+    instance_key = "instance" if jtds else "instanceName"
     server, properties = host, ""
     if instance:
-        if in_properties in ("instance", "all"):
+        # jTDS reads an instance only from its property: it takes host\instance for a
+        # host name.
+        if in_properties in ("instance", "all") or jtds:
             properties += f";{instance_key}={value(instance)}"
         else:
             server += f"\\{instance}"
@@ -319,7 +322,7 @@ def test_a_sql_server_instance_and_port_read_alike_wherever_written(
             properties += f";portNumber={value(str(port))}"
         else:
             server += f":{port}"
-    if in_properties == "all" and "jtds" not in scheme:
+    if in_properties == "all":
         properties = f";serverName={value(server)}" + properties
         server = ""
     text = f"{scheme}{server}{properties};databaseName=app"
