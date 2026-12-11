@@ -1,8 +1,6 @@
 ---
 title: Publishing to DataHub
 description: "What ctx deploy publishes to DataHub, pages and evals, how git stays the record, how drift is reported, how copies are retired, and how pages are certified."
-visible-if:
-  showContextHub: true
 ---
 
 import FeatureAvailability from '@site/src/components/FeatureAvailability';
@@ -25,14 +23,23 @@ Once `ctx.yaml` sets `deploy: merge`, each merge to `main` publishes the reposit
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `title` and the body                      | The document's title and text                                                                                                                                                                                                                                   |
 | `type` (Guide, Table, Policy, ...)        | The document's type                                                                                                                                                                                                                                             |
-| `owners`                                  | Technical owners: an email, a user id, or a `urn:li:corpuser:` or `urn:li:corpGroup:` URN. Each is linked only if DataHub has that user or group (see below).                                                                                                   |
-| `tags`, `glossary_terms`                  | Tags and glossary terms. A term name is the glossary term DataHub has by that name.                                                                                                                                                                             |
+| `owners`                                  | Technical owners: an email, a user id, a `urn:li:corpuser:` or `urn:li:corpGroup:` URN, or a GitHub `@user` or `@org/team`. A page that names none takes its owners from `CODEOWNERS` (see below).                                                              |
+| `tags`, `glossary_terms`                  | Tags and glossary terms. A term name is the glossary term DataHub has by that name (with `okf: false`, the name is taken as the term's id).                                                                                                                     |
 | `domain`                                  | The DataHub Domain linked to that repository domain                                                                                                                                                                                                             |
 | `covers`, `related`                       | Related assets: the datasets of the tables the page names, and the pages it relates to                                                                                                                                                                          |
 | Metrics, in a semantic model or on a page | DataHub Metrics and Semantic Models, in lineage next to the tables they read. A metric whose expression is still `TODO(expression)` is not published. See [Metrics](context-as-code.md#metrics).                                                                |
 | The frontmatter                           | The document's OKF properties (`okfProperties`): the page's OKF id, type, description, status and verified stamp, and the frontmatter as written. Each key is also a `fm.<key>` custom property, such as `fm.status`, which DataHub search and filters can use. |
 
-Every owner, tag and term that deploy writes is attributed to the file and the commit it came from, so DataHub can tell the values git manages from values added in DataHub. Before publishing, deploy looks up every owner of every page, metric and semantic model in DataHub. An owner DataHub has no user or group for, or a value that names no one (such as `Jane Doe`), is not linked: it stays in the document's frontmatter record, and the deploy log, `ctx deploy --dry-run` and the CI job summary list it. A GitHub team (`@org/team`) and a placeholder (`TODO(owner)`) are skipped quietly. Once DataHub has the owner, the next deploy links it, unless the page is kept with `--keep`. If DataHub can't be asked (the token can't view users, or the lookup fails), deploy warns and links owners written as an email or URN as they are. An unknown glossary term is likewise kept in the frontmatter record and not linked.
+With OKF on (`okf: true`), every owner, tag and term a page's frontmatter gives it is attributed to the file it came from, so DataHub can tell the values git manages from values added in DataHub. Owners that come from `CODEOWNERS` are marked as coming from source control instead.
+
+Before publishing, deploy looks up every owner of every page, metric and semantic model in DataHub:
+
+- An email or URN DataHub has no user or group for yet is linked as written, and shows once DataHub has it.
+- A bare user id DataHub has no user for, or a value that names no one (such as `Jane Doe`), is not linked: it stays in the document's frontmatter record, and the deploy log, `ctx deploy --dry-run` and the CI job summary list it. Once DataHub has the owner, the next deploy links it, unless the page is kept with `--keep`.
+- A GitHub `@user` or `@org/team` is looked up as a DataHub user or group; map names that differ under `owners.map` in `ctx.yaml`. One that matches nothing is listed.
+- A placeholder (`TODO(owner)`, or the `@TODO/...` teams `ctx init` writes in `CODEOWNERS`) is skipped quietly.
+
+If DataHub can't be asked (the token can't view users, or the lookup fails), deploy warns and links owners written as an email or URN as they are. An unknown glossary term is kept in the frontmatter record and not linked.
 
 **Folder documents.** Deploy also publishes one document for the repository and one for each folder that holds pages, so DataHub shows your pages in the repository's folder tree. They carry no text of their own.
 
@@ -66,8 +73,7 @@ After the pages, `ctx deploy` publishes the repository's evals to DataHub as [Co
 - **Imported evals are updated, not copied.** An eval you brought in with `ctx import evals` is updated in place, keeping its history. Any other eval is created on its first deploy and updated after that.
 - **Removed evals are retired.** An eval deleted from the repository, or set to `tier: retired`, is soft-deleted in DataHub with its history kept, so it can be restored. Only evals this repository published are retired; evals created in DataHub, or published by another repository, are never touched. The same limit as for copies applies (see [Retire copies of your pages](#retire-copies-of-your-pages)): over it, the deploy writes no eval and fails with exit code 1, after the pages are published.
 - **DataHub edits are put back.** Deploy writes only evals that changed, and a field edited in DataHub on a published eval is put back from the repository on the next deploy, like a page.
-- **Which agent answers.** An eval runs against DataHub's built-in agent, unless its `target_agent` names a [custom agent](../agents.md). DataHub fixes the agent when the eval is created. Changing `target_agent` later only gives a warning.
-- **Duplicates fix themselves.** DataHub lists new evals a few seconds late, so two deploys in quick succession can create the same eval twice. The next deploy keeps the original, with its history, and retires the copy.
+- **Which agent answers.** An eval runs against DataHub's built-in agent, unless its `target_agent` names a [custom agent](../agents.md).
 
 This is on by default. Set `evals: false` on the `datahub` target in `ctx.yaml` to leave DataHub's evals alone:
 
@@ -80,9 +86,9 @@ publish:
 
 `ctx upgrade` sets `evals: false`, with a comment, in a repository whose evals were imported from DataHub, so that upgrading doesn't replace fixes made to them in DataHub. Set it to `true` when the repository should own them.
 
-**Eval owners.** Write one owner per entry: an email, a user id (letters, digits, `.`, `_`, `-`), or a `urn:li:corpuser:` or `urn:li:corpGroup:` URN. A single string counts as one entry. Deploy leaves out any owner it can't add, with a warning in the deploy log and in `ctx deploy --dry-run`; the deploy doesn't fail. That covers an owner DataHub has no user or group for, an owner that isn't a valid id, and an entry that names no one (such as `Jane Doe`). For a group, write `urn:li:corpGroup:<id>`. A GitHub team (`@org/team`) and a placeholder (`TODO`, `TODO(owner)`, `TODO: find one`) are skipped quietly; `todo@example.com` is an owner. Once the owner exists, or the file names a real one, the next deploy adds it, even if nothing else about the eval changed. Owners added in DataHub are kept.
+**Eval owners.** An eval's owners resolve like a page's (see [What deploy publishes](#what-deploy-publishes)): an email or URN, a DataHub user id, or a GitHub `@user` or `@org/team`, and an eval that names no owner takes its owners from `CODEOWNERS`. Deploy leaves out an owner that names no DataHub user or group, with a warning, and adds it on a later deploy once it exists. Owners added in DataHub are kept.
 
-The deploy token needs to manage evals. To add an eval's owners it also needs **Edit Owners** on evals, and permission to view users, groups and evals; to retire an eval, it needs **Delete Entity** on evals. If the token can't publish evals, or can't look up, read or add their owners, the deploy warns and carries on: the evals are still published and retired, without owners. When `ctx.yaml` sets `evals: true`, any of these fails the deploy after the pages.
+The deploy token needs privileges to publish evals and to set their owners. When one is missing, the deploy says which: it publishes the pages and skips the evals with a warning, or fails with exit code 3.
 
 To check a token before it deploys anything, run `ctx doctor`. It asks DataHub what the token can do for this repository (create and edit its pages, unpublish copies, publish evals) and lists any missing privilege and whom to grant it to. It writes nothing. `ctx init --set-secrets` runs the same check, and so does every deploy before it writes.
 
@@ -94,11 +100,11 @@ The rule is simple: **DataHub serves what merged.** A change to a published page
 - **Values added in DataHub are listed, not removed.** An owner, tag or term someone added in DataHub that the file doesn't have is reported, so you can add it to the file or remove it in DataHub.
 - **To keep a change made in DataHub,** copy it into the repository in a pull request. For one deploy, you can also keep it in DataHub: run the **ctx deploy** workflow by hand with `publish` checked and the `keep` input set (page paths separated by spaces, or `all`), or run `ctx deploy --keep <path>`. Without `publish`, a hand run is a dry run and writes nothing.
 
-Proposing a change in DataHub that arrives in the repository as a pull request is not available yet. Until then, change published pages in git.
+Proposing a change in DataHub that arrives in the repository as a pull request is in active development. Until then, change published pages in git.
 
 ### Drift checks
 
-The **ctx drift** workflow runs every hour. It runs `ctx deploy --check`, which compares every published page with its file and writes nothing. When DataHub differs from the repository, the workflow opens or updates one GitHub issue, **DataHub differs from the repo**. It closes the issue when DataHub matches again.
+The **ctx drift** workflow runs every hour. It runs `ctx deploy --check`, which compares every published page with its file and writes nothing. While `ctx.yaml` sets `deploy: dry_run`, there is nothing published to compare, so the check passes and leaves the issue alone. When DataHub differs from the repository, the workflow opens or updates one GitHub issue, **DataHub differs from the repo**. It closes the issue when DataHub matches again.
 
 The issue has one collapsible section per page that differs. Each section shows:
 
@@ -135,13 +141,13 @@ To turn the hourly check off, delete `.github/workflows/ctx-drift.yml` and set `
 
 ### Removing a page
 
-Delete the file in a pull request. On merge, deploy removes its document from DataHub.
+Delete the file in a pull request. On merge, deploy soft-deletes its document in DataHub, so it no longer shows in search or answers.
 
 ## Retire copies of your pages
 
 Copies of your pages often exist in DataHub already: an earlier import, a pasted wiki page, a document someone wrote before the repository existed. Agents can find a copy as easily as the page, so copies are retired when the page is published.
 
-1. **Find them.** `ctx reconcile` compares every document in DataHub with your pages and sorts each one: a copy of a page, a possible copy for an owner to decide, or not a copy. It writes nothing to DataHub. Its report starts with one line saying what needs action, then two tables. **Needs action** lists copies to retire, possible copies for an owner to decide, and DataHub documents worth importing into the repository; it says "Nothing." when there are none. **For information** counts the pages compared, which already have a DataHub document and which are new, and the documents `ctx` leaves alone: other repositories' documents, kinds your `ctx.yaml` doesn't adopt, and semantic anchors. Those rows need nothing from you.
+1. **Find them.** `ctx reconcile` compares every document in DataHub with your pages and sorts each one: a copy of a page, a possible copy for an owner to decide, or not a copy. It writes nothing to DataHub. Its report starts with one line saying what needs action, then two tables, and, when there are any, sections on conflicts and on document kinds `ctx.yaml` doesn't classify. **Needs action** lists copies to retire, possible copies for an owner to decide, and DataHub documents worth importing into the repository; it says "Nothing." when there are none. **For information** counts the pages compared, which already have a DataHub document and which are new, and the documents `ctx` leaves alone: other repositories' documents, kinds your `ctx.yaml` doesn't adopt, and semantic anchors. Those rows need nothing from you.
 2. **Decide.** `ctx reconcile --write` records the result in `.ctx/datahub.yaml`. Exact copies go under the page's `supersedes`; possible copies go under `review` for an owner to move to `supersedes` or `keep`. Commit the file in a pull request.
 3. **Retire.** The next deploy unpublishes every document listed under `supersedes`. `ctx` unpublishes copies and never deletes them, so this is reversible in DataHub.
 

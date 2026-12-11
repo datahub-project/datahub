@@ -52,12 +52,12 @@ ctx --version
 ## Step 4: Create a context repository
 
 ```bash
-ctx init acme-context --domain revenue
+ctx init acme-context --domain revenue --table-platform snowflake
 cd acme-context
 git switch -c add-churn-guide
 ```
 
-`ctx init` creates a git repository with a folder for the `revenue` domain and the repository's settings in `ctx.yaml`, and commits it to `main`. You then work on a branch, as you would for a pull request, so `ctx test` can compare `main` with your change.
+Set `--table-platform` to the DataHub platform of your warehouse (`snowflake`, `bigquery`, `databricks`, ...): it is how a page's tables link to their DataHub datasets. `ctx init` creates a git repository with a folder for the `revenue` domain and the repository's settings in `ctx.yaml`, and commits it to `main`. You then work on a branch, as you would for a pull request, so `ctx test` can compare `main` with your change.
 
 ## Step 5: Write the page
 
@@ -122,14 +122,14 @@ ctx test --dry-run   # which evals would run, and why. Offline: lists eval:month
 ctx test
 ```
 
-`ctx test` asks DataHub's AI agent the eval's question twice: once with the pages on `main`, which don't have your guide, and once with your branch. An AI judge grades each answer against your reference query. The verdict tells you what the page did:
+`ctx test` asks DataHub's AI agent the eval's question twice: once with the pages on `main`, which don't have your guide, and once with your branch. An AI judge grades each answer against your reference query. The report's heading and the eval's row tell you what the page did:
 
-| You see                     | What it means, and what to do                                                                                            |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **helps**                   | The answer was wrong without your page and right with it. That's the proof.                                              |
-| **already correct on main** | The agent got it right without the page. Pick a question it gets wrong (Step 1).                                         |
-| **benefit not measured**    | The agent didn't use the page. Check that the question is one the page answers, and that the page names the right table. |
-| **Fail**                    | An answer got worse. Read both answers in the output.                                                                    |
+| You see                                                                   | What it means, and what to do                                                                                            |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **✅ Safe to merge**, and the eval's result is **✅ Better**              | The answer was wrong without your page and right with it. That's the proof.                                              |
+| "...the agent already answered it correctly on main"                      | The agent got it right without the page. Pick a question it gets wrong (Step 1).                                         |
+| "...didn't use what this PR changes" or "...never shown the changed page" | The agent didn't use the page. Check that the question is one the page answers, and that the page names the right table. |
+| **⚠️ Probably safe · 1 question worse**                                   | The answer got worse with your page. A `candidate` eval reports this but doesn't block. Read both answers in the output. |
 
 The output shows each answer's SQL and the judge's reason, on both sides. In a pull request, the same result arrives as a comment. See [Testing Your Context](context-as-code-testing.md) for every verdict.
 
@@ -149,7 +149,11 @@ ctx deploy --dry-run  # what would be published. Writes nothing.
 ctx deploy
 ```
 
-`ctx deploy` publishes the guide as a [Context Document](context-documents.md), linked to `analytics.core.accounts`, and publishes the eval as a [Context Eval](context-evals.md), which DataHub then runs on a schedule.
+`ctx deploy` publishes the guide as a [Context Document](context-documents.md), linked to `analytics.core.accounts`, and publishes the eval as a [Context Eval](context-evals.md), which DataHub then runs on a schedule. `ctx.yaml` says `deploy: dry_run`, which only applies to merges in CI: a `ctx deploy` you run yourself publishes. If the preview lists the table as not in DataHub, compare the URN it shows with the dataset's URN in DataHub (platform, environment and case) and fix `sync.table_dataset_urn` in `ctx.yaml`.
+
+Your repository isn't on GitHub yet, so the documents and the eval are published under `local/acme-context`, and `ctx deploy` prints a note saying so.
+
+The preview also lists `domain:revenue` as not linked. `ctx` never creates DataHub Domains: if your DataHub has a Domain named **Revenue**, run `ctx reconcile --write`, commit `.ctx/datahub.yaml`, and deploy again to put the guide in it.
 
 ## Step 9: See it in DataHub
 
@@ -159,7 +163,7 @@ ctx deploy
 
 ## Next steps
 
-- **Share the repository.** One command pushes it to GitHub and sets up CI: `ctx init . --github <owner>/<name> --set-secrets --protect`. After that, every pull request gets a test-result comment, and every merge publishes. Use a service account's token for CI. See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
+- **Share the repository.** One command pushes it to GitHub and sets up CI: `ctx init . --github <owner>/<name> --set-secrets --protect`. After that, every pull request gets a test-result comment, and every merge previews what it would publish until you set `deploy: merge`. Use a service account's token for CI. Deploy then publishes under the repository's GitHub name: delete the `local/acme-context` documents and eval from DataHub. See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
 - **Bring in what you have.** `ctx import` brings in Markdown guides and DataHub documents, and `ctx import evals` brings in the evals you already have in DataHub. See [Step 3](context-as-code.md#step-3-bring-in-what-you-already-have).
 - **Certify pages.** When a person verifies a page in review, deploy certifies it in DataHub, so agents and people know to trust it. See [Draft, verified and certified pages](context-as-code-publishing.md#draft-verified-and-certified-pages).
 - **Use open standards.** Every page is an [OKF](../../../standards/okf.md) (Open Knowledge Format) file. `ctx standards add` turns on more: [Apache Ossie](../../../standards/apache-ossie.md) for metric definitions, [ODCS](../../../standards/odcs.md) for data contracts, and [RDF](../../../standards/rdf.md) for ontologies.

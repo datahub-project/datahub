@@ -43,10 +43,20 @@ The `deploy` extra adds what `ctx` needs to publish to DataHub.
 
 ## Step 3: Create a context repository
 
+Point `ctx` at your DataHub first. The local DataHub has authentication turned off, so no token is needed:
+
+```bash
+export DATAHUB_GMS_URL=http://localhost:8080
+```
+
+For a DataHub with authentication on, also set `DATAHUB_GMS_TOKEN` to a [personal access token](../../../authentication/personal-access-tokens.md), or run `datahub init`.
+
 ```bash
 ctx init acme-context --domain revenue
 cd acme-context
 ```
+
+`ctx init` asks your DataHub what it supports. DataHub before 1.10 can't store a page's [OKF](../../../standards/okf.md) frontmatter record, so on those versions `ctx init` sets `okf: false` in `ctx.yaml` and prints a warning: the page's tags and type aren't published, while its text, owners, glossary terms and domain are. That's fine for this quickstart.
 
 `ctx init` creates a git repository and commits it. Inside are:
 
@@ -107,14 +117,6 @@ Commit the page. `ctx deploy` publishes what's committed, not your working files
 git add -A && git commit -m "Add the churn-by-segment guide"
 ```
 
-Point `ctx` at your DataHub. The local DataHub has authentication turned off, so no token is needed:
-
-```bash
-export DATAHUB_GMS_URL=http://localhost:8080
-```
-
-For a DataHub with authentication on, also set `DATAHUB_GMS_TOKEN` to a [personal access token](../../../authentication/personal-access-tokens.md), or run `datahub init`.
-
 Before publishing, check the connection and preview what will be published. The preview lists the guide, and lists `domain.md` and `gotchas.md` as **held back**: until someone replaces their starter text, they're published as unpublished, so they never show up in search or in answers.
 
 ```bash
@@ -128,7 +130,7 @@ Then publish:
 ctx deploy
 ```
 
-Your repository isn't on GitHub yet, so `ctx` names the documents after its folder and says so. Once the repository is on GitHub, `ctx deploy` names them after it instead.
+`ctx.yaml` says `deploy: dry_run`, which only applies to merges in CI: a `ctx deploy` you run yourself publishes. Your repository isn't on GitHub yet, so `ctx` names the documents after its folder (`local/acme-context`) and says so. Once the repository is on GitHub, `ctx deploy` publishes them under its GitHub name; delete the `local/acme-context` copies from DataHub then.
 
 ## Step 7: See it in DataHub
 
@@ -142,7 +144,7 @@ Edit the page, commit, and run `ctx deploy` again: the document in DataHub follo
 
 ## Next steps
 
-- **Share the repository.** One command pushes it to GitHub and sets up CI: `ctx init . --github <owner>/<name> --set-secrets --protect`. After that, every pull request is checked, and every merge publishes. See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
+- **Share the repository.** One command pushes it to GitHub and sets up CI: `ctx init . --github <owner>/<name> --set-secrets --protect`. After that, every pull request is checked, and every merge previews what it would publish until you set `deploy: merge` (see [Step 4](context-as-code.md#step-4-publish-for-the-first-time)). See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
 - **Bring in what you have.** `ctx import` brings in Markdown guides and DataHub documents you already have. See [Step 3](context-as-code.md#step-3-bring-in-what-you-already-have).
 - **Use open standards.** Every page is an [OKF](../../../standards/okf.md) (Open Knowledge Format) file. `ctx standards add` turns on more: [Apache Ossie](../../../standards/apache-ossie.md) for metric definitions, [ODCS](../../../standards/odcs.md) for data contracts, and [RDF](../../../standards/rdf.md) for ontologies.
 - **Ask `ctx`.** `ctx status` says what to run next, and `ctx explain` says how `ctx` works.
