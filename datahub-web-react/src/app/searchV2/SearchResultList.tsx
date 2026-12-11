@@ -247,6 +247,7 @@ export const SearchResultList = ({
             id="search-result-list"
             $isShowNavBarRedesign={isShowNavBarRedesign}
             dataSource={searchResults}
+            rowKey={(item) => item.entity.urn}
             split={false}
             locale={{ emptyText: (!loading && <EmptySearchResults suggestions={suggestions} />) || <></> }}
             renderItem={(item, index) => {

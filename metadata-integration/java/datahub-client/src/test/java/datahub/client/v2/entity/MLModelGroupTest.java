@@ -664,4 +664,12 @@ public class MLModelGroupTest {
     modelGroup.setDownstreamJobs(List.of(ingestedJob));
     assertEquals(List.of(ingestedJob), modelGroup.getDownstreamJobs());
   }
+
+  @Test
+  public void testCustomEnvironment() {
+    MLModelGroup group =
+        MLModelGroup.builder().platform("mlflow").groupId("g").env("MY_ENV").build();
+
+    assertTrue(group.getUrn().toString().endsWith(",MY_ENV)"));
+  }
 }

@@ -118,9 +118,10 @@ class _LogicalTable:
     # from the YAML (a subquery or a 1-part name).
     lineage_fallback: List[TableReference] = field(default_factory=list)
     fields: Dict[str, SemanticFieldInput] = field(default_factory=dict)
-    # Field path -> the expression it was declared with, used to match join keys
-    # onto an existing dimension rather than adding a duplicate field.
-    field_exprs: Dict[str, str] = field(default_factory=dict)
+    # Lowercased column name -> the fields whose expression is just that column,
+    # in YAML order. A measure reading the column points at all of them; a join
+    # key uses the first.
+    column_fields: Dict[str, List[str]] = field(default_factory=dict)
     lineages: List[FineGrainedLineageClass] = field(default_factory=list)
 
 
@@ -144,8 +145,14 @@ class _ParsedExpression:
     keys: Set[str] = field(default_factory=set)
     # (physical table, column) of each column read, for column-level lineage.
     columns: List[Tuple[TableReference, str]] = field(default_factory=list)
+    # (logical table key, lowercased column) of each column read, to point a
+    # measure's column lineage at the logical dataset field exposing it.
+    key_columns: Set[Tuple[str, str]] = field(default_factory=set)
     # Qualifiers that name neither `source`, a join, nor a struct column of one.
     unknown_tables: Set[str] = field(default_factory=set)
+    # Lowercased column name when the whole expression is one column of a
+    # logical table (not a struct field of it).
+    bare_column: Optional[str] = None
     parse_error: Optional[Exception] = None
 
 
@@ -671,8 +678,9 @@ class UnityMetricViewSemanticModelMapper:
             is_time_dimension=native_type.lower().startswith(_TIME_TYPE_PREFIXES),
             ai_context=_ai_context(entry),
         )
-        if expr_str:
-            target.field_exprs[name] = expr_str
+        if parsed.bare_column is not None:
+            fields = target.column_fields.setdefault(parsed.bare_column, [])
+            fields.append(name)
 
         if self.config.include_column_lineage:
             self._add_lineage(
@@ -750,6 +758,15 @@ class UnityMetricViewSemanticModelMapper:
         parsed = _ParsedExpression()
         if tree is None:
             return parsed
+        # Parsed rather than compared as text, so quoting and qualifying the
+        # column (`order_date`, source.`order_date`) are the same column.
+        if (
+            isinstance(tree, sqlglot_exp.Column)
+            and not tree.db
+            and not isinstance(tree.this, sqlglot_exp.Star)
+            and _table_key((tree.table or "").lower()) in logical_tables
+        ):
+            parsed.bare_column = tree.name.lower()
         seen: Set[Tuple[str, str]] = set()
         for column in tree.find_all(sqlglot_exp.Column):
             qualifier = _table_key((column.table or "").lower())
@@ -762,6 +779,13 @@ class UnityMetricViewSemanticModelMapper:
                 parsed.unknown_tables.add(qualifier or parent)
                 continue
             parsed.keys.add(key)
+            # `COUNT(source.*)` reads the table, not a column named `*`. A
+            # struct star (`source.address.*`) still reads its `address` column.
+            if qualifier in logical_tables and isinstance(
+                column.this, sqlglot_exp.Star
+            ):
+                continue
+            parsed.key_columns.add((key, column_name.lower()))
             ref = logical_tables[key].ref
             # A `source` that is a subquery or an unresolved name has no table
             # to point column lineage at.
@@ -913,13 +937,13 @@ class UnityMetricViewSemanticModelMapper:
         dataset_urns: Dict[str, str],
     ) -> str:
         """Field path for a join key, adding the key as a field when no dimension covers it."""
-        column_lower = column.lower()
-        qualified = f"{logical_table.key or SOURCE_ALIAS}.{column_lower}"
-        for field_path, expr in logical_table.field_exprs.items():
-            if expr.strip().lower() in (column_lower, qualified):
-                return field_path
+        existing = logical_table.column_fields.get(column.lower())
+        if existing:
+            return existing[0]
+        # A dimension may already carry the key's name while transforming
+        # another column. Reuse it rather than overwrite it with the raw key.
         for field_path in logical_table.fields:
-            if field_path.lower() == column_lower:
+            if field_path.lower() == column.lower():
                 return field_path
 
         # Join keys are columns of the logical table the YAML names in `on` /
@@ -936,7 +960,7 @@ class UnityMetricViewSemanticModelMapper:
                 dialect=DialectClass.DATABRICKS,
             ),
         )
-        logical_table.field_exprs[column] = column
+        logical_table.column_fields[column.lower()] = [column]
         if self.config.include_column_lineage and logical_table.ref is not None:
             self._add_lineage(
                 logical_table,
@@ -1006,6 +1030,33 @@ class UnityMetricViewSemanticModelMapper:
             dataset.set_custom_properties(custom_properties)
         return dataset
 
+    def _measure_fields(
+        self,
+        key_columns: Set[Tuple[str, str]],
+        logical_tables: Dict[str, _LogicalTable],
+        dataset_urns: Dict[str, str],
+    ) -> Set[str]:
+        """schemaField URNs of the logical-dataset fields a measure reads.
+
+        A logical dataset only carries the view's dimensions and join keys, so a
+        column that neither exposes has no field to point at. It is counted, not
+        warned about: the measure's dataset upstream still covers it.
+        """
+        fields: Set[str] = set()
+        without_field = 0
+        for key, column in key_columns:
+            field_paths = logical_tables[key].column_fields.get(column)
+            if not field_paths:
+                without_field += 1
+            for field_path in field_paths or []:
+                fields.add(make_schema_field_urn(dataset_urns[key], field_path))
+        if without_field:
+            self._report_later(lambda: self._count_columns_without_field(without_field))
+        return fields
+
+    def _count_columns_without_field(self, count: int) -> None:
+        self.report.num_metric_view_measure_columns_without_field += count
+
     def _metrics(
         self,
         *,
@@ -1035,19 +1086,32 @@ class UnityMetricViewSemanticModelMapper:
             measure_refs = MEASURE_REF_RE.findall(expr_str) if expr_str else []
             references[key] = measure_refs
 
-            upstream_keys: Set[str] = set()
+            parsed = _ParsedExpression()
             if expr_str:
                 parsed = self._parse_expression(expr_str, logical_tables)
-                upstream_keys = parsed.keys
                 expression_issues.record(name, parsed)
-                # A measure such as COUNT(1) reads no column but still aggregates
-                # the rows of `source`; one built only from other measures reads
-                # through them via derivedFrom instead. An expression that does
-                # not parse is assumed to read `source`, as its warning says.
-                if parsed.parse_error is not None or (
-                    not upstream_keys and not measure_refs
-                ):
-                    upstream_keys = {SOURCE_KEY}
+            upstream_keys = parsed.keys
+            # A measure such as COUNT(1) reads no column but still aggregates
+            # the rows of `source`; one built only from other measures reads
+            # through them via derivedFrom instead. An expression that does
+            # not parse is assumed to read `source`, as its warning says.
+            if expr_str and (
+                parsed.parse_error is not None
+                or (not upstream_keys and not measure_refs)
+            ):
+                upstream_keys = {SOURCE_KEY}
+            # Unset, not [], when column lineage is off, as the logical datasets
+            # leave fineGrainedLineages unset. metricUpstreams is written whole
+            # either way, so DataHub ends up with no column edges in both cases.
+            upstream_fields = (
+                sorted(
+                    self._measure_fields(
+                        parsed.key_columns, logical_tables, dataset_urns
+                    )
+                )
+                if self.config.include_column_lineage
+                else None
+            )
 
             # The source counted truncations when it built the view's properties.
             display_name = capped_display_name(entry.get("display_name"), None)
@@ -1072,6 +1136,7 @@ class UnityMetricViewSemanticModelMapper:
                     else None
                 ),
                 upstream_datasets=sorted(dataset_urns[k] for k in upstream_keys),
+                upstream_fields=upstream_fields,
                 ai_context=_ai_context(entry),
                 owners=context.owners,
                 domain=context.domain_urn,

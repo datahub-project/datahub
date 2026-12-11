@@ -445,6 +445,18 @@ class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionRepor
     total_jobs_processed_skipped: int = 0
     processed_jobs_list: List[int] = field(default_factory=list)
 
+    # dbt Cloud auto-discovery: reconciling the copies of a node that several
+    # jobs returned (auto_discovery.node_merge_strategy = latest_build).
+    auto_discovery_node_copies_seen: int = 0
+    auto_discovery_nodes_merged: int = 0
+    auto_discovery_padding_rows_dropped: int = 0
+    auto_discovery_nodes_not_built_by_any_job: int = 0
+    auto_discovery_nodes_not_built_by_any_job_list: LossyList[str] = field(
+        default_factory=LossyList
+    )
+    auto_discovery_test_results_merged: int = 0
+    auto_discovery_exposures_deduplicated: int = 0
+
     sql_parser_parse_failures_list: LossyList[str] = field(default_factory=LossyList)
     sql_parser_detach_ctes_failures_list: LossyList[str] = field(
         default_factory=LossyList
@@ -486,6 +498,9 @@ class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionRepor
     num_metrics_from_measures: int = 0
     num_metrics_from_manifest: int = 0
     num_metrics_without_upstreams: int = 0
+    # Measures a metric declares that resolve to no annotated measure column,
+    # so the metric carries no column-level lineage for them.
+    num_metric_upstream_fields_unresolved: int = 0
     # Built but not emitted, because the SDK could not represent the entity.
     # num_metrics_from_measures + num_metrics_from_manifest ==
     #   num_metrics_emitted + num_metrics_dropped.
@@ -900,7 +915,7 @@ class DBTCommonConfig(
     )
     include_column_lineage: bool = Field(
         default=True,
-        description="When enabled, column-level lineage will be extracted from the dbt node definition. Requires `infer_dbt_schemas` to be enabled. "
+        description="When enabled, column-level lineage will be extracted from the dbt node definition, and semantic-layer metrics get column lineage to the measures they aggregate. Requires `infer_dbt_schemas` to be enabled. "
         "If you run into issues where the column name casing does not match up with properly, providing a datahub_api or using the rest sink will improve accuracy.",
     )
     # override default value to True.
@@ -3331,7 +3346,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             self.report.warning(
                 title="Superseded dbt test failures not emitted",
                 message="A newer result exists for these dbt tests, so older non-passing "
-                "results from other run_results files were not emitted. Set "
+                "results from other runs were not emitted. Set "
                 "`only_emit_latest_test_result: false` to emit every result.",
                 context=f"{node.dbt_name} ({test_result.invocation_id}: {test_result.status})",
                 log=False,

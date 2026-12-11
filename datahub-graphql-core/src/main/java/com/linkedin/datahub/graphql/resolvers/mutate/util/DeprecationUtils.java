@@ -2,6 +2,7 @@ package com.linkedin.datahub.graphql.resolvers.mutate.util;
 
 import static com.linkedin.metadata.aspect.utils.DeprecationUtils.*;
 
+import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.ConjunctivePrivilegeGroup;
 import com.datahub.authorization.DisjunctivePrivilegeGroup;
 import com.google.common.collect.ImmutableList;
@@ -13,6 +14,7 @@ import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.generated.ResourceRefInput;
 import com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityUtils;
@@ -36,6 +38,13 @@ public class DeprecationUtils {
 
   public static boolean isAuthorizedToUpdateDeprecationForEntity(
       @Nonnull QueryContext context, Urn entityUrn) {
+    // Deprecating an environment blocks new assets from using it, so it is a management action:
+    // the same privileges as updating it over REST (Edit Entity or Manage Environments), and not
+    // Edit Deprecation.
+    if (Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME.equals(entityUrn.getEntityType())) {
+      return AuthUtil.isAuthorizedEntityUrns(
+          context.getOperationContext(), ApiOperation.UPDATE, List.of(entityUrn));
+    }
     final DisjunctivePrivilegeGroup orPrivilegeGroups =
         new DisjunctivePrivilegeGroup(
             ImmutableList.of(
@@ -45,6 +54,19 @@ public class DeprecationUtils {
 
     return AuthorizationUtils.isAuthorized(
         context, entityUrn.getEntityType(), entityUrn.toString(), orPrivilegeGroups);
+  }
+
+  /**
+   * Denial text for {@link #isAuthorizedToUpdateDeprecationForEntity}. Environments name the
+   * privileges that actually apply; every other entity keeps the shared message.
+   */
+  @Nonnull
+  public static String unauthorizedMessage(@Nonnull Urn entityUrn) {
+    if (Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME.equals(entityUrn.getEntityType())) {
+      return "Unauthorized to deprecate environments: requires the Manage Environments privilege, or Edit Entity on this environment."
+          + " Please contact your DataHub administrator.";
+    }
+    return "Unauthorized to perform this action. Please contact your DataHub administrator.";
   }
 
   public static void updateDeprecationForResources(
