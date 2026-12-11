@@ -3,7 +3,6 @@ package io.datahubproject.openlineage.converter;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.Edge;
-import com.linkedin.common.EdgeArray;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
@@ -27,7 +26,6 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datajob.DataFlowInfo;
 import com.linkedin.datajob.DataJobInfo;
-import com.linkedin.datajob.DataJobInputOutput;
 import com.linkedin.dataprocess.DataProcessInstanceProperties;
 import com.linkedin.dataprocess.DataProcessInstanceRelationships;
 import com.linkedin.dataprocess.DataProcessInstanceRunEvent;
@@ -43,6 +41,11 @@ import com.linkedin.dataset.Upstream;
 import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
+import com.linkedin.schema.ArrayType;
+import com.linkedin.schema.BooleanType;
+import com.linkedin.schema.BytesType;
+import com.linkedin.schema.DateType;
+import com.linkedin.schema.EnumType;
 import com.linkedin.schema.MapType;
 import com.linkedin.schema.MySqlDDL;
 import com.linkedin.schema.NullType;
@@ -53,6 +56,7 @@ import com.linkedin.schema.SchemaFieldDataType;
 import com.linkedin.schema.SchemaMetadata;
 import com.linkedin.schema.StringType;
 import com.linkedin.schema.TimeType;
+import com.linkedin.schema.UnionType;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.dataset.ConnectionInstanceDetail;
 import io.datahubproject.openlineage.dataset.DatahubDataset;
@@ -74,9 +78,11 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -516,17 +522,32 @@ public class OpenLineageToDataHub {
     StringMap customProperties = generateCustomProperties(event, true);
     dfi.setCustomProperties(customProperties);
 
-    String description = getDescription(event);
-    if (description != null) {
-      dfi.setDescription(description);
+    // The DataFlow description is the *flow's* own description, not the job's. The OpenLineage
+    // DocumentationJobFacet describes the job and is written to the DataJob (see
+    // convertJobToDataJob),
+    // not here — a job-level description doesn't describe the flow, and with many jobs per flow
+    // each
+    // would overwrite the others. The only flow-level description OpenLineage carries is the
+    // Airflow
+    // DAG description in the airflow custom run facet, which getFlowDescription reads.
+    String flowDescription = getFlowDescription(event);
+    if (flowDescription != null) {
+      dfi.setDescription(flowDescription);
     }
     jobBuilder.dataFlowInfo(dfi);
 
+    // Ownership comes from the OpenLineage OwnershipJobFacet (a job facet), so it belongs on the
+    // DataJob.
     Ownership ownership = generateOwnership(event);
-    jobBuilder.flowOwnership(ownership);
+    jobBuilder.jobOwnership(ownership);
 
-    GlobalTags tags = generateTags(event);
-    jobBuilder.flowGlobalTags(tags);
+    // Airflow-style DAG tags live in the run facet and stay on the DataFlow (backward compatible).
+    GlobalTags flowTags = generateTags(event);
+    jobBuilder.flowGlobalTags(flowTags);
+
+    // Standard OpenLineage TagsJobFacet tags are a job facet, so they go on the DataJob.
+    GlobalTags jobTags = generateJobTags(event);
+    jobBuilder.jobGlobalTags(jobTags);
 
     // OpenLineage has no domain facet, so domains come from configuration only. An empty or
     // fully-rejected list yields an empty aspect, which DatahubJob then declines to emit.
@@ -561,7 +582,7 @@ public class OpenLineageToDataHub {
         Owner owner = new Owner();
         try {
           owner.setOwner(Urn.createFromString(URN_LI_CORPUSER + ownerFacet.getName()));
-          owner.setType(OwnershipType.DEVELOPER);
+          owner.setType(mapOwnershipType(ownerFacet.getType()));
           OwnershipSource source = new OwnershipSource();
           source.setType(OwnershipSourceType.SERVICE);
           owner.setSource(source);
@@ -581,6 +602,56 @@ public class OpenLineageToDataHub {
       log.warn("Unable to create actor urn for actor: {}", URN_LI_CORPUSER_DATAHUB);
     }
     return ownership;
+  }
+
+  /**
+   * Best-effort map an OpenLineage owner {@code type} (a free-text string, e.g. {@code DEVELOPER})
+   * onto a DataHub {@link OwnershipType}. Unknown or blank values fall back to {@code
+   * TECHNICAL_OWNER}.
+   */
+  private static OwnershipType mapOwnershipType(String openLineageType) {
+    if (openLineageType != null && !openLineageType.trim().isEmpty()) {
+      try {
+        OwnershipType type = OwnershipType.valueOf(openLineageType.trim().toUpperCase(Locale.ROOT));
+        // $UNKNOWN fails aspect validation, and CUSTOM is only meaningful with a typeUrn, which an
+        // OpenLineage owner facet cannot carry.
+        if (type != OwnershipType.$UNKNOWN && type != OwnershipType.CUSTOM) {
+          return type;
+        }
+      } catch (IllegalArgumentException e) {
+        log.debug(
+            "Unknown OpenLineage owner type '{}', defaulting to TECHNICAL_OWNER", openLineageType);
+      }
+    }
+    return OwnershipType.TECHNICAL_OWNER;
+  }
+
+  /**
+   * Extract tags from the standard OpenLineage {@code TagsJobFacet} (a job facet). Each key/value
+   * pair becomes a {@code key:value} tag (or just {@code key} when the value is empty). Returns
+   * {@code null} when no tags are present.
+   */
+  private static GlobalTags generateJobTags(OpenLineage.RunEvent event) {
+    if (event.getJob() == null
+        || event.getJob().getFacets() == null
+        || event.getJob().getFacets().getTags() == null
+        || event.getJob().getFacets().getTags().getTags() == null) {
+      return null;
+    }
+    List<String> tagNames = new LinkedList<>();
+    for (OpenLineage.TagsJobFacetFields tag : event.getJob().getFacets().getTags().getTags()) {
+      String key = tag.getKey();
+      if (key == null || key.trim().isEmpty()) {
+        continue;
+      }
+      String value = tag.getValue();
+      tagNames.add(
+          (value == null || value.trim().isEmpty()) ? key.trim() : key.trim() + ":" + value.trim());
+    }
+    if (tagNames.isEmpty()) {
+      return null;
+    }
+    return generateTags(tagNames);
   }
 
   private static String getDescription(OpenLineage.RunEvent event) {
@@ -746,8 +817,12 @@ public class OpenLineageToDataHub {
     return true;
   }
 
-  private static GlobalTags generateTags(OpenLineage.RunEvent event) {
-    if (event.getRun().getFacets() == null
+  // The Airflow OpenLineage provider ships DAG metadata in a custom run facet
+  // (run.facets.airflow.dag). Returns that dag property map, or null when the event is not from
+  // Airflow / has no dag facet.
+  private static Map<String, Object> getAirflowDagProperties(OpenLineage.RunEvent event) {
+    if (event.getRun() == null
+        || event.getRun().getFacets() == null
         || event.getRun().getFacets().getAdditionalProperties() == null
         || event.getRun().getFacets().getAdditionalProperties().get("airflow") == null
         || event
@@ -756,19 +831,54 @@ public class OpenLineageToDataHub {
                 .getAdditionalProperties()
                 .get("airflow")
                 .getAdditionalProperties()
-                .get("dag")
             == null) {
       return null;
     }
-    Map<String, Object> airflowProperties =
+    Object dag =
         event
             .getRun()
             .getFacets()
             .getAdditionalProperties()
             .get("airflow")
-            .getAdditionalProperties();
-    @SuppressWarnings("unchecked")
-    Map<String, Object> dagProperties = (Map<String, Object>) airflowProperties.get("dag");
+            .getAdditionalProperties()
+            .get("dag");
+    if (dag instanceof Map) {
+      @SuppressWarnings("unchecked")
+      Map<String, Object> dagProperties = (Map<String, Object>) dag;
+      return dagProperties;
+    }
+    return null;
+  }
+
+  // DataFlow (= Airflow DAG) description. Sourced from the Airflow custom run facet's
+  // dag.description
+  // — the DAG's own description, present on every task event — rather than the job's
+  // DocumentationJobFacet (which describes the task and belongs on the DataJob). Foolproof for
+  // Airflow because it is gated on the Airflow facet; other producers have no flow-level
+  // description.
+  private static String getFlowDescription(OpenLineage.RunEvent event) {
+    Map<String, Object> dagProperties = getAirflowDagProperties(event);
+    if (dagProperties != null && dagProperties.get("description") instanceof String) {
+      String description = ((String) dagProperties.get("description")).trim();
+      if (!description.isEmpty()) {
+        return description;
+      }
+    }
+    // We deliberately do NOT infer a flow-level event from the ABSENCE of a ParentRunFacet and
+    // write its DocumentationJobFacet to the DataFlow. ParentRunFacet presence reliably means
+    // "task", but its absence is ambiguous: OpenLineage does not guarantee every event carries
+    // every facet, and producers omit the parent inconsistently (some Spark events send it,
+    // others do not). Treating "no parent" as "this is the flow" causes false positives and
+    // re-introduces the multi-task overwrite problem. The Airflow DAG facet above is the only
+    // reliable positive flow-description signal.
+    return null;
+  }
+
+  private static GlobalTags generateTags(OpenLineage.RunEvent event) {
+    Map<String, Object> dagProperties = getAirflowDagProperties(event);
+    if (dagProperties == null) {
+      return null;
+    }
     if (dagProperties.get("tags") != null) {
       try {
         JSONArray arr = new JSONArray(((String) dagProperties.get("tags")).replace("'", "\""));
@@ -1043,23 +1153,40 @@ public class OpenLineageToDataHub {
     DataProcessInstanceProperties dpiProperties = getJobDataProcessInstanceProperties(event);
     datahubJob.setDataProcessInstanceProperties(dpiProperties);
 
-    // Create input/output edges and relationships
-    DataJobInputOutput inputOutput = new DataJobInputOutput();
-    processParentJob(event, job, jobNames.urnName, inputOutput, datahubConf);
-
     DataProcessInstanceRelationships dataProcessInstanceRelationships =
         new DataProcessInstanceRelationships();
     dataProcessInstanceRelationships.setParentTemplate(dataJobUrn);
     dataProcessInstanceRelationships.setUpstreamInstances(new UrnArray());
     datahubJob.setDataProcessInstanceRelationships(dataProcessInstanceRelationships);
 
+    Urn dpiUrn = dataProcessInstanceUrn(event.getRun().getRunId());
+    datahubJob.setDataProcessInstanceUrn(dpiUrn);
+
+    Urn parentRunUrn = parentRunInstanceUrn(event);
+    if (parentRunUrn != null && !parentRunUrn.equals(dpiUrn)) {
+      dataProcessInstanceRelationships.setParentInstance(parentRunUrn);
+    }
+  }
+
+  private static Urn dataProcessInstanceUrn(UUID runId) {
     try {
-      Urn dpiUrn =
-          Urn.createFromString(URN_LI_DATA_PROCESS_INSTANCE + event.getRun().getRunId().toString());
-      datahubJob.setDataProcessInstanceUrn(dpiUrn);
+      return Urn.createFromString(URN_LI_DATA_PROCESS_INSTANCE + runId.toString());
     } catch (URISyntaxException e) {
       throw new RuntimeException("Unable to create dataprocess instance urn:" + e);
     }
+  }
+
+  // A ParentRunFacet names the run this run belongs to, such as an orchestrator's DAG run or a
+  // Spark application run. Every run is keyed by its OpenLineage runId, so this is the same URN
+  // the parent's own events produce.
+  private static Urn parentRunInstanceUrn(OpenLineage.RunEvent event) {
+    if (event.getRun().getFacets() == null
+        || event.getRun().getFacets().getParent() == null
+        || event.getRun().getFacets().getParent().getRun() == null
+        || event.getRun().getFacets().getParent().getRun().getRunId() == null) {
+      return null;
+    }
+    return dataProcessInstanceUrn(event.getRun().getFacets().getParent().getRun().getRunId());
   }
 
   private static class JobNameResult {
@@ -1288,7 +1415,45 @@ public class OpenLineageToDataHub {
     }
     auditStamp.setActor(Urn.createFromString(URN_LI_CORPUSER_DATAHUB));
     dpiProperties.setCreated(auditStamp);
+
+    // Surface the OpenLineage ErrorMessageRunFacet (message / programmingLanguage / stackTrace) as
+    // custom properties so FAIL/ABORT diagnostics aren't lost.
+    StringMap errorProperties = errorMessageProperties(event);
+    if (!errorProperties.isEmpty()) {
+      dpiProperties.setCustomProperties(errorProperties);
+    }
     return dpiProperties;
+  }
+
+  // Cap stack traces so a single failed run can't bloat the aspect / MCP payload. The message and
+  // programmingLanguage are small and kept verbatim; the full trace remains in the raw OL event.
+  private static final int ERROR_STACK_TRACE_MAX_CHARS = 4096;
+
+  private static StringMap errorMessageProperties(OpenLineage.RunEvent event) {
+    StringMap properties = new StringMap();
+    if (event.getRun() == null
+        || event.getRun().getFacets() == null
+        || event.getRun().getFacets().getErrorMessage() == null) {
+      return properties;
+    }
+    OpenLineage.ErrorMessageRunFacet error = event.getRun().getFacets().getErrorMessage();
+    if (error.getMessage() != null) {
+      properties.put("errorMessage", error.getMessage());
+    }
+    if (error.getProgrammingLanguage() != null) {
+      properties.put("programmingLanguage", error.getProgrammingLanguage());
+    }
+    if (error.getStackTrace() != null) {
+      properties.put("stackTrace", truncate(error.getStackTrace(), ERROR_STACK_TRACE_MAX_CHARS));
+    }
+    return properties;
+  }
+
+  private static String truncate(String value, int maxChars) {
+    if (value.length() <= maxChars) {
+      return value;
+    }
+    return value.substring(0, maxChars) + "...[truncated]";
   }
 
   public static Edge createEdge(Urn urn, ZonedDateTime eventTime) {
@@ -1313,32 +1478,6 @@ public class OpenLineageToDataHub {
     return auditStamp;
   }
 
-  private static void processParentJob(
-      OpenLineage.RunEvent event,
-      OpenLineage.Job job,
-      String jobNameForUrn,
-      DataJobInputOutput inputOutput,
-      DatahubOpenlineageConfig datahubConf) {
-    if ((event.getRun().getFacets() != null) && (event.getRun().getFacets().getParent() != null)) {
-      OpenLineage.ParentRunFacetJob parentRunFacetJob =
-          event.getRun().getFacets().getParent().getJob();
-      DataJobUrn parentDataJobUrn =
-          new DataJobUrn(
-              getFlowUrn(
-                  parentRunFacetJob.getNamespace(),
-                  parentRunFacetJob.getName(),
-                  null,
-                  event.getRun().getFacets().getParent().get_producer(),
-                  datahubConf),
-              jobNameForUrn);
-
-      Edge edge = createEdge(parentDataJobUrn, event.getEventTime());
-      EdgeArray array = new EdgeArray();
-      array.add(edge);
-      inputOutput.setInputDatajobEdges(array);
-    }
-  }
-
   private static void processJobInputs(
       DatahubJob datahubJob, OpenLineage.RunEvent event, DatahubOpenlineageConfig datahubConf) {
 
@@ -1355,7 +1494,7 @@ public class OpenLineageToDataHub {
         DatahubDataset.DatahubDatasetBuilder builder = DatahubDataset.builder();
         builder.urn(datasetUrn.get());
         if (datahubConf.isMaterializeDataset()) {
-          builder.schemaMetadata(getSchemaMetadata(input, datahubConf));
+          builder.schemaMetadata(getSchemaMetadata(input, datasetUrn.get()));
         }
         if (datahubConf.isCaptureColumnLevelLineage()) {
           UpstreamLineage upstreamLineage =
@@ -1385,7 +1524,7 @@ public class OpenLineageToDataHub {
         DatahubDataset.DatahubDatasetBuilder builder = DatahubDataset.builder();
         builder.urn(datasetUrn.get());
         if (datahubConf.isMaterializeDataset()) {
-          builder.schemaMetadata(getSchemaMetadata(output, datahubConf));
+          builder.schemaMetadata(getSchemaMetadata(output, datasetUrn.get()));
         }
         if (datahubConf.isCaptureColumnLevelLineage()) {
           UpstreamLineage upstreamLineage =
@@ -1401,6 +1540,16 @@ public class OpenLineageToDataHub {
 
   private static DataProcessInstanceRunEvent processDataProcessInstanceResult(
       OpenLineage.RunEvent event) {
+    // OTHER events (and events with no eventType) are supplementary-metadata events, not run-state
+    // transitions. They have no valid DataProcessRunStatus/RunResultType, so emit no run-event MCP
+    // rather than a RunResultType.$UNKNOWN aspect that the downstream validator rejects — which
+    // would
+    // otherwise be a silent drop (HTTP 200, aspect discarded). A missing eventType previously NPE'd
+    // on the switch below.
+    if (event.getEventType() == null) {
+      return null;
+    }
+
     DataProcessInstanceRunEvent dpire = new DataProcessInstanceRunEvent();
 
     DataProcessInstanceRunResult result = new DataProcessInstanceRunResult();
@@ -1434,13 +1583,8 @@ public class OpenLineageToDataHub {
         break;
       case OTHER:
       default:
-        result.setNativeResultType(event.getEventType().toString());
-        if (event.getEventTime() != null) {
-          dpire.setTimestampMillis(event.getEventTime().toInstant().toEpochMilli());
-        }
-        result.setType(RunResultType.$UNKNOWN);
-        dpire.setResult(result);
-        break;
+        // Not a run-state transition — no run-event aspect to emit.
+        return null;
     }
     return dpire;
   }
@@ -1509,29 +1653,305 @@ public class OpenLineageToDataHub {
     return orchestrator;
   }
 
+  // OpenLineage field types are free-form strings and vary by producer: case (Spark lowercase
+  // vs Trino/JDBC uppercase), synonyms (int/integer/bigint), and parameter/element suffixes
+  // (varchar(255), decimal(10,2), array<string>, struct<...>). Reduce one to a lowercase base
+  // token so equivalent types resolve identically everywhere the type string is interpreted.
+  private static String baseTypeToken(String rawType) {
+    if (rawType == null) {
+      return "";
+    }
+    String base = rawType.trim().toLowerCase(Locale.ROOT);
+    int cut = base.length();
+    int paren = base.indexOf('(');
+    int angle = base.indexOf('<');
+    if (paren >= 0) {
+      cut = Math.min(cut, paren);
+    }
+    if (angle >= 0) {
+      cut = Math.min(cut, angle);
+    }
+    return base.substring(0, cut).trim();
+  }
+
+  // Canonical [type=...] token for a v2 fieldPath. field-path-spec-v2 expects a small, Avro-shaped
+  // vocabulary, so producer-specific spellings are folded onto one name per family: a Trino
+  // varchar(255) and a Spark string must yield the same path or column-level lineage between them
+  // will not join. Types with no Avro counterpart (decimal, date, timestamp) keep their base token.
+  private static String canonicalV2TypeToken(String rawType) {
+    String base = baseTypeToken(rawType);
+    switch (base) {
+      case "varchar":
+      case "char":
+      case "nvarchar":
+      case "nchar":
+      case "character":
+      case "varying":
+      case "text":
+      case "uuid":
+        return "string";
+      case "integer":
+      case "smallint":
+      case "tinyint":
+      case "short":
+      case "byte":
+        return "int";
+      case "bigint":
+        return "long";
+      case "real":
+        return "float";
+      case "numeric":
+      case "number":
+      case "money":
+        return "decimal";
+      case "bool":
+        return "boolean";
+      case "varbinary":
+      case "binary":
+      case "blob":
+        return "bytes";
+      case "record":
+      case "row":
+        return "struct";
+      case "list":
+        return "array";
+      case "uniontype":
+        return "union";
+      case "timestamp_ntz":
+      case "timestamp_tz":
+      case "timestamptz":
+      case "datetime":
+        return "timestamp";
+      case "":
+        return "unknown";
+      default:
+        return base;
+    }
+  }
+
   public static SchemaFieldDataType.Type convertOlFieldTypeToDHFieldType(
       String openLineageFieldType) {
     if (openLineageFieldType == null) {
       return SchemaFieldDataType.Type.create(new NullType());
     }
-    switch (openLineageFieldType) {
+    switch (baseTypeToken(openLineageFieldType)) {
       case "string":
+      case "varchar":
+      case "char":
+      case "nvarchar":
+      case "nchar":
+      case "character":
+      case "varying":
+      case "text":
+      case "uuid":
         return SchemaFieldDataType.Type.create(new StringType());
-      case "long":
       case "int":
+      case "integer":
+      case "long":
+      case "bigint":
+      case "smallint":
+      case "tinyint":
+      case "short":
+      case "byte":
+      case "double":
+      case "float":
+      case "decimal":
+      case "numeric":
+      case "number":
+      case "real":
+      case "money":
         return SchemaFieldDataType.Type.create(new NumberType());
+      case "boolean":
+      case "bool":
+        return SchemaFieldDataType.Type.create(new BooleanType());
+      case "date":
+        return SchemaFieldDataType.Type.create(new DateType());
       case "timestamp":
+      case "timestamp_ntz":
+      case "timestamp_tz":
+      case "timestamptz":
+      case "datetime":
+      case "time":
         return SchemaFieldDataType.Type.create(new TimeType());
-      case "struct":
+      case "binary":
+      case "varbinary":
+      case "bytes":
+      case "blob":
+        return SchemaFieldDataType.Type.create(new BytesType());
+      case "array":
+      case "list":
+        return SchemaFieldDataType.Type.create(new ArrayType());
+      case "map":
         return SchemaFieldDataType.Type.create(new MapType());
+      case "struct":
+      case "record":
+      case "row":
+        return SchemaFieldDataType.Type.create(new MapType());
+      case "union":
+      case "uniontype":
+        return SchemaFieldDataType.Type.create(new UnionType());
+      case "enum":
+        return SchemaFieldDataType.Type.create(new EnumType());
       default:
         return SchemaFieldDataType.Type.create(new NullType());
     }
   }
 
+  // The row/record itself is the enclosing struct in DataHub's v2 fieldPath encoding.
+  private static final String V2_SCHEMA_ROOT = "[version=2.0].[type=struct]";
+
+  // Build DataHub v2 fieldPaths for a (possibly nested) OpenLineage schema field, recursing into
+  // children. Container types (struct/array/map/union) are emitted as [type=...] tokens ahead of
+  // the
+  // field name, matching docs/advanced/field-path-spec-v2.md (e.g. array-of-struct ->
+  // [type=array].[type=struct].<name>). Callers downgrade these to simple dotted paths unless the
+  // schema actually needs v2 (see schemaRequiresV2).
+  //
+  // The simple dotted path is built alongside the v2 one (simplePaths is index-aligned with
+  // schemaFieldArray) rather than parsed back out of it afterwards: field names and producer type
+  // strings may themselves contain '.', '[' or ']' (e.g. col[usd], com.example.color), so no
+  // tokenizer can reliably separate them from the [type=...] tokens.
+  private static void addSchemaFieldRecursively(
+      OpenLineage.SchemaDatasetFacetFields field,
+      String parentPath,
+      String parentSimplePath,
+      SchemaFieldArray schemaFieldArray,
+      List<String> simplePaths) {
+    StringBuilder path = new StringBuilder(parentPath);
+    for (String token : v2TypeTokens(field)) {
+      path.append(".").append(token);
+    }
+    path.append(".").append(field.getName());
+    String fieldPath = path.toString();
+    String simplePath =
+        parentSimplePath.isEmpty() ? field.getName() : parentSimplePath + "." + field.getName();
+
+    SchemaField schemaField = new SchemaField();
+    schemaField.setFieldPath(fieldPath);
+    schemaField.setNativeDataType(field.getType() == null ? "" : field.getType());
+    schemaField.setType(
+        new SchemaFieldDataType().setType(convertOlFieldTypeToDHFieldType(field.getType())));
+    schemaFieldArray.add(schemaField);
+    simplePaths.add(simplePath);
+
+    if (field.getFields() != null) {
+      for (OpenLineage.SchemaDatasetFacetFields child : field.getFields()) {
+        addSchemaFieldRecursively(child, fieldPath, simplePath, schemaFieldArray, simplePaths);
+      }
+    }
+  }
+
+  // Ordered v2 [type=...] tokens for a field's declared type. Nested struct children (getFields())
+  // imply a struct element for array/map containers; otherwise the element/value type is parsed
+  // from
+  // a parameterized type string (e.g. array<string>, map<string,long>) when the producer supplies
+  // one.
+  private static List<String> v2TypeTokens(OpenLineage.SchemaDatasetFacetFields field) {
+    String rawType = field.getType() == null ? "" : field.getType().trim();
+    boolean hasChildren = field.getFields() != null && !field.getFields().isEmpty();
+    List<String> tokens = new ArrayList<>();
+    appendV2TypeTokens(rawType, hasChildren, tokens);
+    return tokens;
+  }
+
+  private static void appendV2TypeTokens(String rawType, boolean hasChildren, List<String> tokens) {
+    String canonical = canonicalV2TypeToken(rawType);
+    switch (canonical) {
+      case "array":
+        tokens.add("[type=array]");
+        appendElementTokens(rawType, hasChildren, 0, tokens);
+        break;
+      case "map":
+        tokens.add("[type=map]");
+        appendElementTokens(rawType, hasChildren, 1, tokens);
+        break;
+      case "union":
+        tokens.add("[type=union]");
+        break;
+      case "struct":
+        tokens.add("[type=struct]");
+        break;
+      default:
+        // Children always describe a struct, whatever the producer called the type.
+        tokens.add(hasChildren ? "[type=struct]" : "[type=" + canonical + "]");
+    }
+  }
+
+  // Tokens for a container's element type: "struct" when nested children are present, otherwise
+  // the type parsed from the angle-bracket parameter at the given index (0 = array element / map
+  // key, 1 = map value). Expanded recursively so a nested container keeps its whole chain --
+  // field-path-spec-v2 encodes array<array<long>> as [type=array].[type=array].[type=long], not a
+  // single collapsed element token. Falls back to "unknown" when the producer gives no element
+  // type.
+  private static void appendElementTokens(
+      String rawType, boolean hasChildren, int index, List<String> tokens) {
+    if (hasChildren) {
+      tokens.add("[type=struct]");
+      return;
+    }
+    int open = rawType.indexOf('<');
+    int close = rawType.lastIndexOf('>');
+    if (open >= 0 && close > open) {
+      List<String> params = splitTopLevelParams(rawType.substring(open + 1, close));
+      if (index < params.size()) {
+        appendV2TypeTokens(params.get(index), false, tokens);
+        return;
+      }
+    }
+    tokens.add("[type=unknown]");
+  }
+
+  // Split a container's angle-bracket payload on its top-level commas only. A naive split(",")
+  // also cuts inside parameters and nested generics, turning map<string,decimal(10,2)> into the
+  // bogus element type "decimal(10".
+  private static List<String> splitTopLevelParams(String params) {
+    List<String> out = new ArrayList<>();
+    int depth = 0;
+    int start = 0;
+    for (int i = 0; i < params.length(); i++) {
+      char c = params.charAt(i);
+      if (c == '<' || c == '(') {
+        depth++;
+      } else if (c == '>' || c == ')') {
+        depth--;
+      } else if (c == ',' && depth == 0) {
+        out.add(params.substring(start, i));
+        start = i + 1;
+      }
+    }
+    out.add(params.substring(start));
+    return out;
+  }
+
+  // v2 is only required when array or union types are present; every other schema (including nested
+  // structs) is representable with simple dotted paths. Mirrors DataHub's ingestion convention
+  // (metadata-ingestion sql_utils.schema_requires_v2).
+  private static boolean schemaRequiresV2(SchemaFieldArray fields) {
+    for (SchemaField field : fields) {
+      if (field.getFieldPath().contains("[type=array]")
+          || field.getFieldPath().contains("[type=union]")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public static SchemaMetadata getSchemaMetadata(
       OpenLineage.Dataset dataset, DatahubOpenlineageConfig mappingConfig) {
+    return convertOpenlineageDatasetToDatasetUrn(dataset, mappingConfig)
+        .map(datasetUrn -> getSchemaMetadata(dataset, datasetUrn))
+        .orElse(null);
+  }
+
+  /**
+   * Builds the schemaMetadata aspect for a dataset already resolved to {@code datasetUrn}. The
+   * platform is taken from that URN rather than re-derived from the raw namespace, which would skip
+   * symlink resolution and report e.g. hdfs for a dataset whose URN is a Hive table.
+   */
+  public static SchemaMetadata getSchemaMetadata(
+      OpenLineage.Dataset dataset, DatasetUrn datasetUrn) {
     SchemaFieldArray schemaFieldArray = new SchemaFieldArray();
+    List<String> simplePaths = new ArrayList<>();
     // Per OpenLineage spec (https://openlineage.io/spec/facets/1-2-0/SchemaDatasetFacet.json),
     // "fields" is NOT a required property - it can be omitted entirely.
     // Producers like Trino may send SchemaDatasetFacet without fields.
@@ -1549,15 +1969,17 @@ public class OpenLineageToDataHub {
         .getSchema()
         .getFields()
         .forEach(
-            field -> {
-              SchemaField schemaField = new SchemaField();
-              schemaField.setFieldPath(field.getName());
-              schemaField.setNativeDataType(field.getType() == null ? "" : field.getType());
-              schemaField.setType(
-                  new SchemaFieldDataType()
-                      .setType(convertOlFieldTypeToDHFieldType(field.getType())));
-              schemaFieldArray.add(schemaField);
-            });
+            field ->
+                addSchemaFieldRecursively(
+                    field, V2_SCHEMA_ROOT, "", schemaFieldArray, simplePaths));
+    // Keep v2 fieldPaths only when the schema needs them (array/union present); otherwise downgrade
+    // to simple dotted paths so flat and struct-only schemas stay v1, matching DataHub's
+    // convention.
+    if (!schemaRequiresV2(schemaFieldArray)) {
+      for (int i = 0; i < schemaFieldArray.size(); i++) {
+        schemaFieldArray.get(i).setFieldPath(simplePaths.get(i));
+      }
+    }
     SchemaMetadata schemaMetadata = new SchemaMetadata();
     schemaMetadata.setPlatformSchema(new SchemaMetadata.PlatformSchema());
     schemaMetadata.setSchemaName("");
@@ -1568,16 +1990,8 @@ public class OpenLineageToDataHub {
     ddl.setTableSchema(OpenLineageClientUtils.toJson(dataset.getFacets().getSchema().getFields()));
     SchemaMetadata.PlatformSchema platformSchema = new SchemaMetadata.PlatformSchema();
     platformSchema.setMySqlDDL(ddl);
-    Optional<DatasetUrn> datasetUrn =
-        getDatasetUrnFromOlDataset(dataset.getNamespace(), dataset.getName(), null, mappingConfig);
-
-    if (!datasetUrn.isPresent()) {
-      return null;
-    }
-
     schemaMetadata.setPlatformSchema(platformSchema);
-
-    schemaMetadata.setPlatform(datasetUrn.get().getPlatformEntity());
+    schemaMetadata.setPlatform(datasetUrn.getPlatformEntity());
 
     schemaMetadata.setFields(schemaFieldArray);
     return schemaMetadata;
