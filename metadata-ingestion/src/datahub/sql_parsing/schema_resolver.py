@@ -100,8 +100,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         self.graph = graph
         self.report = report
 
-        # Guards every access to the dicts below: they share one SQLite connection,
-        # and even a read reorders the in-memory cache and may evict to SQLite.
+        # Guards every access to the dicts below. SQLite calls are already serialised,
+        # but each dict's in-memory LRU is not: a read reorders it and a write may
+        # evict entries to SQLite.
         # Never held during a GMS call. Reentrant because fetched results are saved
         # under it through _save_to_cache, which subclasses override.
         self._lock = threading.RLock()

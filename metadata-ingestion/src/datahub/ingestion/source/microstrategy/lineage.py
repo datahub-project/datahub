@@ -290,9 +290,10 @@ class _EvictingSchemaResolver(SchemaResolver):
     def evict_failed_lookups(self) -> List[str]:
         failed = sorted(self._failed_lookup_urns)
         self._failed_lookup_urns.clear()
-        for urn in failed:
-            with contextlib.suppress(KeyError):
-                del self._schema_cache[urn]
+        with self._lock:
+            for urn in failed:
+                with contextlib.suppress(KeyError):
+                    del self._schema_cache[urn]
         return failed
 
 
