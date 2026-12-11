@@ -368,21 +368,25 @@ public class OpenLineageFacetCoverageTest {
                     .build())
             .build();
 
-    DatahubOpenlineageConfig patching = config(true);
-    DatahubJob job =
-        OpenLineageToDataHub.convertRunEventToJob(
-            baseEvent(ol).inputs(Collections.singletonList(input)).build(), patching);
+    // usePatch=false is the Spark agent's default; UI-added tags and owners must survive it too.
+    for (boolean usePatch : new boolean[] {true, false}) {
+      DatahubOpenlineageConfig config = config(usePatch);
+      DatahubJob job =
+          OpenLineageToDataHub.convertRunEventToJob(
+              baseEvent(ol).inputs(Collections.singletonList(input)).build(), config);
 
-    for (String aspect : new String[] {"globalTags", "ownership", "datasetProperties"}) {
-      MetadataChangeProposal mcp =
-          job.toMcps(patching).stream()
-              .filter(m -> aspect.equals(m.getAspectName()) && "dataset".equals(m.getEntityType()))
-              .findFirst()
-              .orElseThrow(() -> new AssertionError("no dataset " + aspect + " emitted"));
-      assertEquals(
-          mcp.getChangeType(),
-          ChangeType.PATCH,
-          aspect + " must be patched, not overwritten, when usePatch is on");
+      for (String aspect : new String[] {"globalTags", "ownership", "datasetProperties"}) {
+        MetadataChangeProposal mcp =
+            job.toMcps(config).stream()
+                .filter(
+                    m -> aspect.equals(m.getAspectName()) && "dataset".equals(m.getEntityType()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("no dataset " + aspect + " emitted"));
+        assertEquals(
+            mcp.getChangeType(),
+            ChangeType.PATCH,
+            aspect + " must be patched, not overwritten, with usePatch=" + usePatch);
+      }
     }
   }
 
