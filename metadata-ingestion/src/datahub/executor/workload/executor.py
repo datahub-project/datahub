@@ -64,11 +64,11 @@ class WorkloadExecutor(Executor):
     and each progress text, against the secrets of the thread that calls `run`, also
     for progress the workload reports from its own threads. The report is converted
     to JSON-safe values first (a set becomes a list, a value JSON can't hold its
-    `str`), so every value in it is masked, and a set or such a value no longer stops
-    it from encoding. `outcome`, `details` and `error.details` are passed on as the
-    workload gave them, and the runner's own log lines are masked only where the
-    process installs the masking filter. The executor owns the runner. Thread-safe
-    when the reporter is.
+    `str`), so a set or such a value no longer stops it from encoding; then every
+    string value in it is masked, and its keys are kept as they are. `outcome`,
+    `details` and `error.details` are passed on as the workload gave them, and the
+    runner's own log lines are masked only where the process installs the masking
+    filter. The executor owns the runner. Thread-safe when the reporter is.
     """
 
     def __init__(
@@ -191,7 +191,18 @@ def _masked(result: WorkloadResult, masking: SecretMaskingFilter) -> WorkloadRes
     if result.logs is not None:
         update["logs"] = masking.mask_text(result.logs)
     if result.report is not None:
-        update["report"] = masking.mask_structure(
-            pydantic_core.to_jsonable_python(result.report, serialize_unknown=True)
+        update["report"] = _mask_values(
+            pydantic_core.to_jsonable_python(result.report, serialize_unknown=True),
+            masking,
         )
     return result.model_copy(update=update)
+
+
+def _mask_values(value: object, masking: SecretMaskingFilter) -> object:
+    if isinstance(value, str):
+        return masking.mask_text(value)
+    if isinstance(value, dict):
+        return {key: _mask_values(item, masking) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_mask_values(item, masking) for item in value]
+    return value

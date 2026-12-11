@@ -327,6 +327,18 @@ def test_a_secret_inside_a_set_in_the_report_is_masked() -> None:
     assert SECRET not in stored and "MY_PASSWORD" in stored
 
 
+def test_a_secret_inside_a_report_key_keeps_the_key_and_masks_the_value() -> None:
+    with task_secret_scope():
+        SecretRegistry.get_instance().register_secrets_batch({"MY_PASSWORD": "rows"})
+        result = _executor().run(
+            WorkloadRequest(task="ok", exec_id="exec-1", args={"text": "rows"})
+        )
+
+    assert result.report is not None
+    assert result.report["rows"] == 1
+    assert result.report["note"] != "rows" and "MY_PASSWORD" in result.report["note"]
+
+
 def test_progress_from_the_workloads_own_threads_is_masked() -> None:
     texts: List[str] = []
 
