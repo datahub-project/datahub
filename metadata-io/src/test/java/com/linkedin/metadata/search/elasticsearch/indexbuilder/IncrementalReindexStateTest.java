@@ -828,6 +828,45 @@ public class IncrementalReindexStateTest {
             .isEmpty());
   }
 
+  @Test
+  public void testPersistDualWriteDisabledMergeOnlyTransitionsFromCompleted() {
+    Map<String, String> completedMap =
+        new HashMap<>(
+            IncrementalReindexState.setPhase1State(
+                null,
+                ENTITY_INDEX,
+                NEXT_INDEX,
+                "datasetindex_v2_old",
+                1000L,
+                0L,
+                null,
+                true,
+                IncrementalReindexState.Status.COMPLETED));
+    IncrementalReindexState.persistDualWriteDisabledMerge(ENTITY_INDEX, null)
+        .apply(completedMap, null);
+    assertEquals(
+        IncrementalReindexState.getStatus(completedMap, ENTITY_INDEX),
+        java.util.Optional.of(IncrementalReindexState.Status.DUAL_WRITE_DISABLED));
+
+    Map<String, String> inProgressMap =
+        new HashMap<>(
+            IncrementalReindexState.setPhase1State(
+                null,
+                ENTITY_INDEX,
+                NEXT_INDEX,
+                "datasetindex_v2_old",
+                2000L,
+                0L,
+                null,
+                true,
+                IncrementalReindexState.Status.IN_PROGRESS));
+    IncrementalReindexState.persistDualWriteDisabledMerge(ENTITY_INDEX, null)
+        .apply(inProgressMap, null);
+    assertEquals(
+        IncrementalReindexState.getStatus(inProgressMap, ENTITY_INDEX),
+        java.util.Optional.of(IncrementalReindexState.Status.IN_PROGRESS));
+  }
+
   private static Map<String, String> timeseriesPhase1State(
       long reindexStart, long dualWriteStart, String oldBacking) {
     Map<String, String> phase1State =

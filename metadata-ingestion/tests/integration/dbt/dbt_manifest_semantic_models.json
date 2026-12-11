@@ -9710,7 +9710,14 @@
           "name": "payment_count",
           "filter": null,
           "alias": null
-        }
+        },
+        "input_measures": [
+          {
+            "name": "payment_count",
+            "filter": null,
+            "alias": null
+          }
+        ]
       },
       "filter": null,
       "metadata": null,
@@ -9754,7 +9761,19 @@
           "name": "payment_count",
           "filter": null,
           "alias": null
-        }
+        },
+        "input_measures": [
+          {
+            "name": "payment_amount",
+            "filter": null,
+            "alias": null
+          },
+          {
+            "name": "payment_count",
+            "filter": null,
+            "alias": null
+          }
+        ]
       },
       "filter": null,
       "metadata": null,
@@ -9795,6 +9814,13 @@
             "offset_to_grain": null,
             "alias": null,
             "filter": null
+          }
+        ],
+        "input_measures": [
+          {
+            "name": "payment_amount",
+            "filter": null,
+            "alias": null
           }
         ]
       },
