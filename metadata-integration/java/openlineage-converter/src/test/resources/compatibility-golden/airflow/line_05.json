@@ -290,18 +290,27 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b10-a4a7-cd7454722d0f",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "01936893-9751-7b10-a4a7-cd7454722d0f",
-    "customProperties" : {
-      "externalQuerySource" : "bigquery",
-      "externalQueryId" : "***_1732626332070201_3cff1da525a6e01f42e15d1dc755f7c2"
-    },
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1732626334626
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "01936893-9751-7b10-a4a7-cd7454722d0f"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1732626334626,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/externalQuerySource",
+    "value" : "bigquery"
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/externalQueryId",
+    "value" : "***_1732626332070201_3cff1da525a6e01f42e15d1dc755f7c2"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b10-a4a7-cd7454722d0f",
@@ -322,6 +331,7 @@
   "changeType" : "UPSERT",
   "aspect" : {
     "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,BQ,airflow),BQ.copy)",
-    "upstreamInstances" : [ ]
+    "upstreamInstances" : [ ],
+    "parentInstance" : "urn:li:dataProcessInstance:01936893-9751-7a91-a2a0-a51101a3970c"
   }
 } ]

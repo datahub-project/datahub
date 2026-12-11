@@ -74,14 +74,19 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:0192963f-929e-731b-a075-9bb14bf41d38",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "0192963f-929e-731b-a075-9bb14bf41d38",
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1729097588979
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "0192963f-929e-731b-a075-9bb14bf41d38"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1729097588979,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:0192963f-929e-731b-a075-9bb14bf41d38",

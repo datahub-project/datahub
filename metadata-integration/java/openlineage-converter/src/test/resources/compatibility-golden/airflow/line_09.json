@@ -64,7 +64,10 @@
       "path" : "/owners/urn:li:corpuser:***/TECHNICAL_OWNER//",
       "value" : {
         "owner" : "urn:li:corpuser:***",
-        "type" : "TECHNICAL_OWNER"
+        "type" : "TECHNICAL_OWNER",
+        "source" : {
+          "type" : "SERVICE"
+        }
       }
     } ]
   }
@@ -88,18 +91,27 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936894-494e-7b5c-938a-7b0fcc5f8eb9",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "01936894-494e-7b5c-938a-7b0fcc5f8eb9",
-    "customProperties" : {
-      "nominalEndTime" : "2024-11-26T13:06:08.846147Z",
-      "nominalStartTime" : "2024-11-26T13:06:08.846147Z"
-    },
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1732626369256
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "01936894-494e-7b5c-938a-7b0fcc5f8eb9"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1732626369256,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalEndTime",
+    "value" : "2024-11-26T13:06:08.846147Z"
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalStartTime",
+    "value" : "2024-11-26T13:06:08.846147Z"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936894-494e-7b5c-938a-7b0fcc5f8eb9",

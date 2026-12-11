@@ -76,14 +76,19 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:0192963f-c099-7dff-8d04-a90a16c16859",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "0192963f-c099-7dff-8d04-a90a16c16859",
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1729097615509
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "0192963f-c099-7dff-8d04-a90a16c16859"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1729097615509,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:0192963f-c099-7dff-8d04-a90a16c16859",
@@ -100,6 +105,7 @@
   "changeType" : "UPSERT",
   "aspect" : {
     "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(spark,shakespeare_on_spark,default),shakespeare_on_spark.adaptive_spark_plan)",
-    "upstreamInstances" : [ ]
+    "upstreamInstances" : [ ],
+    "parentInstance" : "urn:li:dataProcessInstance:0192963f-929e-731b-a075-9bb14bf41d38"
   }
 } ]

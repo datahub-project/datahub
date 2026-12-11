@@ -396,18 +396,27 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b3c-8f76-8ac6d0e5f8a3",
   "aspectName" : "dataProcessInstanceProperties",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "name" : "01936893-9751-7b3c-8f76-8ac6d0e5f8a3",
-    "customProperties" : {
-      "externalQuerySource" : "bigquery",
-      "externalQueryId" : "***_BQ_upload_2024_11_26T13_05_23_281750_00_00_34eb25f32cc5ebf55db94226de92832c"
-    },
-    "created" : {
-      "actor" : "urn:li:corpuser:datahub",
-      "time" : 1732626329606
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "01936893-9751-7b3c-8f76-8ac6d0e5f8a3"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1732626329606,
+      "actor" : "urn:li:corpuser:datahub"
     }
-  }
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/externalQuerySource",
+    "value" : "bigquery"
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/externalQueryId",
+    "value" : "***_BQ_upload_2024_11_26T13_05_23_281750_00_00_34eb25f32cc5ebf55db94226de92832c"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b3c-8f76-8ac6d0e5f8a3",
@@ -428,6 +437,7 @@
   "changeType" : "UPSERT",
   "aspect" : {
     "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,BQ,airflow),BQ.upload)",
-    "upstreamInstances" : [ ]
+    "upstreamInstances" : [ ],
+    "parentInstance" : "urn:li:dataProcessInstance:01936893-9751-7a91-a2a0-a51101a3970c"
   }
 } ]

@@ -33,23 +33,23 @@ being dropped is a visible decision rather than something nobody noticed.
 
 ### Run facets
 
-| Facet                      | Events | Status                                                               |
-| -------------------------- | ------ | -------------------------------------------------------------------- |
-| `parent`                   | 61     | Partial — becomes a job-to-job edge; the run-to-run link is not kept |
-| `processing_engine`        | 57     | Orchestrator, plus custom properties                                 |
-| `spark_properties`         | 41     | Custom properties                                                    |
-| `gcp_dataproc_spark`       | 32     | **Dropped**                                                          |
-| `airflow`                  | 26     | Custom properties                                                    |
-| `unknownSourceAttribute`   | 20     | Custom properties                                                    |
-| `nominalTime`              | 16     | DataProcessInstance custom properties                                |
-| `environment-properties`   | 9      | **Dropped**                                                          |
-| `spark_jobDetails`         | 8      | Custom properties                                                    |
-| `spark.logicalPlan`        | 7      | Custom properties                                                    |
-| `externalQuery`            | 3      | DataProcessInstance custom properties                                |
-| `airflowDagRun`            | 3      | **Dropped**                                                          |
-| `airflowState`             | 3      | **Dropped**                                                          |
-| `spark_applicationDetails` | 3      | **Dropped**                                                          |
-| `spark_unknown`            | 1      | **Dropped**                                                          |
+| Facet                      | Events | Status                                                              |
+| -------------------------- | ------ | ------------------------------------------------------------------- |
+| `parent`                   | 61     | DataProcessInstance `parentInstance`, linking the run to its parent |
+| `processing_engine`        | 57     | Orchestrator, plus custom properties                                |
+| `spark_properties`         | 41     | Custom properties                                                   |
+| `gcp_dataproc_spark`       | 32     | **Dropped**                                                         |
+| `airflow`                  | 26     | Custom properties                                                   |
+| `unknownSourceAttribute`   | 20     | Custom properties                                                   |
+| `nominalTime`              | 16     | DataProcessInstance custom properties                               |
+| `environment-properties`   | 9      | **Dropped**                                                         |
+| `spark_jobDetails`         | 8      | Custom properties                                                   |
+| `spark.logicalPlan`        | 7      | Custom properties                                                   |
+| `externalQuery`            | 3      | DataProcessInstance custom properties                               |
+| `airflowDagRun`            | 3      | **Dropped**                                                         |
+| `airflowState`             | 3      | **Dropped**                                                         |
+| `spark_applicationDetails` | 3      | **Dropped**                                                         |
+| `spark_unknown`            | 1      | **Dropped**                                                         |
 
 ### Job facets
 
@@ -116,7 +116,7 @@ Sound: dataset URNs resolve across four platforms from the namespace alone —
 `file,/files/temp/data.txt`, `hive,default.t1`. The DataFlow/DataJob hierarchy matches the
 producer's own — `(airflow,BQ,<cluster>)` with `BQ.upload`, `BQ.copy`, `BQ.download` beneath it —
 and each run gets a DataProcessInstance keyed on `runId` whose `parentTemplate` points at its
-DataJob. `dataJobInputOutput` is emitted as a patch with well-formed edges.
+DataJob and, when the event names a parent run, whose `parentInstance` points at that run. `dataJobInputOutput` is emitted as a patch with well-formed edges.
 
 Worth knowing:
 
