@@ -1,6 +1,8 @@
 package com.linkedin.gms.factory.entity;
 
 import com.datastax.oss.driver.api.core.CqlSession;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.config.CassandraConfiguration;
 import com.linkedin.metadata.config.EbeanConfiguration;
@@ -20,6 +22,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.util.StringUtils;
 
 @Slf4j
@@ -31,6 +34,12 @@ public class PrimaryStorageResolverFactory {
   @Autowired(required = false)
   @Nullable
   private MetricUtils metricUtils;
+
+  @Autowired(required = false)
+  private ObjectProvider<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  @Autowired(required = false)
+  private Environment environment;
 
   @Bean
   @Nonnull
@@ -95,9 +104,11 @@ public class PrimaryStorageResolverFactory {
     boolean distinctReadEndpoint = false;
     ReadPoolConfiguration readPool = ebeanConfiguration.getReadPool();
     if (readPool != null && readPool.isEnabled() && !readOnly) {
-      String readUrl =
-          StringUtils.hasText(readPool.getUrl()) ? readPool.getUrl() : ebeanConfiguration.getUrl();
-      distinctReadEndpoint = !readUrl.equals(ebeanConfiguration.getUrl());
+      distinctReadEndpoint =
+          JdbcConnectionCustomizers.isDistinctReadEndpoint(
+              ebeanConfiguration,
+              environment,
+              JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
     }
     PrimaryStorageRegistry registry = new PrimaryStorageRegistry(distinctReadEndpoint);
     registry.register(StorageTarget.PRIMARY, primaryServer);

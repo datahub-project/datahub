@@ -8,6 +8,8 @@ import static org.testng.Assert.assertTrue;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
+import com.linkedin.gms.factory.common.SqlSetupIamUserContext;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandler;
 import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.ebean.Database;
@@ -16,7 +18,10 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import javax.annotation.Nonnull;
 import javax.sql.DataSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -518,5 +523,109 @@ public class CreateUsersStepTest {
     } catch (Exception e) {
       assertTrue(e instanceof SQLException);
     }
+  }
+
+  @Test
+  public void testCreateIamUserDelegatesToCustomHandlerAndStillGrantsPrivileges()
+      throws SQLException {
+    SqlSetupArgs pgIamArgs =
+        new SqlSetupArgs(
+            true,
+            true,
+            true,
+            true,
+            true,
+            DatabaseType.POSTGRES,
+            false,
+            "datahub_cdc",
+            "datahub_cdc",
+            "sa@proj.iam",
+            null,
+            "localhost",
+            5432,
+            "datahub",
+            "public",
+            false,
+            null);
+
+    AtomicBoolean handlerCalled = new AtomicBoolean(false);
+    SqlSetupIamUserHandler handler =
+        new SqlSetupIamUserHandler() {
+          @Override
+          public boolean supports(@Nonnull SqlSetupIamUserContext context) {
+            return context.dbType() == DatabaseType.POSTGRES
+                && "jdbc:postgresql:///datahub?custom=1".equals(context.jdbcUrl());
+          }
+
+          @Override
+          public void ensureIamUser(
+              @Nonnull Connection connection, @Nonnull SqlSetupIamUserContext context) {
+            assertEquals(context.username(), "sa@proj.iam");
+            assertEquals(context.databaseName(), "datahub");
+            handlerCalled.set(true);
+          }
+        };
+
+    CreateUsersStep step =
+        CreateUsersStep.create(
+            mockDatabase, pgIamArgs, "jdbc:postgresql:///datahub?custom=1", null, List.of(handler));
+    SqlSetupResult result = new SqlSetupResult();
+    step.createIamUser(pgIamArgs, result);
+
+    assertTrue(handlerCalled.get());
+    assertEquals(result.getUsersCreated(), 1);
+    // Only GRANT ALL PRIVILEGES ON DATABASE is executed (no GRANT rds_iam)
+    verify(mockConnection, times(1)).prepareStatement(contains("GRANT ALL PRIVILEGES ON DATABASE"));
+    verify(mockConnection, never()).prepareStatement(contains("rds_iam"));
+  }
+
+  @Test(expectedExceptions = IllegalStateException.class)
+  public void testCreateIamUserMultipleHandlersFailFast() throws SQLException {
+    SqlSetupArgs pgIamArgs =
+        new SqlSetupArgs(
+            true,
+            true,
+            true,
+            true,
+            true,
+            DatabaseType.POSTGRES,
+            false,
+            "datahub_cdc",
+            "datahub_cdc",
+            "sa@proj.iam",
+            null,
+            "localhost",
+            5432,
+            "datahub",
+            "public",
+            false,
+            null);
+
+    SqlSetupIamUserHandler h1 =
+        new SqlSetupIamUserHandler() {
+          @Override
+          public boolean supports(@Nonnull SqlSetupIamUserContext context) {
+            return true;
+          }
+
+          @Override
+          public void ensureIamUser(
+              @Nonnull Connection connection, @Nonnull SqlSetupIamUserContext context) {}
+        };
+    SqlSetupIamUserHandler h2 =
+        new SqlSetupIamUserHandler() {
+          @Override
+          public boolean supports(@Nonnull SqlSetupIamUserContext context) {
+            return true;
+          }
+
+          @Override
+          public void ensureIamUser(
+              @Nonnull Connection connection, @Nonnull SqlSetupIamUserContext context) {}
+        };
+
+    CreateUsersStep step =
+        CreateUsersStep.create(mockDatabase, pgIamArgs, null, null, List.of(h1, h2));
+    step.createIamUser(pgIamArgs, new SqlSetupResult());
   }
 }

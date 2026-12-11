@@ -3,6 +3,10 @@ package com.linkedin.datahub.upgrade.sqlsetup.config;
 import com.linkedin.datahub.upgrade.sqlsetup.SqlSetup;
 import com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgs;
 import com.linkedin.gms.factory.auth.SystemAuthenticationFactory;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandler;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandlers;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.metadata.config.postgres.JdbcUrlParser;
@@ -15,6 +19,7 @@ import javax.annotation.Nonnull;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -62,6 +67,12 @@ public class SqlSetupConfig {
    */
   @Autowired(required = false)
   private ConfigurationProvider configurationProvider;
+
+  @Autowired(required = false)
+  private ObjectProvider<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  @Autowired(required = false)
+  private ObjectProvider<SqlSetupIamUserHandler> sqlSetupIamUserHandlers;
 
   @Bean(name = "systemOperationContext")
   @ConditionalOnMissingBean
@@ -265,7 +276,13 @@ public class SqlSetupConfig {
         pg.setKafkaConfiguration(configurationProvider.getKafka());
       }
     }
-    return new SqlSetup(ebeanServer, setupArgs);
+    return SqlSetup.create(
+        ebeanServer,
+        setupArgs,
+        ebeanUrl,
+        environment,
+        JdbcConnectionCustomizers.load(jdbcConnectionCustomizers),
+        SqlSetupIamUserHandlers.load(sqlSetupIamUserHandlers));
   }
 
   @Bean(name = "sqlSetupCassandra")

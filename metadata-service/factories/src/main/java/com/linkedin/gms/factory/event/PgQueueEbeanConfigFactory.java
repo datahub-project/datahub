@@ -4,6 +4,9 @@ import static com.linkedin.gms.factory.common.LocalEbeanConfigFactory.getListene
 
 import com.linkedin.gms.factory.common.CrossCloudIamUtils;
 import com.linkedin.gms.factory.common.EbeanPoolDefaults;
+import com.linkedin.gms.factory.common.JdbcConnectionContext;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
 import com.linkedin.metadata.config.messaging.KafkaMessagingDisabled;
 import com.linkedin.metadata.queue.ebean.EbeanPgQueueTopic;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -12,12 +15,15 @@ import io.ebean.config.DatabaseConfig;
 import io.ebean.datasource.DataSourceConfig;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 /**
  * Dedicated Ebean {@link Database} for the PostgreSQL queue store. Lives on its own connection pool
@@ -106,6 +112,12 @@ public class PgQueueEbeanConfigFactory {
   @Value("${INSTANCE_CONNECTION_NAME:#{null}}")
   private String instanceConnectionName;
 
+  @Autowired(required = false)
+  private ObjectProvider<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  @Autowired(required = false)
+  private Environment environment;
+
   @Bean("pgQueueDataSourceConfig")
   public DataSourceConfig buildDataSourceConfig(MetricUtils metricUtils) {
     return buildDataSourceConfig(url, metricUtils);
@@ -116,12 +128,15 @@ public class PgQueueEbeanConfigFactory {
 
     boolean shouldUseIam = useIamAuth || postgresUseIamAuth;
 
-    CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
-        CrossCloudIamUtils.configureCrossCloudIam(
+    JdbcConnectionContext context =
+        new JdbcConnectionContext(
+            JdbcConnectionCustomizer.PoolRole.PG_QUEUE,
             dataSourceUrl,
             driver,
             shouldUseIam,
             cloudProvider,
+            false,
+            environment,
             awsRegion,
             awsAccessKeyId,
             awsSecretAccessKey,
@@ -130,8 +145,12 @@ public class PgQueueEbeanConfigFactory {
             gcpProject,
             instanceConnectionName);
 
+    CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
+        JdbcConnectionCustomizers.resolve(
+            context, JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
+
     dataSourceConfig.setUsername(username);
-    dataSourceConfig.setPassword(password);
+    dataSourceConfig.setPassword(crossCloudConfig.clearPassword ? "" : password);
     dataSourceConfig.setUrl(crossCloudConfig.url);
     dataSourceConfig.setDriver(crossCloudConfig.driver);
     dataSourceConfig.setMinConnections(minConnections);

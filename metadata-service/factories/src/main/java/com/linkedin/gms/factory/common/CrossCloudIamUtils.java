@@ -13,11 +13,26 @@ public class CrossCloudIamUtils {
     public final String driver;
     public final String url;
     public final Map<String, String> customProperties;
+    public final boolean clearPassword;
 
     public CrossCloudConfig(String driver, String url, Map<String, String> customProperties) {
       this.driver = driver;
       this.url = url;
       this.customProperties = customProperties;
+      this.clearPassword = false;
+    }
+
+    private CrossCloudConfig(
+        String driver, String url, Map<String, String> customProperties, boolean clearPassword) {
+      this.driver = driver;
+      this.url = url;
+      this.customProperties = customProperties;
+      this.clearPassword = clearPassword;
+    }
+
+    public static CrossCloudConfig of(
+        String driver, String url, Map<String, String> customProperties, boolean clearPassword) {
+      return new CrossCloudConfig(driver, url, customProperties, clearPassword);
     }
   }
 

@@ -1,12 +1,14 @@
 package com.linkedin.gms.factory.entity;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
 import com.linkedin.gms.factory.common.LocalEbeanConfigFactory;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.config.EbeanConfiguration;
@@ -48,7 +50,9 @@ public class EbeanReadPoolConfigFactoryTest {
     when(configurationProvider.getEbean()).thenReturn(ebeanConfiguration);
 
     DataSourceConfig built = new DataSourceConfig();
-    when(localEbeanConfigFactory.buildDataSourceConfig(any(), isNull())).thenReturn(built);
+    when(localEbeanConfigFactory.buildDataSourceConfig(
+            any(), eq(JdbcConnectionCustomizer.PoolRole.READ_POOL), eq(true), isNull()))
+        .thenReturn(built);
 
     DataSourceConfig readConfig = factory.ebeanReadPoolDataSourceConfig(new DataSourceConfig());
 
@@ -73,7 +77,11 @@ public class EbeanReadPoolConfigFactoryTest {
     when(configurationProvider.getEbean()).thenReturn(ebeanConfiguration);
 
     DataSourceConfig built = new DataSourceConfig();
-    when(localEbeanConfigFactory.buildDataSourceConfig("jdbc:mysql://replica:3306/datahub", null))
+    when(localEbeanConfigFactory.buildDataSourceConfig(
+            eq("jdbc:mysql://replica:3306/datahub"),
+            eq(JdbcConnectionCustomizer.PoolRole.READ_POOL),
+            eq(false),
+            isNull()))
         .thenReturn(built);
 
     DataSourceConfig readConfig = factory.ebeanReadPoolDataSourceConfig(new DataSourceConfig());

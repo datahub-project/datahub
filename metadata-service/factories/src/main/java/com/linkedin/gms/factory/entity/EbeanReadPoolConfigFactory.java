@@ -1,5 +1,7 @@
 package com.linkedin.gms.factory.entity;
 
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
 import com.linkedin.gms.factory.common.LocalEbeanConfigFactory;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.config.ReadPoolConfiguration;
@@ -11,11 +13,13 @@ import io.ebean.datasource.DataSourceConfig;
 import java.util.Objects;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.util.StringUtils;
 
 @Slf4j
@@ -28,6 +32,12 @@ public class EbeanReadPoolConfigFactory {
 
   @Autowired private ConfigurationProvider configurationProvider;
 
+  @Autowired(required = false)
+  private ObjectProvider<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  @Autowired(required = false)
+  private Environment environment;
+
   @Bean("ebeanReadPoolDataSourceConfig")
   @ConditionalOnProperty(prefix = "ebean.readPool", name = "enabled", havingValue = "true")
   @Nonnull
@@ -37,13 +47,15 @@ public class EbeanReadPoolConfigFactory {
         Objects.requireNonNull(
             configurationProvider.getEbean().getReadPool(),
             "ebean.readPool must be configured in application.yaml");
+    boolean urlInheritedFromPrimary = !StringUtils.hasText(readPool.getUrl());
     String readUrl =
-        StringUtils.hasText(readPool.getUrl())
-            ? readPool.getUrl()
-            : configurationProvider.getEbean().getUrl();
+        urlInheritedFromPrimary ? configurationProvider.getEbean().getUrl() : readPool.getUrl();
     DataSourceConfig readConfig =
         localEbeanConfigFactory.buildDataSourceConfig(
-            readUrl, null); // metric listener name set below
+            readUrl,
+            JdbcConnectionCustomizer.PoolRole.READ_POOL,
+            urlInheritedFromPrimary,
+            null); // metric listener name set below
     if (readPool.getMinConnections() > 0) {
       readConfig.setMinConnections((int) readPool.getMinConnections());
     }
@@ -64,7 +76,11 @@ public class EbeanReadPoolConfigFactory {
     }
     readConfig.setReadOnly(true);
     readConfig.setAutoCommit(true);
-    boolean distinctEndpoint = !readUrl.equals(configurationProvider.getEbean().getUrl());
+    boolean distinctEndpoint =
+        JdbcConnectionCustomizers.isDistinctReadEndpoint(
+            configurationProvider.getEbean(),
+            environment,
+            JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
     if (distinctEndpoint) {
       log.info("Ebean READ pool configured for distinct endpoint: {}", readUrl);
     } else {

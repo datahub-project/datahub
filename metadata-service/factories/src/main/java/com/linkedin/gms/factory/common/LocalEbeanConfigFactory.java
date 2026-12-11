@@ -8,11 +8,13 @@ import io.ebean.datasource.DataSourcePoolListener;
 import java.sql.Connection;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 
 @Slf4j
@@ -94,6 +96,12 @@ public class LocalEbeanConfigFactory {
   @Qualifier("defaultAwsCredentialsProvider")
   private AwsCredentialsProvider defaultAwsCredentialsProvider;
 
+  @Autowired(required = false)
+  private ObjectProvider<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  @Autowired(required = false)
+  private Environment environment;
+
   public static DataSourcePoolListener getListenerToTrackCounts(
       MetricUtils metricUtils, String metricName) {
     final String counterName = "ebeans_connection_pool_size_" + metricName;
@@ -119,17 +127,29 @@ public class LocalEbeanConfigFactory {
   }
 
   public DataSourceConfig buildDataSourceConfig(String dataSourceUrl, MetricUtils metricUtils) {
+    return buildDataSourceConfig(
+        dataSourceUrl, JdbcConnectionCustomizer.PoolRole.PRIMARY, false, metricUtils);
+  }
+
+  public DataSourceConfig buildDataSourceConfig(
+      String dataSourceUrl,
+      JdbcConnectionCustomizer.PoolRole poolRole,
+      boolean urlInheritedFromPrimary,
+      MetricUtils metricUtils) {
     DataSourceConfig dataSourceConfig = new DataSourceConfig();
 
-    // Configure cross-cloud IAM authentication
+    // Configure cross-cloud IAM authentication (with extension customizers evaluated first)
     boolean shouldUseIam = useIamAuth || postgresUseIamAuth;
 
-    CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
-        CrossCloudIamUtils.configureCrossCloudIam(
+    JdbcConnectionContext context =
+        new JdbcConnectionContext(
+            poolRole,
             dataSourceUrl,
             ebeanDatasourceDriver,
             shouldUseIam,
             cloudProvider,
+            urlInheritedFromPrimary,
+            environment,
             awsRegion,
             awsAccessKeyId,
             awsSecretAccessKey,
@@ -138,8 +158,12 @@ public class LocalEbeanConfigFactory {
             gcpProject,
             instanceConnectionName);
 
+    CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
+        JdbcConnectionCustomizers.resolve(
+            context, JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
+
     dataSourceConfig.setUsername(ebeanDatasourceUsername);
-    dataSourceConfig.setPassword(ebeanDatasourcePassword);
+    dataSourceConfig.setPassword(crossCloudConfig.clearPassword ? "" : ebeanDatasourcePassword);
     dataSourceConfig.setUrl(
         JdbcUrlParser.applyPostgresMetadataSchema(crossCloudConfig.url, postgresMetadataSchema));
     dataSourceConfig.setDriver(crossCloudConfig.driver);
