@@ -158,10 +158,12 @@ such as `/tmp/datahub/uv-cache`. The `uv` cache then sits on the same volume as 
 
 Set `readonly_root_filesystem` on the
 [`remote-ingestion-executor`](https://github.com/acryldata/datahub-terraform-modules/tree/main/remote-ingestion-executor)
-module:
+module, version `v2.4.0` or later:
 
 ```hcl
 module "datahub_remote_executor" {
+  source = "git::https://github.com/acryldata/datahub-terraform-modules.git//remote-ingestion-executor?ref=v2.4.0"
+
   # ... existing inputs ...
 
   readonly_root_filesystem = true
