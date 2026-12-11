@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import URL, make_url
 
+from datahub.ingestion.connection_registry.address_grammar import could_name_a_server
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
@@ -14,7 +15,6 @@ from datahub.ingestion.connection_registry.claims import (
 )
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
-    could_name_a_server,
     make_connection_key,
     redshift_openlineage_namespace,
 )

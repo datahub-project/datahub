@@ -1,0 +1,513 @@
+"""The grammar of the connection addresses the registry reads, and its parser.
+
+Every client that names a server (a recipe's ``host_port``, a SQLAlchemy URI, a JDBC
+URL, a Tableau ``hostName``, an OpenLineage namespace) writes it in one of these
+dialects. Each production below has one parser function of the same name, so a rule is
+changed in one place, and ``namespace_test_vectors.json`` pins them.
+
+Dialects, after an optional ``jdbc:`` prefix::
+
+    address       = oracle-thin / sql-server / uri / bare
+    uri           = scheme "://" body
+    bare          = body                        ; no scheme: host[:port] and a tail
+    scheme        = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )   ; RFC 3986
+    body          = [ user-info "@" ] authority tail
+    authority     = *( not-delimiter )          ; ends at the first / ? # ;
+    tail          = [ ( "/" / "?" / "#" / ";" ) *CHAR ]
+
+    sql-server    = ( "sqlserver" / "jtds:sqlserver" ) "://" [ server-name ]
+                    [ "/" database ]            ; jTDS only
+                    *( ";" property ) [ ";" ]
+    server-name   = host [ "\\" instance ] [ ":" port ]
+    property      = *SP name *SP "=" ( braced / plain )
+    name          = ALPHA *( ALPHA / DIGIT / "_" / "." )
+    braced        = "{" *( not-"}" / "}}" ) "}"  ; "}}" is a literal "}"
+    plain         = *( not-";{}" )
+
+    oracle-thin   = "oracle:thin:" [ user-info ] "@"
+                    ( "(" descriptor / [ "//" ] host [ ":" port ] *CHAR )
+
+The parts a key is built from::
+
+    server-list   = server *( "," server )
+    server        = host [ ":" port ]
+    host          = name-chars [ "\\" name-chars ] / "[" ipv6-chars "]"
+    port          = 1*5DIGIT
+
+User info is the one part the grammars cannot delimit. Drivers end it at the last
+``@`` before the query or properties; a URL parser ends it at the last ``@`` before the
+first ``/``. A password written with an unencoded ``@``, ``/``, ``?``, ``#`` or ``;``
+makes those readings differ, and the part one of them takes for the host is then a
+piece of the password. So the reader parses every reading the address allows
+(``readings``) and names a server only when they agree. An ``@`` that the parse tree
+places in the value of an identity parameter (``user=me@corp.com``,
+``principal=hive/_HOST@REALM``) is the parameter's, not the end of user info.
+
+Nothing here puts an address into a message: an address can carry credentials.
+"""
+
+import ipaddress
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+# Taken off the ends of an address, and allowed around a property or parameter name.
+# Spelled out: Python's str.strip() and \s take in Unicode spaces Java's do not.
+SPACE = " \t\n\r\x0b\x0c"
+JDBC_PREFIX = "jdbc:"
+ORACLE_THIN_PREFIX = "oracle:thin:"
+SQL_SERVER_SCHEMES = ("sqlserver", "jtds:sqlserver")
+_JTDS_SCHEME = "jtds:sqlserver"
+
+# Never part of a host: controls, and every Unicode space.
+_NOT_HOST = frozenset(
+    [chr(c) for c in range(0x00, 0x21)]
+    + [chr(c) for c in range(0x7F, 0xA1)]
+    + [" ", *(chr(c) for c in range(0x2000, 0x200B))]
+    + [" ", " ", " ", " ", "　", "﻿"]
+)
+# URL and connection-string syntax: a host holding one is an address this module did not
+# take apart as intended, and could carry credentials.
+_HOST_SYNTAX = frozenset("@/?#;=()%&,:[]\\'\"<>{}|^`*+!$~")
+_IPV6_CHARS = frozenset("0123456789abcdef:.")
+_DIGITS = frozenset("0123456789")
+_ALPHA = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+_SCHEME_CHARS = _ALPHA | _DIGITS | frozenset("+-.")
+_PROPERTY_NAME_CHARS = _ALPHA | _DIGITS | frozenset("_.")
+_AUTHORITY_END = frozenset("/?#;")
+# Where a parameter starts, in a query, a path or JDBC properties.
+_PARAMETER_START = frozenset("?&;,(/#")
+# Ends an identity parameter's value.
+_PARAMETER_VALUE_END = frozenset("?&;,(#@")
+# Parameters whose value legitimately holds an @: a user name that is an email address,
+# or a Kerberos principal. Any other could be an unencoded password that holds "=".
+_IDENTITY_PARAMETERS = frozenset(
+    {
+        "user",
+        "username",
+        "uid",
+        "userid",
+        "principal",
+        "krbprincipal",
+        "kerberosprincipal",
+    }
+)
+_ORACLE_HOST_END = frozenset(":/?#;@")
+
+
+class UnreadableAddress(ValueError):
+    """An address whose server cannot be read: malformed, or written so that user info
+    and host cannot be told apart. Never put the address in the message: it can carry
+    credentials."""
+
+
+@dataclass(frozen=True)
+class Server:
+    """One ``server`` of a ``server-list``."""
+
+    host: str
+    port: Optional[int]
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One way to split ``body`` into user info, authority and tail."""
+
+    user_info_end: int  # where the authority starts; 0 when there is no user info
+    authority: str
+    tail: str
+
+    @property
+    def has_user_info(self) -> bool:
+        return self.user_info_end > 0
+
+
+# --- server-list --------------------------------------------------------------------
+
+
+def _name_end(text: str, start: int) -> int:
+    """The end of the ``name-chars`` run at ``start``."""
+    i = start
+    while i < len(text) and text[i] not in _NOT_HOST and text[i] not in _HOST_SYNTAX:
+        i += 1
+    return i
+
+
+def _host_end(text: str, start: int) -> int:
+    """The end of the ``host`` at ``start``, or -1 when none starts there."""
+    if start < len(text) and text[start] == "[":
+        i = start + 1
+        while i < len(text) and text[i] in _IPV6_CHARS:
+            i += 1
+        if i == start + 1 or i >= len(text) or text[i] != "]":
+            return -1
+        return i + 1
+    end = _name_end(text, start)
+    if end == start:
+        return -1
+    if end < len(text) and text[end] == "\\":
+        instance_end = _name_end(text, end + 1)
+        if instance_end > end + 1:
+            return instance_end
+    return end
+
+
+def server_list(text: str) -> Optional[List[Server]]:
+    """``text`` read as a ``server-list``, or None when it is not one."""
+    servers: List[Server] = []
+    i = 0
+    while True:
+        host_end = _host_end(text, i)
+        if host_end == -1:
+            return None
+        port: Optional[int] = None
+        j = host_end
+        if j < len(text) and text[j] == ":":
+            k = j + 1
+            while k < len(text) and text[k] in _DIGITS and k - j <= 5:
+                k += 1
+            if k == j + 1 or k - j > 6:
+                return None
+            port = int(text[j + 1 : k])
+            j = k
+        servers.append(Server(text[i:host_end], port))
+        if j == len(text):
+            return servers
+        if text[j] != ",":
+            return None
+        i = j + 1
+
+
+def is_ipv6(text: str) -> bool:
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def could_name_a_server(text: str) -> bool:
+    """Whether ``text`` could name a server under any address grammar a key accepts: a
+    host with an optional port, a SQL Server ``host\\instance``, a host list, or an
+    IPv6 literal with or without its brackets."""
+    return is_ipv6(text) or server_list(text) is not None
+
+
+# --- scheme -------------------------------------------------------------------------
+
+
+def split_scheme(text: str) -> Tuple[Optional[str], str]:
+    """The ``scheme``, lowercased, and what follows its ``://``; no scheme when the part
+    before the first ``://`` is not one (a password or a query value that holds
+    ``://``). jTDS's ``jtds:sqlserver`` is the one scheme with a colon left here:
+    ``jdbc:`` and ``oracle:thin:`` are taken off before."""
+    sep = text.find("://")
+    if sep == -1:
+        return None, text
+    prefix, rest = text[:sep], text[sep + 3 :]
+    if not prefix:
+        raise UnreadableAddress("an address with an empty scheme")
+    if (prefix[0] in _ALPHA and all(c in _SCHEME_CHARS for c in prefix)) or (
+        prefix.lower() == _JTDS_SCHEME
+    ):
+        return prefix.lower(), rest
+    return None, text
+
+
+# --- body ---------------------------------------------------------------------------
+
+
+def _first_of(text: str, chars: frozenset, start: int = 0) -> int:
+    for i in range(start, len(text)):
+        if text[i] in chars:
+            return i
+    return len(text)
+
+
+def driver_reading(body: str) -> Reading:
+    """The reading drivers use: user info ends at the last ``@`` before the query or
+    properties (``?``, ``#`` or ``;``), not at the first ``/``: passwords written
+    unencoded often hold ``/``."""
+    head_end = _first_of(body, frozenset("?#;"))
+    user_info_end = body.rfind("@", 0, head_end) + 1
+    authority_end = _first_of(body, _AUTHORITY_END, user_info_end)
+    return Reading(
+        user_info_end, body[user_info_end:authority_end], body[authority_end:]
+    )
+
+
+def url_parser_host(body: str, semicolon_ends_authority: bool) -> Optional[str]:
+    """The host a URL parser reads from ``body``, lowercased: user info ends at the last
+    ``@`` before the first ``/``, ``?`` or ``#``. None when there is no host, or when the
+    port it would read is not a number: no driver could reach that server, so it is no
+    reading of the address. Without a scheme, ``;`` starts the properties."""
+    if semicolon_ends_authority:
+        body = body[: _first_of(body, frozenset(";"))]
+    netloc = body[: _first_of(body, frozenset("/?#"))]
+    host = netloc[netloc.rfind("@") + 1 :]
+    if host.startswith("["):
+        close = host.find("]")
+        if close == -1:
+            host, port = "", ""
+        else:
+            host, port = host[1:close], host[close + 1 :]
+            port = port[1:] if port.startswith(":") else port
+    else:
+        colon = host.find(":")
+        host, port = (host, "") if colon == -1 else (host[:colon], host[colon + 1 :])
+    if port and not all(c in _DIGITS for c in port):
+        return None
+    return host.lower() or None
+
+
+def identity_parameter_ats(tail: str) -> frozenset:
+    """Positions in ``tail`` of each ``@`` that is part of an identity parameter's
+    value: a ``name = value`` that starts at a parameter delimiter (or at the start),
+    whose name is an identity parameter, and whose value runs to that ``@``."""
+    ats = set()
+    starts = [-1] + [i for i, c in enumerate(tail) if c in _PARAMETER_START]
+    for start in starts:
+        i = start + 1
+        while i < len(tail) and tail[i] in SPACE:
+            i += 1
+        name_start = i
+        while i < len(tail) and tail[i] in _ALPHA:
+            i += 1
+        if tail[name_start:i].lower() not in _IDENTITY_PARAMETERS:
+            continue
+        while i < len(tail) and tail[i] in SPACE:
+            i += 1
+        if i >= len(tail) or tail[i] != "=":
+            continue
+        i = _first_of(tail, _PARAMETER_VALUE_END, i + 1)
+        if i < len(tail) and tail[i] == "@":
+            ats.add(i)
+    return frozenset(ats)
+
+
+def tail_at_is_ambiguous(tail: str, after_user_info: bool) -> bool:
+    """Whether an ``@`` in the tail starts a competing reading, one in which user info
+    runs to it: a password holding ``@`` and then ``?``, ``#`` or ``;`` unencoded. After
+    user info, any further ``@`` does. So does one in a query that starts right after
+    the host, where ``user:1234?k=v@host`` would otherwise pass for a host and port.
+    Otherwise only an ``@`` the parse places in an identity parameter's value is the
+    parameter's."""
+    if "@" not in tail:
+        return False
+    if after_user_info or tail[0] in "?#":
+        return True
+    explained = identity_parameter_ats(tail)
+    return any(c == "@" and i not in explained for i, c in enumerate(tail))
+
+
+def _host_of_authority(authority: str) -> str:
+    if authority.startswith("["):
+        return authority[1 : authority.find("]")].lower()
+    if authority.count(":") > 1:
+        return authority.lower()
+    return authority.partition(":")[0].lower()
+
+
+def uri_authority(scheme: Optional[str], body: str) -> str:
+    """The authority of a ``uri`` or ``bare`` address, once its readings agree."""
+    reading = driver_reading(body)
+    if tail_at_is_ambiguous(reading.tail, reading.has_user_info):
+        raise UnreadableAddress("ambiguous user info in an address")
+    if "@" in body:
+        other = url_parser_host(body, semicolon_ends_authority=scheme is None)
+        if other is not None and other != _host_of_authority(reading.authority):
+            raise UnreadableAddress("user info and host cannot be told apart")
+    return reading.authority
+
+
+def abs_authority(body: str) -> Optional[str]:
+    """The authority of an Azure storage address, ``container@account.host``: there the
+    ``@`` is part of the authority, not the end of user info. None when an ``@`` in the
+    tail could end user info instead."""
+    end = _first_of(body, _AUTHORITY_END)
+    if tail_at_is_ambiguous(body[end:], after_user_info=False):
+        return None
+    return body[:end]
+
+
+# --- sql-server ---------------------------------------------------------------------
+
+
+def _braced_end(text: str, start: int) -> int:
+    """The end of the ``braced`` value at ``start`` (a ``{``), or -1."""
+    i = start + 1
+    while True:
+        while i < len(text) and text[i] != "}":
+            i += 1
+        if i + 1 < len(text) and text[i + 1] == "}":
+            i += 2
+            continue
+        return i + 1 if i < len(text) else -1
+
+
+def _properties(text: str, start: int) -> Optional[Dict[str, str]]:
+    """``*( ";" property ) [ ";" ]`` from ``start`` to the end of ``text``, by name
+    lowercased (a later one wins, as for the driver); None when ``text`` is not that."""
+    properties: Dict[str, str] = {}
+    i = start
+    while i < len(text):
+        if text[i] != ";":
+            return None
+        i += 1
+        if i == len(text):
+            return properties
+        j = i
+        while j < len(text) and text[j] in SPACE:
+            j += 1
+        if j >= len(text) or text[j] not in _ALPHA:
+            return None
+        while j < len(text) and text[j] in _PROPERTY_NAME_CHARS:
+            j += 1
+        while j < len(text) and text[j] in SPACE:
+            j += 1
+        if j >= len(text) or text[j] != "=":
+            return None
+        name = text[i:j].strip(SPACE)
+        j += 1
+        if j < len(text) and text[j] == "{":
+            end = _braced_end(text, j)
+            if end == -1:
+                return None
+            value = text[j + 1 : end - 1].replace("}}", "}")
+        else:
+            end = _first_of(text, frozenset(";{}"), j)
+            if end < len(text) and text[end] != ";":
+                return None
+            value = text[j:end]
+        properties[name.lower()] = value
+        i = end
+    return properties
+
+
+def sql_server_authority(jtds: bool, body: str) -> str:
+    """The server of a ``sql-server`` address, with the instance and port its
+    properties name folded in, the form a named instance is claimed by:
+    ``host\\instance:port``. Neither grammar has user info, so an ``@`` before the
+    properties is malformed; one in a property value (``user=me@corp.com``,
+    ``serverSpn=MSSQLSvc/host@REALM``) is ordinary."""
+    server_end = _first_of(body, frozenset(";/") if jtds else frozenset(";"))
+    server = body[:server_end]
+    if any(c in "@?#/" or c in _NOT_HOST for c in server):
+        raise UnreadableAddress("malformed server in a SQL Server address")
+    properties_start = server_end
+    if jtds and server_end < len(body) and body[server_end] == "/":
+        # [ "/" database ]
+        properties_start = _first_of(body, frozenset(";/?#@"), server_end + 1)
+    properties = _properties(body, properties_start)
+    if properties is None:
+        # Such as user:1234;password: the part taken for host and port can be
+        # credentials.
+        raise UnreadableAddress("malformed properties in a SQL Server address")
+    if not server:
+        server = properties.get("servername") or properties.get("server") or ""
+        if not server:
+            raise UnreadableAddress("no server in a SQL Server address")
+    if is_ipv6(server):
+        server = f"[{server}]"
+    host, instance, port = _server_name(server)
+    instance = instance or properties.get("instancename") or properties.get("instance")
+    if instance and host.startswith("["):
+        # Dropping the instance would name another server.
+        raise UnreadableAddress("named instance on an IPv6 server")
+    port = port or properties.get("portnumber") or properties.get("port")
+    authority = (
+        host + (f"\\{instance}" if instance else "") + (f":{port}" if port else "")
+    )
+    if any(c in "@?#/;{}" or c in _NOT_HOST for c in authority):
+        raise UnreadableAddress("malformed server in a SQL Server address")
+    return authority
+
+
+def _server_name(text: str) -> Tuple[str, Optional[str], Optional[str]]:
+    """``server-name`` read as host, instance and port."""
+    if text.startswith("["):
+        close = text.find("]")
+        if close == -1:
+            raise UnreadableAddress("malformed server in a SQL Server address")
+        host_end = close + 1
+    else:
+        host_end = _first_of(text, frozenset(":\\[]"))
+        if host_end == 0:
+            raise UnreadableAddress("malformed server in a SQL Server address")
+    host, rest = text[:host_end], text[host_end:]
+    instance: Optional[str] = None
+    if rest.startswith("\\"):
+        instance_end = _first_of(rest, frozenset(":\\"), 1)
+        instance = rest[1:instance_end]
+        if not instance:
+            raise UnreadableAddress("malformed server in a SQL Server address")
+        rest = rest[instance_end:]
+    port: Optional[str] = None
+    if rest.startswith(":"):
+        port = rest[1:]
+        if not port or not all(c in _DIGITS for c in port):
+            raise UnreadableAddress("malformed server in a SQL Server address")
+        rest = ""
+    if rest:
+        raise UnreadableAddress("malformed server in a SQL Server address")
+    return host, instance, port
+
+
+# --- oracle-thin --------------------------------------------------------------------
+
+
+def oracle_thin_authority(body: str) -> str:
+    """The host and port of an ``oracle-thin`` body: ``[user/password]@host:port:SID``
+    or ``[user/password]@//host[:port]/service``. A TNS descriptor can list several
+    addresses, so it gets none rather than one picked at random. The driver requires the
+    ``@`` before the host; without one ahead of any parameters the body may be just
+    ``user/password``, so it gets none. Empty when there is none."""
+    reading = driver_reading(body)
+    if not reading.has_user_info:
+        return ""
+    rest = body[reading.user_info_end :]
+    rest = rest[2:] if rest.startswith("//") else rest
+    if rest.startswith("("):
+        return ""
+    host_end = _first_of(rest, _ORACLE_HOST_END)
+    if host_end == 0:
+        return ""
+    end = host_end
+    port: Optional[str] = None
+    if end < len(rest) and rest[end] == ":":
+        k = end + 1
+        while k < len(rest) and rest[k] in _DIGITS:
+            k += 1
+        if k > end + 1:
+            port, end = rest[end + 1 : k], k
+    # A non-empty user info is followed by the host; an @ alone is no user info.
+    if tail_at_is_ambiguous(rest[end:], after_user_info=reading.user_info_end > 1):
+        return ""
+    return f"{rest[:host_end]}:{port}" if port else rest[:host_end]
+
+
+# --- address ------------------------------------------------------------------------
+
+
+def strip_jdbc(text: str) -> str:
+    return text[len(JDBC_PREFIX) :] if text.lower().startswith(JDBC_PREFIX) else text
+
+
+def read_authority(raw: str) -> str:
+    """The server an address names, as ``host[:port]`` (a host list for a multi-host
+    address), with any user info taken off. Every client that reads a server address
+    reads it here, so a lookup and a claim build the same key. Raises
+    ``UnreadableAddress``."""
+    body = strip_jdbc(raw.strip(SPACE))
+    if body.lower().startswith(ORACLE_THIN_PREFIX):
+        authority = oracle_thin_authority(body[len(ORACLE_THIN_PREFIX) :])
+        if not authority:
+            raise UnreadableAddress("no single host in an Oracle thin address")
+        return authority
+    scheme, rest = split_scheme(body)
+    return scheme_authority(scheme, rest)
+
+
+def scheme_authority(scheme: Optional[str], rest: str) -> str:
+    if scheme in SQL_SERVER_SCHEMES:
+        return sql_server_authority(scheme == _JTDS_SCHEME, rest)
+    return uri_authority(scheme, rest)
