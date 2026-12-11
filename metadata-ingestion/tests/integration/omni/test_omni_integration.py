@@ -724,7 +724,7 @@ def test_snowflake_names_normalised_to_uppercase() -> None:
 
 
 @time_machine.travel(FROZEN_TIME)
-def test_inferred_view_schema_contains_all_fields() -> None:
+def test_inferred_view_preserves_schema_and_topic_lineage() -> None:
     """Inferred views must include ALL fields, not just those seen before first emit.
 
     Regression test: _emit_inferred_view_datasets previously emitted views on
@@ -739,6 +739,7 @@ def test_inferred_view_schema_contains_all_fields() -> None:
                     {
                         "id": "tile-analytics",
                         "name": "Page Analytics",
+                        "topicName": "orders",
                         "query": {
                             "fields": [
                                 "analytics.page_views",
@@ -769,6 +770,17 @@ def test_inferred_view_schema_contains_all_fields() -> None:
     fields = {f["fieldPath"] for f in schema_events[0]["aspect"].get("fields", [])}
     expected = {"bounce_rate", "page_views", "sessions"}
     assert fields == expected, f"Inferred view should have all 3 fields; got: {fields}"
+
+    topic_urn = source._topic_dataset_urn("shared-model-1", "orders")
+    topic_lineage = [
+        event["aspect"]["upstreams"]
+        for event in events
+        if event["entityUrn"] == topic_urn and event["aspectName"] == "upstreamLineage"
+    ]
+    assert {edge["dataset"] for edge in topic_lineage[-1]} == {
+        source._semantic_dataset_urn("shared-model-1", view)
+        for view in ("orders", "order_items", "analytics")
+    }
 
 
 # ---------------------------------------------------------------------------
