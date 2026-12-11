@@ -11,6 +11,11 @@
 # Implicit rules, not listed here: versionProperties and status are never copied, status is always
 # writable on a snapshot, and key and timeseries aspects are never copied.
 #
+# In the graph a snapshot keeps its VersionOf edge, plus edges to other snapshots whose relationship
+# its includedRelationships lists. Every other edge (lineage, edges to live entities) is dropped.
+# The list is read when an edge is indexed: a change reaches existing snapshots when they are
+# reindexed.
+#
 # Each type excludes the aspects that describe HEAD rather than its content (forms, siblings, data
 # product membership, test results and computed features) that it actually has.
 global:
@@ -36,6 +41,9 @@ entities:
     excludedAspects:
       - forms
       - testResults
+    # A data product snapshot keeps its asset edges to the dataset snapshots it pinned.
+    includedRelationships:
+      - DataProductContains
   glossaryTerm:
     urnKeyField: name
     excludedAspects:

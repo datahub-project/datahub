@@ -282,7 +282,8 @@ public class UpdateIndicesHookTest {
 
     updateIndicesService =
         new UpdateIndicesService(
-            new UpdateGraphIndicesService(mockGraphService, false, true, Collections.emptyList()),
+            new UpdateGraphIndicesService(
+                mockGraphService, false, true, Collections.emptyList(), null),
             mockEntitySearchService,
             mockSystemMetadataService,
             java.util.Collections.singletonList(testV2Strategy),

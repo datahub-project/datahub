@@ -200,20 +200,26 @@ public final class VersionSnapshotMarkers {
 
   /**
    * The edges an event on a version snapshot may draw in the graph: {@code VersionOf} edges
-   * (version-set membership) and edges whose destination is itself a snapshot. Destinations are
-   * looked up together, in one read per entity type.
+   * (version-set membership), and edges to another snapshot whose relationship the snapshot's
+   * policy lists in {@code includedRelationships}. Lineage, edges to live entities and unlisted
+   * relationships are dropped. Only the listed edges' destinations are looked up, together, in one
+   * read per entity type.
    *
    * @param ctx context whose aspect retriever reads the destinations' key rows
    * @param edges the edges the event's aspect declares
+   * @param includedRelationships relationships the snapshot's type keeps to other snapshots
    */
   @Nonnull
-  public static List<Edge> snapshotEdges(@Nonnull OperationContext ctx, @Nonnull List<Edge> edges) {
+  public static List<Edge> snapshotEdges(
+      @Nonnull OperationContext ctx,
+      @Nonnull List<Edge> edges,
+      @Nonnull Set<String> includedRelationships) {
     if (edges.isEmpty()) {
       return edges;
     }
     final Set<Urn> destinations = new HashSet<>();
     for (Edge edge : edges) {
-      if (!isVersionOf(edge)) {
+      if (isIncluded(edge, includedRelationships)) {
         destinations.add(edge.getDestination());
       }
     }
@@ -221,7 +227,9 @@ public final class VersionSnapshotMarkers {
         destinations.isEmpty() ? Set.of() : snapshotsAmong(ctx, destinations);
     final List<Edge> kept = new ArrayList<>();
     for (Edge edge : edges) {
-      if (isVersionOf(edge) || snapshots.contains(edge.getDestination())) {
+      final boolean isIncludedEdgeToSnapshot =
+          isIncluded(edge, includedRelationships) && snapshots.contains(edge.getDestination());
+      if (isVersionOf(edge) || isIncludedEdgeToSnapshot) {
         kept.add(edge);
       }
     }
@@ -234,10 +242,13 @@ public final class VersionSnapshotMarkers {
    * aspect no longer declared it.
    */
   @Nonnull
-  public static EdgeDiff snapshotEdgeDiff(@Nonnull OperationContext ctx, @Nonnull EdgeDiff diff) {
+  public static EdgeDiff snapshotEdgeDiff(
+      @Nonnull OperationContext ctx,
+      @Nonnull EdgeDiff diff,
+      @Nonnull Set<String> includedRelationships) {
     final List<Edge> declared = new ArrayList<>(diff.getEdgesToAdd());
     declared.addAll(diff.getEdgesToUpdate());
-    final Set<Edge> allowed = new HashSet<>(snapshotEdges(ctx, declared));
+    final Set<Edge> allowed = new HashSet<>(snapshotEdges(ctx, declared, includedRelationships));
     final List<Edge> toAdd = new ArrayList<>();
     for (Edge edge : diff.getEdgesToAdd()) {
       if (allowed.contains(edge)) {
@@ -250,6 +261,33 @@ public final class VersionSnapshotMarkers {
       (allowed.contains(edge) ? toUpdate : toRemove).add(edge);
     }
     return new EdgeDiff(toAdd, toRemove, toUpdate);
+  }
+
+  /**
+   * The edge sources a snapshot event may clear by source and relationship type: the snapshot
+   * itself and its own column copies. A snapshot's fine-grained lineage can name HEAD's live
+   * columns as downstreams (a column with no copy keeps its live reference), and a removal by
+   * source would otherwise delete HEAD's own column edges, since it doesn't look at who owns the
+   * edge.
+   *
+   * @param snapshotUrn the snapshot the event is on
+   * @param sources the sources the event's aspect declares edges from
+   */
+  @Nonnull
+  public static Set<Urn> snapshotRemovalSources(
+      @Nonnull Urn snapshotUrn, @Nonnull Collection<Urn> sources) {
+    final Set<Urn> owned = new HashSet<>();
+    for (Urn source : sources) {
+      final boolean isOwnColumn = snapshotUrn.equals(SnapshotColumns.parentOf(source));
+      if (snapshotUrn.equals(source) || isOwnColumn) {
+        owned.add(source);
+      }
+    }
+    return owned;
+  }
+
+  private static boolean isIncluded(@Nonnull Edge edge, @Nonnull Set<String> included) {
+    return included.contains(edge.getRelationshipType());
   }
 
   private static boolean isVersionOf(@Nonnull Edge edge) {
