@@ -1172,7 +1172,8 @@ public class OpenLineageToDataHub {
     try {
       return Urn.createFromString(URN_LI_DATA_PROCESS_INSTANCE + runId.toString());
     } catch (URISyntaxException e) {
-      throw new RuntimeException("Unable to create dataprocess instance urn:" + e);
+      throw new IllegalArgumentException(
+          "Unable to create dataprocess instance urn from runId " + runId, e);
     }
   }
 
@@ -1648,7 +1649,8 @@ public class OpenLineageToDataHub {
       }
     }
     if (orchestrator == null) {
-      throw new RuntimeException("Unable to determine orchestrator");
+      throw new IllegalArgumentException(
+          "Unable to determine orchestrator from producer " + producer);
     }
     return orchestrator;
   }

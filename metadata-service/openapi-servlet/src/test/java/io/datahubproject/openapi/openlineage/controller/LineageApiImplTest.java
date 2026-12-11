@@ -15,12 +15,17 @@ import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthorizerChain;
 import com.linkedin.common.FabricType;
+import com.linkedin.common.Status;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
+import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.openapi.config.GlobalControllerExceptionHandler;
 import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.exception.UnprocessableEntityException;
 import io.datahubproject.openapi.openlineage.mapping.RunEventMapper;
@@ -29,11 +34,15 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.testng.annotations.AfterMethod;
@@ -63,6 +72,14 @@ public class LineageApiImplTest {
    */
   private static final String EVENT_WITH_EMPTY_JOB_NAME =
       SAMPLE_START_EVENT.replace("\"name\":\"my_job\"", "\"name\":\"\"");
+
+  /** Deserializes, but the converter would dereference the missing run id. */
+  private static final String EVENT_WITHOUT_RUN_ID =
+      SAMPLE_START_EVENT.replace(
+          "\"run\":{\"runId\":\"d46e465b-d358-4d32-83d4-df660ff614dd\"}", "\"run\":{}");
+
+  private static final String SAMPLE_DATASET_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.events,PROD)";
 
   @Mock private EntityServiceImpl entityService;
   @Mock private AuthorizerChain authorizerChain;
@@ -109,15 +126,12 @@ public class LineageApiImplTest {
 
   @Test
   public void testAuthorizedActorIngestsOneBatch() {
-    try (MockedStatic<AuthenticationContext> authContext =
-            Mockito.mockStatic(AuthenticationContext.class);
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
         MockedStatic<EntityAuthorizationUtils> authUtil =
             Mockito.mockStatic(EntityAuthorizationUtils.class)) {
-
-      authContext.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
       authUtil
           .when(() -> EntityAuthorizationUtils.isAPIAuthorizedIngest(any(), any(), any()))
-          .thenAnswer(inv -> allow(inv.getArgument(2)));
+          .thenAnswer(inv -> authorize(inv.getArgument(2), 0));
 
       ResponseEntity<Void> response = controller.postRunEventRaw(SAMPLE_START_EVENT);
 
@@ -127,51 +141,146 @@ public class LineageApiImplTest {
     }
   }
 
-  @Test(expectedExceptions = UnauthorizedException.class)
-  public void testUnauthorizedActorIsRejectedBeforeIngest() {
-    try (MockedStatic<AuthenticationContext> authContext =
-            Mockito.mockStatic(AuthenticationContext.class);
+  @Test
+  public void testUnauthorizedActorGets403AndNothingIsIngested() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
         MockedStatic<EntityAuthorizationUtils> authUtil =
             Mockito.mockStatic(EntityAuthorizationUtils.class)) {
-
-      authContext.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
       authUtil
           .when(() -> EntityAuthorizationUtils.isAPIAuthorizedIngest(any(), any(), any()))
-          .thenAnswer(inv -> deny(inv.getArgument(2)));
+          .thenAnswer(inv -> authorize(inv.getArgument(2), Integer.MAX_VALUE));
 
-      try {
-        controller.postRunEventRaw(SAMPLE_START_EVENT);
-      } finally {
-        verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
-      }
+      assertEquals(statusOf(SAMPLE_START_EVENT), HttpStatus.FORBIDDEN);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
     }
   }
 
-  @Test(expectedExceptions = IllegalArgumentException.class)
-  public void testMalformedPayloadIsRejected() {
-    controller.postRunEventRaw("{ not json");
-  }
+  @Test
+  public void testOneDeniedProposalRejectsTheWholeEvent() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil =
+            Mockito.mockStatic(EntityAuthorizationUtils.class)) {
+      authUtil
+          .when(() -> EntityAuthorizationUtils.isAPIAuthorizedIngest(any(), any(), any()))
+          .thenAnswer(inv -> authorize(inv.getArgument(2), 1));
 
-  @Test(expectedExceptions = UnprocessableEntityException.class)
-  public void testUnconvertibleEventIsRejected() {
-    try (MockedStatic<AuthenticationContext> authContext =
-        Mockito.mockStatic(AuthenticationContext.class)) {
-      authContext.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
-      controller.postRunEventRaw(EVENT_WITH_EMPTY_JOB_NAME);
+      assertEquals(statusOf(SAMPLE_START_EVENT), HttpStatus.FORBIDDEN);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
     }
   }
 
-  private static List<Pair<MetadataChangeProposal, Integer>> allow(
-      java.util.Collection<MetadataChangeProposal> mcps) {
-    return mcps.stream()
-        .map(mcp -> Pair.of(mcp, com.linkedin.restli.common.HttpStatus.S_200_OK.getCode()))
-        .collect(Collectors.toList());
+  @Test
+  public void testMalformedPayloadGets400() {
+    assertEquals(statusOf("{ not json"), HttpStatus.BAD_REQUEST);
   }
 
-  private static List<Pair<MetadataChangeProposal, Integer>> deny(
-      java.util.Collection<MetadataChangeProposal> mcps) {
-    return mcps.stream()
-        .map(mcp -> Pair.of(mcp, com.linkedin.restli.common.HttpStatus.S_403_FORBIDDEN.getCode()))
+  @Test
+  public void testUnconvertibleEventGets422ForAWriter() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(true)) {
+      assertEquals(statusOf(EVENT_WITH_EMPTY_JOB_NAME), HttpStatus.UNPROCESSABLE_ENTITY);
+      assertEquals(statusOf(EVENT_WITHOUT_RUN_ID), HttpStatus.UNPROCESSABLE_ENTITY);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  @Test
+  public void testUnconvertibleEventGets403ForANonWriter() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(false)) {
+      assertEquals(statusOf(EVENT_WITH_EMPTY_JOB_NAME), HttpStatus.FORBIDDEN);
+      assertEquals(statusOf(EVENT_WITHOUT_RUN_ID), HttpStatus.FORBIDDEN);
+    }
+  }
+
+  @Test(expectedExceptions = NullPointerException.class)
+  public void testConverterBugIsNotReportedAsTheCallersFault() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedConstruction<RunEventMapper> mapper =
+            Mockito.mockConstruction(
+                RunEventMapper.class,
+                (mock, ctx) ->
+                    when(mock.map(any(), any())).thenThrow(new NullPointerException()))) {
+      // Not an IllegalArgumentException, so it reaches the generic handler as a 500 and the
+      // producer retries instead of dropping the event.
+      controller.postRunEventRaw(SAMPLE_START_EVENT);
+    }
+  }
+
+  @Test
+  public void testProposalDroppedByTheBatchBuilderGets422AndNothingIsIngested() {
+    MetadataChangeProposal valid = statusProposal(ChangeType.UPSERT);
+    // DELETE is outside the change types a batch item accepts, which is the case the builder
+    // drops with only a log line.
+    MetadataChangeProposal invalid = statusProposal(ChangeType.DELETE);
+
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil =
+            Mockito.mockStatic(EntityAuthorizationUtils.class);
+        MockedConstruction<RunEventMapper> mapper =
+            Mockito.mockConstruction(
+                RunEventMapper.class,
+                (mock, ctx) ->
+                    when(mock.map(any(), any())).thenReturn(Stream.of(valid, invalid)))) {
+      authUtil
+          .when(() -> EntityAuthorizationUtils.isAPIAuthorizedIngest(any(), any(), any()))
+          .thenAnswer(inv -> authorize(inv.getArgument(2), 0));
+
+      assertEquals(statusOf(SAMPLE_START_EVENT), HttpStatus.UNPROCESSABLE_ENTITY);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  private static MetadataChangeProposal statusProposal(ChangeType changeType) {
+    return new MetadataChangeProposal()
+        .setEntityType("dataset")
+        .setEntityUrn(UrnUtils.getUrn(SAMPLE_DATASET_URN))
+        .setChangeType(changeType)
+        .setAspectName("status")
+        .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+  }
+
+  /** Posts the event and maps any exception to the status the global handler would return. */
+  private HttpStatusCode statusOf(String event) {
+    try {
+      return controller.postRunEventRaw(event).getStatusCode();
+    } catch (UnauthorizedException e) {
+      return GlobalControllerExceptionHandler.handleUnauthorizedException(e).getStatusCode();
+    } catch (UnprocessableEntityException e) {
+      return GlobalControllerExceptionHandler.handleUnprocessableEntityException(e).getStatusCode();
+    } catch (IllegalArgumentException e) {
+      return GlobalControllerExceptionHandler.handleUrnException(e).getStatusCode();
+    }
+  }
+
+  private MockedStatic<AuthenticationContext> mockAuthentication() {
+    MockedStatic<AuthenticationContext> authContext =
+        Mockito.mockStatic(AuthenticationContext.class);
+    authContext.when(AuthenticationContext::getAuthentication).thenReturn(authentication);
+    return authContext;
+  }
+
+  private static MockedStatic<EntityAuthorizationUtils> mockTypeLevelWrite(boolean allowed) {
+    MockedStatic<EntityAuthorizationUtils> authUtil =
+        Mockito.mockStatic(EntityAuthorizationUtils.class);
+    authUtil
+        .when(() -> EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(any(), any(), any()))
+        .thenReturn(allowed);
+    return authUtil;
+  }
+
+  /** Allows every proposal except the first {@code deniedCount}. */
+  private static List<Pair<MetadataChangeProposal, Integer>> authorize(
+      java.util.Collection<MetadataChangeProposal> mcps, int deniedCount) {
+    List<MetadataChangeProposal> ordered = List.copyOf(mcps);
+    return IntStream.range(0, ordered.size())
+        .mapToObj(
+            i ->
+                Pair.of(
+                    ordered.get(i),
+                    i < deniedCount
+                        ? com.linkedin.restli.common.HttpStatus.S_403_FORBIDDEN.getCode()
+                        : com.linkedin.restli.common.HttpStatus.S_200_OK.getCode()))
         .collect(Collectors.toList());
   }
 }

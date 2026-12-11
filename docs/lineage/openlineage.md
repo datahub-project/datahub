@@ -34,11 +34,15 @@ The endpoint responds with:
 
 | Status | Meaning                                                                                   |
 | ------ | ----------------------------------------------------------------------------------------- |
-| `201`  | The event was accepted and its metadata ingested                                          |
+| `201`  | The event was accepted for ingestion                                                      |
 | `400`  | The payload is not a well-formed OpenLineage event                                        |
 | `403`  | The caller lacks privileges on one or more of the entities the event would write          |
 | `422`  | The event is well-formed but carries nothing DataHub can store (for example, no job name) |
 | `500`  | A server-side failure                                                                     |
+
+`400`, `403` and `422` responses carry a JSON body of the form `{"error": "<reason>"}`. Producers
+should not retry them; a `500` is safe to retry. A caller without write access to these entity
+types gets `403` for an event that cannot be converted, not the conversion error.
 
 The caller needs `Edit Entity` and `Edit Lineage` privileges on the entity types the event
 touches — DataFlow, DataJob, DataProcessInstance and Dataset.
