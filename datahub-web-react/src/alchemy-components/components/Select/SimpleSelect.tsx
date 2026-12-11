@@ -98,6 +98,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
     const [selectedValues, setSelectedValues] = useState<string[]>(initialValues || values || []);
     const selectRef = useRef<HTMLDivElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const triggerRef = useRef<HTMLDivElement>(null);
     const {
         isOpen,
         isVisible,
@@ -222,6 +223,11 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                     dropdownRender={() => (
                         <DropdownContainer
                             ref={dropdownRef}
+                            // The popup copies the field's on-screen width when it opens, which is too
+                            // narrow if that happens mid-animation (a modal zooming in, say). offsetWidth
+                            // is the field's layout width, unaffected by transforms. Read from the
+                            // bordered trigger, not the outer container, which also wraps the label.
+                            style={{ minWidth: triggerRef.current?.offsetWidth }}
                             ignoreMaxHeight={ignoreMaxHeight}
                             data-testid={dataTestId ? `${dataTestId}-dropdown` : undefined}
                         >
@@ -317,6 +323,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                         })
                     ) : (
                         <SelectBase
+                            ref={triggerRef}
                             isDisabled={isDisabled}
                             isReadOnly={isReadOnly}
                             isRequired={isRequired}

@@ -13,6 +13,12 @@ const Wrapper = styled.div`
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
+    gap: 16px;
+`;
+
+// Keeps the action button on one line when a long subtitle competes for the row.
+const ActionContainer = styled.div`
+    flex-shrink: 0;
 `;
 
 export const PageTitle = ({
@@ -34,7 +40,11 @@ export const PageTitle = ({
 
                 {subTitle ? <SubTitle variant={variant}>{subTitle}</SubTitle> : null}
             </Container>
-            {actionButton ? <ActionButton {...actionButton} /> : null}
+            {actionButton ? (
+                <ActionContainer>
+                    <ActionButton {...actionButton} />
+                </ActionContainer>
+            ) : null}
         </Wrapper>
     );
 };

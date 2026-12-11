@@ -211,6 +211,37 @@ describe('useInfiniteScroll hook', () => {
         expect(disconnectMock).toHaveBeenCalled();
     });
 
+    // A dropdown scaling in, or a collapsed list, has no height, and its sentinel reads as "in view".
+    it('does not load more while the list has no height', async () => {
+        const fetchData = createFetchDataMock([
+            [1, 2, 3],
+            [4, 5, 6],
+        ]);
+        global.IntersectionObserver = vi.fn((callback: IntersectionObserverCallback) => {
+            const instance = {
+                observe: (element: Element) =>
+                    callback([{ isIntersecting: true, target: element }] as any, instance as any),
+                unobserve: vi.fn(),
+                disconnect: vi.fn(),
+            };
+            return instance;
+        }) as any;
+
+        const { result } = renderHook(() => useInfiniteScroll({ fetchData, pageSize }));
+        // jsdom lays nothing out, so the sentinel's list measures 0px tall.
+        const list = document.createElement('div');
+        const sentinel = document.createElement('div');
+        list.appendChild(sentinel);
+        act(() => {
+            result.current.observerRef.current = sentinel;
+        });
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        await act(flushPromises);
+
+        expect(fetchData).toHaveBeenCalledTimes(1);
+        expect(result.current.items).toEqual([1, 2, 3]);
+    });
+
     it('exposes observerRef ref object', () => {
         const fetchData = vi.fn(() => Promise.resolve([]));
         const { result } = renderHook(() => useInfiniteScroll({ fetchData }));
