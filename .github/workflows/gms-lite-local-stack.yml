@@ -80,7 +80,7 @@ jobs:
     env:
       DEPOT_TOKEN: "${{ secrets.DEPOT_TOKEN }}"
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Stdlib only: reads the Docker quickstart config and the launcher's env, not a running stack.
       - name: Env parity with the Docker quickstart
@@ -138,7 +138,7 @@ jobs:
     runs-on: ${{ vars.DEPOT_PROJECT_ID != '' && !github.event.pull_request.head.repo.fork && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read embedded OpenSearch default
         id: opensearch_default
