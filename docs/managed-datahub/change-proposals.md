@@ -34,6 +34,11 @@ To create proposals to change the Business Glossary, users need to have the foll
 - `Propose Create Glossary Term`
 - `Propose Create Glossary Node`
 
+To propose new Domains and Data Products, users need to have the following platform privileges:
+
+- `Propose Create Domain`
+- `Propose Create Data Product`
+
 Which are granted by default using the **Reader**, **Editor**, and **Admin** roles by default.
 
 ### Reviewing Proposals
@@ -50,6 +55,8 @@ To review proposals for an asset, users need to have the following resource priv
 To review proposals to change the Business Glossary, users need to have the following platform privileges:
 
 - `Manage Glossaries`
+
+To review proposals for new Domains, users need the `Manage Domains` platform privilege. To review proposals for new Data Products, users need `Manage Data Products` on the proposed Data Product's Domain, or the `Manage All Data Products` platform privilege.
 
 Which are granted by default **Editor** and **Admin** roles.
 
@@ -172,6 +179,16 @@ Which are granted by default **Editor** and **Admin** roles.
 </p>
 
 4. From there, they can choose to either accept or reject the proposal. A full log of all accepted or rejected proposals is kept for each user.
+
+### Proposing new Domains and Data Products
+
+1. Start creating a Domain from **Govern > Domains**, or a Data Product from **Govern > Data Products** or a Domain's **Data Products** tab.
+
+2. Fill in the form, then click **Propose** instead of **Create**.
+
+3. The proposal is sent to the inbox of reviewers: users who can manage Domains for a new Domain, and users who can manage Data Products in the chosen Domain for a new Data Product. A Data Product proposed without a Domain goes to users with `Manage All Data Products`.
+
+4. Reviewers can edit the proposed name, description, and parent before they accept it: the parent Domain of a Domain, or the Domain and parent Data Product of a Data Product. When they accept the proposal, the Domain or Data Product is created.
 
 ### Reviewing Proposals
 

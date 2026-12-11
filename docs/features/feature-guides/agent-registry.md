@@ -7,9 +7,9 @@ import ProductTour from '@site/src/components/ProductTour';
 
 # About the DataHub Agent Registry
 
-<FeatureAvailability saasOnly />
+<FeatureAvailability saasOnly stage="public-beta"/>
 
-Introduced in DataHub Cloud v2.1, the **Agent Registry** catalogs AI agents, the skills they adopt,
+The **Agent Registry** catalogs AI agents, the skills they adopt,
 and the tools they invoke as first-class, governed, versioned metadata entities, in the same lineage
 graph as the data they consume. This lets you answer questions like how many agents are running,
 what data each one touches, and who owns them — from the catalog you already use for your data.
@@ -105,6 +105,15 @@ clearly flagged, because different versions often run in production side by side
 And every change is on the **timeline** — tag changes, ownership updates, eval-score bumps, new
 documentation, and the version milestones themselves. It's a full, trustworthy audit trail for your
 AI — just like data quality history, but for agents.
+
+### Certification and structured properties
+
+Agents, skills, and tools reuse DataHub's standard trust and metadata features:
+
+- **[Certification](context/certification.md)** — mark the agents, skills, and tools your team has
+  reviewed and trusts, so people and AI agents know which ones to rely on.
+- **[Structured properties](properties/overview.md)** — record your own typed fields, such as
+  "Security review passed" or "Approved model provider".
 
 ### Governance across lineage
 

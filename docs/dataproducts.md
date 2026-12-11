@@ -11,7 +11,7 @@ description: "Group related Tables, Dashboards, Charts, and Pipelines into Data 
 
 ## What are Data Products?
 
-Data Products are an innovative way to organize and manage your Data Assets, such as Tables, Topics, Views, Pipelines, Charts, Dashboards, etc., within DataHub. These Data Products belong to a specific Domain and can be easily discovered from Govern > Data Products or from Domain by various teams or stakeholders within your organization.
+Data Products are an innovative way to organize and manage your Data Assets, such as Tables, Topics, Views, Pipelines, Charts, Dashboards, etc., within DataHub. A Data Product can belong to a Domain, and can be easily discovered from Govern > Data Products, or from its Domain when it has one, by various teams or stakeholders within your organization.
 
 ## Why Data Products?
 
