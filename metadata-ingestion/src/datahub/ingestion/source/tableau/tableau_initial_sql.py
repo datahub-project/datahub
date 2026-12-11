@@ -9,8 +9,6 @@ from xml.etree.ElementTree import Element
 # defusedxml hardens against XXE / billion-laughs; .tds content is third-party authored.
 from defusedxml.ElementTree import fromstring
 
-from datahub.ingestion.source.tableau.tableau_common import database_server_address
-
 logger = logging.getLogger(__name__)
 
 
@@ -33,12 +31,6 @@ class InitialSqlConnection:
             raise ValueError("initial_sql must be a non-empty statement")
         # frozen=True forbids normal assignment; normalize via object.__setattr__.
         object.__setattr__(self, "initial_sql", stripped)
-
-    @property
-    def address(self) -> Optional[str]:
-        """The server and port, for a registry lookup. Raises ``ValueError`` when the
-        server cannot be read."""
-        return database_server_address(self.server, self.port)
 
 
 def extract_definition_bytes(downloaded: bytes) -> Optional[bytes]:

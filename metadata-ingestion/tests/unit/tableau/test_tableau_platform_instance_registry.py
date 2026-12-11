@@ -2,23 +2,20 @@
 recipe maps none for that database server."""
 
 import logging
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 from unittest import mock
 
 import pytest
 
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
-from datahub.ingestion.source.tableau.tableau import (
-    TableauSiteSource,
-    parse_database_server_address,
-)
+from datahub.ingestion.graph.client import PlatformInstanceSnapshotEntry
+from datahub.ingestion.source.tableau.tableau import TableauSiteSource, loggable_name
 from datahub.ingestion.source.tableau.tableau_common import (
     database_server_address,
     get_overridden_info,
 )
 from datahub.ingestion.source.tableau.tableau_initial_sql import (
-    InitialSqlConnection,
     extract_initial_sql_connections,
 )
 
@@ -161,7 +158,7 @@ def test_failed_server_read_for_the_registry_only_warns(site_source: Any) -> Non
 
 def _postgres_resolver() -> PlatformInstanceResolver:
     """Two servers on one host, told apart by their port."""
-    entries = []
+    entries: List[PlatformInstanceSnapshotEntry] = []
     for port, instance in (("5432", "pg_main"), ("5440", "pg_reporting")):
         key = make_connection_key(f"db.example.com:{port}", platform="postgres")
         assert key is not None
@@ -173,31 +170,36 @@ def _postgres_resolver() -> PlatformInstanceResolver:
 
 def test_server_address_keeps_the_port_the_host_name_drops() -> None:
     reported = "postgresql://db.example.com:5440/catalog"
-    assert parse_database_server_address(reported) == "db.example.com:5440"
-    assert parse_database_server_address("postgresql://db.example.com/catalog") == (
+    assert database_server_address(reported) == "db.example.com:5440"
+    assert database_server_address("postgresql://db.example.com/catalog") == (
         "db.example.com"
     )
-    assert parse_database_server_address("db.example.com") == "db.example.com"
+    assert database_server_address("db.example.com") == "db.example.com"
 
 
-def _initial_sql_address(server: str, port: Optional[str]) -> Optional[str]:
-    return InitialSqlConnection(
-        connection_type="postgres",
-        database=None,
-        schema=None,
-        server=server,
-        initial_sql="SELECT 1",
-        port=port,
-    ).address
-
-
-def test_initial_sql_address_brackets_ipv6_and_keeps_one_port() -> None:
-    assert _initial_sql_address("2001:db8::1", "5440") == "[2001:db8::1]:5440"
-    assert _initial_sql_address("[2001:db8::1]:5440", "5440") == "[2001:db8::1]:5440"
+def test_server_address_brackets_ipv6_and_keeps_one_port() -> None:
+    assert database_server_address("2001:db8::1", "5440") == "[2001:db8::1]:5440"
+    assert database_server_address("[2001:db8::1]:5440", "5440") == "[2001:db8::1]:5440"
     # A server that already names its port is not given a second one.
-    assert _initial_sql_address("db.example.com:5440", "5440") == "db.example.com:5440"
-    assert _initial_sql_address("db.example.com", None) == "db.example.com"
-    assert parse_database_server_address("2001:db8::1") == "[2001:db8::1]"
+    assert (
+        database_server_address("db.example.com:5440", "5440") == "db.example.com:5440"
+    )
+    assert database_server_address("db.example.com", None) == "db.example.com"
+    assert database_server_address("2001:db8::1") == "[2001:db8::1]"
+
+
+def test_sql_server_host_comma_port_reads_as_host_and_port() -> None:
+    # Tableau reports a SQL Server on a non-default port the way SQL Server writes it.
+    assert database_server_address("db.example.com,1533") == "db.example.com:1533"
+    with pytest.raises(ValueError):
+        database_server_address("db1.example.com,db2.example.com")
+
+
+def test_only_a_name_that_cannot_carry_credentials_is_logged() -> None:
+    assert loggable_name("Sales warehouse") == "Sales warehouse"
+    assert loggable_name("db.example.com:5432") == "db.example.com:5432"
+    assert loggable_name("10.0.0.5:5432") == "10.0.0.5:5432"
+    assert loggable_name("scott:1234") == "<not a plain name, not shown>"
 
 
 def _servers_on_two_ports(**kwargs: Any) -> Iterator[Dict[str, Any]]:
@@ -442,6 +444,21 @@ def test_unreadable_server_address_without_the_registry_is_not_reported(
 
     assert source.database_server_address_map == {"pg-reporting": "db.example.com:5440"}
     assert not source.report.warnings
+
+
+def test_a_server_no_recipe_hostname_key_can_match_is_counted(
+    site_source: Any,
+) -> None:
+    source = site_source(database_hostname_to_platform_instance_map={"x": "y"})
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {"id": "pg-broken", "hostName": "postgresql://[2001:db8::1/app"}
+
+    with mock.patch.object(source, "get_connection_objects", side_effect=servers):
+        source._populate_database_server_hostname_map()
+
+    assert source.database_server_hostname_map == {}
+    assert source.report.num_unreadable_server_hostnames == 1
 
 
 @pytest.mark.parametrize(
