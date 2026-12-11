@@ -34,6 +34,7 @@ import com.linkedin.metadata.service.IncrementalReindexWriteTargets;
 import com.linkedin.metadata.service.UpdateIndicesStrategy;
 import com.linkedin.metadata.service.UpdateIndicesUpgradeStrategy;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.responses.GetIndexResponse;
 import com.linkedin.metadata.version.GitVersion;
@@ -71,10 +72,10 @@ public class UpdateIndicesUpgradeStrategyFactoryContextTest {
 
   private static final String OLD_BACKING_INDEX = "datasetindex_v2_1700000000000";
 
-  /** Fill in flight, building a new index for its alias. */
-  private static final String FILLING_INDEX = "chartindex_v2";
+  /** Fill in flight, building a new V3 index for its alias (default application.yaml is V3). */
+  private static final String FILLING_INDEX = "chartindex_v3";
 
-  private static final String FILL_TARGET_INDEX = "chartindex_v2_1700000000001";
+  private static final String FILL_TARGET_INDEX = "chartindex_v3_1700000000001";
 
   private static final OperationContext SYSTEM_OP_CONTEXT =
       TestOperationContexts.systemContextNoSearchAuthorization();
@@ -217,6 +218,9 @@ public class UpdateIndicesUpgradeStrategyFactoryContextTest {
     state.put(
         IncrementalReindexState.key(FILLING_INDEX, IncrementalReindexState.BACKFILL_TARGET_INDEX),
         FILL_TARGET_INDEX);
+    state.put(
+        IncrementalReindexState.key(FILLING_INDEX, IncrementalReindexState.INDEX_VERSION),
+        EntityIndexVersion.V3.name());
 
     DataHubUpgradeResult result =
         new DataHubUpgradeResult().setState(DataHubUpgradeState.SUCCEEDED).setResult(state);

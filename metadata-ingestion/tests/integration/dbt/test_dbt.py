@@ -378,7 +378,18 @@ def run_and_verify(config: DbtTestConfig) -> None:
             manifest_file="dbt_manifest_semantic_models.json",
             catalog_file="sample_dbt_catalog_2.json",
             sources_file="sample_dbt_sources_2.json",
-            source_config_modifiers={"emit_semantic_model_entities": True},
+            source_config_modifiers={
+                "emit_semantic_model_entities": True,
+                # payment_amount carries config.meta, meta.owner and tags.
+                "enable_meta_mapping": True,
+                "meta_mapping": {
+                    "datahub.business_term": {
+                        "match": "^(.*)$",
+                        "operation": "add_term",
+                        "config": {"term": "{{ $match }}"},
+                    }
+                },
+            },
         ),
         # platform_instance is the easiest thing to get wrong here: it is
         # folded into the semanticModel/metric path (those keys have no
@@ -513,7 +524,16 @@ def test_semantic_model_entities_are_purely_additive(test_resources_dir):
 
     added = {key for key, entries in remaining.items() if entries}
     added_types = {key[0] for key in added}
-    assert added_types == {"semanticModel", "metric", "schemaField", "dataset"}
+    # tag and glossaryTerm: the stubs for a tag and a mapped term that only a
+    # metric in the fixture carries.
+    assert added_types == {
+        "semanticModel",
+        "metric",
+        "schemaField",
+        "dataset",
+        "tag",
+        "glossaryTerm",
+    }
     # The only dataset-anchored addition is the membership back-reference.
     assert {key[2] for key in added if key[0] == "dataset"} == {
         "semanticModelProperties"
