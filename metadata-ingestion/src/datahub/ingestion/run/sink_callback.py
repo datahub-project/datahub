@@ -4,7 +4,7 @@ from typing import Optional
 
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import WriteCallback
+from datahub.ingestion.api.sink import FAILURE_REPORTED_AS_WARNING, WriteCallback
 from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from datahub.metadata.schema_classes import MetadataChangeProposalClass
 
@@ -29,6 +29,15 @@ class LoggingCallback(WriteCallback):
         failure_exception: Exception,
         failure_metadata: dict,
     ) -> None:
+        if failure_metadata.get(FAILURE_REPORTED_AS_WARNING):
+            rejected = failure_metadata.get("rejected")
+            logger.warning(
+                f"{self.name} did not confirm record {failure_metadata.get('urn')} "
+                f"with workunit {record_envelope.metadata.get('workunit_id')} as "
+                f"written: {getattr(failure_exception, 'message', failure_exception)}"
+                + (f" ({'; '.join(rejected)})" if rejected else "")
+            )
+            return
         logger.error(
             f"{self.name} failed to write record with workunit {record_envelope.metadata['workunit_id']}",
             extra={"failure_metadata": failure_metadata},
