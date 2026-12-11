@@ -1674,6 +1674,36 @@ def test_an_unusable_meta_owner_is_reported_and_the_metric_still_emitted(
     ]
 
 
+@pytest.mark.parametrize("meta_owner", ["", []])
+def test_an_empty_meta_owner_is_treated_as_absent(meta_owner: Any) -> None:
+    mapper = _mapper()
+    metrics = _revenue(meta={"owner": meta_owner})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _metric_aspect(workunits, OwnershipClass) is None
+    assert not mapper.report.warnings
+
+
+def test_an_unusable_meta_owner_is_not_reported_when_add_owner_matched() -> None:
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "team": {
+                "match": ".*",
+                "operation": "add_owner",
+                "config": {"owner_type": "user"},
+            }
+        },
+    )
+    metrics = _revenue(meta={"owner": {"email": "alice@example.com"}, "team": "bob"})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:bob"]
+    assert not mapper.report.warnings
+
+
 def test_meta_mapping_adds_a_domain_to_a_metric() -> None:
     mapper = _mapper(
         enable_meta_mapping=True,

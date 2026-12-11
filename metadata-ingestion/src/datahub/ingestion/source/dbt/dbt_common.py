@@ -2477,8 +2477,8 @@ class DBTMetric:
     # meta.owner, as dbt nodes read it; used when no add_owner rule matches.
     owner: Optional[Union[str, List[str]]] = None
     # meta.owner was set but was neither a string nor a list of strings, so it
-    # was dropped. Reported by the emitter, which knows whether it would have
-    # been used.
+    # was dropped. The emitter reports it only when owner extraction is on and
+    # no add_owner rule matched, the case where meta.owner would be used.
     owner_unusable: bool = False
 
     @property
@@ -2654,7 +2654,8 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
         depends_on=depends_on_nodes,
         meta=meta,
         owner=owner,
-        owner_unusable=raw_owner is not None and owner is None,
+        # An empty owner is treated as absent, as dbt nodes treat it.
+        owner_unusable=raw_owner not in (None, "", []) and owner is None,
     )
 
 

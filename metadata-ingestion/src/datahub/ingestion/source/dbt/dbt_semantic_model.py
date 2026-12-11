@@ -50,7 +50,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
-from datahub.utilities.mapping import OperationProcessor
+from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -1214,13 +1214,6 @@ class DbtSemanticModelMapper:
         reported rather than written without them, the same choice the dbt node
         path makes when its meta_mapping or merge fails.
         """
-        if metric_definition.owner_unusable and self.config.enable_owner_extraction:
-            self.report.warning(
-                title="Ignored the owner of a dbt metric",
-                message="meta.owner is neither a string nor a list of strings, "
-                "so it is not used as this metric's owner.",
-                context=metric_definition.unique_id,
-            )
         try:
             aspects = self._metric_meta_aspects(metric_definition)
         except Exception as e:
@@ -1257,6 +1250,19 @@ class DbtSemanticModelMapper:
         meta_aspects: Dict[str, Any] = {}
         if self.config.enable_meta_mapping and metric_definition.meta:
             meta_aspects = self.meta_processor.process(metric_definition.meta)
+        # Mapped owners replace meta.owner, so it is only reported when it would
+        # have been used.
+        if (
+            metric_definition.owner_unusable
+            and self.config.enable_owner_extraction
+            and not meta_aspects.get(Constants.ADD_OWNER_OPERATION)
+        ):
+            self.report.warning(
+                title="Ignored the owner of a dbt metric",
+                message="meta.owner is neither a string nor a list of strings, "
+                "so it is not used as this metric's owner.",
+                context=metric_definition.unique_id,
+            )
         return build_meta_mapped_aspects(
             meta_aspects,
             owner=metric_definition.owner,
