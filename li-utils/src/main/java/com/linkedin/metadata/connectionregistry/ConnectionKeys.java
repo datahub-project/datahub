@@ -61,9 +61,26 @@ public final class ConnectionKeys {
 
   private static final Set<String> SNOWFLAKE_CLOUDS = Set.of("aws", "gcp", "azure");
 
+  // Every pattern spells out its characters, as the Python normalizer's do, so both read the same
+  // digits, spaces and letters. CASE_INSENSITIVE without UNICODE_CASE folds ASCII only, as
+  // Python's re.ASCII does.
+
+  /** Taken off the ends of an address, and allowed around a property name. */
+  private static final String SPACE = " \\t\\n\\r\\x0B\\f";
+
+  /** Never part of a host: controls, and every Unicode space. */
+  private static final String NOT_HOST =
+      "\\x00-\\x20\\x7F-\\xA0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF";
+
+  /**
+   * A scheme as RFC 3986 writes one. Anything else before a :// is part of the address, such as a
+   * password or a query value (host?next=http://...) that holds ://.
+   */
+  private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.\\-]*");
+
   private static final Pattern GLUE_ARN =
-      Pattern.compile("^(?:arn:)?aws:glue:([^:]+):(\\d+)", Pattern.CASE_INSENSITIVE);
-  private static final Pattern GLUE_AUTHORITY = Pattern.compile("^[a-z0-9-]+:\\d{12}$");
+      Pattern.compile("^(?:arn:)?aws:glue:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
+  private static final Pattern GLUE_AUTHORITY = Pattern.compile("^[a-z0-9-]+:[0-9]{12}$");
   private static final Pattern SNOWFLAKE_DOMAIN =
       Pattern.compile("\\.snowflakecomputing\\.(?:com|cn)$");
   private static final Pattern AUTHORITY_END = Pattern.compile("[/?#;]");
@@ -72,28 +89,29 @@ public final class ConnectionKeys {
 
   // SQL Server JDBC URLs, as the Python normalizer reads them. A property name is an identifier;
   // its value may be braced to hold a ;, with a } inside the braces written }}.
-  private static final String PROPERTY_NAME = "\\s*[A-Za-z][A-Za-z0-9_.]*\\s*";
-  private static final String PROPERTY_VALUE = "(\\{(?:[^}]|\\}\\})*\\}|[^;{}]*)";
+  private static final String PROPERTY_NAME =
+      "[" + SPACE + "]*[A-Za-z][A-Za-z0-9_.]*[" + SPACE + "]*";
+  // Written without an alternation inside the repeat: Java matches such a repeat recursively, so
+  // a long braced value would overflow the stack.
+  private static final String PROPERTY_VALUE = "(\\{[^}]*+(?:\\}\\}[^}]*+)*+\\}|[^;{}]*+)";
   private static final String PROPERTY = ";" + PROPERTY_NAME + "=" + PROPERTY_VALUE;
   private static final Pattern SQL_SERVER_SERVER_END = Pattern.compile(";");
   private static final Pattern JTDS_SERVER_END = Pattern.compile("[;/]");
-  private static final Pattern SQL_SERVER_TAIL =
-      Pattern.compile("(?:" + PROPERTY + ")*;?", Pattern.UNICODE_CHARACTER_CLASS);
+  private static final Pattern SQL_SERVER_TAIL = Pattern.compile("(?:" + PROPERTY + ")*;?");
   private static final Pattern JTDS_TAIL =
-      Pattern.compile("(?:/[^;/?#@]*)?(?:" + PROPERTY + ")*;?", Pattern.UNICODE_CHARACTER_CLASS);
+      Pattern.compile("(?:/[^;/?#@]*)?(?:" + PROPERTY + ")*;?");
   private static final Pattern PROPERTY_PAIR =
-      Pattern.compile(
-          ";(" + PROPERTY_NAME + ")=" + PROPERTY_VALUE, Pattern.UNICODE_CHARACTER_CLASS);
+      Pattern.compile(";(" + PROPERTY_NAME + ")=" + PROPERTY_VALUE);
   private static final Pattern SQL_SERVER_NAME =
       Pattern.compile(
           "(?<host>\\[[^\\]]*\\]|[^:\\\\\\[\\]]+)(?:\\\\(?<instance>[^:\\\\]+))?(?::(?<port>[0-9]+))?");
-  private static final Pattern SQL_SERVER_BAD_SERVER =
-      Pattern.compile("[@?#/\\s]", Pattern.UNICODE_CHARACTER_CLASS);
+  private static final Pattern SQL_SERVER_BAD_SERVER = Pattern.compile("[@?#/" + NOT_HOST + "]");
   private static final Pattern SQL_SERVER_BAD_AUTHORITY =
-      Pattern.compile("[@?#/\\s;{}]", Pattern.UNICODE_CHARACTER_CLASS);
+      Pattern.compile("[@?#/" + NOT_HOST + ";{}]");
   // Oracle's thin driver URL, jdbc:oracle:thin:..., has no :// before the address.
   private static final String ORACLE_THIN_PREFIX = "oracle:thin:";
-  private static final Pattern ORACLE_THIN_HOST_PORT = Pattern.compile("([^:/?#;@]+)(?::(\\d+))?");
+  private static final Pattern ORACLE_THIN_HOST_PORT =
+      Pattern.compile("([^:/?#;@]+)(?::([0-9]+))?");
 
   /**
    * A key is only ever a plain host[:port] list: host names (international ones too), IPv4,
@@ -101,13 +119,13 @@ public final class ConnectionKeys {
    * take apart as intended (a driver's key-value host syntax, an unencoded password) and could
    * carry credentials, so it gets no key. URL syntax characters are what rule it out.
    */
-  private static final String HOST_CHARS = "[^\\s@/?#;=()%&,:\\[\\]\\\\'\"<>{}|^`*+!$~]+";
+  private static final String HOST_CHARS =
+      "[^" + NOT_HOST + "@/?#;=()%&,:\\[\\]\\\\'\"<>{}|^`*+!$~]+";
 
   private static final String HOST =
       "(?:" + HOST_CHARS + "(?:\\\\" + HOST_CHARS + ")?|\\[[0-9a-f:.]+\\])";
   private static final Pattern PLAIN_AUTHORITY =
-      Pattern.compile(
-          HOST + "(?::[0-9]+)?(?:," + HOST + "(?::[0-9]+)?)*", Pattern.UNICODE_CHARACTER_CLASS);
+      Pattern.compile(HOST + "(?::[0-9]{1,5})?(?:," + HOST + "(?::[0-9]{1,5})?)*");
 
   /**
    * Spanner's OpenLineage namespace is {project}:{instance}; no port follows the colon. Both follow
@@ -128,8 +146,11 @@ public final class ConnectionKeys {
    */
   private static final Pattern PARAM_VALUE_AT =
       Pattern.compile(
-          "(?:^|[?&;,(/#])\\s*(?:user|username|uid|userid|principal|krbprincipal|kerberosprincipal)"
-              + "\\s*=[^?&;,(#@]*@",
+          "(?:^|[?&;,(/#])["
+              + SPACE
+              + "]*(?:user|username|uid|userid|principal|krbprincipal|kerberosprincipal)["
+              + SPACE
+              + "]*=[^?&;,(#@]*@",
           Pattern.CASE_INSENSITIVE);
 
   private ConnectionKeys() {}
@@ -182,7 +203,7 @@ public final class ConnectionKeys {
   /** Returns {@code {platform}://{authority}} in canonical form, or null. */
   @Nullable
   public static String normalizeNamespace(@Nullable String raw, @Nullable String platform) {
-    raw = raw == null ? "" : raw.strip();
+    raw = raw == null ? "" : stripSpace(raw);
     if (raw.isEmpty() || platforms() == null) {
       return null;
     }
@@ -212,11 +233,19 @@ public final class ConnectionKeys {
     String schemePlatform = null;
     String rest = raw;
     int separator = raw.indexOf("://");
-    if (separator >= 0) {
-      scheme = raw.substring(0, separator).toLowerCase(Locale.ROOT);
-      rest = raw.substring(separator + 3);
-      if (!platforms().transportSchemes().contains(scheme)) {
-        schemePlatform = platformId(scheme);
+    if (separator == 0) {
+      return null;
+    }
+    if (separator > 0) {
+      String prefix = raw.substring(0, separator);
+      // jTDS's jtds:sqlserver is the one scheme with a colon left here: jdbc: and oracle:thin: are
+      // taken off before.
+      if (SCHEME.matcher(prefix).matches() || prefix.equalsIgnoreCase("jtds:sqlserver")) {
+        scheme = prefix.toLowerCase(Locale.ROOT);
+        rest = raw.substring(separator + 3);
+        if (!platforms().transportSchemes().contains(scheme)) {
+          schemePlatform = platformId(scheme);
+        }
       }
     }
 
@@ -352,7 +381,7 @@ public final class ConnectionKeys {
     Map<String, String> properties = new HashMap<>();
     Matcher pair = PROPERTY_PAIR.matcher(tail);
     while (pair.find()) {
-      properties.put(pair.group(1).strip().toLowerCase(Locale.ROOT), unbrace(pair.group(2)));
+      properties.put(stripSpace(pair.group(1)).toLowerCase(Locale.ROOT), unbrace(pair.group(2)));
     }
     if (authority.isEmpty()) {
       authority = firstNonEmpty(properties.get("servername"), properties.get("server"));
@@ -492,7 +521,7 @@ public final class ConnectionKeys {
   }
 
   private static String platformId(String name) {
-    name = name.strip().toLowerCase(Locale.ROOT);
+    name = stripSpace(name).toLowerCase(Locale.ROOT);
     if (name.startsWith("urn:li:dataplatform:")) {
       name = name.substring("urn:li:dataplatform:".length());
     }
@@ -500,7 +529,7 @@ public final class ConnectionKeys {
   }
 
   private static String normalizeAuthority(String platform, String authority) {
-    authority = stripTrailing(authority.strip().toLowerCase(Locale.ROOT), '.');
+    authority = stripTrailing(stripSpace(authority).toLowerCase(Locale.ROOT), '.');
     if (authority.isEmpty()) {
       return "";
     }
@@ -527,7 +556,8 @@ public final class ConnectionKeys {
     }
 
     // A multi-host address names one cluster whichever order its hosts are listed in.
-    Set<String> entries = new TreeSet<>();
+    // Ordered by code point, as Python's sorted() orders strings.
+    Set<String> entries = new TreeSet<>(ConnectionKeys::compareCodePoints);
     for (String entry : authority.split(",", -1)) {
       String host = canonicalHost(hostOf(entry));
       if (platforms().hostOnlyPlatforms().contains(platform)) {
@@ -594,11 +624,11 @@ public final class ConnectionKeys {
     return locator + "." + String.join(".", rest);
   }
 
-  // host:port splits only when what follows the last colon is all digits, like Python's
-  // rpartition + isdigit.
+  // host:port splits only when what follows the last colon is one to five digits, as in Python's
+  // _split_host_port.
   private static String hostOf(String authority) {
     int colon = authority.lastIndexOf(':');
-    return colon > 0 && isDigits(authority.substring(colon + 1))
+    return colon > 0 && isPort(authority.substring(colon + 1))
         ? authority.substring(0, colon)
         : authority;
   }
@@ -606,10 +636,44 @@ public final class ConnectionKeys {
   @Nullable
   private static Integer portOf(String authority) {
     int colon = authority.lastIndexOf(':');
-    if (colon > 0 && isDigits(authority.substring(colon + 1))) {
+    if (colon > 0 && isPort(authority.substring(colon + 1))) {
       return Integer.parseInt(authority.substring(colon + 1));
     }
     return null;
+  }
+
+  private static boolean isPort(String value) {
+    return value.length() <= 5 && isDigits(value);
+  }
+
+  /** Strips the ASCII spaces Python's normalizer strips; String.strip() takes off others too. */
+  private static String stripSpace(String value) {
+    int start = 0;
+    int end = value.length();
+    while (start < end && SPACE_CHARS.indexOf(value.charAt(start)) >= 0) {
+      start++;
+    }
+    while (end > start && SPACE_CHARS.indexOf(value.charAt(end - 1)) >= 0) {
+      end--;
+    }
+    return value.substring(start, end);
+  }
+
+  private static final String SPACE_CHARS = " \t\n\r\u000B\f";
+
+  private static int compareCodePoints(String a, String b) {
+    int i = 0;
+    int j = 0;
+    while (i < a.length() && j < b.length()) {
+      int ca = a.codePointAt(i);
+      int cb = b.codePointAt(j);
+      if (ca != cb) {
+        return Integer.compare(ca, cb);
+      }
+      i += Character.charCount(ca);
+      j += Character.charCount(cb);
+    }
+    return Boolean.compare(i < a.length(), j < b.length());
   }
 
   private static boolean isDigits(String value) {
