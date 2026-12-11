@@ -24,6 +24,7 @@ from datahub.ingestion.source.qlik_sense.report_text import (
 )
 from datahub.ingestion.source.qlik_sense.script_lineage import (
     ScriptTableLineage,
+    app_table_identifier,
     has_qualified_name,
 )
 from datahub.ingestion.source.qlik_sense.source.column_lineage import ColumnLineageMixin
@@ -202,6 +203,7 @@ class AppTablesMixin(ColumnLineageMixin):
                 urns[table.tableQri] = urn
                 if table.graphQri:
                     urns[table.graphQri] = urn
+        urns.update(self._script_graph_table_urns.get(app.id, {}))
         # A tableQri is the table's source, which can be another app's table,
         # such as for a BINARY load, whose own URN must not be replaced.
         urns = own_table_urns(app.id, urns)
@@ -213,6 +215,31 @@ class AppTablesMixin(ColumnLineageMixin):
             for table in app.lineage_tables
         )
         return urns
+
+    def _link_graph_tables_to_script_tables(
+        self, app: App, script_table_urns: Set[str]
+    ) -> None:
+        # Qlik's field overview gives no tableQri for some data model tables,
+        # such as one an app keeps after storing it into a QVD. Such a table is
+        # ingested from the load script, so its graph node, which other apps'
+        # graphs and the QVD's store edge name, is linked to that table.
+        urns: Dict[str, str] = {}
+        unresolved: List[str] = []
+        for table in app.tables:
+            if table.tableQri or not table.graphQri:
+                continue
+            urn = self._gen_qlik_dataset_urn(
+                app_table_identifier(app.id, table.tableName)
+            )
+            if urn in script_table_urns:
+                urns[table.graphQri] = urn
+            else:
+                unresolved.append(table.tableName)
+        self._script_graph_table_urns[app.id] = urns
+        if unresolved:
+            app.unmatched_graph_tables = sorted(
+                {*app.unmatched_graph_tables, *unresolved}
+            )
 
     def _register_app_tables(self, app: App) -> None:
         table_urns = self._app_table_urns(app)
@@ -229,8 +256,9 @@ class AppTablesMixin(ColumnLineageMixin):
             self.reporter.warning(
                 title="Qlik app tables not matched to their lineage graph",
                 message="These tables of the app's Qlik Cloud lineage graph match "
-                "no data model table by name, so lineage that other apps' tables "
-                "or datasets have from them is only added to.",
+                "no table ingested from the app's data model or load script, so "
+                "lineage that other apps' tables or datasets have from them is "
+                "only added to.",
                 context=f"{app.id}: {bounded_list(app.unmatched_graph_tables)}",
             )
         previous = self._usable_checkpoint(app.id)
