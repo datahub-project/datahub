@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Data Contracts are off by default
+
+The Data Contracts feature is now turned off by default ([PR #21425](https://github.com/datahub-project/datahub/pull/21425)).
+The **Data Contract** tab on datasets, the contract actions on assertions, and the contract badge
+in the assertions list no longer appear unless you turn the feature on. Existing contracts are
+not deleted, and the GraphQL and SDK APIs for contracts keep working. To keep using Data Contracts
+in the UI, set `DATA_CONTRACTS_ENABLED=true` on GMS.
+
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
 The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
