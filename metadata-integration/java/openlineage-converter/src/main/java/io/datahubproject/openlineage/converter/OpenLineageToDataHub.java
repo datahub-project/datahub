@@ -1176,10 +1176,9 @@ public class OpenLineageToDataHub {
     }
   }
 
-  // A ParentRunFacet names the run (e.g. the orchestrator's DAG or Spark application run) this run
-  // belongs to. Every run is keyed by its OpenLineage runId, so the parent's instance URN is the
-  // one
-  // its own events produce here.
+  // A ParentRunFacet names the run this run belongs to, such as an orchestrator's DAG run or a
+  // Spark application run. Every run is keyed by its OpenLineage runId, so this is the same URN
+  // the parent's own events produce.
   private static Urn parentRunInstanceUrn(OpenLineage.RunEvent event) {
     if (event.getRun().getFacets() == null
         || event.getRun().getFacets().getParent() == null
