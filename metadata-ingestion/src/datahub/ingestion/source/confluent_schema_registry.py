@@ -48,12 +48,17 @@ from datahub.utilities.mapping import Constants, OperationProcessor
 logger = logging.getLogger(__name__)
 
 
+_REF_SIBLINGS_KEPT = ("$ref", "description", "definitions", "$defs")
+
+
 def _ref_siblings_to_annotations(schema: Any) -> Any:
     """The schema with each $ref's sibling keywords cut down to annotations.
 
     jsonref's merge_props lets siblings override the referenced schema. Only
     annotations (and a description) should: title, javaType, type and the like
     feed field paths, and those must not change for schemas already ingested.
+    Definition containers stay too: a bundled schema's $ref can point into the
+    definitions written beside it.
     """
     if isinstance(schema, list):
         return [_ref_siblings_to_annotations(item) for item in schema]
@@ -63,12 +68,16 @@ def _ref_siblings_to_annotations(schema: Any) -> Any:
         return {
             keyword: _ref_siblings_to_annotations(value)
             for keyword, value in schema.items()
-            if keyword in ("$ref", "description") or is_json_schema_annotation(keyword)
+            if keyword in _REF_SIBLINGS_KEPT or is_json_schema_annotation(keyword)
         }
     return {
         keyword: _ref_siblings_to_annotations(value)
         for keyword, value in schema.items()
     }
+
+
+def _protobuf_meta_key(topic: str, schema_text: str) -> Tuple[str, str]:
+    return topic, md5(schema_text.encode()).hexdigest()
 
 
 @dataclass
@@ -140,7 +149,9 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         )
         # Protobuf value-schema annotations by schema text digest; `get_document_schema_meta`
         # cannot recompute them because SchemaMetadata does not carry the references.
-        self._protobuf_document_meta: Dict[str, DocumentSchemaMeta] = {}
+        # Keyed by topic and main schema text: the same text can import different
+        # schemas, so it can carry different options from topic to topic.
+        self._protobuf_document_meta: Dict[Tuple[str, str], DocumentSchemaMeta] = {}
 
     @classmethod
     def create(
@@ -507,16 +518,17 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 except Exception as e:
                     annotation_error = e
                     annotations = protobuf_util.ProtobufAnnotations()
-                if not is_key_schema and annotations.main_message:
-                    main = annotations.messages.get(annotations.main_message)
+                if not is_key_schema:
+                    meta_key = _protobuf_meta_key(topic, main_schema.content)
+                    main = annotations.messages.get(annotations.main_message or "")
                     if main:
-                        self._protobuf_document_meta[
-                            md5(main_schema.content.encode()).hexdigest()
-                        ] = DocumentSchemaMeta(
+                        self._protobuf_document_meta[meta_key] = DocumentSchemaMeta(
                             description=main.description,
                             props=main.props,
                             name=annotations.main_message,
                         )
+                    else:
+                        self._protobuf_document_meta.pop(meta_key, None)
                 fields = protobuf_util.protobuf_schema_to_mce_fields(
                     main_schema,
                     imported_schemas,
@@ -635,7 +647,9 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             and platform_schema.documentSchemaType == SCHEMA_TYPE_PROTOBUF
         ):
             return self._protobuf_document_meta.get(
-                md5(platform_schema.documentSchema.encode()).hexdigest()
+                _protobuf_meta_key(
+                    schema_metadata.schemaName, platform_schema.documentSchema
+                )
             )
         return super().get_document_schema_meta(schema_metadata)
 

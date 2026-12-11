@@ -15,6 +15,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.extractor.json_schema_util import JsonSchemaTranslator
 from datahub.ingestion.extractor.protobuf_util import (
+    ProtobufAnnotations,
     ProtobufSchema,
     get_protobuf_annotations,
     protobuf_schema_to_mce_fields,
@@ -641,6 +642,31 @@ def test_json_schema_title_next_to_a_ref_in_a_referenced_schema_keeps_field_path
     assert paths({**plain, "title": "Billing address"}) == plain_paths
 
 
+@pytest.mark.parametrize("container", ["definitions", "$defs"])
+def test_json_schema_root_ref_into_its_own_definitions_keeps_fields(
+    container: str,
+) -> None:
+    # A bundled schema: the root is a $ref into the definitions written beside it.
+    schema = {
+        "$ref": f"#/{container}/Contact",
+        container: {
+            "Contact": {
+                "title": "Contact",
+                "type": "object",
+                "properties": {"email": {"type": "string"}},
+            }
+        },
+    }
+    subjects = {
+        "bundled-value": _registered("bundled-value", json.dumps(schema), "JSON")
+    }
+    aspects = _aspects(
+        _workunits({**RECIPE, "write_semantics": "OVERRIDE"}, subjects=subjects),
+        TOPIC_URN.format("bundled"),
+    )
+    assert "email" in _fields(aspects)
+
+
 def test_json_schema_map_java_type_does_not_rename_the_value_field() -> None:
     value_schema = {"type": "object", "properties": {"text": {"type": "string"}}}
 
@@ -802,6 +828,50 @@ def test_protobuf_annotation_failure_keeps_fields_and_warns() -> None:
         warning.title == "Failed to read protobuf schema annotations"
         for warning in source.get_report().warnings
     )
+
+
+def test_protobuf_document_meta_is_not_shared_between_topics_with_the_same_text() -> (
+    None
+):
+    # The same schema text can import different schemas, so one topic's options must
+    # not reach another topic, here one whose own annotations failed to compile.
+    subjects = {
+        **SUBJECTS,
+        "orders-copy-value": _registered(
+            "orders-copy-value",
+            EVENT_PROTO,
+            "PROTOBUF",
+            references=SUBJECTS["orders-value"].schema.references,
+        ),
+    }
+    real = get_protobuf_annotations
+
+    def annotations_failing_for_the_copy(
+        main_schema: ProtobufSchema,
+        imported_schemas: Optional[List[ProtobufSchema]] = None,
+    ) -> ProtobufAnnotations:
+        if main_schema.name.startswith("orders-copy"):
+            raise RuntimeError("boom")
+        return real(main_schema, imported_schemas)
+
+    with patch(
+        "datahub.ingestion.extractor.protobuf_util.get_protobuf_annotations",
+        side_effect=annotations_failing_for_the_copy,
+    ):
+        workunits = _workunits(
+            {**RECIPE, "write_semantics": "OVERRIDE"}, subjects=subjects
+        )
+
+    orders = _aspects(workunits, TOPIC_URN.format("orders"))
+    orders_properties = orders["datasetProperties"]
+    assert isinstance(orders_properties, DatasetPropertiesClass)
+    assert orders_properties.description == "A customer placed an order."
+
+    copy = _aspects(workunits, TOPIC_URN.format("orders-copy"))
+    copy_properties = copy["datasetProperties"]
+    assert isinstance(copy_properties, DatasetPropertiesClass)
+    assert copy_properties.description != "A customer placed an order."
+    assert "ownership" not in copy
 
 
 def test_avro_field_tags_follow_a_dotted_schema_tags_field() -> None:
