@@ -275,6 +275,40 @@ public class OpenLineageStaticEventTest {
     assertFalse(hasAspect(mcps, "status"), "the dataset is not materialized");
   }
 
+  @Test
+  public void datasetEventLifecycleChangeIsRecordedAsAnOperation() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    OpenLineage.DatasetEvent event =
+        ol.newDatasetEventBuilder()
+            .eventTime(ZonedDateTime.parse("2024-03-01T10:00:00Z"))
+            .dataset(
+                ol.newStaticDatasetBuilder()
+                    .namespace("postgres://my-host:5432")
+                    .name("my_db.my_schema.events")
+                    .facets(
+                        ol.newDatasetFacetsBuilder()
+                            .lifecycleStateChange(
+                                ol.newLifecycleStateChangeDatasetFacetBuilder()
+                                    .lifecycleStateChange(
+                                        OpenLineage.LifecycleStateChangeDatasetFacet
+                                            .LifecycleStateChange.DROP)
+                                    .build())
+                            .build())
+                    .build())
+            .build();
+
+    List<MetadataChangeProposal> mcps =
+        OpenLineageToDataHub.convertDatasetEventToMcps(event, config());
+
+    String operation =
+        single(mcps, "operation").getAspect().getValue().asString(StandardCharsets.UTF_8);
+    assertTrue(operation.contains("\"operationType\":\"DROP\""), operation);
+    assertTrue(
+        operation.contains(
+            String.valueOf(ZonedDateTime.parse("2024-03-01T10:00:00Z").toInstant().toEpochMilli())),
+        "the operation should be stamped with the event time: " + operation);
+  }
+
   @Test(expectedExceptions = IllegalArgumentException.class)
   public void datasetEventWithoutADatasetIsRejected() throws Exception {
     OpenLineage ol = new OpenLineage(PRODUCER);
