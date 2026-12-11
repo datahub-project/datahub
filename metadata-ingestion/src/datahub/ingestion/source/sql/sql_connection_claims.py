@@ -1,13 +1,16 @@
 import logging
-import re
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from sqlalchemy.engine.url import URL, make_url
+from sqlalchemy.engine.url import URL
 
-from datahub.ingestion.connection_registry.address_grammar import could_name_a_server
+from datahub.ingestion.connection_registry.address_grammar import (
+    UnreadableAddress,
+    host_of_authority,
+    read_authority,
+)
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
@@ -57,55 +60,6 @@ def _url_address(url: URL) -> Optional[str]:
     return f"{host}:{url.port}" if url.port else host
 
 
-def _user_info_may_hold_the_host(uri: str, url: URL) -> bool:
-    """Whether the host SQLAlchemy read from ``uri`` may be a piece of the user info.
-
-    SQLAlchemy's grammar ends a password at its first @, and a user name with no
-    password at the first : or /. A password written with an unencoded @ was meant to
-    end at a later one instead (svc:secr@et/rest@db.example.com means host
-    db.example.com, but connects to "et"), and a successful connection does not tell
-    which was meant. So each later @ is read as the end of the user info, with
-    SQLAlchemy's own grammar, and the host is used only when every such reading is
-    shown to name no server: nothing follows the @ (application_name=etl@), or what
-    SQLAlchemy reads as the host there is no address any grammar accepts. A reading
-    SQLAlchemy cannot parse is not shown to name no server, so it competes. Without user info, an @ is a
-    database name's or a query value's (db.example.com/tenant@archive), and the host is
-    the server the source connected to."""
-    if url.username is None and url.password is None:
-        return False
-    scheme, rest = uri.split("://", 1)
-    if url.password is not None:
-        # A user name cannot hold a ":", so the first one starts the password, and
-        # SQLAlchemy ends the password at the first @ after it.
-        start = rest.index(":") + 1
-        first_at = rest.index("@", start)
-        later = rest[first_at + 1 :]
-        offset = first_at + 1
-    else:
-        end = re.search("[:/]", rest)
-        if end is None:
-            return False
-        later = rest[end.start() :]
-        offset = end.start()
-    return any(
-        _may_name_a_server(scheme, rest[offset + i + 1 :])
-        for i, char in enumerate(later)
-        if char == "@"
-    )
-
-
-def _may_name_a_server(scheme: str, after_at: str) -> bool:
-    """Whether ``after_at``, taken as what follows the user info, may name a server.
-    Fails closed: only a reading SQLAlchemy parses to no host, or to a host no address
-    grammar accepts, names none. The port is not considered: a password fragment is
-    published by the claim whatever port the other reading has."""
-    try:
-        reading = make_url(f"{scheme}://{after_at}")
-    except Exception:
-        return True
-    return reading.host is not None and could_name_a_server(reading.host)
-
-
 # Query parameters that send the driver somewhere other than the URL's host and port:
 # libpq's, pymysql's (an option file can set host and port), ODBC's connect string and
 # ClickHouse's failover hosts.
@@ -125,17 +79,21 @@ _REDIRECTING_QUERY_KEYS = frozenset(
 
 
 def _uri_names_the_connected_host(uri: str, connected_url: URL) -> bool:
-    """Whether SQLAlchemy's own reading of ``uri`` names the host the engine connected
-    to, with no user info that may hold it. Some configs rebuild the URL with another
-    parser (urlsplit reads mysql://dbadmin:1234?x@db.example.com as host "dbadmin"),
-    and then the connection does not settle which part was the password."""
+    """Whether ``uri`` names the host the engine connected to however its user info is
+    read. SQLAlchemy ends a password at its first @, so a password written with an
+    unencoded @ connects somewhere else than meant (svc:secr@et/rest@db.example.com
+    connects to "et"), and a successful connection does not tell which was meant. The
+    registry's reader names a host only when every reading of the user info that names
+    one names the same; the claim uses the connected host only when that is it. Some
+    configs also rebuild the URL with another parser (urlsplit reads
+    mysql://dbadmin:1234?x@db.example.com as host "dbadmin"), and then the connection
+    does not settle which part was the password either."""
     try:
-        written = make_url(uri)
-    except Exception:
+        authority = read_authority(uri)
+    except UnreadableAddress:
         return False
     # Host names are compared without case: urlsplit lowercases them.
-    same_host = (written.host or "").lower() == (connected_url.host or "").lower()
-    return same_host and not _user_info_may_hold_the_host(uri, written)
+    return host_of_authority(authority) == (connected_url.host or "").lower()
 
 
 def _not_claimable(report: ConnectionClaimReport, shown: str) -> List[ConnectionClaim]:

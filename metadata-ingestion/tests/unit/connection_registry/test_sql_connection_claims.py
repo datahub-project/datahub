@@ -77,12 +77,6 @@ def test_a_connected_ipv6_host_is_claimed(uri: str, namespace: str) -> None:
     assert _claim_connected(uri, ConnectionClaimReport()) == [namespace]
 
 
-def test_an_at_in_the_database_name_claims_the_connected_server() -> None:
-    assert _claim_connected(
-        "postgresql://db.example.com/tenant@archive", ConnectionClaimReport()
-    ) == ["postgres://db.example.com:5432"]
-
-
 def test_a_sqlalchemy_uri_without_a_connection_is_not_claimed() -> None:
     report = ConnectionClaimReport()
 

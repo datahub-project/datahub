@@ -499,6 +499,14 @@
       "expected": "oracle://ora.internal:1522"
     },
     {
+      "input": "jdbc:oracle:thin:etl_user@ora.internal/tenant@archive",
+      "expected": null
+    },
+    {
+      "input": "postgresql://pg.internal/x@other.internal/y@pg.internal",
+      "expected": null
+    },
+    {
       "input": "postgresql://etl_user:test_password@x?etl_pass@pg.internal:5432/app",
       "expected": null
     },

@@ -150,36 +150,36 @@ def test_a_sql_claim_never_holds_user_info(address: Address) -> None:
         assert report.claims_incomplete, address.text
 
 
-def _a_later_at_names_a_server(text: str) -> bool:
-    """Whether ending the password at a later @ gives a URL SQLAlchemy reads a server
-    from: the reading in which the host SQLAlchemy chose is a piece of the password."""
-    scheme, rest = text.split("://", 1)
-    after_password = rest.split(":", 1)[1]
-    later = after_password.split("@", 1)[1] if "@" in after_password else ""
-    for piece in later.split("@")[1:]:
-        try:
-            reading = make_url(f"{scheme}://{piece}")
-        except Exception:
+def _reading_hosts(text: str) -> List[str]:
+    """The host each way of ending the user info names, written out here apart from the
+    reader: no user info, or user info up to any @ before the query, then what follows
+    up to the next /, ? or # read as host[:port]. A reading whose host runs into
+    another @ is that @'s reading; one whose port is not a number names no server."""
+    rest = text.split("://", 1)[1]
+    query = re.search("[?#]", rest)
+    head = rest[: query.start()] if query else rest
+    hosts = []
+    for start in [0] + [i + 1 for i, c in enumerate(head) if c == "@"]:
+        piece = re.split("[/?#]", rest[start:], maxsplit=1)[0]
+        bracketed = re.fullmatch(r"\[([^\]]*)\](?::?(.*))", piece)
+        host, port = bracketed.groups() if bracketed else (piece.partition(":")[::2])
+        if "@" in piece or not host or (port and not port.isdigit()):
             continue
-        if reading.host and re.fullmatch(
-            r"[A-Za-z0-9.\-_]+|[0-9a-fA-F:]+", reading.host
-        ):
-            return True
-    return False
+        hosts.append(host.lower())
+    return hosts
 
 
 @_SETTINGS
 @given(addresses(schemes=_SQLALCHEMY_SCHEMES))
-def test_an_at_after_a_password_claims_nothing(address: Address) -> None:
-    _, has_password = _sqlalchemy_user_info(address.text)
-    if not has_password or not _a_later_at_names_a_server(address.text):
+def test_a_claim_names_the_host_every_reading_names(address: Address) -> None:
+    namespaces, _ = _claim(address.text)
+    if not namespaces:
         return
-    namespaces, report = _claim(address.text)
+    host = namespaces[0].split("://", 1)[1].rsplit(":", 1)[0].strip("[]")
 
     # svc:secr@et/rest@db.example.com: "et" may be a piece of the password, and a
     # server by that name accepting the connection would not settle it.
-    assert namespaces == [], address.text
-    assert report.claims_incomplete, address.text
+    assert set(_reading_hosts(address.text)) <= {host}, address.text
 
 
 @_SETTINGS
@@ -206,15 +206,13 @@ def test_a_query_that_redirects_the_connection_claims_nothing(address: Address) 
 
 
 @_SETTINGS
-@given(addresses(schemes=_SQLALCHEMY_SCHEMES, tails=("", "/app", "/tenant@archive")))
+@given(
+    addresses(schemes=_SQLALCHEMY_SCHEMES, tails=("", "/app", "/db?sslmode=require"))
+)
 def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
-    # SQLAlchemy itself reads db.example.com:1433/tenant@archive as user, password and
-    # host "archive", and connects there. After user info, an @ in the database name
-    # is the one ambiguity left: it may be the password's.
     if (
         not address.plain_user_info
         or _connected_host(address.text) != address.expected_host
-        or (address.user_info is not None and "@" in address.tail)
     ):
         return
     namespaces, _ = _claim(address.text)
@@ -228,24 +226,15 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
 @pytest.mark.parametrize(
     "uri, namespace",
     [
-        (
-            "postgresql://db.example.com/tenant@archive",
-            "postgres://db.example.com:5432",
-        ),
+        # An @ in the database name: "db.example.com/tenant" may be user info.
+        ("postgresql://db.example.com/tenant@archive", None),
         ("postgresql://svc:secr" + "@et/rest@db.example.com/db", None),
-        # Ending the password at a later @ names no server: nothing follows it, or
-        # what follows is no host name.
-        (
-            "postgresql://svc:p" + "w@db.example.com/db?application_name=etl@",
-            "postgres://db.example.com:5432",
-        ),
-        (
-            "postgresql://svc:p" + "w@db.example.com/db?options=a@b=c",
-            "postgres://db.example.com:5432",
-        ),
-        # Another reading names a server, so db.example.com may be a piece of the
-        # password: a host name, a SQL Server named instance, or a host with a port
-        # SQLAlchemy cannot read.
+        # After user info, an @ in the query could end a password that holds ? and
+        # makes db.example.com a piece of it, whatever follows the @.
+        ("postgresql://svc:p" + "w@db.example.com/db?application_name=etl@", None),
+        ("postgresql://svc:p" + "w@db.example.com/db?options=a@b=c", None),
+        # Another reading names a server: a host name, a SQL Server named instance,
+        # or a host with a port SQLAlchemy cannot read.
         (
             "postgresql://svc:p" + "w@db.example.com/db?application_name=etl@corp.com",
             None,
@@ -254,12 +243,13 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
         ("postgresql://svc:p" + "w@db.example.com/x@other.example.com:12ab", None),
         ("postgresql://admin:12" + "@frag34/x@db.example.com", None),
         ("postgresql://svc@db.example.com/tenant@archive", None),
+        # A driver ends user info before ? and #, so it reads host svc_user: the
+        # readings disagree.
+        ("postgresql://svc_user:1234?k=v@db.example.com", None),
+        ("postgresql://svc_user:hunter#2@db.example.com", None),
+        # Every reading that names a host names db.example.com.
         (
-            "postgresql://svc_user:1234?k=v@db.example.com",
-            "postgres://db.example.com:5432",
-        ),
-        (
-            "postgresql://svc_user:hunter#2@db.example.com",
+            "postgresql://svc:p" + "w@db.example.com/x@db.example.com",
             "postgres://db.example.com:5432",
         ),
         # A user name holding an @, as Azure Database for PostgreSQL writes it.
@@ -408,3 +398,18 @@ def test_server_addresses_from_reviews(text: str, expected: Optional[str]) -> No
             read_authority(text)
         return
     assert read_authority(text) == expected
+
+
+# Addresses reach the reader from OpenLineage events too, so a long one must not cost
+# quadratic time: at this size a quadratic reader takes minutes.
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize(
+    "text, authority",
+    [
+        ("mysql://" + "@" * 200_000, ""),
+        ("db.example.com;" + "/user=" * 200_000 + "@", "db.example.com"),
+    ],
+    ids=["many-at", "many-identity-parameters"],
+)
+def test_a_long_address_is_read_in_linear_time(text: str, authority: str) -> None:
+    assert read_authority(text) == authority
