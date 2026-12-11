@@ -29,12 +29,15 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DialectClass,
     DialectExpressionClass,
+    DomainsClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
+    GlossaryTermsClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -1379,6 +1382,82 @@ def test_a_filter_on_a_ratio_is_stated_not_hung_off_the_denominator():
 
 
 # --- browse paths -----------------------------------------------------------
+
+
+_TIER_META_MAPPING = {
+    "tier": {
+        "match": "gold|silver",
+        "operation": "add_term",
+        "config": {"term": "tier.{{ $match }}"},
+    },
+    "domain": {
+        "match": ".*",
+        "operation": "add_domain",
+        "config": {"domain": "{{ $match }}"},
+    },
+    "owner": {
+        "match": ".*",
+        "operation": "add_owner",
+        "config": {"owner_type": "user"},
+    },
+    "has_pii": {
+        "match": True,
+        "operation": "add_tag",
+        "config": {"tag": "has_pii"},
+    },
+}
+_REVENUE_URN = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+
+
+def _revenue(meta_location: str) -> List[DBTMetric]:
+    meta = {"tier": "gold", "domain": "finance", "owner": "alice", "has_pii": True}
+    node: Dict[str, Any] = {
+        "name": "revenue",
+        "type": "simple",
+        "type_params": {"measure": {"name": "order_count"}},
+        "tags": ["core"],
+    }
+    if meta_location == "config":
+        node["config"] = {"meta": meta}
+    else:
+        node["meta"] = meta
+    return _metrics({"metric.jaffle_shop.revenue": node})
+
+
+@pytest.mark.parametrize("meta_location", ["config", "node"])
+def test_metric_meta_is_mapped_like_model_meta(meta_location: str) -> None:
+    # dbt 1.10+ manifests keep meta under config.meta; older manifests and
+    # the dbt Cloud Discovery API put it on the node.
+    workunits = _emit(
+        _mapper(meta_mapping=_TIER_META_MAPPING),
+        [_sm_node("orders", _ORDERS)],
+        _revenue(meta_location),
+    )
+
+    terms = dict(_aspects(workunits, GlossaryTermsClass))[_REVENUE_URN]
+    assert [t.urn for t in terms.terms] == ["urn:li:glossaryTerm:tier.gold"]
+    domains = dict(_aspects(workunits, DomainsClass))[_REVENUE_URN]
+    assert domains.domains == ["urn:li:domain:finance"]
+    owners = dict(_aspects(workunits, OwnershipClass))[_REVENUE_URN]
+    assert [o.owner for o in owners.owners] == ["urn:li:corpuser:alice"]
+    tags = dict(_aspects(workunits, GlobalTagsClass))[_REVENUE_URN]
+    assert sorted(t.tag for t in tags.tags) == [
+        "urn:li:tag:core",
+        "urn:li:tag:has_pii",
+    ]
+
+
+def test_metric_meta_is_ignored_when_meta_mapping_is_disabled() -> None:
+    workunits = _emit(
+        _mapper(meta_mapping=_TIER_META_MAPPING, enable_meta_mapping=False),
+        [_sm_node("orders", _ORDERS)],
+        _revenue("config"),
+    )
+
+    assert _REVENUE_URN not in dict(_aspects(workunits, GlossaryTermsClass))
+    assert _REVENUE_URN not in dict(_aspects(workunits, DomainsClass))
+    tags = dict(_aspects(workunits, GlobalTagsClass))[_REVENUE_URN]
+    assert [t.tag for t in tags.tags] == ["urn:li:tag:core"]
 
 
 def test_browse_paths_are_emitted_for_the_semantic_model_and_its_metrics():

@@ -1,7 +1,7 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from datahub.emitter.mce_builder import make_dataplatform_instance_urn, make_tag_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -28,7 +28,11 @@ from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
     DatasetPropertiesClass,
     DialectClass,
+    DomainsClass,
     ERModelRelationshipCardinalityClass,
+    GlobalTagsClass,
+    GlossaryTermsClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -46,6 +50,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +254,15 @@ class DbtSemanticModelMapper:
         )
         self.dialect = _TARGET_PLATFORM_TO_DIALECT.get(
             (config.target_platform or "").lower(), DialectClass.ANSI_SQL
+        )
+        # Same settings as the processor the ordinary dbt path runs over model
+        # meta, so a metric's meta maps exactly as a model's does.
+        self.meta_processor = OperationProcessor(
+            config.meta_mapping,
+            config.tag_prefix,
+            "SOURCE_CONTROL",
+            config.strip_user_ids_from_email,
+            match_nested_props=True,
         )
 
     @staticmethod
@@ -1140,6 +1154,14 @@ class DbtSemanticModelMapper:
             # dataset upstream, so emit it rather than skipping it.
             self.report.num_metrics_without_upstreams += 1
 
+        meta_aspects = self._meta_aspects(metric_definition)
+        tag_urns = [make_tag_urn(tag) for tag in metric_definition.tags]
+        meta_tags = meta_aspects.get(Constants.ADD_TAG_OPERATION)
+        if isinstance(meta_tags, GlobalTagsClass):
+            tag_urns.extend(
+                tag.tag for tag in meta_tags.tags if tag.tag not in tag_urns
+            )
+
         return Metric(
             platform=DBT_PLATFORM,
             path=self.path,
@@ -1152,12 +1174,36 @@ class DbtSemanticModelMapper:
             upstream_datasets=upstreams,
             upstream_fields=self._column_lineage(upstream_fields),
             derived_from=resolved.metric_urns,
-            tags=[make_tag_urn(tag) for tag in metric_definition.tags] or None,
+            tags=tag_urns or None,
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(metric_definition.type)]),
                 *self._common_aspects(),
+                *self._meta_extra_aspects(meta_aspects),
             ],
         )
+
+    def _meta_aspects(self, metric_definition: DBTMetric) -> Dict[str, Any]:
+        if not (self.config.enable_meta_mapping and metric_definition.meta):
+            return {}
+        return self.meta_processor.process(metric_definition.meta)
+
+    def _meta_extra_aspects(self, meta_aspects: Dict[str, Any]) -> List[Any]:
+        """The terms, domain and owners meta_mapping produced for a metric.
+
+        Tags are merged into the metric's own tag list instead, since the SDK
+        already writes a globalTags aspect from it.
+        """
+        aspects: List[Any] = []
+        terms = meta_aspects.get(Constants.ADD_TERM_OPERATION)
+        if isinstance(terms, GlossaryTermsClass):
+            aspects.append(terms)
+        domain = meta_aspects.get(Constants.ADD_DOMAIN_OPERATION)
+        if isinstance(domain, DomainsClass):
+            aspects.append(domain)
+        owners = meta_aspects.get(Constants.ADD_OWNER_OPERATION)
+        if self.config.enable_owner_extraction and isinstance(owners, OwnershipClass):
+            aspects.append(owners)
+        return aspects
 
     def _metric_definition_expression(
         self, metric_definition: DBTMetric, index: _MeasureIndex

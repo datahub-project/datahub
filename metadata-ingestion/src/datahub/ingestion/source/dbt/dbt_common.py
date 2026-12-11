@@ -2467,6 +2467,8 @@ class DBTMetric:
     grain_to_date: Optional[str] = None
     tags: List[str] = field(default_factory=list)
     depends_on: List[str] = field(default_factory=list)
+    # Read by meta_mapping, as for every other dbt node.
+    meta: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def display_name(self) -> str:
@@ -2595,6 +2597,12 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
 
     tags = [tag_prefix + tag for tag in metric_node.get("tags") or []]
 
+    # dbt 1.10+ keeps meta under config.meta; earlier manifests and the dbt
+    # Cloud Discovery API put it on the node itself.
+    config = metric_node.get("config")
+    config_meta = config.get("meta") if isinstance(config, dict) else None
+    meta = config_meta or metric_node.get("meta")
+
     # dbt 1.9 moved these into their own block; earlier versions put them
     # directly on type_params.
     cumulative = type_params.get("cumulative_type_params")
@@ -2625,6 +2633,7 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
         ),
         tags=tags,
         depends_on=depends_on_nodes,
+        meta=meta if isinstance(meta, dict) else {},
     )
 
 
