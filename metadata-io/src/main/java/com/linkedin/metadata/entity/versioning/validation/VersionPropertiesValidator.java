@@ -89,8 +89,9 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
   /**
    * Rejects deleting HEAD's versionProperties through any API: it would leave HEAD's set pointing
    * at an entity that is no longer versioned. Only the snapshot service and the version set delete
-   * (both exempt) and system-update may do it. HEAD is identified by its label, which only those
-   * writers can set.
+   * (both exempt) and system-update may do it. HEAD is the entity its stored set names as {@code
+   * head}; the HEAD label only pre-filters, so deleting an ordinary version's properties reads no
+   * set.
    *
    * @param operationFingerprint the write's context
    * @param deletes versionProperties deletes
