@@ -445,11 +445,20 @@ It takes the following parameters:
   ranks higher.
 
 - **hasValuesFieldName**: string (optional) - If set, add an index field of the given name that checks whether the field
-  exists. On Search V3, every field that copies into the same `searchLabel` writes that boolean, and every source of the
-  label declares this same name. The
-  boolean is stored under the aspect only when the source is populated, and `copy_to` collects those
-  trues onto the shared name. It is not stored as `false`: a false filter matches documents where
-  the field is missing. A field with no `searchLabel` still stores `true` and `false`.
+  exists. Search V2 and V2.5 index that boolean for every field that declares it, storing both `true` and `false`.
+  Search V3 indexes it in one of two ways:
+
+  - **Shared**: the field has a `searchLabel`, so several sources can write the same boolean. Each
+    populated source stores `true` under its aspect, and `copy_to` collects those values onto the
+    root name, so the root is true when any source has a value. It is never stored as `false`: a
+    false filter matches documents where no source has a value.
+  - **Direct**: the field has no `searchLabel`. Exactly one source per entity may declare the name.
+    The root boolean is written as `true` or `false` with no `copy_to`, as in Search V2. A false
+    filter matches documents where the field was written and then cleared. Documents that were
+    never written have no value.
+
+  A name cannot be both shared and direct, and two direct sources on one entity cannot share a
+  name. A contains filter on either kind is not a text match, so it is dropped from the query.
 
 - **numValuesFieldName**: string (optional) - If set, add an index field of the given name that checks the number of
   elements
@@ -464,7 +473,7 @@ It takes the following parameters:
 
 - **includeQueryEmptyAggregation**: boolean (optional) - Whether to create a missing field aggregation when querying the corresponding field. Only affects query time, not mapping. Useful for analytics and reporting.
 
-- **v3**: object (optional) - Read only by Search V3. V2 and V2.5 ignore it. `searchLabel`, set only on this object, is the shared root field the value is copied into (see [Shared search fields on Search V3](#shared-search-fields-on-search-v3)). `degree` is how far that value sits from the entity: `0` keeps the label, and `1` indexes `<searchLabel>_1`. A URN at degree 1 keeps the parsed name on `<label>_1` and the complete URN on `<label>_1_urn`. `boostScore` inside `v3` is the Search V3 weight of that indexed field; the top-level `boostScore` stays the V2 weight. `mappings` is the V3 root and its label subfields; when it is omitted, V3 derives them from `fieldType`. A field of type `URN` or `URN_PARTIAL`, or a root mapping of type `URN`, stores the full URN on its keyword. Filters, facets, sorts, and ranges read that keyword. The parsed name is projected to `_aspects.<aspect>.<field>__urn_name`. Every URN root is two sibling keywords: `<field>` is the parsed name, and `<field>_urn` is the complete URN. Degree qualifies the label first, so a column tag is `tags_1` and `tags_1_urn`, not `tags_urn_1`. `<field>_urn.lowercase` folds that complete URN with `keyword_normalizer`. `text` and `stemmed` are added to `<field>` only when that field is included in full text. `owners` keeps the parsed keyword and has neither analyzer. A URN that names a shared label copies both values onto that label. A schema field's parent has no label, so the parsed dataset name is `parent`. A schema field's parent has no label, so its parsed dataset name is copied into `other`. The document URN stays an exact keyword, with `urn.lowercase` for a case-insensitive match. The parsed identity is the root field `urn_name`, stored in its original case, with `urn_name.lowercase` for a case-insensitive match. `urn_name` is not a full-text field. `queryByDefault` on this object overrides the top-level flag for V3 only. `includeSystemModifiedAt: false` turns off the V2 system-modified sidecar. `enabled: false` drops the field from V3 search (its mapping, its copy into a shared root field, and full text) and leaves V2 unchanged. Names use a keyword root, which supplies `.keyword` automatically, plus declared `text` and `stemmed` subfields on the `name` label.
+- **v3**: object (optional) - Read only by Search V3. V2 and V2.5 ignore it. `searchLabel`, set only on this object, is the shared root field the value is copied into (see [Shared search fields on Search V3](#shared-search-fields-on-search-v3)). `degree` is how far that value sits from the entity: `0` keeps the label, and `1` indexes `<searchLabel>_1`. A URN at degree 1 keeps the parsed name on `<label>_1` and the complete URN on `<label>_1_urn`. `boostScore` inside `v3` is the Search V3 weight of that indexed field; the top-level `boostScore` stays the V2 weight. `mappings` is the V3 root and its label subfields; when it is omitted, V3 derives them from `fieldType`. A field of type `URN` or `URN_PARTIAL`, or a root mapping of type `URN`, stores the full URN on its keyword. Filters, facets, sorts, and ranges read that keyword. The parsed name is projected to `_aspects.<aspect>.<field>__urn_name`. Every URN root is two sibling keywords: `<field>` is the parsed name, and `<field>_urn` is the complete URN. Degree qualifies the label first, so a column tag is `tags_1` and `tags_1_urn`, not `tags_urn_1`. `<field>_urn.lowercase` folds that complete URN with `keyword_normalizer`. `text` and `stemmed` are added to `<field>` only when that field is included in full text. `owners` keeps the parsed keyword and has neither analyzer. `lowercase: true` adds `<field>.lowercase`, folded with `keyword_normalizer`, on an indexed keyword root. A `WORD_GRAM` or `TEXT` field qualifies when its V3 root mapping is that keyword. Contains, prefix, suffix, and an unquoted `/q` value read that subfield when it is mapped. Otherwise a term stays case-insensitive and a wildcard is also queried in lowercase. The default is false, so the subfield is not mapped. Shipped `name`, every `name_<degree>`, and `qualifiedName` set it. A URN that names a shared label copies both values onto that label. A schema field's parent has no label, so the parsed dataset name is `parent`. A schema field's parent has no label, so its parsed dataset name is copied into `other`. The document URN stays an exact keyword, with `urn.lowercase` for a case-insensitive match. The parsed identity is the root field `urn_name`, stored in its original case, with `urn_name.lowercase` for a case-insensitive match. `urn_name` is not a full-text field. `queryByDefault` on this object overrides the top-level flag for V3 only. `includeSystemModifiedAt: false` turns off the V2 system-modified sidecar. `enabled: false` drops the field from V3 search (its mapping, its copy into a shared root field, and full text) and leaves V2 unchanged. Names use a keyword root, which supplies `.keyword` automatically, plus declared `text` and `stemmed` subfields on the `name` label.
 
 - **searchIndexed**: boolean (optional) - **⚠️ DEPRECATED, no-op**: Still accepted on `KEYWORD` or `TEXT` fields, but every searchable field is indexed under its own name regardless.
 
@@ -656,7 +665,7 @@ keeps its keyword, number or date field for filters and facets only.
 
 A shared field fed by several fields holds all of their values, so an ingested description and an edited
 description are both searchable, and an edited display name is searched as `name` with the ingested
-name. A label that declares `text` and `stemmed` is analyzed on those subfields (an identifier such as `customer_id` is indexed whole and by its parts, and short parts such as `id` are dropped like any short word). `other` is a search-only keyword plus `text` and `stemmed`, because no PDL field owns it. A label whose root is an indexed keyword stays exact for sorts and filters; analyzer subfields do not replace that root. Matches in `name` and
+name. A label that declares `text` and `stemmed` is analyzed on those subfields (an identifier such as `customer_id` is indexed whole and by its parts, a camelCase name such as `SampleKafkaDataset` is indexed whole and by its words, and short parts such as `id` are dropped like any short word). `other` is a search-only keyword plus `text` and `stemmed`, because no PDL field owns it. A label whose root is an indexed keyword stays exact for sorts and filters; analyzer subfields do not replace that root. Matches in `name` and
 `qualifiedName` weigh 10, in `other` 0.5, and in every other
 shared field 1. A structured property's `.text` subfield weighs its `boostScore`, or 0.8 when that is unset. A field configuration names every opted-in property with `structuredProperties`, or one property with its full field path. A search field
 configuration (`fieldConfigurations` in the search configuration) names a shared field either directly or by any field
@@ -784,6 +793,72 @@ it must follow stricter Urn encoding logic, and it can only be of entity type `d
     }
     valueType: Urn
 ```
+
+#### Referencing a plugin entity from existing URN fields
+
+`@Relationship` and `@UrnValidation` limit a URN field to the entity types they list. A model plugin can let fields of
+existing aspects hold its own entity type by listing them under `referenceableFrom` on that entity in its
+`entity-registry.yml`:
+
+```yaml
+entities:
+  - name: sampleAsset
+    keyAspect: sampleAssetKey
+    aspects:
+      - sampleAssetKey
+      - dataProducts
+    referenceableFrom:
+      - aspect: dataProductProperties
+        path: /assets/*/destinationUrn
+      - aspect: dataJobInputOutput
+        path: /outputDatasetEdges/*/destinationUrn
+```
+
+- `aspect` is the aspect that has the field, and `path` is the field's path inside it, as the annotations name it. An
+  array element is `*`.
+- `sampleAsset` is added to every `@Relationship` and `@UrnValidation` on that field, on every entity that carries the
+  aspect. Writes accept `urn:li:sampleAsset:...` there, graph edges are kept for it and removed when it is deleted, and
+  a lineage relationship (`isLineage: true`) gives `sampleAsset` lineage edges. An `@UrnValidation` with no
+  `entityTypes` already accepts every type and stays as it is.
+- Only an entity the plugin defines can declare `referenceableFrom`; a core entity type cannot.
+
+Whether a field can take the type is read from the model. The plugin fails to load when:
+
+- the aspect or the path does not exist;
+- the field's schema type names one entity type, such as `DatasetUrn` or `GlossaryTermUrn`, or is a union without a
+  `Urn` member. For example `upstreamLineage` `/upstreams/*/dataset` is typed `DatasetUrn` and cannot take another
+  type until the core model changes it to `Urn`;
+- the field has `@SearchableRef`, which indexes a single entity type;
+- the field has neither `@Relationship` nor `@UrnValidation`. It already accepts every entity type, and there is no
+  relationship to extend;
+- adding the type creates a second edge with the same name between the same two entity types;
+- an entry has no `aspect` or no `path`.
+
+A declaration also holds for plugins loaded after it. If a later plugin brings its own copy of the aspect and the field
+there cannot take the type, the later plugin fails to load, and the error names it.
+
+A plugin that fails to load is handled like any other plugin load error. When
+`IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true (the default), the whole plugin version is skipped: its
+entities, aspects, `referenceableFrom` entries, and hooks and validators. The error is logged, and GMS and the other
+services start without it. When it is false, startup fails.
+
+Outside a plugin, these mistakes would fail the build. Because plugins are loaded at runtime, they surface when GMS
+starts, and can also appear after a DataHub upgrade or next to another plugin. If the plugin's entities are critical to
+your deployment, set `IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` to false, or check after every start that
+the plugin loaded: GMS `/config` lists each plugin version under `models` with its load result.
+
+Some behaviour comes from convention, not from the annotations, and stays the plugin's responsibility:
+
+- Side effects that write back onto the referenced entity need that entity to carry the aspect they write. Data
+  product membership is mirrored into the asset's `dataProducts` aspect, so an entity referenced from
+  `dataProductProperties` should list `dataProducts`. Without it, the mirror is skipped.
+- GraphQL fields and UI views typed to a specific entity are unchanged.
+- Lineage edges are read from the registry when the graph service starts. A plugin loaded later, or reloaded, does not
+  change them until a restart.
+- Declarations only add types. Removing a `referenceableFrom` entry, or the plugin entity itself, is not undone by
+  a plugin reload: it takes effect once every plugin version that declares it is removed and GMS restarts. Stored
+  aspects that still hold the plugin entity's URNs are not cleaned up, and the next write of such an aspect fails until
+  those URNs are removed. Plan the removal: remove the URNs first, then the declaration.
 
 #### Annotating Collections & Annotation Overrides
 

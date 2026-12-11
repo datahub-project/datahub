@@ -60,9 +60,11 @@ interface Props {
     className?: string;
     rowIndex?: number;
     rowSide?: RowSide;
+    /** Where in the row to insert, when not simply the start or end of its side. */
+    moduleIndex?: number;
 }
 
-export default function AddModuleButton({ orientation, className, rowIndex, rowSide }: Props) {
+export default function AddModuleButton({ orientation, className, rowIndex, rowSide, moduleIndex }: Props) {
     const { isTemplateEditable } = usePageTemplateContext();
     const [isOpened, setIsOpened] = useState<boolean>(false);
 
@@ -72,6 +74,7 @@ export default function AddModuleButton({ orientation, className, rowIndex, rowS
     const position: ModulePositionInput = {
         rowIndex,
         rowSide,
+        moduleIndex,
     };
 
     const closeMenu = () => setIsOpened(false);

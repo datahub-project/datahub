@@ -25,7 +25,11 @@ from datahub.emitter.mce_builder import (
     validate_ownership_type,
 )
 from datahub.emitter.mcp_builder import ContainerKey
-from datahub.errors import MultipleSubtypesWarning, SdkUsageError
+from datahub.errors import (
+    InvalidUpstreamUrnError,
+    MultipleSubtypesWarning,
+    SdkUsageError,
+)
 from datahub.metadata.urns import (
     ChartUrn,
     ContainerUrn,
@@ -40,13 +44,21 @@ from datahub.metadata.urns import (
     DatasetUrn,
     DomainUrn,
     GlossaryTermUrn,
+    MetricUrn,
     OwnershipTypeUrn,
+    SchemaFieldUrn,
     StructuredPropertyUrn,
     TagUrn,
     Urn,
     VersionSetUrn,
 )
-from datahub.sdk._utils import DEFAULT_ACTOR_URN, add_list_unique, remove_list_unique
+from datahub.sdk._semantic_shared import AiContextInput, build_ai_context
+from datahub.sdk._utils import (
+    DEFAULT_ACTOR_URN,
+    add_list_unique,
+    edges_within,
+    remove_list_unique,
+)
 from datahub.sdk.entity import Entity
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -58,12 +70,49 @@ DatasetUrnOrStr: TypeAlias = Union[str, DatasetUrn]
 DatajobUrnOrStr: TypeAlias = Union[str, DataJobUrn]
 DataflowUrnOrStr: TypeAlias = Union[str, DataFlowUrn]
 DashboardUrnOrStr: TypeAlias = Union[str, DashboardUrn]
+MetricUrnOrStr: TypeAlias = Union[str, MetricUrn]
+SchemaFieldUrnOrStr: TypeAlias = Union[str, SchemaFieldUrn]
 DataPlatformInstanceUrnOrStr: TypeAlias = Union[str, DataPlatformInstanceUrn]
 DataPlatformUrnOrStr: TypeAlias = Union[str, DataPlatformUrn]
 
 ActorUrn: TypeAlias = Union[CorpUserUrn, CorpGroupUrn]
 ActorUrnOrStr: TypeAlias = Union[str, ActorUrn]
 StructuredPropertyUrnOrStr: TypeAlias = Union[str, StructuredPropertyUrn]
+
+
+_UPSTREAM_METRICS_HINT = (
+    "To declare a metric this entity reads, use set_upstream_metrics() or the "
+    "upstream_metrics argument."
+)
+
+
+def parse_dataset_urn_input(
+    value: DatasetUrnOrStr,
+    *,
+    input_name: str,
+    metric_hint: str = _UPSTREAM_METRICS_HINT,
+) -> DatasetUrn:
+    """Parse a dataset lineage input, rejecting any other entity type.
+
+    A metric URN gets ``metric_hint`` appended, because metrics are lineage
+    inputs too but are written somewhere else than dataset edges.
+    """
+    if isinstance(value, DatasetUrn):
+        return value
+    try:
+        return DatasetUrn.from_string(str(value))
+    except InvalidUrnError as e:
+        hint = ""
+        try:
+            if Urn.from_string(str(value)).entity_type == "metric":
+                hint = f" {metric_hint}"
+        except InvalidUrnError:
+            pass
+        raise InvalidUpstreamUrnError(
+            f"{input_name} entry is not a dataset URN: {str(value)!r}.{hint}"
+        ) from e
+
+
 StructuredPropertyValueType: TypeAlias = Union[str, float, int]
 StructuredPropertyInputType: TypeAlias = Dict[
     StructuredPropertyUrnOrStr, Sequence[StructuredPropertyValueType]
@@ -98,6 +147,31 @@ def convert_hyper_params(
             for name, value in params.items()
         ]
     return params
+
+
+def merge_ml_jobs(
+    urns: Optional[List[str]], edges: Optional[List[models.EdgeClass]]
+) -> Optional[List[str]]:
+    """Ingestion writes an ML model's jobs to the deprecated URN lists and the UI writes
+    them as edges, so a reader needs both."""
+    if not edges:
+        # The stored list itself, so callers that append to it keep saving, as before
+        # the edge lists existed.
+        return urns
+    return list(
+        dict.fromkeys([*(urns or []), *(edge.destinationUrn for edge in edges or [])])
+    )
+
+
+def replace_ml_jobs(
+    jobs: Sequence[str], edges: Optional[List[models.EdgeClass]]
+) -> Tuple[List[str], Optional[List[models.EdgeClass]]]:
+    """The URN list and edge list for an ML model's new job list. Edges to jobs still
+    listed are kept, with their audit stamps, and those jobs are left out of the URN
+    list so they are not stored twice."""
+    kept_edges = edges_within(edges, jobs)
+    kept_jobs = {edge.destinationUrn for edge in kept_edges or []}
+    return [job for job in jobs if job not in kept_jobs], kept_edges
 
 
 def make_time_stamp(ts: Optional[datetime]) -> Optional[models.TimeStampClass]:
@@ -409,103 +483,153 @@ class HasOwnership(Entity):
 ParentContainerInputType: TypeAlias = Union[
     "Container", ContainerKey, Sequence[UrnOrStr]
 ]
+# browse_path also takes a single urn or raw id as a one-entry path.
+BrowsePathInputType: TypeAlias = Union[ParentContainerInputType, UrnOrStr]
+
+
+def _resolve_parent_path(
+    container: Optional[ParentContainerInputType],
+) -> Tuple[Optional[str], List[models.BrowsePathEntryClass]]:
+    """Resolve a parent input into (direct container urn, browsePathsV2 entries)."""
+    from datahub.sdk.container import Container
+
+    container_urn: Optional[str]
+    browse_path: List[Union[str, models.BrowsePathEntryClass]] = []
+    if isinstance(container, Container):
+        container_urn = container.urn.urn()
+
+        parent_browse_path = container._get_aspect(models.BrowsePathsV2Class)
+        if parent_browse_path is None:
+            raise SdkUsageError(
+                "Parent container does not have a browse path, so cannot generate one for its children."
+            )
+        browse_path = [
+            *parent_browse_path.path,
+            models.BrowsePathEntryClass(
+                id=container_urn,
+                urn=container_urn,
+            ),
+        ]
+    elif isinstance(container, list):
+        parsed_path = [_maybe_parse_as_urn(entry) for entry in container]
+
+        # Use the last container in the path as the container urn.
+        container_urns = [
+            urn.urn() for urn in parsed_path if isinstance(urn, ContainerUrn)
+        ]
+        container_urn = container_urns[-1] if container_urns else None
+
+        browse_path = [
+            (
+                models.BrowsePathEntryClass(
+                    id=str(entry),
+                    urn=str(entry),
+                )
+                if isinstance(entry, Urn)
+                else models.BrowsePathEntryClass(
+                    id=entry,
+                    urn=None,
+                )
+            )
+            for entry in parsed_path
+        ]
+    elif isinstance(container, ContainerKey):
+        container_urn = container.as_urn()
+
+        browse_path_reversed = [container_urn]
+        parent_key = container.parent_key()
+        while parent_key is not None:
+            browse_path_reversed.append(parent_key.as_urn())
+            parent_key = parent_key.parent_key()
+        if container.instance is not None:
+            browse_path_reversed.append(
+                DataPlatformInstanceUrn(container.platform, container.instance).urn()
+            )
+
+        browse_path = list(reversed(browse_path_reversed))
+    else:
+        container_urn = None
+        browse_path = []
+
+    return container_urn, [
+        (
+            entry
+            if isinstance(entry, models.BrowsePathEntryClass)
+            else models.BrowsePathEntryClass(
+                id=entry,
+                urn=entry,
+            )
+        )
+        for entry in browse_path
+    ]
+
+
+def _maybe_parse_as_urn(urn: UrnOrStr) -> UrnOrStr:
+    if isinstance(urn, Urn):
+        return urn
+    elif urn.startswith("urn:li:"):
+        return Urn.from_string(urn)
+    else:
+        return urn
+
+
+def _browse_path_from_aspect(
+    aspect: Optional[models.BrowsePathsV2Class],
+) -> Optional[List[UrnOrStr]]:
+    if aspect is None:
+        return None
+    return [
+        Urn.from_string(entry.urn) if entry.urn else entry.id for entry in aspect.path
+    ]
+
+
+class HasBrowsePath(Entity):
+    """Browse path for entities that cannot have a ``container`` aspect.
+
+    Semantic models and metrics are not registered with ``container``, so they
+    get only ``browsePathsV2``. The parent input is the same as a container's.
+    """
+
+    __slots__ = ()
+
+    def set_browse_path(self, parent: Optional[BrowsePathInputType]) -> None:
+        """Set the browse path from a parent, a list of urns or ids, or one.
+
+        ``None`` writes an empty browse path. Any other type raises
+        ``SdkUsageError`` rather than silently writing an empty path.
+        """
+        # A single urn/string or a tuple is a one-entry or fixed path, not a
+        # container; normalize to a list so it is not taken as "no parent".
+        if isinstance(parent, (str, Urn)):
+            parent = [parent]
+        elif isinstance(parent, tuple):
+            parent = list(parent)
+        elif parent is not None:
+            from datahub.sdk.container import Container
+
+            if not isinstance(parent, (Container, ContainerKey, list)):
+                raise SdkUsageError(
+                    f"Unsupported browse_path type {type(parent).__name__}: "
+                    "expected a Container, a ContainerKey, or a list of urns or ids."
+                )
+        _, path = _resolve_parent_path(parent)
+        self._set_aspect(models.BrowsePathsV2Class(path=path))
+
+    @property
+    def browse_path(self) -> Optional[List[UrnOrStr]]:
+        return _browse_path_from_aspect(self._get_aspect(models.BrowsePathsV2Class))
 
 
 class HasContainer(Entity):
     __slots__ = ()
 
-    @staticmethod
-    def _maybe_parse_as_urn(urn: UrnOrStr) -> UrnOrStr:
-        if isinstance(urn, Urn):
-            return urn
-        elif urn.startswith("urn:li:"):
-            return Urn.from_string(urn)
-        else:
-            return urn
-
     def _set_container(self, container: Optional[ParentContainerInputType]) -> None:
         # We need to allow container to be None. It won't happen for datasets much, but
         # will be required for root containers.
-        from datahub.sdk.container import Container
-
-        container_urn: Optional[str]
-        browse_path: List[Union[str, models.BrowsePathEntryClass]] = []
-        if isinstance(container, Container):
-            container_urn = container.urn.urn()
-
-            parent_browse_path = container._get_aspect(models.BrowsePathsV2Class)
-            if parent_browse_path is None:
-                raise SdkUsageError(
-                    "Parent container does not have a browse path, so cannot generate one for its children."
-                )
-            browse_path = [
-                *parent_browse_path.path,
-                models.BrowsePathEntryClass(
-                    id=container_urn,
-                    urn=container_urn,
-                ),
-            ]
-        elif isinstance(container, list):
-            parsed_path = [self._maybe_parse_as_urn(entry) for entry in container]
-
-            # Use the last container in the path as the container urn.
-            container_urns = [
-                urn.urn() for urn in parsed_path if isinstance(urn, ContainerUrn)
-            ]
-            container_urn = container_urns[-1] if container_urns else None
-
-            browse_path = [
-                (
-                    models.BrowsePathEntryClass(
-                        id=str(entry),
-                        urn=str(entry),
-                    )
-                    if isinstance(entry, Urn)
-                    else models.BrowsePathEntryClass(
-                        id=entry,
-                        urn=None,
-                    )
-                )
-                for entry in parsed_path
-            ]
-        elif isinstance(container, ContainerKey):
-            container_urn = container.as_urn()
-
-            browse_path_reversed = [container_urn]
-            parent_key = container.parent_key()
-            while parent_key is not None:
-                browse_path_reversed.append(parent_key.as_urn())
-                parent_key = parent_key.parent_key()
-            if container.instance is not None:
-                browse_path_reversed.append(
-                    DataPlatformInstanceUrn(
-                        container.platform, container.instance
-                    ).urn()
-                )
-
-            browse_path = list(reversed(browse_path_reversed))
-        else:
-            container_urn = None
-            browse_path = []
-
+        container_urn, path = _resolve_parent_path(container)
         if container_urn:
             self._set_aspect(models.ContainerClass(container=container_urn))
-
-        self._set_aspect(
-            models.BrowsePathsV2Class(
-                path=[
-                    (
-                        entry
-                        if isinstance(entry, models.BrowsePathEntryClass)
-                        else models.BrowsePathEntryClass(
-                            id=entry,
-                            urn=entry,
-                        )
-                    )
-                    for entry in browse_path
-                ]
-            )
-        )
+        self._set_aspect(models.BrowsePathsV2Class(path=path))
 
     @property
     def parent_container(self) -> Optional[ContainerUrn]:
@@ -515,15 +639,7 @@ class HasContainer(Entity):
 
     @property
     def browse_path(self) -> Optional[List[UrnOrStr]]:
-        if browse_path := self._get_aspect(models.BrowsePathsV2Class):
-            path: List[UrnOrStr] = []
-            for entry in browse_path.path:
-                if entry.urn:
-                    path.append(Urn.from_string(entry.urn))
-                else:
-                    path.append(entry.id)
-            return path
-        return None
+        return _browse_path_from_aspect(self._get_aspect(models.BrowsePathsV2Class))
 
 
 TagInputType: TypeAlias = Union[str, TagUrn, models.TagAssociationClass]
@@ -879,6 +995,12 @@ class HasStructuredProperties(Entity):
         sp_aspect = self._get_aspect(models.StructuredPropertiesClass)
         return sp_aspect.properties if sp_aspect else None
 
+    def _set_structured_properties_input(
+        self, structured_properties: StructuredPropertyInputType
+    ) -> None:
+        for key, value in structured_properties.items():
+            self.set_structured_property(property_urn=key, values=value)
+
     def _ensure_structured_properties(self) -> models.StructuredPropertiesClass:
         """
         Ensure structured properties aspect exists, creating it if necessary
@@ -961,3 +1083,25 @@ class HasStructuredProperties(Entity):
                 propertyUrn=str(property_urn), values=[]
             ),
         )
+
+
+class HasAiContext(Entity):
+    __slots__ = ()
+
+    @property
+    def ai_context(self) -> Optional[models.AiContextClass]:
+        return self._get_aspect(models.AiContextClass)
+
+    def set_ai_context(self, ai_context: AiContextInput) -> None:
+        built = build_ai_context(ai_context)
+        if built is not None:
+            self._set_aspect(built)
+            return
+        # Empty input clears it. On a graph-hydrated entity that previously had
+        # an aiContext, emit an empty aspect to overwrite the server value —
+        # as_mcps only emits present aspects, so a plain pop would leave the
+        # server copy intact.
+        if models.AiContextClass.ASPECT_NAME in (self._prev_aspects or {}):
+            self._set_aspect(models.AiContextClass())
+        else:
+            self._aspects.pop(models.AiContextClass.ASPECT_NAME, None)  # type: ignore

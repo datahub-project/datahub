@@ -1,6 +1,7 @@
 """Helpers for spinning up Airbyte locally via abctl, seeding sources/destinations,
 and rewriting auto-generated IDs to static values so golden files stay stable."""
 
+import io
 import json
 import os
 import platform
@@ -11,6 +12,7 @@ import tarfile
 import time
 import traceback
 import urllib.request
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -83,6 +85,36 @@ ABCTL_VERSION = "v0.30.3"
 # which drifted to chart 2.2.0 (app 2.2.0) whose auth flow this test doesn't handle (401s). Chart
 # 2.0.17 packages app 1.8.5, the last 1.8.x release the test targets.
 AIRBYTE_CHART_VERSION = "2.0.17"
+
+# `abctl local install` creates a kind cluster, pulls every Airbyte image
+# anonymously from Docker Hub, then waits for the Helm release. On CI the whole
+# fixture setup takes ~490-830s, so a 600s install limit failed on slow pull days.
+# A retry is cheaper than the first attempt: images it already pulled stay in the
+# host's Docker and are loaded into the new cluster instead of being pulled again.
+# The budget covers both attempts and the cleanup between them, and has to fit,
+# with the rest of the batch (up to ~900s), in the 2700s pytest wall clock that
+# build.gradle puts on each integration batch.
+ABCTL_INSTALL_BUDGET_SECONDS = 1200
+ABCTL_FIRST_INSTALL_TIMEOUT_SECONDS = 750
+ABCTL_MIN_RETRY_SECONDS = 300
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# abctl installs the ingress-nginx chart after Airbyte, fetching it from a GitHub
+# release download that intermittently fails on CI runners (HTTP 618, "jwt:expired").
+# The Helm library inside abctl (v3.16) loads a chart from a local path when the
+# chart name, "nginx/ingress-nginx", exists relative to abctl's working directory,
+# so the test downloads it there first, with retries, and abctl never fetches it.
+# 4.15.1 is the version abctl resolves today; the ingress-nginx project is retired.
+NGINX_CHART_VERSION = "4.15.1"
+NGINX_CHART_URL = (
+    "https://github.com/kubernetes/ingress-nginx/releases/download/"
+    f"helm-chart-{NGINX_CHART_VERSION}/ingress-nginx-{NGINX_CHART_VERSION}.tgz"
+)
+NGINX_CHART_DOWNLOAD_ATTEMPTS = 3
+
+# abctl's spinner redraws its current step many times a second, e.g.
+# "▄  Installing 'airbyte/airbyte' ... (6m2s)". Reduced to the step text, each
+# step is kept once and the real error lines further down are not pushed out.
+_SPINNER_FRAME = re.compile(r"^[▀▄]\s+(.*?)(?:\s+\(\d+[hms\d]*\))?$")
 
 AIRBYTE_API_URL: str = f"http://{AIRBYTE_API_HOST}:{AIRBYTE_API_PORT}/api/v1"
 
@@ -198,26 +230,7 @@ def diagnose_airbyte_proxy_issue() -> None:
     except Exception:
         pass
 
-    try:
-        kubeconfig = str(Path.home() / ".airbyte" / "abctl" / "abctl.kubeconfig")
-        result = subprocess.run(
-            [
-                "kubectl",
-                "--kubeconfig",
-                kubeconfig,
-                "get",
-                "pods",
-                "-n",
-                AIRBYTE_NAMESPACE,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.returncode == 0:
-            print(result.stdout)
-    except Exception:
-        pass
+    _print_kubectl(["get", "pods", "-n", AIRBYTE_NAMESPACE])
 
 
 def get_api_url_for_test() -> Tuple[str, bool]:
@@ -511,6 +524,19 @@ def update_airbyte_database_id(
     )
 
 
+def wait_for_workspace(timeout_seconds: int, poll_seconds: int = 5) -> bool:
+    """Poll the workspace lookup that connection setup relies on, so setup starts as
+    soon as onboarding has taken effect. The v1 workspaces/list probe in
+    wait_for_airbyte_ready answers 403 to basic auth once onboarding is done."""
+    deadline = time.time() + timeout_seconds
+    while not try_direct_api_setup():
+        if time.time() >= deadline:
+            print(f"ERROR: No Airbyte workspace after {timeout_seconds}s")
+            return False
+        time.sleep(poll_seconds)
+    return True
+
+
 def try_direct_api_setup() -> Optional[str]:
     """Hit a couple of Airbyte API base paths, locate the first responsive workspace,
     cache the API URL for later calls, and return the workspace ID."""
@@ -680,7 +706,12 @@ def create_airbyte_test_setup(workspace_id: str) -> Dict[str, Optional[str]]:
 
         if mysql_source_id:
             _create_mysql_connection(
-                api_url, auth, mysql_source_id, postgres_dest_id, created_ids
+                api_url,
+                auth,
+                workspace_id,
+                mysql_source_id,
+                postgres_dest_id,
+                created_ids,
             )
 
         print("Triggering sync jobs for connections...")
@@ -741,8 +772,44 @@ def _discover_schema(
     return {"streams": []}
 
 
+# Creating the connection can take over a minute on a busy runner, and the server may
+# finish it after the client has given up waiting.
+_CONNECTION_CREATE_TIMEOUT_SECONDS = 120
+_CONNECTION_CREATE_ATTEMPTS = 3
+_CONNECTION_CREATE_RETRY_WAIT_SECONDS = 15
+_CONNECTION_LIST_TIMEOUT_SECONDS = 30
+
+
+def _find_connection(
+    api_url: str, auth: tuple, workspace_id: str, source_id: str, dest_id: str
+) -> Optional[str]:
+    try:
+        response = requests.post(
+            f"{api_url}/connections/list",
+            auth=auth,
+            json={"workspaceId": workspace_id},
+            timeout=_CONNECTION_LIST_TIMEOUT_SECONDS,
+        )
+        if response.status_code != HTTPStatus.OK:
+            return None
+        for connection in response.json().get("connections", []):
+            if (
+                connection.get("sourceId") == source_id
+                and connection.get("destinationId") == dest_id
+            ):
+                return connection.get("connectionId")
+    except requests.exceptions.RequestException as e:
+        print(f"Could not list Airbyte connections: {e}")
+    return None
+
+
 def _create_mysql_connection(
-    api_url: str, auth: tuple, source_id: str, dest_id: str, created_ids: Dict
+    api_url: str,
+    auth: tuple,
+    workspace_id: str,
+    source_id: str,
+    dest_id: str,
+    created_ids: Dict,
 ) -> None:
     sync_catalog = _discover_schema(api_url, auth, source_id, "MySQL")
 
@@ -758,13 +825,50 @@ def _create_mysql_connection(
         "syncCatalog": sync_catalog,
     }
 
-    connection_response = requests.post(
-        f"{api_url}/connections/create", auth=auth, json=connection_config, timeout=30
-    )
+    for attempt in range(1, _CONNECTION_CREATE_ATTEMPTS + 1):
+        try:
+            connection_response = requests.post(
+                f"{api_url}/connections/create",
+                auth=auth,
+                json=connection_config,
+                timeout=_CONNECTION_CREATE_TIMEOUT_SECONDS,
+            )
+            status = connection_response.status_code
+            if status in (HTTPStatus.OK, HTTPStatus.CREATED):
+                created_ids["mysql_to_pg_connection_id"] = (
+                    connection_response.json().get("connectionId")
+                )
+                return
+            print(
+                f"Connection create attempt {attempt} returned "
+                f"{connection_response.status_code}: {connection_response.text[:200]}"
+            )
+            if status == HTTPStatus.CONFLICT:
+                existing_id = _find_connection(
+                    api_url, auth, workspace_id, source_id, dest_id
+                )
+                if existing_id:
+                    created_ids["mysql_to_pg_connection_id"] = existing_id
+                    return
+            if 400 <= status < 500 and status not in (
+                HTTPStatus.REQUEST_TIMEOUT,
+                HTTPStatus.TOO_MANY_REQUESTS,
+            ):
+                # Airbyte rejected the request itself; sending it again cannot help.
+                break
+        except requests.exceptions.RequestException as e:
+            print(f"Connection create attempt {attempt} failed: {e}")
 
-    if connection_response.status_code in [200, 201]:
-        connection_id = connection_response.json().get("connectionId")
-        created_ids["mysql_to_pg_connection_id"] = connection_id
+        # A create that timed out may still complete. Look for it after the wait, so
+        # one that lands during it is reused rather than created a second time.
+        time.sleep(_CONNECTION_CREATE_RETRY_WAIT_SECONDS)
+        existing_id = _find_connection(api_url, auth, workspace_id, source_id, dest_id)
+        if existing_id:
+            print(f"Found the connection created by attempt {attempt}: {existing_id}")
+            created_ids["mysql_to_pg_connection_id"] = existing_id
+            return
+
+    print("ERROR: Failed to create the MySQL to Postgres connection")
 
 
 def _trigger_sync_jobs(api_url: str, auth: tuple, created_ids: Dict) -> None:
@@ -799,6 +903,13 @@ def setup_airbyte_connections(test_resources_dir: Path) -> Dict[str, Optional[st
     time.sleep(5)
 
     created_ids = create_airbyte_test_setup(workspace_id)
+    if not created_ids.get("mysql_to_pg_connection_id"):
+        # Without the connection every test fails later as a golden-file mismatch,
+        # which hides the real cause; fail the setup with it instead.
+        raise RuntimeError(
+            "Airbyte setup did not create the MySQL to Postgres connection; "
+            "see the setup output above for the failing step"
+        )
 
     _update_ids_to_static(kubeconfig, created_ids)
     _restart_airbyte_server(kubeconfig)
@@ -973,6 +1084,163 @@ def install_abctl(test_resources_dir: Path) -> Path:
         raise RuntimeError(f"Failed to download abctl: {e}") from e
 
 
+def _output_tail(*outputs: object, max_lines: int = 40) -> str:
+    """Last distinct lines of abctl output, with spinner redraws reduced to one line per step."""
+    # On a timeout subprocess hands back raw bytes even with text=True.
+    text = "\n".join(
+        o.decode(errors="replace") if isinstance(o, bytes) else o
+        for o in outputs
+        if isinstance(o, (bytes, str))
+    )
+    lines: List[str] = []
+    for line in re.split(r"[\r\n]+", _ANSI_ESCAPE.sub("", text)):
+        line = line.strip()
+        frame = _SPINNER_FRAME.match(line)
+        if frame:
+            line = frame.group(1)
+        if line and (not lines or lines[-1] != line):
+            lines.append(line)
+    return "\n".join(lines[-max_lines:])
+
+
+def _print_kubectl(args: List[str]) -> None:
+    kubeconfig = str(Path.home() / ".airbyte" / "abctl" / "abctl.kubeconfig")
+    try:
+        result = subprocess.run(
+            ["kubectl", "--kubeconfig", kubeconfig, *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        print(
+            f"kubectl {' '.join(args)}:\n"
+            f"{_output_tail(result.stdout, result.stderr, max_lines=60)}"
+        )
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        print(f"kubectl {' '.join(args)} failed: {e}")
+
+
+def _print_install_diagnostics(output: str) -> None:
+    print(f"abctl output (tail):\n{output}")
+    _print_kubectl(["get", "pods", "-A", "-o", "wide"])
+    _print_kubectl(
+        ["get", "events", "-n", AIRBYTE_NAMESPACE, "--sort-by=.lastTimestamp"]
+    )
+
+
+def _prefetch_nginx_chart(test_resources_dir: Path) -> None:
+    """Put the ingress-nginx chart where abctl's Helm finds it locally (see
+    NGINX_CHART_URL). If every download fails, abctl fetches it as before."""
+    chart_path = test_resources_dir / "nginx" / "ingress-nginx"
+    if chart_path.exists():
+        return
+    chart_path.parent.mkdir(exist_ok=True)
+    for attempt in range(1, NGINX_CHART_DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(NGINX_CHART_URL, timeout=60) as response:
+                data = response.read()
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz"):
+                pass
+            chart_path.write_bytes(data)
+            return
+        except (OSError, tarfile.TarError) as e:
+            print(f"ingress-nginx chart download attempt {attempt} failed: {e}")
+            time.sleep(5 * attempt)
+    print("Could not download the ingress-nginx chart; abctl will fetch it")
+
+
+def install_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
+    install_cmd = [
+        str(abctl_path),
+        "local",
+        "install",
+        "--chart-version",
+        AIRBYTE_CHART_VERSION,
+        "--port",
+        str(AIRBYTE_API_PORT),
+        "--no-browser",
+        "--insecure-cookies",
+    ]
+    _prefetch_nginx_chart(test_resources_dir)
+    deadline = time.monotonic() + ABCTL_INSTALL_BUDGET_SECONDS
+    timeout = ABCTL_FIRST_INSTALL_TIMEOUT_SECONDS
+    for attempt in (1, 2):
+        print(f"Installing Airbyte with abctl (attempt {attempt})...")
+        started = time.monotonic()
+        try:
+            result = subprocess.run(
+                install_cmd,
+                cwd=test_resources_dir,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as e:
+            print(f"abctl install timed out after {timeout}s")
+            _print_install_diagnostics(_output_tail(e.stdout, e.stderr))
+        else:
+            elapsed = time.monotonic() - started
+            if result.returncode == 0:
+                print(f"Airbyte installation completed in {elapsed:.0f}s")
+                return
+            print(f"abctl install failed after {elapsed:.0f}s")
+            _print_install_diagnostics(_output_tail(result.stdout, result.stderr))
+        if attempt == 2:
+            break
+        cleanup_airbyte(abctl_path, test_resources_dir)
+        timeout = int(deadline - time.monotonic())
+        if timeout < ABCTL_MIN_RETRY_SECONDS:
+            print(f"Only {timeout}s of the install budget left; not retrying")
+            break
+    raise RuntimeError("abctl install did not succeed")
+
+
+def _remove_persisted_data() -> None:
+    """Remove abctl's persisted data, which `abctl local uninstall --persisted`
+    cannot do on CI: the Postgres container owns pgdata, so the runner user gets
+    "permission denied" and the data stays. Every later `abctl local install` then
+    fails reading pgdata/PG_VERSION, so a retry after a failed install can never
+    succeed. Delete it from a root container instead, using the kind node image
+    the failed install already pulled. Without that image no cluster ever ran,
+    so there is no container-owned data to remove."""
+    data_dir = Path.home() / ".airbyte" / "abctl" / "data"
+    if not data_dir.exists():
+        return
+    try:
+        # By ID: kind pulls its node image by digest, which leaves no usable tag.
+        images = subprocess.run(
+            ["docker", "images", "kindest/node", "--format", "{{.ID}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.split()
+        if images:
+            removal = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--entrypoint",
+                    "find",
+                    "-v",
+                    f"{data_dir}:/data",
+                    images[0],
+                    "/data",
+                    "-mindepth",
+                    "1",
+                    "-delete",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if removal.returncode != 0:
+                print(f"Root container could not clear {data_dir}: {removal.stderr}")
+        shutil.rmtree(data_dir)
+    except (subprocess.SubprocessError, OSError) as e:
+        print(f"Could not remove abctl data at {data_dir}: {e}")
+
+
 def cleanup_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
     try:
         cleanup_result = subprocess.run(
@@ -997,6 +1265,7 @@ def cleanup_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
 
     except (subprocess.TimeoutExpired, Exception):
         pass
+    _remove_persisted_data()
 
 
 def get_airbyte_credentials(abctl_path: Path, test_resources_dir: Path) -> None:
@@ -1065,8 +1334,7 @@ def complete_airbyte_onboarding() -> bool:
                 )
 
                 if response.status_code in [200, 201]:
-                    print("Onboarding completed, waiting 15 seconds...")
-                    time.sleep(15)
+                    print("Onboarding completed")
                     return True
 
             except requests.RequestException:

@@ -6,8 +6,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
@@ -17,9 +19,11 @@ import com.linkedin.common.FabricType;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
@@ -44,8 +48,12 @@ import com.linkedin.metadata.models.registry.SnapshotEntityRegistry;
 import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
@@ -64,14 +72,21 @@ import javax.annotation.Nonnull;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.BeforeTest;
 import org.testng.annotations.Test;
 
 public class AspectsBatchImplTest {
+
   private EntityRegistry testRegistry;
   private CachingAspectRetriever mockAspectRetriever;
   private RetrieverContext retrieverContext;
+
+  @BeforeMethod
+  public void tolerateUnknownDataByDefault() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+  }
 
   @BeforeTest
   public void beforeTest() throws EntityRegistryException {
@@ -85,6 +100,11 @@ public class AspectsBatchImplTest {
             Snapshot.class.getClassLoader().getResourceAsStream("AspectsBatchImplTest.yaml"));
     this.testRegistry =
         new MergedEntityRegistry(snapshotEntityRegistry).apply(configEntityRegistry);
+  }
+
+  @AfterMethod
+  public void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
   }
 
   @BeforeMethod
@@ -154,6 +174,25 @@ public class AspectsBatchImplTest {
   }
 
   @Test
+  public void testBuildingKeepsFailsOnRejection() {
+    // Both builds keep the caller's choice; buildSkippingRejected goes through build.
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .build(TestOperationContexts.systemContextNoSearchAuthorization())
+            .failsOnRejection());
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .buildWithoutValidation()
+            .failsOnRejection());
+  }
+
+  @Test
   public void toUpsertBatchItemsChangeItemTest() {
     List<ChangeItemImpl> testItems =
         List.of(
@@ -197,6 +236,96 @@ public class AspectsBatchImplTest {
             (changeMCP, systemAspect) -> systemAspect),
         Pair.of(Map.of(), testItems),
         "Expected noop, pass through with no additional MCPs or changes");
+  }
+
+  @Test
+  public void buildStripsAppSourceAndSemanticApplyTogether() {
+    StringMap properties = new StringMap();
+    properties.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
+    properties.put(SEMANTIC_APPLY_PROPERTY, "true");
+    SystemMetadata systemMetadata = new SystemMetadata().setProperties(properties);
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)"))
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(systemMetadata)
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    StringMap remaining = item.getSystemMetadata().getProperties();
+    assertFalse(remaining.containsKey(APP_SOURCE));
+    assertFalse(remaining.containsKey(SEMANTIC_APPLY_PROPERTY));
+  }
+
+  @Test
+  public void buildStripsAspectCreatedFromANonSystemWrite() {
+    SystemMetadata systemMetadata =
+        new SystemMetadata().setAspectCreated(AuditStampUtils.createDefaultAuditStamp());
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)"))
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(systemMetadata)
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    assertFalse(item.getSystemMetadata().hasAspectCreated());
+  }
+
+  @Test
+  public void anIfMatchPatchOnAMissingAspectIsSkippedWithoutDroppingTheRest() {
+    Urn missing =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)");
+    Urn created =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_deleted,PROD)");
+    PatchItemImpl conditional =
+        PatchItemImpl.builder()
+            .build(
+                new DatasetPropertiesPatchBuilder()
+                    .urn(missing)
+                    .setDescription("only if present")
+                    .ifAspectExists()
+                    .build(),
+                AuditStampUtils.createDefaultAuditStamp(),
+                testRegistry);
+    PatchItemImpl plain =
+        PatchItemImpl.builder()
+            .build(
+                new DatasetPropertiesPatchBuilder().urn(created).setDescription("always").build(),
+                AuditStampUtils.createDefaultAuditStamp(),
+                testRegistry);
+
+    List<ChangeMCP> upserts =
+        AspectsBatchImpl.builder()
+            .items(List.of(conditional, plain))
+            .retrieverContext(retrieverContext)
+            .build(null)
+            .toUpsertBatchItems(
+                OperationFingerprint.EMPTY,
+                new HashMap<>(),
+                new HashMap<>(),
+                (changeMCP, systemAspect) -> systemAspect)
+            .getSecond();
+
+    assertTrue(conditional.requiresExistingAspect());
+    assertEquals(upserts.size(), 1);
+    assertEquals(upserts.get(0).getUrn(), created);
   }
 
   @Test
@@ -404,6 +533,165 @@ public class AspectsBatchImplTest {
   }
 
   @Test
+  public void unknownEntityTypeRejectsBatchLikeUnknownAspect() {
+    // A sync batch naming an entity type or aspect this registry doesn't know (e.g. sent by a
+    // client built for a newer version) is rejected the same way for both, rather than the unknown
+    // entity type being dropped silently while the call reports success.
+    MetadataChangeProposal known =
+        upsert(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)"),
+            STATUS_ASPECT_NAME);
+    MetadataChangeProposal unknownEntityType =
+        upsert(UrnUtils.getUrn("urn:li:entityFromNewerBuild:x"), STATUS_ASPECT_NAME);
+    MetadataChangeProposal unknownAspect =
+        upsert(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)"),
+            "aspectFromNewerBuild");
+
+    for (MetadataChangeProposal unknown : List.of(unknownEntityType, unknownAspect)) {
+      assertThrows(
+          ValidationException.class,
+          () ->
+              AspectsBatchImpl.builder()
+                  .mcps(
+                      ImmutableList.of(known, unknown),
+                      AuditStampUtils.createDefaultAuditStamp(),
+                      retrieverContext));
+    }
+  }
+
+  @Test
+  public void nestedUnknownEntityTypeRejectsBatchLikeUnknownEntityType() {
+    // A known entity type whose key nests one this registry doesn't know (e.g. a schema field of a
+    // newer version's entity type) is rejected like an unknown entity type, upsert or patch, rather
+    // than dropped silently while the call reports success.
+    MetadataChangeProposal known =
+        upsert(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)"),
+            STATUS_ASPECT_NAME);
+    Urn nested = UrnUtils.getUrn("urn:li:schemaField:(urn:li:entityFromNewerBuild:x,col)");
+
+    for (MetadataChangeProposal unknown :
+        List.of(upsert(nested, STATUS_ASPECT_NAME), statusPatch(nested))) {
+      assertThrows(
+          ValidationException.class,
+          () ->
+              AspectsBatchImpl.builder()
+                  .mcps(
+                      ImmutableList.of(known, unknown),
+                      AuditStampUtils.createDefaultAuditStamp(),
+                      retrieverContext));
+    }
+  }
+
+  @Test
+  public void nestedTypeNoNewerVersionRegisteredIsRejectedToo() {
+    // Only a newer version's types count as its data on reads, but a write is rejected for any
+    // unknown nested type, as for an unknown outer type: a typo is a 400, not dropped as success.
+    UnknownDataHandlingsForTests.use(
+        TolerantHandling.of(true, true, "entityFromNewerBuild"::equals));
+    MetadataChangeProposal known =
+        upsert(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)"),
+            STATUS_ASPECT_NAME);
+    MetadataChangeProposal typoParent =
+        upsert(UrnUtils.getUrn("urn:li:schemaField:(urn:li:datsaet:x,col)"), STATUS_ASPECT_NAME);
+
+    assertThrows(
+        ValidationException.class,
+        () ->
+            AspectsBatchImpl.builder()
+                .mcps(
+                    ImmutableList.of(known, typoParent),
+                    AuditStampUtils.createDefaultAuditStamp(),
+                    retrieverContext));
+  }
+
+  @Test
+  public void urnShapedTextInAStringKeyFieldIsNotANestedType() {
+    // datasetKey.name is a string: a name that looks like a urn of an unknown type is just text.
+    MetadataChangeProposal urnShapedName =
+        upsert(
+            UrnUtils.getUrn(
+                "urn:li:dataset:(urn:li:dataPlatform:kafka,urn:li:entityFromNewerBuild:x,PROD)"),
+            STATUS_ASPECT_NAME);
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                ImmutableList.of(urnShapedName),
+                AuditStampUtils.createDefaultAuditStamp(),
+                retrieverContext)
+            .build(null);
+
+    assertEquals(batch.getItems().size(), 1);
+  }
+
+  @Test
+  public void strictHandlingSkipsNestedUnknownEntityTypeAsBefore() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    MetadataChangeProposal known =
+        upsert(
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)"),
+            STATUS_ASPECT_NAME);
+    MetadataChangeProposal nested =
+        upsert(
+            UrnUtils.getUrn("urn:li:schemaField:(urn:li:entityFromNewerBuild:x,col)"),
+            STATUS_ASPECT_NAME);
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                ImmutableList.of(known, nested),
+                AuditStampUtils.createDefaultAuditStamp(),
+                retrieverContext)
+            .build(null);
+
+    assertEquals(batch.getItems().size(), 1);
+  }
+
+  private static MetadataChangeProposal statusPatch(Urn urn) {
+    return new MetadataChangeProposal()
+        .setEntityUrn(urn)
+        .setEntityType(urn.getEntityType())
+        .setAspectName(STATUS_ASPECT_NAME)
+        .setChangeType(ChangeType.PATCH)
+        .setAspect(
+            new GenericAspect()
+                .setContentType("application/json-patch+json")
+                .setValue(
+                    ByteString.copyString(
+                        "[{\"op\":\"add\",\"path\":\"/removed\",\"value\":true}]",
+                        StandardCharsets.UTF_8)));
+  }
+
+  @Test
+  public void strictHandlingValidatesUrnBeforeEntityType() {
+    // Strict handling keeps the original order: urn validation fails first, with the
+    // IllegalArgumentException batch building skips, instead of a ValidationException.
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    Urn unknownEntityType = UrnUtils.getUrn("urn:li:entityFromNewerBuild:x");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            DeleteItemImpl.builder()
+                .urn(unknownEntityType)
+                .aspectName(STATUS_ASPECT_NAME)
+                .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+                .build(mockAspectRetriever));
+  }
+
+  private static MetadataChangeProposal upsert(Urn urn, String aspectName) {
+    return new MetadataChangeProposal()
+        .setEntityUrn(urn)
+        .setEntityType(urn.getEntityType())
+        .setAspectName(aspectName)
+        .setChangeType(ChangeType.UPSERT)
+        .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+  }
+
+  @Test
   public void singleInvalidDoesntBreakBatch() {
     MetadataChangeProposal proposal1 =
         new DatasetPropertiesPatchBuilder()
@@ -582,7 +870,7 @@ public class AspectsBatchImplTest {
     MetadataChangeProposal valid = datasetStatus("valid");
     MetadataChangeProposal malformedUrn =
         datasetStatus("malformed")
-            .setEntityUrn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,INVALID)"));
+            .setEntityUrn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,invalid)"));
     MetadataChangeProposal unknownAspect = datasetStatus("unknown").setAspectName("INVALID");
 
     AspectsBatchImpl batch =
@@ -599,6 +887,46 @@ public class AspectsBatchImplTest {
     assertEquals(
         batch.getRejectedProposals().stream().map(Pair::getFirst).toList(),
         List.of(malformedUrn, unknownAspect));
+  }
+
+  @Test
+  public void mcpsRecordsTheProposalsItSkips() {
+    MetadataChangeProposal valid = datasetStatus("valid");
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(valid, malformedUrn),
+                AuditStampUtils.createDefaultAuditStamp(),
+                retrieverContext)
+            .build(null);
+
+    assertEquals(batch.getItems().size(), 1);
+    assertEquals(
+        batch.getRejectedProposals().stream().map(Pair::getFirst).toList(), List.of(malformedUrn));
+  }
+
+  @Test
+  public void mcpsStaysLenientUntilACallerAsksToFail() {
+    // Upgrade and bootstrap steps build batches this way and rely on invalid proposals (e.g.
+    // legacy rows) being skipped; only API-facing callers opt into throwIfAllRejected.
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(malformedUrn), AuditStampUtils.createDefaultAuditStamp(), retrieverContext)
+            .build(null);
+
+    assertTrue(batch.getItems().isEmpty());
+    assertThrows(IllegalArgumentException.class, batch::throwIfAllRejected);
   }
 
   @Test

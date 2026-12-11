@@ -20,9 +20,9 @@ import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +47,7 @@ public class SemanticModelMetricsResolver implements DataFetcher<CompletableFutu
     final QueryContext context = getQueryContext(environment);
     final ScrollAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final Criterion semanticModelFilter =
         CriterionUtils.buildCriterion(SEMANTIC_MODEL_FIELD_NAME, Condition.EQUAL, entity.getUrn());
@@ -66,14 +67,12 @@ public class SemanticModelMetricsResolver implements DataFetcher<CompletableFutu
         _viewService,
         ImmutableList.of(EntityType.METRIC),
         input.getQuery(),
-        SearchUtils.combineFilters(inputFilter, baseFilter),
+        FilterUtils.combineFilters(inputFilter, baseFilter),
         input.getViewUrn(),
         input.getSearchFlags(),
         input.getCount(),
         input.getScrollId(),
         input.getKeepAlive(),
-        List.of(),
-        List.of(),
         this.getClass().getSimpleName());
   }
 }

@@ -10,6 +10,9 @@ interface EmptyStateAction {
     icon?: IconProps;
     iconPosition?: 'left' | 'right';
     variant?: 'filled' | 'secondary' | 'text';
+    disabled?: boolean;
+    /** Shown on hover. Required for disabled actions, which do not receive pointer events. */
+    tooltip?: string;
     dataTestId?: string;
 }
 
@@ -26,6 +29,11 @@ export interface EmptyStateProps {
     action?: EmptyStateAction;
     /** Optional secondary action button */
     secondaryAction?: EmptyStateAction;
+    /**
+     * Custom controls rendered in the actions row after `action` / `secondaryAction`, for actions a plain
+     * button can't express (e.g. a dropdown trigger or a button that owns its own modal).
+     */
+    children?: React.ReactNode;
     /** Size variant controlling icon size and spacing */
     size?: EmptyStateSize;
     /** Additional CSS class */

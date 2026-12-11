@@ -2,6 +2,8 @@ package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_FULLTEXT_URN;
 import static io.datahubproject.test.search.SearchTestUtils.TEST_SEARCH_SERVICE_CONFIG;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
@@ -12,6 +14,10 @@ import static org.testng.Assert.expectThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataMap;
+import com.linkedin.data.schema.DataSchema;
+import com.linkedin.data.schema.PathSpec;
+import com.linkedin.data.schema.StringDataSchema;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.TestEntitySpecBuilder;
@@ -22,6 +28,8 @@ import com.linkedin.metadata.config.search.SearchTemplateSource;
 import com.linkedin.metadata.config.search.SearchV3Configuration;
 import com.linkedin.metadata.config.search.StructuredPropertyQueryConfiguration;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.SearchableFieldSpec;
+import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.search.MatchedField;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
@@ -30,6 +38,7 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.StructuredPropertySearchCatalog;
 import com.linkedin.metadata.search.elasticsearch.query.v3.RenderedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.search.template.HighlightFieldOverrides;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
@@ -40,6 +49,7 @@ import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateLadderStop;
 import com.linkedin.search.template.SearchTemplateLadderStopArray;
+import com.linkedin.search.template.SearchTemplateNormalization;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
 import com.linkedin.search.template.SearchTemplateRetrieval;
@@ -47,7 +57,10 @@ import com.linkedin.search.template.StructuredPropertyClause;
 import com.linkedin.search.template.StructuredPropertyQuery;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import io.datahubproject.metadata.context.SystemTelemetryContext;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -94,7 +107,8 @@ public class SearchTemplateRenderTest {
             null,
             harness.loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
   }
 
   @Test
@@ -181,7 +195,1296 @@ public class SearchTemplateRenderTest {
     assertTrue(should.contains("from-should"));
     assertTrue(mustNot.contains("from-must-not"));
     assertTrue(bool.get("filter").toString().contains("\"removed\""));
-    assertTrue(should.contains(harness.property("certification.status").fieldPath() + ".keyword"));
+    assertTrue(should.contains(harness.property("certification.status").fieldPath()));
+    assertFalse(should.contains(harness.property("certification.status").fieldPath() + ".keyword"));
+  }
+
+  /** exactSynonyms holds the whole query's synonyms and leaves out each word's. */
+  @Test
+  public void testExactSynonymsLeaveOutWordSynonyms() {
+    SearchTemplateProperties properties =
+        template(
+            "ExactSynonyms",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#exactSynonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/exactSynonyms}} ] } }");
+    harness.store("urn:li:searchTemplate:exactSynonyms", properties);
+    assertTrue(render("urn:li:searchTemplate:exactSynonyms", "prod", true).contains("production"));
+    assertFalse(
+        render("urn:li:searchTemplate:exactSynonyms", "prod orders", true).contains("production"));
+    SearchTemplateProperties capped =
+        template(
+            "ExactSynonymsCapped",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#exactSynonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/exactSynonyms}} ] } }");
+    SearchTemplateNormalization noSynonyms = new SearchTemplateNormalization();
+    noSynonyms.setSynonymCap(0);
+    capped.setNormalization(noSynonyms);
+    harness.store("urn:li:searchTemplate:exactSynonymsCapped", capped);
+    assertFalse(
+        render("urn:li:searchTemplate:exactSynonymsCapped", "prod", true).contains("production"));
+  }
+
+  /**
+   * A body that loops synonyms searches each word's own synonyms, so the render carries the list it
+   * rendered, after the cap, to matched fields. A body that loops exactSynonyms carries the whole
+   * query's synonyms it searched, and a body with no list carries none.
+   */
+  @Test
+  public void testABodyThatLoopsSynonymsCarriesTheRenderedList() {
+    String loop =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+            + " {{#synonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/synonyms}} ] } }";
+    harness.store("urn:li:searchTemplate:loops", template("Loops", loop));
+    SearchTemplateProperties capped = template("LoopsCapped", loop);
+    SearchTemplateNormalization oneSynonym = new SearchTemplateNormalization();
+    oneSynonym.setSynonymCap(1);
+    capped.setNormalization(oneSynonym);
+    harness.store("urn:li:searchTemplate:loopsCapped", capped);
+    harness.store(
+        "urn:li:searchTemplate:exactOnly",
+        template(
+            "ExactOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#exactSynonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/exactSynonyms}}"
+                + " ] } }"));
+    harness.store(
+        "urn:li:searchTemplate:noList",
+        template("NoList", "{ \"term\": { \"urn\": \"{{unquoted}}\" } }"));
+
+    // prod and dev each have a synonym line; the whole query has none
+    List<String> synonyms = SearchTemplateQueryShape.of("prod dev").synonyms;
+    assertTrue(synonyms.size() > 1, synonyms.toString());
+    assertEquals(rendered("urn:li:searchTemplate:loops", "prod dev").synonyms(), synonyms);
+    assertEquals(
+        rendered("urn:li:searchTemplate:loopsCapped", "prod dev").synonyms(),
+        synonyms.subList(0, 1));
+    assertEquals(
+        rendered("urn:li:searchTemplate:exactOnly", "prod").synonyms(),
+        SearchTemplateQueryShape.of("prod").exactSynonyms);
+    assertEquals(rendered("urn:li:searchTemplate:exactOnly", "prod dev").synonyms(), List.of());
+    assertEquals(rendered("urn:li:searchTemplate:noList", "prod dev").synonyms(), List.of());
+  }
+
+  /**
+   * A synonyms loop inside a branch the query does not take searched nothing, so the render carries
+   * no synonym, though the body names the list; the same loop in a branch the query takes carries
+   * what it rendered.
+   */
+  @Test
+  public void testASynonymsLoopInABranchTheQueryDoesNotTakeCarriesNone() {
+    harness.store(
+        "urn:li:searchTemplate:branchLoop",
+        template(
+            "BranchLoop",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#multiWord}}{{#synonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }"
+                + "{{/synonyms}}{{/multiWord}} ] } }"));
+    List<String> oneWord = SearchTemplateQueryShape.of("prod").synonyms;
+    assertFalse(oneWord.isEmpty(), oneWord.toString());
+    assertEquals(rendered("urn:li:searchTemplate:branchLoop", "prod").synonyms(), List.of());
+    assertEquals(
+        rendered("urn:li:searchTemplate:branchLoop", "prod dev").synonyms(),
+        SearchTemplateQueryShape.of("prod dev").synonyms);
+    // A loop that runs, with a branch inside it that this query does not take, writes no synonym
+    harness.store(
+        "urn:li:searchTemplate:itemBranch",
+        template(
+            "ItemBranch",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#synonyms}}{{#multiWord}}, { \"term\": { \"urn\": \"{{synonym}}\" } }"
+                + "{{/multiWord}}{{/synonyms}}"
+                + " {{#synonymQueries}}{{#multiWord}}, { \"term\": { \"urn\": \"{{.}}\" } }"
+                + "{{/multiWord}}{{/synonymQueries}} ] } }"));
+    assertEquals(rendered("urn:li:searchTemplate:itemBranch", "prod").synonyms(), List.of());
+    assertEquals(
+        rendered("urn:li:searchTemplate:itemBranch", "prod dev").synonyms(),
+        SearchTemplateQueryShape.of("prod dev").synonyms);
+  }
+
+  /**
+   * Template lists look the query and its tokens up as typed, as they did before matched fields
+   * read synonyms, so the shipped templates take the synonyms of staging and data platform for
+   * those queries only, not for another spelling of them.
+   */
+  @Test
+  public void testTheShippedTemplatesTakeTemplateSynonymsAsTyped() {
+    harness.installShippedTemplates();
+    for (String urn : List.of(SEARCH_TEMPLATE_FULLTEXT_URN, "urn:li:searchTemplate:light")) {
+      assertTrue(render(urn, "staging", true).contains("stg"), urn);
+      assertTrue(render(urn, "data platform", true).contains("dataplatform"), urn);
+      for (String query : List.of("staging.", "Staging!")) {
+        assertFalse(render(urn, query, true).contains("stg"), urn + " " + query);
+      }
+      for (String query :
+          List.of("data-platform", "Data.Platform", "data  platform", "data-platform team")) {
+        assertFalse(render(urn, query, true).contains("dataplatform"), urn + " " + query);
+      }
+    }
+  }
+
+  @Test
+  public void testNameOnlySectionFollowsTheTypedWords() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    harness.store("urn:li:searchTemplate:nameOnly", properties);
+    assertTrue(render("urn:li:searchTemplate:nameOnly", "orders2017", true).contains("\"id\""));
+    assertFalse(render("urn:li:searchTemplate:nameOnly", "orders daily", true).contains("\"id\""));
+  }
+
+  /**
+   * Write checks count the multi-word branch of nameOnly, the larger one in the shipped light body.
+   */
+  @Test
+  public void testWriteChecksCountTheMultiWordBranchOfNameOnly() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}}"
+                + " {{#nameOnly}}{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(properties, 2);
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1));
+  }
+
+  /** Write checks parse the multi-word branch of nameOnly, so a malformed one is rejected. */
+  @Test
+  public void testWriteChecksRejectAMalformedMultiWordBranchOfNameOnly() {
+    SearchTemplateProperties dangling =
+        template(
+            "NameOnlyDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
+  /** Write checks also count the one-word branch of nameOnly, as a one-word query renders it. */
+  @Test
+  public void testWriteChecksCountTheOneWordBranchOfNameOnly() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyOneWordCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(properties, 2);
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1));
+  }
+
+  /** Write checks also parse the one-word branch of nameOnly, so a malformed one is rejected. */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchOfNameOnly() {
+    SearchTemplateProperties dangling =
+        template(
+            "NameOnlyOneWordDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
+  /**
+   * The one-word branch of nameOnly gets the sample's rules, such as no top-level function_score.
+   */
+  @Test
+  public void testWriteChecksRejectATopLevelFunctionScoreInTheOneWordBranch() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyFunctionScore",
+            "{{#nameOnly}}{ \"function_score\": { \"query\": { \"match_all\": {} } } }{{/nameOnly}}"
+                + "{{^nameOnly}}{ \"match_all\": {} }{{/nameOnly}}");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 10));
+  }
+
+  /**
+   * The one-word branch of nameOnly gets the sample's rules across sections too: no rescore with
+   * boost_mode replace or with a sort, and no knn with a sort.
+   */
+  @Test
+  public void testWriteChecksApplyTheCrossSectionRulesToTheOneWordBranch() {
+    String rescore =
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }";
+    String oneWordSort = "[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]";
+    SearchTemplateProperties replace = template("NameOnlyReplace", "{ \"match_all\": {} }");
+    replace.setFunctionScore(
+        "{ \"functions\": [], \"boost_mode\":"
+            + " {{#nameOnly}}\"replace\"{{/nameOnly}}{{^nameOnly}}\"multiply\"{{/nameOnly}} }");
+    replace.setRescore(rescore);
+    SearchTemplateProperties sortedRescore =
+        template("NameOnlyRescoreSort", "{ \"match_all\": {} }");
+    sortedRescore.setRescore(rescore);
+    sortedRescore.setSort(oneWordSort);
+    SearchTemplateProperties sortedKnn = template("NameOnlyKnnSort", "{ \"match_all\": {} }");
+    sortedKnn.setKnn("{ \"field\": \"embeddings.vector\", \"k\": 10 }");
+    sortedKnn.setSort(oneWordSort);
+    for (SearchTemplateProperties properties : List.of(replace, sortedRescore, sortedKnn)) {
+      assertThrows(
+          properties.getName(),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 10));
+    }
+  }
+
+  /**
+   * The one-word queries reach every combination of the split flags, an exact name or not, once
+   * with the fewest other flags and once with the most: every other flag but the dots, which an
+   * exact name cannot hold.
+   */
+  @Test
+  public void testOneWordQueriesReachEveryCombinationOfTheSplitFlags() {
+    Set<List<Boolean>> combinations =
+        Set.of(
+            List.of(false, false, false),
+            List.of(true, false, true),
+            List.of(true, false, false),
+            List.of(true, true, true),
+            List.of(true, true, false));
+    Set<List<Boolean>> fewest = new LinkedHashSet<>();
+    for (String word : SearchTemplateChecks.FEWEST_FLAGS) {
+      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
+      assertTrue(shape.nameOnly, word);
+      assertEquals(shape.letterDigitQuery != null, shape.multiWord, word);
+      fewest.add(List.of(shape.multiWord, shape.longQuery, shape.exactNameLetterDigit()));
+      assertFalse(
+          shape.dotted
+              || shape.operatorEscaped
+              || shape.longExactName
+              || SearchTemplateQueryShape.stopOnEmptyLight(word),
+          word);
+    }
+    Set<List<Boolean>> most = new LinkedHashSet<>();
+    for (String word : SearchTemplateChecks.MOST_FLAGS) {
+      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
+      assertTrue(shape.nameOnly, word);
+      most.add(List.of(shape.multiWord, shape.longQuery, shape.exactNameLetterDigit()));
+      assertTrue(
+          shape.operatorEscaped
+              && shape.longExactName
+              && SearchTemplateQueryShape.stopOnEmptyLight(word)
+              && shape.wholeIdentifier != null
+              && shape.wildcardTerm != null,
+          word);
+      assertEquals(
+          shape.deepPath && shape.spacelessDotted && shape.fqnQuery != null,
+          !shape.exactNameLetterDigit(),
+          word);
+    }
+    assertEquals(fewest, combinations);
+    assertEquals(most, combinations);
+  }
+
+  /**
+   * The one-word branch is rendered as real one-word queries render it: a malformed branch that
+   * some query reaches is rejected, such as one for a split word that is not an exact name, or for
+   * a word without a dot, and one that no query reaches, an exact name with a dot, is not.
+   */
+  @Test
+  public void testWriteChecksRenderTheOneWordBranchAsRealQueries() {
+    for (List<String> branch :
+        List.of(
+            List.of("{{#multiWord}}{{^longQuery}}", "{{/longQuery}}{{/multiWord}}"),
+            List.of("{{^letterDigitParts}}", "{{/letterDigitParts}}"),
+            List.of("{{#flags.exactNameLetterDigit}}", "{{/flags.exactNameLetterDigit}}"),
+            List.of(
+                "{{#multiWord}}{{^flags.exactNameLetterDigit}}",
+                "{{/flags.exactNameLetterDigit}}{{/multiWord}}"),
+            List.of("{{^dotted}}", "{{/dotted}}"))) {
+      assertThrows(
+          branch.get(0),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(danglingOneWordBranch(branch), 10));
+    }
+    SearchTemplateChecks.check(
+        danglingOneWordBranch(
+            List.of(
+                "{{#flags.exactNameLetterDigit}}{{#dotted}}",
+                "{{/dotted}}{{/flags.exactNameLetterDigit}}")),
+        10);
+  }
+
+  private static SearchTemplateProperties danglingOneWordBranch(List<String> branch) {
+    return template(
+        "NameOnlyShapeDangling",
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+            + " {{#nameOnly}}"
+            + branch.get(0)
+            + ", { \"term\": { \"id\": \"{{unquoted}}\" } },"
+            + branch.get(1)
+            + "{{/nameOnly}} ] } }");
+  }
+
+  /**
+   * With a wildcard minimum of two characters, a one-character word has no wildcardTerm, and with
+   * one, the empty query of a blank search still has none, so that branch is checked either way.
+   */
+  @Test
+  public void testWriteChecksRenderAOneWordQueryWithoutAWildcardTerm() {
+    for (int minimum : List.of(1, 2)) {
+      SearchTemplateProperties dangling =
+          danglingOneWordBranch(List.of("{{^wildcardTerm}}", "{{/wildcardTerm}}"));
+      SearchTemplateNormalization normalization = new SearchTemplateNormalization();
+      normalization.setWildcardMinimumLength(minimum);
+      dangling.setNormalization(normalization);
+      assertThrows(
+          String.valueOf(minimum),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(dangling, 10));
+    }
+  }
+
+  /**
+   * A one-word query has no light fields, so a body that renders a clause only for them must still
+   * be valid JSON without them, and its one-word branch is not counted with them.
+   */
+  @Test
+  public void testWriteChecksRenderAOneWordQueryWithoutLightFields() {
+    SearchTemplateProperties leadingComma =
+        template(
+            "LightFieldsLeadingComma",
+            "{ \"bool\": { \"should\": [ {{#hasLightFields}}{ \"match_all\": {} }{{/hasLightFields}}"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(leadingComma, 10));
+    SearchTemplateProperties counted =
+        template(
+            "LightFieldsCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#hasLightFields}}, { \"term\": { \"name\": \"{{unquoted}}\" } }{{/hasLightFields}}"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(counted, 2);
+    // No nameOnly section: reading hasLightFields is enough to check the one-word render
+    SearchTemplateProperties dangling =
+        template(
+            "LightFieldsDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^hasLightFields}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/hasLightFields}}"
+                + " ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
+  /**
+   * For a query of each kind of one word, the write check's context has the sections a search's
+   * context has, and the same light fields, synonyms aside: they come from the synonym files, which
+   * any word can be in or not.
+   */
+  @Test
+  public void testOneWordWriteContextsHoldTheSectionsOfTheSearchContext() throws Exception {
+    List<String> sections =
+        List.of(
+            SearchTemplateContextVariables.NAME_ONLY,
+            SearchTemplateContextVariables.MULTI_WORD,
+            SearchTemplateContextVariables.LONG_QUERY,
+            SearchTemplateContextVariables.LONG_PHRASE,
+            SearchTemplateContextVariables.DOTTED_QUERY,
+            SearchTemplateContextVariables.DOTTED,
+            SearchTemplateContextVariables.FULLY_QUALIFIED_NAME,
+            SearchTemplateContextVariables.DEEP_PATH,
+            SearchTemplateContextVariables.LONG_EXACT_NAME,
+            SearchTemplateContextVariables.OPERATOR_ESCAPED,
+            SearchTemplateContextVariables.SPACELESS_IDENTIFIER,
+            SearchTemplateContextVariables.WHOLE_IDENTIFIER,
+            SearchTemplateContextVariables.LETTER_DIGIT_PARTS,
+            SearchTemplateContextVariables.FQN_PARTS,
+            SearchTemplateContextVariables.SPACELESS_DOTTED,
+            SearchTemplateContextVariables.WILDCARD_TERM,
+            SearchTemplateContextVariables.HAS_LIGHT_FIELDS,
+            SearchTemplateContextVariables.FLAGS
+                + "."
+                + SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+            SearchTemplateContextVariables.FLAGS
+                + "."
+                + SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT);
+    StringBuilder body =
+        new StringBuilder(
+            "{ \"bool\": { \"should\": [ { \"term\": { \"probe\": \"{{lightFieldsJson}}\" } }");
+    for (String section : sections) {
+      body.append(" {{#")
+          .append(section)
+          .append("}}, { \"term\": { \"probe\": \"")
+          .append(section)
+          .append("\" } }{{/")
+          .append(section)
+          .append("}}");
+    }
+    body.append(" ] } }");
+    harness.store("urn:li:searchTemplate:probe", template("Probe", body.toString()));
+    Map<String, Object> sample = SearchTemplateMustache.validationContext(body.toString());
+    List<String> words = new ArrayList<>(SearchTemplateChecks.FEWEST_FLAGS);
+    words.addAll(SearchTemplateChecks.MOST_FLAGS);
+    for (String word : words) {
+      String written =
+          SearchTemplateJson.parseQuery(
+                  SearchTemplateMustache.render(
+                      body.toString(),
+                      SearchTemplateChecks.oneWordContext(
+                          sample, SearchTemplateQueryShape.of(word), false)))
+              .toString();
+      List<String> searched = probes(render("urn:li:searchTemplate:probe", word, true));
+      assertTrue(searched.contains(SearchTemplateContextVariables.NAME_ONLY), word);
+      assertEquals(probes(written), searched, word);
+    }
+  }
+
+  /**
+   * A blank query fills its query-text variables with nothing, so the blank one-word context holds
+   * each of them as a blank search does and never renders a section that tests the text beside the
+   * blank-query flags.
+   */
+  @Test
+  public void testTheBlankOneWordContextHasNoQueryText() throws Exception {
+    List<String> keys =
+        List.of(
+            SearchTemplateContextVariables.QUERY,
+            SearchTemplateContextVariables.RAW,
+            SearchTemplateContextVariables.ESCAPED,
+            SearchTemplateContextVariables.NORMALIZED,
+            SearchTemplateContextVariables.NORMALIZED_KEYWORD,
+            SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+            SearchTemplateContextVariables.UNQUOTED_QUERY,
+            SearchTemplateContextVariables.UNQUOTED,
+            SearchTemplateContextVariables.FUZZY_QUERY,
+            SearchTemplateContextVariables.FUZZY,
+            SearchTemplateContextVariables.BROAD_QUERY,
+            SearchTemplateContextVariables.LIGHT_QUERY_TEXT,
+            SearchTemplateContextVariables.SHORTENED,
+            SearchTemplateContextVariables.LAST_SEGMENT,
+            SearchTemplateContextVariables.NORMALIZED_LAST_SEGMENT);
+    StringBuilder body = new StringBuilder("{ \"bool\": { \"should\": [ { \"match_all\": {} }");
+    for (String key : keys) {
+      body.append(", { \"term\": { \"probe\": \"{{").append(key).append("}}\" } }");
+    }
+    body.append(" ] } }");
+    harness.store("urn:li:searchTemplate:textProbe", template("TextProbe", body.toString()));
+    Map<String, Object> sample = SearchTemplateMustache.validationContext(body.toString());
+    Map<String, Object> blank =
+        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of(""), false);
+    String written =
+        SearchTemplateJson.parseQuery(SearchTemplateMustache.render(body.toString(), blank))
+            .toString();
+    List<String> searched = probes(render("urn:li:searchTemplate:textProbe", "", true));
+    assertEquals(searched, Collections.nCopies(keys.size(), ""));
+    assertEquals(probes(written), searched);
+    Map<String, Object> word =
+        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of("a"), false);
+    assertEquals(
+        word.get(SearchTemplateContextVariables.RAW),
+        sample.get(SearchTemplateContextVariables.RAW));
+  }
+
+  private static List<String> probes(String rendered) throws Exception {
+    List<String> values = new ArrayList<>();
+    for (JsonNode probe : SearchTemplateFixtures.JSON.readTree(rendered).findValues("probe")) {
+      values.add(probe.path("value").asText());
+    }
+    return values;
+  }
+
+  /**
+   * A search renders knn and sort from one context, so the knn rule reads both from one render: a
+   * knn that only the one-word branch renders cannot sit beside a sort, and a one-word render
+   * without the knn may sort.
+   */
+  @Test
+  public void testWriteChecksReadKnnAndSortFromOneRender() {
+    String knn = "{ \"field\": \"embeddings.vector\", \"k\": 10 }";
+    SearchTemplateProperties oneWordKnn = template("OneWordKnn", "{ \"match_all\": {} }");
+    oneWordKnn.setKnn("{{#nameOnly}}" + knn + "{{/nameOnly}}");
+    oneWordKnn.setSort("[ { \"_score\": { \"order\": \"desc\" } } ]");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(oneWordKnn, 10));
+    SearchTemplateProperties sampleKnn = template("SampleKnn", "{ \"match_all\": {} }");
+    sampleKnn.setKnn("{{^nameOnly}}" + knn + "{{/nameOnly}}");
+    sampleKnn.setSort("[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]");
+    SearchTemplateChecks.check(sampleKnn, 10);
+  }
+
+  /** The one-word branch of nameOnly in aggregations and sort is parsed too. */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchOfAggregationsAndSort() {
+    SearchTemplateProperties aggregations =
+        template("NameOnlyAggregations", "{ \"match_all\": {} }");
+    aggregations.setAggregations(
+        "{ \"facet\": { \"terms\": { \"field\": \"platform.keyword\" } }{{#nameOnly}},{{/nameOnly}} }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(aggregations, 10));
+    SearchTemplateProperties sort = template("NameOnlySort", "{ \"match_all\": {} }");
+    sort.setSort("[ { \"name\": { \"order\": \"asc\" } }{{#nameOnly}},{{/nameOnly}} ]");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(sort, 10));
+  }
+
+  /**
+   * multiWord counts the words after the letter/digit split, so a one-word query such as orders2017
+   * has it and a plain word does not. The one-word branch is checked both ways.
+   */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchWithAndWithoutMultiWord() {
+    for (String section : List.of("{{^multiWord}}", "{{#multiWord}}")) {
+      SearchTemplateProperties dangling =
+          template(
+              "NameOnlyMultiWordDangling",
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                  + " {{#nameOnly}}"
+                  + section
+                  + ", { \"term\": { \"id\": \"{{unquoted}}\" } },{{/multiWord}}{{/nameOnly}} ] } }");
+      assertThrows(
+          section, SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+    }
+  }
+
+  /**
+   * A should-only body keeps needing one of its clauses through the whole render, and an explicit
+   * minimum written in the template is kept.
+   */
+  @Test
+  public void testClauseMinimumSurvivesTheRender() throws Exception {
+    String functionScore =
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }";
+    SearchTemplateProperties required =
+        template(
+            "ShouldOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    required.setClauses(
+        "{ \"minimum_should_match\": 1, \"must\": [ { \"match_all\": { \"boost\": 0.0 } } ] }");
+    required.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:shouldOnly", required);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:shouldOnly", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+  }
+
+  /** Clauses whose required should clause targets an empty field match nothing on their own. */
+  @Test
+  public void testPrunedRequiredClauseShouldStillRequiresAShouldClause() throws Exception {
+    SearchTemplateProperties required =
+        template(
+            "MustOnly",
+            "{ \"bool\": { \"must\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    required.setClauses(
+        "{ \"minimum_should_match\": 1, \"filter\": [ { \"term\": { \"platform\": \"hive\" } } ],"
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    required.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:prunedShould", required);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:prunedShould", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertEquals(bool.get("should").size(), 1, bool.toString());
+    assertTrue(bool.get("should").get(0).has("match_none"), bool.toString());
+  }
+
+  /**
+   * A pruned clause should still counts beside the body's should clauses. The body is pruned on its
+   * own first, so a body clause on an empty field is dropped and does not count.
+   */
+  @Test
+  public void testPrunedClauseShouldCountsBesideTheBodysShouldClauses() throws Exception {
+    SearchTemplateProperties counted =
+        template(
+            "ShouldOnlyCounted",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+                + " { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] } }");
+    counted.setClauses(
+        "{ \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    counted.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:shouldOnlyCounted", counted);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:shouldOnlyCounted", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("should").size(), 2, bool.toString());
+    assertTrue(bool.get("should").get(0).has("term"), bool.toString());
+    assertTrue(bool.get("should").get(1).has("match_none"), bool.toString());
+  }
+
+  /** A clauses minimum that needs a should clause the composed query lacks is rejected. */
+  @Test
+  public void testAClausesMinimumWithNoShouldToCountIsRejected() {
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    SearchTemplateProperties disMax =
+        template(
+            "NoShould",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    disMax.setClauses(clauses);
+    assertThrows(SearchTemplateException.class, () -> checkWritten("noShould", disMax));
+    SearchTemplateProperties shouldOnly =
+        template(
+            "ShouldToCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    shouldOnly.setClauses(clauses);
+    checkWritten("shouldToCount", shouldOnly);
+    SearchTemplateProperties percent =
+        template(
+            "PercentOfNone",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    percent.setClauses(
+        clauses.replace("\"minimum_should_match\": 1", "\"minimum_should_match\": \"50%\""));
+    checkWritten("percentOfNone", percent);
+  }
+
+  /**
+   * A child that sets only clauses inherits its parent's body, so its own check accepts the minimum
+   * and the merged check decides from the body it inherits.
+   */
+  @Test
+  public void testAnInheritedShouldBodyCountsForAChildsClausesMinimum() {
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    harness.store(
+        "urn:li:searchTemplate:shouldParent",
+        template(
+            "ShouldParent",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }"));
+    SearchTemplateProperties child = template("MinimumChild", null);
+    child.setParent(UrnUtils.getUrn("urn:li:searchTemplate:shouldParent"));
+    child.setClauses(clauses);
+    harness.store("urn:li:searchTemplate:minimumChild", child);
+    SearchTemplateChecks.check(child, 1024);
+    SearchTemplateChecks.checkMerged(
+        harness.loader.load(harness.opContext, "urn:li:searchTemplate:minimumChild"), 1024);
+
+    SearchTemplateProperties replaced =
+        template(
+            "MinimumChildDisMax",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    replaced.setParent(UrnUtils.getUrn("urn:li:searchTemplate:shouldParent"));
+    replaced.setClauses(clauses);
+    harness.store("urn:li:searchTemplate:minimumChildDisMax", replaced);
+    assertThrows(
+        SearchTemplateException.class,
+        () ->
+            SearchTemplateChecks.checkMerged(
+                harness.loader.load(harness.opContext, "urn:li:searchTemplate:minimumChildDisMax"),
+                1024));
+  }
+
+  /** A clauses minimum above the composed should count is rejected, whatever form it takes. */
+  @Test
+  public void testAClausesMinimumAboveTheShouldCountIsRejected() {
+    String oneShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String disMax =
+        "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties two = template("TwoOfOne", oneShould);
+    two.setClauses(filter + "\"minimum_should_match\": 2 }");
+    assertThrows(SearchTemplateException.class, () -> checkWritten("twoOfOne", two));
+    // A single aspect may inherit what it counts, so only the merged check judges the minimum.
+    SearchTemplateChecks.check(two, 1024);
+    SearchTemplateProperties one = template("OneOfOne", oneShould);
+    one.setClauses(filter + "\"minimum_should_match\": 1 }");
+    checkWritten("oneOfOne", one);
+    SearchTemplateProperties conditional = template("ConditionalOfNone", disMax);
+    conditional.setClauses(filter + "\"minimum_should_match\": \"-1<1\" }");
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("conditionalOfNone", conditional));
+    SearchTemplateProperties zero = template("ZeroOfNone", disMax);
+    zero.setClauses(filter + "\"minimum_should_match\": \"2<50%\" }");
+    checkWritten("zeroOfNone", zero);
+  }
+
+  /**
+   * When structured-property clauses run, a clauses minimum replaces the wrapper's 1 and would
+   * count those clauses too, so only 1 is accepted there; a body sets its own minimum instead.
+   */
+  @Test
+  public void testAClausesMinimumBesidePropertyClausesMustBeOne() {
+    String twoShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+            + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] } }";
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties two = template("TwoBesideProperties", twoShould);
+    two.setClauses(filter + "\"minimum_should_match\": 2 }");
+    checkWritten("twoWithoutProperties", two);
+    exactValue(two);
+    assertThrows(SearchTemplateException.class, () -> checkWritten("twoBesideProperties", two));
+    SearchTemplateProperties one = template("OneBesideProperties", twoShould);
+    one.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(one);
+    checkWritten("oneBesideProperties", one);
+  }
+
+  /**
+   * Beside structured-property clauses, a clauses minimum of 1 means the same with and without them
+   * only over a should-only body bool, so any other body is rejected.
+   */
+  @Test
+  public void testAClausesMinimumBesidePropertyClausesNeedsAShouldOnlyBody() {
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties disMax =
+        template(
+            "DisMaxBesideProperties",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    disMax.setClauses(
+        filter
+            + "\"should\": [ { \"term\": { \"id\": \"{{unquoted}}\" } } ],"
+            + " \"minimum_should_match\": 1 }");
+    exactValue(disMax);
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("disMaxBesideProperties", disMax));
+    SearchTemplateProperties ownMinimum =
+        template(
+            "OwnMinimumBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+                + " { \"term\": { \"id\": \"{{unquoted}}\" } } ], \"minimum_should_match\": 2 } }");
+    ownMinimum.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(ownMinimum);
+    assertThrows(
+        SearchTemplateException.class,
+        () -> checkWritten("ownMinimumBesideProperties", ownMinimum));
+    SearchTemplateProperties mustNot =
+        template(
+            "MustNotBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ],"
+                + " \"must_not\": [ { \"term\": { \"removed\": true } } ] } }");
+    mustNot.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(mustNot);
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("mustNotBesideProperties", mustNot));
+  }
+
+  /**
+   * Under a clauses minimum, a should-only body whose every should clause is pruned leaves the
+   * count whole when no structured-property clauses wrap it, so the clauses' should clauses alone
+   * meet the minimum.
+   */
+  @Test
+  public void testAPrunedShouldOnlyBodyKeepsTheClausesShouldUnderAMinimum() throws Exception {
+    String certification = "urn:li:structuredProperty:certification.status";
+    SearchTemplateProperties properties =
+        template(
+            "PrunedShouldOnlyBody",
+            ("{ \"bool\": { \"should\": [ { \"match\": { \"{{%s}}.text\":"
+                    + " { \"query\": \"{{query}}\" } } } ] } }")
+                .formatted(certification));
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    SearchFieldOverrides fields = new SearchFieldOverrides();
+    fields.setRemove(new StringArray(certification));
+    properties.setFields(fields);
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:prunedShouldOnlyBody", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:prunedShouldOnlyBody", "gold", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertNull(bool.get("must"), bool.toString());
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertEquals(bool.get("should").size(), 1, bool.toString());
+    assertTrue(bool.get("should").get(0).toString().contains("\"urn\""), bool.toString());
+  }
+
+  /**
+   * An emptied body is judged as JSON, so a clause left on a blank field name does not fail the
+   * search. The clauses' should clauses must then meet the minimum alone, and the body's own
+   * minimum, which the clauses minimum replaces, does not stop them. The minimum keeps requiring
+   * what it required of the query the template wrote, three clauses here: "100%" of the two that
+   * remain would require only those two, so it requires three and matches nothing, while "50%" of
+   * three requires one, as it did.
+   */
+  @Test
+  public void testAnEmptiedShouldBodyKeepsTheWrittenRequirement() throws Exception {
+    for (Map.Entry<String, String> minimum : Map.of("\"100%\"", "3", "\"50%\"", "50%").entrySet()) {
+      String name = "emptiedShouldBody" + minimum.getValue().replace("%", "Percent");
+      SearchTemplateProperties properties =
+          template(
+              name,
+              "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ],"
+                  + " \"minimum_should_match\": 2 } }");
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + minimum.getKey()
+              + ", \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+              + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + name, properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + name, "orders", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNull(bool.get("must"), bool.toString());
+      assertEquals(bool.get("minimum_should_match").asText(), minimum.getValue(), bool.toString());
+      assertEquals(bool.get("should").size(), 2, bool.toString());
+      assertFalse(bool.get("should").toString().contains("match_none"), bool.toString());
+    }
+  }
+
+  /**
+   * Pruning leaves fewer should clauses, and a percentage, negative or conditional minimum computed
+   * over fewer would require fewer, down to none, so the should clauses would turn optional beside
+   * the filter and the search would match every document the filter allows, for any text. The
+   * minimum keeps requiring what it required of the query the template wrote, and one written as
+   * none stays none.
+   */
+  @Test
+  public void testPruningKeepsTheWrittenRequirement() throws Exception {
+    String blank = "{ \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } }";
+    String urn = "{ \"term\": { \"urn\": \"{{unquoted}}\" } }";
+    String emptied = "{ \"bool\": { \"should\": [ " + blank + " ] } }";
+    String partial = "{ \"bool\": { \"should\": [ " + urn + ", " + blank + ", " + blank + " ] } }";
+    String id = "{ \"term\": { \"id\": \"{{unquoted}}\" } }";
+    Map<String, List<String>> cases =
+        Map.of(
+            "emptiedHalf", List.of(emptied, "\"50%\"", urn, "1"),
+            "emptiedLessOne", List.of(emptied, "\"-1\"", urn, "1"),
+            "partialThird", List.of(partial, "\"34%\"", id, "1"),
+            "partialTwoThirds",
+                List.of(
+                    "{ \"bool\": { \"should\": [ " + urn + ", " + blank + " ] } }",
+                    "\"67%\"",
+                    id,
+                    "2"),
+            "emptiedNone", List.of(emptied, "0", urn, "0"),
+            "renderedEmpty", List.of("{ \"bool\": { \"should\": [ ] } }", "1", urn, "1"));
+    for (Map.Entry<String, List<String>> entry : cases.entrySet()) {
+      List<String> c = entry.getValue();
+      SearchTemplateProperties properties = template(entry.getKey(), c.get(0));
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + c.get(1)
+              + ", \"should\": [ "
+              + c.get(2)
+              + " ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + entry.getKey(), properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + entry.getKey(), "orders", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNull(bool.get("must"), entry.getKey() + " " + bool);
+      assertTrue(
+          bool.get("should").toString().contains(c.get(2).contains("urn") ? "urn" : "\"id\""),
+          entry.getKey() + " " + bool);
+      assertEquals(
+          bool.get("minimum_should_match").asText(), c.get(3), entry.getKey() + " " + bool);
+    }
+  }
+
+  /**
+   * A body written as one query stays required under a clauses minimum, even when the search folds
+   * it into a bool: a case-insensitive wildcard becomes one for text with an upper-case letter. The
+   * clauses merge into a bool around it, as for any body that is not a bool, so a minimum that
+   * computes to none over their own should clause leaves the wildcard required instead of optional
+   * beside the filter.
+   */
+  @Test
+  public void testAFoldedWildcardBodyStaysRequiredUnderAClausesMinimum() throws Exception {
+    for (String minimum : List.of("0", "\"50%\"", "\"-1\"")) {
+      String name = "foldedWildcard" + Math.abs(minimum.hashCode());
+      SearchTemplateProperties properties =
+          template(
+              name,
+              "{ \"wildcard\": { \"name\": { \"value\": \"{{unquoted}}*\","
+                  + " \"case_insensitive\": true } } }");
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + minimum
+              + ", \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + name, properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + name, "Foo", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNotNull(bool.get("must"), minimum + " " + bool);
+      assertTrue(bool.get("must").toString().contains("wildcard"), minimum + " " + bool);
+      assertEquals(bool.get("should").size(), 1, minimum + " " + bool);
+    }
+  }
+
+  /**
+   * Under a clauses minimum, a case-insensitive wildcard in the body's should list stays one clause
+   * when the search folds it for text with an upper-case letter: the written and lowercase patterns
+   * share its place, so the minimum counts it once and the two patterns cannot meet it together
+   * without the template's other should clauses.
+   */
+  @Test
+  public void testAFoldedWildcardInTheBodysShouldListCountsOnce() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedWildcardShould",
+            "{ \"bool\": { \"should\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } },"
+                + " { \"term\": { \"platform\": \"hive\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:foldedWildcardShould", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedWildcardShould", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "2", bool.toString());
+    assertEquals(bool.get("should").size(), 3, bool.toString());
+    JsonNode folded = bool.get("should").get(0).get("bool");
+    assertNotNull(folded, bool.toString());
+    assertEquals(folded.get("should").size(), 2, bool.toString());
+  }
+
+  /**
+   * Only the body's should list, which the clauses minimum counts, keeps a folded wildcard as one
+   * clause. A must list keeps the fold every search uses, the lowercase pattern beside the written
+   * one, so a clauses minimum changes nothing there.
+   */
+  @Test
+  public void testAFoldedWildcardInTheBodysMustListFoldsAsEverySearchDoes() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedWildcardMust",
+            "{ \"bool\": { \"must\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } } ],"
+                + " \"should\": [ { \"term\": { \"platform\": \"hive\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:foldedWildcardMust", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedWildcardMust", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("must").size(), 2, bool.toString());
+    assertTrue(bool.get("must").get(0).has("wildcard"), bool.toString());
+    assertTrue(bool.get("must").get(1).has("wildcard"), bool.toString());
+    assertEquals(bool.get("should").size(), 2, bool.toString());
+  }
+
+  /**
+   * Beside structured-property clauses the body stays one should of the wrapper, parsed as every
+   * search parses it, so its own percentage minimum counts both folded patterns of a wildcard, as
+   * it always did, and still requires one of them.
+   */
+  @Test
+  public void testABodyBesidePropertyClausesKeepsTheFoldEverySearchUses() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } } ],"
+                + " \"filter\": [ { \"term\": { \"removed\": false } } ],"
+                + " \"minimum_should_match\": \"50%\" } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:foldedBesideProperties", properties);
+    JsonNode wrapper =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedBesideProperties", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    JsonNode body = wrapper.get("should").get(0).get("bool");
+    assertNotNull(body, wrapper.toString());
+    assertEquals(body.get("should").size(), 2, wrapper.toString());
+    assertEquals(body.get("minimum_should_match").asText(), "50%", wrapper.toString());
+  }
+
+  /**
+   * Beside structured-property clauses a clauses minimum replaces the wrapper's 1, and a write
+   * accepts only 1 there. A minimum stored before that check that computes to none keeps the
+   * wrapper requiring one of its should clauses, so the body and the property clauses do not turn
+   * optional beside the filter.
+   */
+  @Test
+  public void testAPropertyWrapperKeepsRequiringOneUnderAStoredZeroMinimum() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "PropertyZeroMinimum",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 0 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:propertyZeroMinimum", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:propertyZeroMinimum", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1", bool.toString());
+    assertTrue(
+        bool.get("should")
+            .toString()
+            .contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
+  }
+
+  /**
+   * An emptied should-only body searches nothing when the clauses have no should clause of their
+   * own that can match, or when structured-property clauses wrap it: an empty bool would match
+   * every document.
+   */
+  @Test
+  public void testAnEmptiedShouldBodyStillMatchesNothingOnItsOwn() throws Exception {
+    String body =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] } }";
+    String functionScore =
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }";
+    SearchTemplateProperties minimumOnly = template("EmptiedMinimumOnly", body);
+    minimumOnly.setClauses("{ \"minimum_should_match\": 1 }");
+    minimumOnly.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:emptiedMinimumOnly", minimumOnly);
+    String rendered = render("urn:li:searchTemplate:emptiedMinimumOnly", "orders", true);
+    assertTrue(rendered.contains("match_none"), rendered);
+    assertFalse(rendered.contains("match_all"), rendered);
+
+    // Every should clause of the clauses was pruned too, so no clause reads the text: a 50%
+    // minimum over what is left would require none and admit every document the filter allows.
+    SearchTemplateProperties nothingLeft = template("EmptiedNothingLeft", body);
+    nothingLeft.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": \"50%\","
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    nothingLeft.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:emptiedNothingLeft", nothingLeft);
+    JsonNode required =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:emptiedNothingLeft", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool")
+            .get("must");
+    assertNotNull(required, "the emptied body is not required");
+    assertTrue(required.toString().contains("match_none"), required.toString());
+
+    SearchTemplateProperties wrapped = template("EmptiedBesideProperties", body);
+    wrapped.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    wrapped.setFunctionScore(functionScore);
+    exactValue(wrapped);
+    harness.store("urn:li:searchTemplate:emptiedBesideProperties", wrapped);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:emptiedBesideProperties", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    for (JsonNode clause : bool.get("should")) {
+      assertFalse(clause.has("bool") && clause.get("bool").isEmpty(), "an empty bool: " + bool);
+    }
+    assertTrue(bool.get("should").get(0).has("match_none"), bool.toString());
+  }
+
+  /**
+   * A search puts the template's parameters over the computed shape flags, so the write check does
+   * too: a should clause that a parameter keeps on is counted.
+   */
+  @Test
+  public void testTheWriteCheckCountsShouldClausesTheParametersKeep() {
+    SearchTemplateProperties properties =
+        template(
+            "ParameterKeepsShould",
+            "{ \"bool\": { \"should\": [ {{^longQuery}}{ \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + "{{/longQuery}} ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    properties.setParameters(new StringMap(Map.of("longQuery", "")));
+    checkWritten("parameterKeepsShould", properties);
+    properties.removeParameters();
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("noParameterKeepsShould", properties));
+  }
+
+  /**
+   * A search sets the viewer and flags keys after the template's parameters, so a parameter named
+   * after one cannot hide a section from the write check that a search still renders.
+   */
+  @Test
+  public void testParametersCannotHideASectionTheViewerKeyRenders() {
+    for (String key : List.of("viewerUrn", "flags")) {
+      SearchTemplateProperties properties =
+          template(
+              "Hidden " + key,
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                  + " {{#"
+                  + key
+                  + "}}, { \"script\": { \"script\": { \"source\": \"1\" } } }{{/"
+                  + key
+                  + "}} ] } }");
+      properties.setParameters(new StringMap(Map.of(key, "")));
+      SearchTemplateException rejected =
+          expectThrows(
+              SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+      assertTrue(rejected.getMessage().contains("script"), key + ": " + rejected.getMessage());
+    }
+  }
+
+  /**
+   * A search puts the query fragments over the template's parameters for every section, so a
+   * parameter named after a fragment cannot hide a clauses section that every search renders.
+   */
+  @Test
+  public void testParametersCannotHideASectionAFragmentRenders() {
+    SearchTemplateProperties properties = template("FragmentSection", HOLE_QUERY);
+    properties.setQueryFragments(
+        new StringMap(Map.of("extraDisMaxQueries", "{ \"term\": { \"label\": \"x\" } }")));
+    properties.setClauses(
+        "{ \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } {{#extraDisMaxQueries}},"
+            + " { \"script\": { \"script\": { \"source\": \"1\" } } }{{/extraDisMaxQueries}} ] }");
+    properties.setParameters(new StringMap(Map.of("extraDisMaxQueries", "")));
+    SearchTemplateException rejected =
+        expectThrows(
+            SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+    assertTrue(rejected.getMessage().contains("script"), rejected.getMessage());
+  }
+
+  /** Clauses that are not one JSON object are rejected, since the merge would ignore them. */
+  @Test
+  public void testClausesThatAreNotAnObjectAreRejected() {
+    for (String clauses : List.of("[]", "\"x\"")) {
+      SearchTemplateProperties properties =
+          template(
+              "NotAnObject",
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+      properties.setClauses(clauses);
+      assertThrows(
+          clauses,
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
+  /**
+   * A search that composes a clauses minimum above its should count is counted, each time; one
+   * whose body sets that minimum is not, because its clauses set none.
+   */
+  @Test
+  public void testASearchCountsOnlyAnUnmatchableClausesMinimum() {
+    String oneShould = "\"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ]";
+    SearchTemplateProperties clausesMinimum =
+        template("ClausesMinimum", "{ \"bool\": { " + oneShould + " } }");
+    clausesMinimum.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    harness.store("urn:li:searchTemplate:clausesMinimum", clausesMinimum);
+    SearchTemplateProperties bodyMinimum =
+        template("BodyMinimum", "{ \"bool\": { " + oneShould + ", \"minimum_should_match\": 2 } }");
+    bodyMinimum.setClauses("{ \"filter\": [ { \"term\": { \"removed\": false } } ] }");
+    harness.store("urn:li:searchTemplate:bodyMinimum", bodyMinimum);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OperationContext metered =
+        harness.opContext.toBuilder()
+            .systemTelemetryContext(
+                SystemTelemetryContext.TEST.toBuilder()
+                    .metricUtils(MetricUtils.builder().registry(registry).build())
+                    .build())
+            .build(harness.opContext.getSessionActorContext(), false);
+
+    renderWith(metered, "urn:li:searchTemplate:bodyMinimum");
+    assertNull(registry.find(SearchTemplateMetrics.UNMATCHABLE_MINIMUM).counter());
+    renderWith(metered, "urn:li:searchTemplate:clausesMinimum");
+    renderWith(metered, "urn:li:searchTemplate:clausesMinimum");
+    assertEquals(registry.find(SearchTemplateMetrics.UNMATCHABLE_MINIMUM).counter().count(), 2.0);
+  }
+
+  /** A clauses key the merge does not read is rejected, so a misspelled minimum does not vanish. */
+  @Test
+  public void testAnUnknownClausesKeyIsRejected() {
+    String oneShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    for (String key : List.of("minimumShouldMatch", "boost")) {
+      SearchTemplateProperties properties = template("Unknown " + key, oneShould);
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"" + key + "\": 1 }");
+      assertThrows(
+          key, SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
+  /** With structured-property clauses, a clauses minimum replaces the property wrapper's 1. */
+  @Test
+  public void testAClausesMinimumReplacesThePropertyWrappersOne() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "PropertyMinimum",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:propertyMinimum", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:propertyMinimum", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "2");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertTrue(
+        bool.get("should")
+            .toString()
+            .contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
+  }
+
+  /** A clauses should on a removed field stays match_none through the merged query's pruning. */
+  @Test
+  public void testARemovedFieldsClausesShouldStaysMatchNone() throws Exception {
+    String certification = "urn:li:structuredProperty:certification.status";
+    SearchTemplateProperties properties =
+        template(
+            "RemovedClause",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        ("{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+                + " \"should\": [ { \"match\": { \"{{%s}}.text\": { \"query\": \"{{query}}\" } } } ] }")
+            .formatted(certification));
+    SearchFieldOverrides fields = new SearchFieldOverrides();
+    fields.setRemove(new StringArray(certification));
+    properties.setFields(fields);
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:removedClause", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:removedClause", "gold", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertTrue(bool.get("should").toString().contains("match_none"), bool.toString());
+    assertFalse(
+        bool.toString().contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
   }
 
   @Test
@@ -225,7 +1528,8 @@ public class SearchTemplateRenderTest {
     exactValue(addTemplate);
     harness.store("urn:li:searchTemplate:add", addTemplate);
     String withAdd = render("urn:li:searchTemplate:add", "orders", true);
-    assertTrue(withAdd.contains(harness.property("hidden.label").fieldPath() + ".keyword"));
+    assertTrue(withAdd.contains(harness.property("hidden.label").fieldPath()));
+    assertFalse(withAdd.contains(harness.property("hidden.label").fieldPath() + ".keyword"));
     assertTrue(withAdd.contains("\"boost\" : 6.0"));
 
     SearchFieldBoost only = new SearchFieldBoost();
@@ -238,7 +1542,8 @@ public class SearchTemplateRenderTest {
     exactValue(replaceTemplate);
     harness.store("urn:li:searchTemplate:replace", replaceTemplate);
     String replaced = render("urn:li:searchTemplate:replace", "orders", true);
-    assertTrue(
+    assertTrue(replaced.contains(harness.property("certification.status").fieldPath()));
+    assertFalse(
         replaced.contains(harness.property("certification.status").fieldPath() + ".keyword"));
     assertFalse(replaced.contains(harness.property("summary.notes").fieldPath()));
     assertFalse(replaced.contains(harness.property("owner.ref").fieldPath()));
@@ -303,7 +1608,8 @@ public class SearchTemplateRenderTest {
             null,
             harness.loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     OperationContext scrolled = coordinator.bind(harness.opContext, "customer orders", true);
     assertNotNull(scrolled.getSearchContext().getResolvedSearchTemplate());
     assertFalse(scrolled.getSearchContext().getResolvedSearchTemplate().isKnnApplied());
@@ -328,7 +1634,8 @@ public class SearchTemplateRenderTest {
             null,
             harness.loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     OperationContext bound = coordinator.bind(harness.opContext, "customer orders");
     assertNotNull(bound.getSearchContext().getResolvedSearchTemplate());
     assertTrue(
@@ -349,7 +1656,7 @@ public class SearchTemplateRenderTest {
   public void testFilledHoleJoinsFulltextDisMaxAtTheFragmentBoost() throws Exception {
     harness.installShippedTemplates();
     String certification = "urn:li:structuredProperty:certification.status";
-    String path = harness.property("certification.status").fieldPath() + ".keyword";
+    String path = harness.property("certification.status").fieldPath();
     SearchTemplateProperties child = template("Business name", null);
     child.setParent(UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN));
     child.setQueryFragments(
@@ -562,7 +1869,11 @@ public class SearchTemplateRenderTest {
     assertTrue(mixed.contains(harness.property("certification.status").fieldPath() + ".text^9"));
     assertTrue(mixed.contains("\"boost\" : 9.0"));
     assertTrue(mixed.contains("\"boost\" : 8.0"));
-    assertTrue(mixed.contains("\"_name\" : \"nameAndValue\""));
+    assertTrue(
+        mixed.contains(
+            "\"_name\" : \""
+                + SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.NAME_AND_VALUE)
+                + "\""));
     assertFalse(mixed.contains("\"boost\" : 900.0"));
 
     SearchTemplateProperties number = template("Number stays typed", "{ \"match_all\": {} }");
@@ -587,17 +1898,20 @@ public class SearchTemplateRenderTest {
     BoolQueryBuilder unique = QueryBuilders.boolQuery();
     unique.should(
         QueryBuilders.termQuery(path + ".keyword", "Gold")
-            .queryName(SearchTemplateMatchReport.EXACT));
+            .queryName(SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.EXACT)));
     unique.should(
         QueryBuilders.termQuery(path + ".keyword", "gold")
-            .queryName(SearchTemplateMatchReport.NAME_AND_VALUE));
+            .queryName(
+                SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.NAME_AND_VALUE)));
     Map<String, RenderedSearchTemplate.NamedClause> namedClauses =
         SearchTemplateMatchReport.namedClauses(unique, indexedProperties());
 
     Map<String, Set<String>> matched = new LinkedHashMap<>();
     matched.put(path, Set.of("Gold"));
-    matched.put(SearchTemplateMatchReport.EXACT, Set.of(""));
-    matched.put(SearchTemplateMatchReport.NAME_AND_VALUE, Set.of("gold"));
+    matched.put(SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.EXACT), Set.of(""));
+    matched.put(
+        SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.NAME_AND_VALUE),
+        Set.of("gold"));
     matched.put("name", Set.of("orders"));
     Map<String, Object> properties = new LinkedHashMap<>();
     properties.put(path.substring(path.indexOf('.') + 1), "Gold");
@@ -639,20 +1953,20 @@ public class SearchTemplateRenderTest {
     BoolQueryBuilder reused = QueryBuilders.boolQuery();
     reused.should(
         QueryBuilders.termQuery(path + ".keyword", "Gold")
-            .queryName(SearchTemplateMatchReport.EXACT));
+            .queryName(SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.EXACT)));
     reused.should(
         QueryBuilders.termQuery(summary + ".keyword", "Gold")
-            .queryName(SearchTemplateMatchReport.EXACT));
+            .queryName(SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.EXACT)));
     namedClauses = SearchTemplateMatchReport.namedClauses(reused, indexedProperties());
     Map<String, Set<String>> again = new LinkedHashMap<>();
-    again.put(SearchTemplateMatchReport.EXACT, Set.of("Gold"));
+    again.put(SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.EXACT), Set.of("Gold"));
     again.put(path, Set.of("Gold"));
     List<MatchedField> unset =
         SearchTemplateMatchReport.fields(again, Map.of(), "Gold", namedClauses);
     assertTrue(unset.stream().anyMatch(field -> path.equals(field.getName())));
     assertTrue(SearchTemplateMatchReport.explain(again, Map.of(), "Gold", namedClauses).isEmpty());
 
-    MatchedFields ordinary = new MatchedFields("orders", 3);
+    MatchedFields ordinary = new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of());
     List<MatchEvidence> word =
         ordinary.explain(Map.of("name", "customer orders"), List.of("name"), Map.of());
     assertEquals(word.size(), 1);
@@ -662,14 +1976,16 @@ public class SearchTemplateRenderTest {
     assertEquals(word.get(0).mode(), MatchEvidence.WORD);
     assertEquals(word.get(0).query(), "orders");
     List<MatchEvidence> exactName =
-        new MatchedFields("Gold", 3).explain(Map.of("name", "Gold"), List.of("name"), Map.of());
+        new MatchedFields("Gold", 3, Integer.MAX_VALUE, List.of(), Set.of())
+            .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(exactName.get(0).mode(), MatchEvidence.EXACT);
-    assertEquals(exactName.get(0).subfield(), "name.keyword");
+    assertEquals(exactName.get(0).subfield(), "name");
     assertEquals(exactName.get(0).query(), "Gold");
     List<MatchEvidence> prefix =
-        new MatchedFields("Go", 2).explain(Map.of("name", "Gold"), List.of("name"), Map.of());
+        new MatchedFields("Go", 2, Integer.MAX_VALUE, List.of(), Set.of())
+            .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(prefix.get(0).mode(), MatchEvidence.PREFIX);
-    assertEquals(prefix.get(0).subfield(), "name.keyword");
+    assertEquals(prefix.get(0).subfield(), "name");
     assertEquals(prefix.get(0).query(), "Go");
   }
 
@@ -777,10 +2093,20 @@ public class SearchTemplateRenderTest {
     String hidden = harness.property("hidden.label").fieldPath();
     if (classpathBridge) {
       assertFalse(query.contains(hidden), query);
-      assertFalse(query.contains("\"_name\" : \"nameAndValue\""), query);
+      assertFalse(
+          query.contains(
+              "\"_name\" : \""
+                  + SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.NAME_AND_VALUE)
+                  + "\""),
+          query);
     } else {
       assertTrue(query.contains(hidden), query);
-      assertTrue(query.contains("\"_name\" : \"nameAndValue\""), query);
+      assertTrue(
+          query.contains(
+              "\"_name\" : \""
+                  + SearchTemplateMatchReport.queryName(SearchTemplateMatchReport.NAME_AND_VALUE)
+                  + "\""),
+          query);
     }
   }
 
@@ -792,6 +2118,14 @@ public class SearchTemplateRenderTest {
     String dotted = render("urn:li:searchTemplate:light", "sales.orders", true);
     assertEquals(multiMatchOperator(dotted, "sales.orders"), "OR", dotted);
     assertFalse(dotted.contains("\"boost\" : 50.0"), dotted);
+  }
+
+  @Test
+  public void testLightQueryDoesNotScoreANamePrefix() throws Exception {
+    harness.installShippedTemplates();
+    String rendered = render("urn:li:searchTemplate:light", "sample", true);
+    assertFalse(rendered.contains("constant_score"), rendered);
+    assertFalse(rendered.contains("name.lowercase"), rendered);
   }
 
   @Test
@@ -833,6 +2167,30 @@ public class SearchTemplateRenderTest {
     assertTrue(wildcardValues(query).contains("*.analytics"), rendered);
     assertTrue(wildcardValues(query).contains("*.analytics.*"), rendered);
     assertFalse(wildcardValues(query).contains("*analytics.*"), rendered);
+    List<JsonNode> wildcards = new ArrayList<>();
+    collect(query, "wildcard", wildcards);
+    for (JsonNode wildcard : wildcards) {
+      assertFalse(wildcard.toString().contains("case_insensitive"), wildcard.toString());
+    }
+  }
+
+  @Test
+  public void testSpacelessDottedWildcardFoldsCaseOnTheKeywordRoot() throws Exception {
+    harness.installShippedTemplates();
+    String rendered = render("urn:li:searchTemplate:light", "Analytics.Pet_Details", true);
+    JsonNode query = SearchTemplateFixtures.JSON.readTree(rendered);
+    List<JsonNode> wildcards = new ArrayList<>();
+    collect(query, "wildcard", wildcards);
+    assertFalse(wildcards.isEmpty(), rendered);
+    for (JsonNode wildcard : wildcards) {
+      assertFalse(wildcard.toString().contains("case_insensitive"), wildcard.toString());
+    }
+    assertTrue(rendered.contains("case_insensitive"), rendered);
+    Set<String> values = wildcardValues(query);
+    assertTrue(values.contains("Analytics.Pet_Details.*"), values.toString());
+    assertTrue(values.contains("analytics.pet_details.*"), values.toString());
+    assertTrue(values.contains("*.Analytics"), values.toString());
+    assertTrue(values.contains("*.analytics"), values.toString());
   }
 
   private static boolean hasFieldedQuery(JsonNode root, String field, String value) {
@@ -912,6 +2270,39 @@ public class SearchTemplateRenderTest {
     assertTrue(name, rendered);
   }
 
+  @Test
+  public void testWholeNamePrefixRequiresLowercaseSubfield() {
+    String withLowercase = render("urn:li:searchTemplate:autocomplete", "orders", true);
+    assertTrue(withLowercase.contains("name.lowercase"), withLowercase);
+
+    String withoutLowercase =
+        render("urn:li:searchTemplate:autocomplete", "orders", List.of(nameWithoutLowercaseSpec()));
+    assertFalse(withoutLowercase.contains("name.lowercase"), withoutLowercase);
+  }
+
+  /** A name field that did not opt into {@code v3.lowercase}. */
+  private static EntitySpec nameWithoutLowercaseSpec() {
+    DataMap v3 = new DataMap();
+    v3.put("searchLabel", "name");
+    v3.put("queryByDefault", true);
+    DataMap annotation = new DataMap();
+    annotation.put("fieldType", "TEXT");
+    annotation.put("fieldName", "name");
+    annotation.put("v3", v3);
+    SearchableAnnotation parsed =
+        SearchableAnnotation.fromPegasusAnnotationObject(
+            annotation, "name", DataSchema.Type.STRING, "test");
+    SearchableFieldSpec name =
+        new SearchableFieldSpec(new PathSpec("name"), parsed, new StringDataSchema());
+    EntitySpec spec = mock(EntitySpec.class);
+    when(spec.getName()).thenReturn("customentity");
+    when(spec.getSearchGroup()).thenReturn(null);
+    when(spec.getAspectSpecs()).thenReturn(Collections.emptyList());
+    when(spec.getSearchableFieldSpecs()).thenReturn(List.of(name));
+    when(spec.getSearchScoreFieldSpecs()).thenReturn(Collections.emptyList());
+    return spec;
+  }
+
   private String render(String urn, String query, boolean datasetSpec) {
     return render(urn, query, datasetSpec, new SearchConfiguration());
   }
@@ -928,6 +2319,31 @@ public class SearchTemplateRenderTest {
                 query,
                 true);
     return rendered.toString();
+  }
+
+  private RenderedSearchTemplate rendered(String urn, String query) {
+    OperationContext bound =
+        harness.opContext.withResolvedSearchTemplate(
+            new ResolvedSearchTemplate(urn, 1L, "fulltext", null));
+    return new SearchV3QueryBuilder(harness.loader, new SearchConfiguration(), null)
+        .render(bound, List.of(dataset), query, true, null, false);
+  }
+
+  /** Stores a template without its write checks, then runs the merged check a write runs. */
+  private void checkWritten(String name, SearchTemplateProperties properties) {
+    String urn = "urn:li:searchTemplate:" + name;
+    harness.store(urn, properties);
+    SearchTemplateChecks.checkMerged(harness.loader.load(harness.opContext, urn), 1024);
+  }
+
+  private void renderWith(OperationContext opContext, String urn) {
+    new SearchV3QueryBuilder(harness.loader, new SearchConfiguration(), null)
+        .render(
+            opContext.withResolvedSearchTemplate(
+                new ResolvedSearchTemplate(urn, 1L, "fulltext", null)),
+            List.of(dataset),
+            "orders",
+            true);
   }
 
   private String render(String urn, String query, List<EntitySpec> specs) {

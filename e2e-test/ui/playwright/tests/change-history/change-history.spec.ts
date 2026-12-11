@@ -30,10 +30,10 @@
  *   fallback of http://localhost:9002.
  */
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/base-test';
 import { TIMEOUTS, LOAD_STATES } from '../../utils/constants';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 // ── Entity URNs ───────────────────────────────────────────────────────────────
 
@@ -108,8 +108,8 @@ test.use({ featureName: 'change-history' });
 // Group 1: version pill visibility
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('version pill on entity header', () => {
-  test('versioned entity shows a version pill in the header', async ({ page }) => {
+test.describe('version pill on entity header', { tag: [Requires.DockerFreeInvestigation] }, () => {
+  test('versioned entity shows a version pill in the header', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
 
@@ -119,7 +119,7 @@ test.describe('version pill on entity header', () => {
     await expect(pill).toContainText('2.1.0');
   });
 
-  test('unversioned entity has no version pill in the header', async ({ page }) => {
+  test('unversioned entity has no version pill in the header', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, UNVERSIONED_URN);
     await dismissModals(page);
 
@@ -134,8 +134,8 @@ test.describe('version pill on entity header', () => {
 // Group 2: clock button in the version picker popover
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('clock button in version picker popover', () => {
-  test('hovering the version pill opens a popover', async ({ page }) => {
+test.describe('clock button in version picker popover', { tag: [Requires.DockerFreeInvestigation] }, () => {
+  test('hovering the version pill opens a popover', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
 
@@ -149,7 +149,7 @@ test.describe('clock button in version picker popover', () => {
     await expect(popover).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('popover contains the "Versions" heading', async ({ page }) => {
+  test('popover contains the "Versions" heading', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
 
@@ -159,23 +159,27 @@ test.describe('clock button in version picker popover', () => {
     await expect(popover.getByText('Versions')).toBeVisible({ timeout: TIMEOUTS.SHORT });
   });
 
-  test('popover contains a clock button with title "View change history"', async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
+  test(
+    'popover contains a clock button with title "View change history"',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      await gotoDataset(page, VERSIONED_URN);
+      await dismissModals(page);
 
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      await versionPillLocator(page).hover();
+      await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
 
-    const clockBtn = clockButtonLocator(page);
-    await expect(clockBtn).toBeVisible({ timeout: TIMEOUTS.SHORT });
-  });
+      const clockBtn = clockButtonLocator(page);
+      await expect(clockBtn).toBeVisible({ timeout: TIMEOUTS.SHORT });
+    },
+  );
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Group 3: opening the Change History sidebar via the clock button
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('opening the Change History sidebar', () => {
+test.describe('opening the Change History sidebar', { tag: [Requires.DockerFreeInvestigation] }, () => {
   test(
     'clicking the clock button opens the Change History sidebar',
     { tag: [TestTag.P0, DomainTag.Catalog] },
@@ -194,35 +198,43 @@ test.describe('opening the Change History sidebar', () => {
     },
   );
 
-  test('sidebar opened via clock button shows "Change History" heading', async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
+  test(
+    'sidebar opened via clock button shows "Change History" heading',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      await gotoDataset(page, VERSIONED_URN);
+      await dismissModals(page);
 
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
+      await versionPillLocator(page).hover();
+      await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      await clockButtonLocator(page).click();
 
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
-    await expect(sidebar.getByText('Change History', { exact: true })).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-  });
+      const sidebar = historySidebarLocator(page);
+      await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+      await expect(sidebar.getByText('Change History', { exact: true })).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+    },
+  );
 
-  test('sidebar opened via clock button starts in "All versions" mode', async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
+  test(
+    'sidebar opened via clock button starts in "All versions" mode',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      await gotoDataset(page, VERSIONED_URN);
+      await dismissModals(page);
 
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
+      await versionPillLocator(page).hover();
+      await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      await clockButtonLocator(page).click();
 
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+      const sidebar = historySidebarLocator(page);
+      await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
 
-    // The scope bar should show "All versions" as the active label
-    await expect(sidebar.getByText('All versions')).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-  });
+      // The scope bar should show "All versions" as the active label
+      await expect(sidebar.getByText('All versions')).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+    },
+  );
 
-  test('sidebar has a search bar and a filter control', async ({ page }) => {
+  test('sidebar has a search bar and a filter control', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
 
@@ -244,7 +256,7 @@ test.describe('opening the Change History sidebar', () => {
 // Group 4: All Versions mode — timeline content
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('All Versions mode — timeline content', () => {
+test.describe('All Versions mode — timeline content', { tag: [Requires.DockerFreeInvestigation] }, () => {
   /**
    * Shared setup: navigate to the versioned entity and open the sidebar
    * via the clock button (which always opens in All Versions mode).
@@ -261,7 +273,7 @@ test.describe('All Versions mode — timeline content', () => {
     return sidebar;
   }
 
-  test('timeline contains at least one entry', async ({ page }) => {
+  test('timeline contains at least one entry', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebarInAllVersionsMode(page);
     // Any timestamp or event text appearing in the transaction list
     // is evidence of at least one entry. The footer says "Complete change history"
@@ -277,14 +289,14 @@ test.describe('All Versions mode — timeline content', () => {
     await expect(sidebar.getByText('Version created').first()).toBeVisible({ timeout: TIMEOUTS.EXTRA_LONG });
   });
 
-  test('version milestone shows the version tag (e.g. "2.1.0")', async ({ page }) => {
+  test('version milestone shows the version tag (e.g. "2.1.0")', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebarInAllVersionsMode(page);
     await expect(sidebar.getByText('Version created').first()).toBeVisible({ timeout: TIMEOUTS.EXTRA_LONG });
     // The tag chip renders the semver label
     await expect(sidebar.getByText('2.1.0').first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('version scope bar toggle is clickable and switches label', async ({ page }) => {
+  test('version scope bar toggle is clickable and switches label', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebarInAllVersionsMode(page);
 
     // Currently "All versions" is active; clicking toggles to "This version"
@@ -310,7 +322,7 @@ test.describe('All Versions mode — timeline content', () => {
 // Group 5: This Version mode
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('This Version mode', () => {
+test.describe('This Version mode', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebarInThisVersionMode(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -350,7 +362,7 @@ test.describe('This Version mode', () => {
     return sidebar;
   }
 
-  test('sidebar can be in "This version" scope', async ({ page }) => {
+  test('sidebar can be in "This version" scope', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebarInThisVersionMode(page);
     // Either "This version" label is shown or the sidebar is in single-version mode
     // (no scope bar when versionSetUrn is absent). Both are valid outcomes.
@@ -362,31 +374,35 @@ test.describe('This Version mode', () => {
     expect(hasThisVersionLabel || !hasScopeBar).toBe(true);
   });
 
-  test('"View all versions" text is present when scope is "This version"', async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+  test(
+    '"View all versions" text is present when scope is "This version"',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      await gotoDataset(page, VERSIONED_URN);
+      await dismissModals(page);
+      await versionPillLocator(page).hover();
+      await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      await clockButtonLocator(page).click();
+      const sidebar = historySidebarLocator(page);
+      await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
 
-    // In All Versions mode, the action text is "Back to this version"
-    // In This Version mode, the action text is "View all versions"
-    // Toggle to This Version mode
-    const backBtn = sidebar.getByText('Back to this version');
-    if ((await backBtn.count()) > 0) {
-      await backBtn.click();
-      await expect(sidebar.getByText('View all versions')).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    }
-  });
+      // In All Versions mode, the action text is "Back to this version"
+      // In This Version mode, the action text is "View all versions"
+      // Toggle to This Version mode
+      const backBtn = sidebar.getByText('Back to this version');
+      if ((await backBtn.count()) > 0) {
+        await backBtn.click();
+        await expect(sidebar.getByText('View all versions')).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      }
+    },
+  );
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Group 6: Documentation diff
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('documentation diff in timeline', () => {
+test.describe('documentation diff in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebarAllVersions(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -399,7 +415,7 @@ test.describe('documentation diff in timeline', () => {
     return sidebar;
   }
 
-  test('documentation change events show a "show diff" link', async ({ page }) => {
+  test('documentation change events show a "show diff" link', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebarAllVersions(page);
     // Wait for timeline to populate
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
@@ -420,7 +436,7 @@ test.describe('documentation diff in timeline', () => {
     }
   });
 
-  test('clicking "show diff" expands and "hide diff" collapses it', async ({ page }) => {
+  test('clicking "show diff" expands and "hide diff" collapses it', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebarAllVersions(page);
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
@@ -445,7 +461,7 @@ test.describe('documentation diff in timeline', () => {
     await expect(sidebar.getByText('show diff').first()).toBeVisible({ timeout: TIMEOUTS.SHORT });
   });
 
-  test('expanded diff contains visible text content', async ({ page }) => {
+  test('expanded diff contains visible text content', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebarAllVersions(page);
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
@@ -470,7 +486,7 @@ test.describe('documentation diff in timeline', () => {
 // Group 7: Keyboard and close interactions
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('sidebar keyboard and close interactions', () => {
+test.describe('sidebar keyboard and close interactions', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -482,7 +498,7 @@ test.describe('sidebar keyboard and close interactions', () => {
     return sidebar;
   }
 
-  test('sidebar closes when the close (X) button is clicked', async ({ page }) => {
+  test('sidebar closes when the close (X) button is clicked', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
 
     const closeBtn = sidebar.getByTestId('history-close-btn');
@@ -495,7 +511,7 @@ test.describe('sidebar keyboard and close interactions', () => {
     await expect(sidebar).not.toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('sidebar search filters the timeline entries', async ({ page }) => {
+  test('sidebar search filters the timeline entries', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
 
     // Wait for timeline to populate
@@ -507,22 +523,14 @@ test.describe('sidebar keyboard and close interactions', () => {
     // Type a search term unlikely to match anything — the list should become empty
     // (or show only matching entries). We type something nonsensical.
     await searchInput.fill('xyzzy_no_match_12345');
-    // Give the filter a moment to apply (synchronous state update)
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(300);
 
     // After filtering with a non-matching term, version milestones and change events
     // should not be shown. The sidebar body should contain very little content.
-    const milestones = sidebar.getByText('Version created');
-    const docEvents = sidebar.getByText('Documentation added');
-    const milestoneCount = await milestones.count();
-    const docEventCount = await docEvents.count();
-    expect(milestoneCount + docEventCount).toBe(0);
+    await expect(sidebar.getByText('Version created')).toHaveCount(0);
+    await expect(sidebar.getByText('Documentation added')).toHaveCount(0);
 
     // Clear the search and entries should re-appear
     await searchInput.clear();
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(300);
   });
 });
 
@@ -530,8 +538,8 @@ test.describe('sidebar keyboard and close interactions', () => {
 // Group 8: Unversioned entity — graceful absence of history feature
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('unversioned entity graceful behavior', () => {
-  test('no version pill on an unversioned entity', async ({ page }) => {
+test.describe('unversioned entity graceful behavior', { tag: [Requires.DockerFreeInvestigation] }, () => {
+  test('no version pill on an unversioned entity', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, UNVERSIONED_URN);
     await dismissModals(page);
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
@@ -541,7 +549,7 @@ test.describe('unversioned entity graceful behavior', () => {
     await expect(pill).toHaveCount(0, { timeout: TIMEOUTS.SHORT });
   });
 
-  test('no clock button popover on unversioned entity', async ({ page }) => {
+  test('no clock button popover on unversioned entity', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, UNVERSIONED_URN);
     await dismissModals(page);
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
@@ -550,28 +558,32 @@ test.describe('unversioned entity graceful behavior', () => {
     await expect(clockBtn).toHaveCount(0, { timeout: TIMEOUTS.SHORT });
   });
 
-  test('unversioned entity can still open Change History via the Schema tab blame button', async ({ page }) => {
-    // The schema-blame button is always available for datasets even without versioning.
-    // When opened this way, no version scope bar is shown.
-    await page.goto(`/dataset/${encodeURIComponent(UNVERSIONED_URN)}/Schema`, {
-      waitUntil: 'domcontentloaded',
-    });
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
-    await dismissModals(page);
-
-    const schemaBlameBtn = page.getByTestId('schema-blame-button');
-    if ((await schemaBlameBtn.count()) > 0 && (await schemaBlameBtn.isVisible())) {
-      await schemaBlameBtn.click();
+  test(
+    'unversioned entity can still open Change History via the Schema tab blame button',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      // The schema-blame button is always available for datasets even without versioning.
+      // When opened this way, no version scope bar is shown.
+      await page.goto(`/dataset/${encodeURIComponent(UNVERSIONED_URN)}/Schema`, {
+        waitUntil: 'domcontentloaded',
+      });
       await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
-      const sidebar = historySidebarLocator(page);
-      await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
-      // No version scope bar should be rendered (no versionSetUrn)
-      await expect(sidebar.getByText('All versions')).toHaveCount(0, { timeout: TIMEOUTS.SHORT });
-      await expect(sidebar.getByText('This version')).toHaveCount(0, { timeout: TIMEOUTS.SHORT });
-    } else {
-      test.skip(true, 'Schema blame button not found on this entity — expected on schema-blame-seeded dataset');
-    }
-  });
+      await dismissModals(page);
+
+      const schemaBlameBtn = page.getByTestId('schema-blame-button');
+      if ((await schemaBlameBtn.count()) > 0 && (await schemaBlameBtn.isVisible())) {
+        await schemaBlameBtn.click();
+        await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+        const sidebar = historySidebarLocator(page);
+        await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+        // No version scope bar should be rendered (no versionSetUrn)
+        await expect(sidebar.getByText('All versions')).toHaveCount(0, { timeout: TIMEOUTS.SHORT });
+        await expect(sidebar.getByText('This version')).toHaveCount(0, { timeout: TIMEOUTS.SHORT });
+      } else {
+        test.skip(true, 'Schema blame button not found on this entity — expected on schema-blame-seeded dataset');
+      }
+    },
+  );
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -586,7 +598,7 @@ test.describe('unversioned entity graceful behavior', () => {
 //            first ingest; REMOVE requires a second pass without the tag).
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('tag change events in timeline', () => {
+test.describe('tag change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -599,7 +611,7 @@ test.describe('tag change events in timeline', () => {
     return sidebar;
   }
 
-  test('tag ADD event appears as "Added tag" text in the timeline', async ({ page }) => {
+  test('tag ADD event appears as "Added tag" text in the timeline', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const addedTagEntry = sidebar.getByText(/Added tag ".*"\./, { exact: false });
     if ((await addedTagEntry.count()) === 0) {
@@ -609,17 +621,21 @@ test.describe('tag change events in timeline', () => {
     await expect(addedTagEntry.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('tag REMOVE event appears as "Removed tag" text in the timeline', async ({ page }) => {
-    const sidebar = await openSidebar(page);
-    const removedTagEntry = sidebar.getByText(/Removed tag ".*"\./, { exact: false });
-    if ((await removedTagEntry.count()) === 0) {
-      test.skip(true, 'No tag REMOVE events — requires two ingestion passes: first adding, then removing the tag');
-      return;
-    }
-    await expect(removedTagEntry.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-  });
+  test(
+    'tag REMOVE event appears as "Removed tag" text in the timeline',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      const sidebar = await openSidebar(page);
+      const removedTagEntry = sidebar.getByText(/Removed tag ".*"\./, { exact: false });
+      if ((await removedTagEntry.count()) === 0) {
+        test.skip(true, 'No tag REMOVE events — requires two ingestion passes: first adding, then removing the tag');
+        return;
+      }
+      await expect(removedTagEntry.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+    },
+  );
 
-  test('field-level tag ADD event shows the field name', async ({ page }) => {
+  test('field-level tag ADD event shows the field name', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     // Field-level tag events contain "to field" in the rendered string
     const fieldTagEntry = sidebar.getByText(/Added tag ".*" to field/, { exact: false });
@@ -630,7 +646,7 @@ test.describe('tag change events in timeline', () => {
     await expect(fieldTagEntry.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('tag events do NOT show a "show diff" button', async ({ page }) => {
+  test('tag events do NOT show a "show diff" button', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const tagEventRows = sidebar.getByTestId('change-event-row').filter({ hasText: /Added tag ".*"|Removed tag ".*"/ });
     if ((await tagEventRows.count()) === 0) {
@@ -640,7 +656,7 @@ test.describe('tag change events in timeline', () => {
     await expect(tagEventRows.getByText('show diff')).toHaveCount(0);
   });
 
-  test('Types filter shows Tag category option', async ({ page }) => {
+  test('Types filter shows Tag category option', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const typesFilter = sidebar.getByText('Types');
     await expect(typesFilter).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
@@ -662,7 +678,7 @@ test.describe('tag change events in timeline', () => {
 // Seeded by: ownership aspect in fixtures/data.json.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('ownership change events in timeline', () => {
+test.describe('ownership change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -675,7 +691,7 @@ test.describe('ownership change events in timeline', () => {
     return sidebar;
   }
 
-  test('ownership ADD event appears as "Added owner" text', async ({ page }) => {
+  test('ownership ADD event appears as "Added owner" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const addedOwner = sidebar.getByText(/Added owner ".*"/, { exact: false });
     if ((await addedOwner.count()) === 0) {
@@ -685,7 +701,7 @@ test.describe('ownership change events in timeline', () => {
     await expect(addedOwner.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('ownership ADD event includes the owner name', async ({ page }) => {
+  test('ownership ADD event includes the owner name', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const addedOwner = sidebar.getByText(/Added owner ".*"/, { exact: false });
     if ((await addedOwner.count()) === 0) {
@@ -697,18 +713,22 @@ test.describe('ownership change events in timeline', () => {
     expect(text).toMatch(/Added owner "[^"]+"/);
   });
 
-  test('ownership ADD event with a named type shows the type suffix', async ({ page }) => {
-    const sidebar = await openSidebar(page);
-    // Events with a non-uninformative owner type suffix render e.g. "(Business Owner)"
-    const ownerWithType = sidebar.getByText(/Added owner ".*" \(.*\)/, { exact: false });
-    if ((await ownerWithType.count()) === 0) {
-      test.skip(true, 'No ownership events with explicit owner type suffix in this dataset');
-      return;
-    }
-    await expect(ownerWithType.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-  });
+  test(
+    'ownership ADD event with a named type shows the type suffix',
+    { tag: [DomainTag.Catalog] },
+    async ({ page }) => {
+      const sidebar = await openSidebar(page);
+      // Events with a non-uninformative owner type suffix render e.g. "(Business Owner)"
+      const ownerWithType = sidebar.getByText(/Added owner ".*" \(.*\)/, { exact: false });
+      if ((await ownerWithType.count()) === 0) {
+        test.skip(true, 'No ownership events with explicit owner type suffix in this dataset');
+        return;
+      }
+      await expect(ownerWithType.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+    },
+  );
 
-  test('ownership REMOVE event appears as "Removed owner" text', async ({ page }) => {
+  test('ownership REMOVE event appears as "Removed owner" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const removedOwner = sidebar.getByText(/Removed owner ".*"/, { exact: false });
     if ((await removedOwner.count()) === 0) {
@@ -718,7 +738,7 @@ test.describe('ownership change events in timeline', () => {
     await expect(removedOwner.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('ownership events do NOT show a "show diff" button', async ({ page }) => {
+  test('ownership events do NOT show a "show diff" button', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const ownerEventRows = sidebar
       .getByTestId('change-event-row')
@@ -738,7 +758,7 @@ test.describe('ownership change events in timeline', () => {
 //        "Added term \"{{termName}}\" to field {{field}}." (field-level)
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('glossary term change events in timeline', () => {
+test.describe('glossary term change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -751,7 +771,7 @@ test.describe('glossary term change events in timeline', () => {
     return sidebar;
   }
 
-  test('glossary term ADD event appears as "Added term" text', async ({ page }) => {
+  test('glossary term ADD event appears as "Added term" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const addedTerm = sidebar.getByText(/Added term ".*"\.|Added .* term ".*"\./, { exact: false });
     if ((await addedTerm.count()) === 0) {
@@ -761,7 +781,7 @@ test.describe('glossary term change events in timeline', () => {
     await expect(addedTerm.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('glossary term REMOVE event appears as "Removed term" text', async ({ page }) => {
+  test('glossary term REMOVE event appears as "Removed term" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const removedTerm = sidebar.getByText(/Removed term ".*"\.|Removed .* term ".*"\./, { exact: false });
     if ((await removedTerm.count()) === 0) {
@@ -771,7 +791,7 @@ test.describe('glossary term change events in timeline', () => {
     await expect(removedTerm.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('glossary term events do NOT show a "show diff" button', async ({ page }) => {
+  test('glossary term events do NOT show a "show diff" button', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const termEventRows = sidebar
       .getByTestId('change-event-row')
@@ -792,7 +812,7 @@ test.describe('glossary term change events in timeline', () => {
 // runs. Requires two runs with different schemas to get add/remove/modify events.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('technical schema change events in timeline', () => {
+test.describe('technical schema change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -805,7 +825,7 @@ test.describe('technical schema change events in timeline', () => {
     return sidebar;
   }
 
-  test('schema ADD event appears as "Added column" text', async ({ page }) => {
+  test('schema ADD event appears as "Added column" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const addedCol = sidebar.getByText(/Added column /, { exact: false });
     if ((await addedCol.count()) === 0) {
@@ -815,7 +835,7 @@ test.describe('technical schema change events in timeline', () => {
     await expect(addedCol.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('schema REMOVE event appears as "Removed column" text', async ({ page }) => {
+  test('schema REMOVE event appears as "Removed column" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const removedCol = sidebar.getByText(/Removed column /, { exact: false });
     if ((await removedCol.count()) === 0) {
@@ -825,7 +845,7 @@ test.describe('technical schema change events in timeline', () => {
     await expect(removedCol.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('schema MODIFY event appears as "Modified column" text', async ({ page }) => {
+  test('schema MODIFY event appears as "Modified column" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const modifiedCol = sidebar.getByText(/Modified column /, { exact: false });
     if ((await modifiedCol.count()) === 0) {
@@ -835,7 +855,7 @@ test.describe('technical schema change events in timeline', () => {
     await expect(modifiedCol.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('schema events do NOT show a "show diff" button', async ({ page }) => {
+  test('schema events do NOT show a "show diff" button', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const schemaEventRows = sidebar
       .getByTestId('change-event-row')
@@ -847,7 +867,7 @@ test.describe('technical schema change events in timeline', () => {
     await expect(schemaEventRows.getByText('show diff')).toHaveCount(0);
   });
 
-  test('Types filter shows Schema category option', async ({ page }) => {
+  test('Types filter shows Schema category option', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     await sidebar.getByText('Types').click();
     const schemaOption = page.getByText('Schema').last();
@@ -862,7 +882,7 @@ test.describe('technical schema change events in timeline', () => {
 // Seeded by: domains aspect in fixtures/data.json.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('domain change events in timeline', () => {
+test.describe('domain change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -875,7 +895,7 @@ test.describe('domain change events in timeline', () => {
     return sidebar;
   }
 
-  test('domain ADD event appears as "Added to domain" text', async ({ page }) => {
+  test('domain ADD event appears as "Added to domain" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const addedDomain = sidebar.getByText(/Added to domain ".*"/, { exact: false });
     if ((await addedDomain.count()) === 0) {
@@ -885,7 +905,7 @@ test.describe('domain change events in timeline', () => {
     await expect(addedDomain.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('domain REMOVE event appears as "Removed from domain" text', async ({ page }) => {
+  test('domain REMOVE event appears as "Removed from domain" text', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const removedDomain = sidebar.getByText(/Removed from domain ".*"/, { exact: false });
     if ((await removedDomain.count()) === 0) {
@@ -895,7 +915,7 @@ test.describe('domain change events in timeline', () => {
     await expect(removedDomain.first()).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   });
 
-  test('domain events do NOT show a "show diff" button', async ({ page }) => {
+  test('domain events do NOT show a "show diff" button', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
     const domainEventRows = sidebar
       .getByTestId('change-event-row')
@@ -913,7 +933,7 @@ test.describe('domain change events in timeline', () => {
 // Verifies each filter pill hides/shows the right event types.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('Types filter per category', () => {
+test.describe('Types filter per category', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -926,48 +946,55 @@ test.describe('Types filter per category', () => {
     return sidebar;
   }
 
-  test('filtering to Documentation hides tag and ownership events', async ({ page }) => {
+  // The Types filter starts with every category selected, so clicking one option deselects it.
+  // Clear the selection with "Select All", then pick the one category. The list filters on each
+  // click; leave the dropdown open, since Escape would close the whole history drawer.
+  async function selectOnlyCategory(page: Page, sidebar: Locator, category: string) {
+    await sidebar.getByText('Types').click();
+    const selectAll = page.getByText('Select All').last();
+    await expect(selectAll).toBeVisible({ timeout: TIMEOUTS.SHORT });
+    await selectAll.click();
+    await page.getByText(category, { exact: true }).last().click();
+    await expect(sidebar).toBeVisible();
+  }
+
+  test('filtering to Documentation hides tag and ownership events', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
 
     // Record whether tag/owner events exist before filtering
+    const docEvents = sidebar.getByText(/Documentation (added|updated)/, { exact: false });
+    const docCount = await docEvents.count();
     const tagCount = await sidebar.getByText(/Added tag ".*"|Removed tag ".*"/, { exact: false }).count();
     const ownerCount = await sidebar.getByText(/Added owner ".*"|Removed owner ".*"/, { exact: false }).count();
-    if (tagCount === 0 && ownerCount === 0) {
-      test.skip(true, 'No tag or ownership events to verify filter hides them');
+    // Without documentation events the filtered list is empty and the absence checks prove nothing.
+    if (docCount === 0 || (tagCount === 0 && ownerCount === 0)) {
+      test.skip(true, 'Need documentation events and tag or ownership events to verify the filter');
       return;
     }
 
-    // Open the Types filter and select Documentation only
-    await sidebar.getByText('Types').click();
-    const docOption = page.getByText('Documentation').last();
-    await expect(docOption).toBeVisible({ timeout: TIMEOUTS.SHORT });
-    await docOption.click();
-    await page.keyboard.press('Escape');
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(400);
+    await selectOnlyCategory(page, sidebar, 'Documentation');
 
-    // Tag and owner events should now be hidden
+    // Documentation events stay, so the absence checks below run against a rendered, filtered list.
+    await expect(docEvents).toHaveCount(docCount);
     await expect(sidebar.getByText(/Added tag ".*"|Removed tag ".*"/, { exact: false })).toHaveCount(0);
     await expect(sidebar.getByText(/Added owner ".*"|Removed owner ".*"/, { exact: false })).toHaveCount(0);
   });
 
-  test('filtering to Ownership hides documentation and tag events', async ({ page }) => {
+  test('filtering to Ownership hides documentation and tag events', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     const sidebar = await openSidebar(page);
 
+    const ownerEvents = sidebar.getByText(/Added owner ".*"|Removed owner ".*"/, { exact: false });
+    const ownerCount = await ownerEvents.count();
     const docCount = await sidebar.getByText(/Documentation (added|updated)/, { exact: false }).count();
     const tagCount = await sidebar.getByText(/Added tag ".*"/, { exact: false }).count();
-    if (docCount === 0 && tagCount === 0) {
-      test.skip(true, 'No doc or tag events to verify Ownership filter hides them');
+    if (ownerCount === 0 || (docCount === 0 && tagCount === 0)) {
+      test.skip(true, 'Need ownership events and doc or tag events to verify the filter');
       return;
     }
 
-    await sidebar.getByText('Types').click();
-    const ownershipOption = page.getByText('Owners').last();
-    await expect(ownershipOption).toBeVisible({ timeout: TIMEOUTS.SHORT });
-    await ownershipOption.click();
-    await page.keyboard.press('Escape');
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(400);
+    await selectOnlyCategory(page, sidebar, 'Owners');
+
+    await expect(ownerEvents).toHaveCount(ownerCount);
 
     await expect(sidebar.getByText(/Documentation (added|updated)/, { exact: false })).toHaveCount(0);
     await expect(sidebar.getByText(/Added tag ".*"/, { exact: false })).toHaveCount(0);
@@ -979,100 +1006,113 @@ test.describe('Types filter per category', () => {
 // This is a structural invariant: only DocumentationDiff renders that button.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('"show diff" is only present on Documentation events', () => {
-  test('tag, ownership, schema, and domain events never render a "show diff" link', async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+test.describe(
+  '"show diff" is only present on Documentation events',
+  { tag: [Requires.DockerFreeInvestigation] },
+  () => {
+    test(
+      'tag, ownership, schema, and domain events never render a "show diff" link',
+      { tag: [DomainTag.Catalog] },
+      async ({ page }) => {
+        await gotoDataset(page, VERSIONED_URN);
+        await dismissModals(page);
+        await versionPillLocator(page).hover();
+        await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+        await clockButtonLocator(page).click();
+        const sidebar = historySidebarLocator(page);
+        await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+        await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    // Verify no tag, ownership, schema, or domain event rows contain "show diff"
-    const allRows = sidebar.getByTestId('change-event-row');
-    await expect(allRows.filter({ hasText: /Added tag ".*"|Removed tag ".*"/ }).getByText('show diff')).toHaveCount(0);
-    await expect(allRows.filter({ hasText: /Added owner ".*"|Removed owner ".*"/ }).getByText('show diff')).toHaveCount(
-      0,
+        // Verify no tag, ownership, schema, or domain event rows contain "show diff"
+        const allRows = sidebar.getByTestId('change-event-row');
+        await expect(allRows.filter({ hasText: /Added tag ".*"|Removed tag ".*"/ }).getByText('show diff')).toHaveCount(
+          0,
+        );
+        await expect(
+          allRows.filter({ hasText: /Added owner ".*"|Removed owner ".*"/ }).getByText('show diff'),
+        ).toHaveCount(0);
+        await expect(
+          allRows.filter({ hasText: /Added column |Removed column |Modified column / }).getByText('show diff'),
+        ).toHaveCount(0);
+        await expect(
+          allRows.filter({ hasText: /Added to domain ".*"|Removed from domain ".*"/ }).getByText('show diff'),
+        ).toHaveCount(0);
+      },
     );
-    await expect(
-      allRows.filter({ hasText: /Added column |Removed column |Modified column / }).getByText('show diff'),
-    ).toHaveCount(0);
-    await expect(
-      allRows.filter({ hasText: /Added to domain ".*"|Removed from domain ".*"/ }).getByText('show diff'),
-    ).toHaveCount(0);
-  });
-});
+  },
+);
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Group 17: Edge cases
 // ═════════════════════════════════════════════════════════════════════════════
 test.describe('edge cases', () => {
-  test('sidebar footer shows a status message', async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
+  test(
+    'sidebar footer shows a status message',
+    { tag: [DomainTag.Catalog, Requires.DockerFreeInvestigation] },
+    async ({ page }) => {
+      await gotoDataset(page, VERSIONED_URN);
+      await dismissModals(page);
+      await versionPillLocator(page).hover();
+      await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      await clockButtonLocator(page).click();
 
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+      const sidebar = historySidebarLocator(page);
+      await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    // Footer should show one of: "Complete change history", a truncation notice,
-    // or a skipped-versions notice — all are valid.
-    const footerTexts = [
-      'Complete change history',
-      'Showing the most recent changes',
-      'sibling version',
-      'Unable to load',
-    ];
-    let found = false;
-    for (const text of footerTexts) {
-      if ((await sidebar.getByText(text).count()) > 0) {
-        found = true;
-        break;
+      // Footer should show one of: "Complete change history", a truncation notice,
+      // or a skipped-versions notice — all are valid.
+      const footerTexts = [
+        'Complete change history',
+        'Showing the most recent changes',
+        'sibling version',
+        'Unable to load',
+      ];
+      let found = false;
+      for (const text of footerTexts) {
+        if ((await sidebar.getByText(text).count()) > 0) {
+          found = true;
+          break;
+        }
       }
-    }
-    expect(found, 'Expected a footer status message in the history sidebar').toBe(true);
-  });
+      expect(found, 'Expected a footer status message in the history sidebar').toBe(true);
+    },
+  );
 
-  test('sidebar search clears and restores entries', async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
+  test(
+    'sidebar search clears and restores entries',
+    { tag: [DomainTag.Catalog, Requires.DockerFreeInvestigation] },
+    async ({ page }) => {
+      await gotoDataset(page, VERSIONED_URN);
+      await dismissModals(page);
+      await versionPillLocator(page).hover();
+      await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      await clockButtonLocator(page).click();
 
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+      const sidebar = historySidebarLocator(page);
+      await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    const searchInput = sidebar.getByPlaceholder('Search changes...');
-    await expect(searchInput).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      const searchInput = sidebar.getByPlaceholder('Search changes...');
+      await expect(searchInput).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
 
-    // Type a specific term we know will match version events
-    await searchInput.fill('Version');
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(300);
-    const afterFilter = sidebar.getByText('Version created');
+      const rows = sidebar.getByTestId('change-event-row');
+      const initialCount = await rows.count();
+      if (initialCount === 0) {
+        test.skip(true, 'No change events to filter');
+        return;
+      }
 
-    // Clear search — the entries should be back
-    await searchInput.clear();
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(300);
-    // After clear, "Version created" milestone should return if it was there before
-    const afterClear = sidebar.getByText('Version created');
-    // Either it was present before clearing and returns, or the test data doesn't
-    // have version milestones (acceptable).
-    const beforeCount = await afterFilter.count();
-    const afterCount = await afterClear.count();
-    // The count after clearing must be >= the count after filtering
-    expect(afterCount).toBeGreaterThanOrEqual(beforeCount);
-  });
+      // A term no change event contains empties the list, which proves the search filters it.
+      await searchInput.fill('zz-no-change-matches-this');
+      await expect(rows).toHaveCount(0);
 
-  test('sidebar handles entities with minimal history gracefully', async ({ page }) => {
+      await searchInput.clear();
+      await expect(rows).toHaveCount(initialCount);
+    },
+  );
+
+  test('sidebar handles entities with minimal history gracefully', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     // Navigate to the versioned entity but look at a version that might have minimal history
     const olderVersionUrn = 'urn:li:dataset:(urn:li:dataPlatform:agents,text-to-sql-skill-2-0-0,PROD)';
 

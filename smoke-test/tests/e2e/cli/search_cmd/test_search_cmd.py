@@ -16,6 +16,11 @@ All URNs and searchable name/title/description fields use a run-unique
 so parallel xdist modules cannot collide and free-text ``ns`` queries match
 on both OSS and Acryl search configs.
 CorpUser filter tests rely on built-in DataHub system users (always present).
+
+Filter and pagination checks compare only this run's fixture URNs, never totals
+of separate global ``*`` searches: other xdist workers create and delete
+entities on the same GMS while this module runs, so two searches a second apart
+can see different data.
 """
 
 import json
@@ -32,6 +37,7 @@ from tests.e2e.utils import (
     materialize_with_unique_name,
     run_datahub_cmd,
     wait_for_writes_to_sync,
+    with_test_retry,
 )
 from utilities.domains import Domain
 
@@ -51,6 +57,15 @@ class SearchTestData:
     bigquery_dataset_urns: tuple[str, ...]
     chart_urns: tuple[str, ...]
     dashboard_urns: tuple[str, ...]
+
+    @property
+    def suffix(self) -> str:
+        """The run-unique hex part of ``ns``, the only token no other run shares."""
+        return self.ns.rsplit("-", 1)[-1]
+
+    @property
+    def dataset_urns(self) -> tuple[str, ...]:
+        return self.snowflake_dataset_urns + self.bigquery_dataset_urns
 
     @property
     def all_test_urns(self) -> tuple[str, ...]:
@@ -87,7 +102,6 @@ def search_data(auth_session, graph_client, tmp_path_factory):
 
     logger.info("Ingesting search smoke test data (ns=%s)", ns)
     ingest_file_via_rest(auth_session, data_file)
-    wait_for_writes_to_sync(mcp_only=True)
 
     yield data
 
@@ -106,6 +120,32 @@ def _run_search(auth_session, args: list) -> tuple:
         },
     )
     return result.exit_code, result.stdout, result.stderr
+
+
+def _search_json(auth_session, args: list) -> dict:
+    """Run `datahub search ...`, assert it succeeded, and return the parsed JSON."""
+    exit_code, stdout, stderr = _run_search(auth_session, args)
+    assert exit_code == 0, f"datahub search {args} exited {exit_code}: {stderr}"
+    return json.loads(stdout)
+
+
+def _fixture_hits(
+    auth_session, search_data: SearchTestData, filter_args: list
+) -> set[str]:
+    """This run's fixture URNs returned by a search on the run's hex suffix.
+
+    The full ``search_smoke_test-<suffix>`` namespace also splits into the
+    search/smoke/test terms, which every other worker's copy of this fixture
+    shares, so those copies could push this run's URNs past ``--limit``. Only
+    this run's 5 entities carry the suffix token. The filter in
+    ``filter_args`` still does the narrowing, and the intersection drops any
+    unrelated match.
+    """
+    data = _search_json(
+        auth_session, [search_data.suffix, *filter_args, "--limit", "50"]
+    )
+    result_urns = {r["entity"]["urn"] for r in data["searchResults"]}
+    return result_urns & set(search_data.all_test_urns)
 
 
 class TestSearchBasic:
@@ -223,168 +263,141 @@ class TestSearchFiltersByEntityType:
         for result in data["searchResults"]:
             assert result["entity"]["type"] == "CORP_USER"
 
-    def test_entity_type_filter_narrows_results(self, auth_session):
-        """Filtering by entity_type returns fewer results than unfiltered."""
-        _, all_stdout, _ = _run_search(auth_session, ["*", "--limit", "1"])
-        _, filtered_stdout, _ = _run_search(
-            auth_session, ["*", "--filter", "entity_type=dataset", "--limit", "1"]
+    @with_test_retry()
+    def test_entity_type_filter_narrows_results(
+        self, auth_session, search_data: SearchTestData
+    ):
+        """Filtering by entity_type drops this run's chart and dashboard."""
+        all_hits = _fixture_hits(auth_session, search_data, [])
+        dataset_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "entity_type=dataset"]
         )
 
-        all_total = json.loads(all_stdout)["total"]
-        filtered_total = json.loads(filtered_stdout)["total"]
-        assert filtered_total < all_total
+        assert all_hits == set(search_data.all_test_urns)
+        assert dataset_hits == set(search_data.dataset_urns)
 
 
 class TestSearchFiltersByPlatform:
     """Prove --filter platform=X returns only entities from that platform."""
 
+    @with_test_retry()
     def test_filter_snowflake_returns_snowflake_datasets(
         self, auth_session, search_data: SearchTestData
     ):
-        exit_code, stdout, _ = _run_search(
-            auth_session,
-            ["*", "--filter", "platform=snowflake", "--limit", "20"],
+        hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=snowflake"]
         )
 
-        assert exit_code == 0
-        data = json.loads(stdout)
-        assert data["total"] > 0
-        # All our snowflake test URNs should be findable
-        result_urns = {r["entity"]["urn"] for r in data["searchResults"]}
-        for urn in search_data.snowflake_dataset_urns:
-            assert urn in result_urns, f"Expected snowflake URN not found: {urn}"
+        assert hits == set(search_data.snowflake_dataset_urns)
 
+    @with_test_retry()
     def test_filter_bigquery_returns_bigquery_datasets(
         self, auth_session, search_data: SearchTestData
     ):
-        exit_code, stdout, _ = _run_search(
-            auth_session,
-            ["*", "--filter", "platform=bigquery", "--limit", "20"],
+        hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=bigquery"]
         )
 
-        assert exit_code == 0
-        data = json.loads(stdout)
-        assert data["total"] > 0
-        result_urns = {r["entity"]["urn"] for r in data["searchResults"]}
-        for urn in search_data.bigquery_dataset_urns:
-            assert urn in result_urns, f"Expected bigquery URN not found: {urn}"
+        assert hits == set(search_data.bigquery_dataset_urns)
 
+    @with_test_retry()
     def test_filter_snowflake_excludes_bigquery(
         self, auth_session, search_data: SearchTestData
     ):
-        exit_code, stdout, _ = _run_search(
-            auth_session,
-            ["*", "--filter", "platform=snowflake", "--limit", "50"],
+        hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=snowflake"]
         )
 
-        assert exit_code == 0
-        result_urns = {r["entity"]["urn"] for r in json.loads(stdout)["searchResults"]}
         for urn in search_data.bigquery_dataset_urns:
-            assert urn not in result_urns, (
-                f"BigQuery URN leaked into snowflake results: {urn}"
-            )
+            assert urn not in hits, f"BigQuery URN leaked into snowflake results: {urn}"
 
 
 class TestSearchFilterCombinations:
     """Prove AND logic and OR logic work correctly."""
 
-    def test_multiple_filters_are_anded(self, auth_session):
+    @with_test_retry()
+    def test_multiple_filters_are_anded(
+        self, auth_session, search_data: SearchTestData
+    ):
         """entity_type=dataset AND platform=snowflake is more restrictive than either alone."""
-        _, type_stdout, _ = _run_search(
-            auth_session, ["*", "--filter", "entity_type=dataset", "--limit", "1"]
+        type_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "entity_type=dataset"]
         )
-        _, combined_stdout, _ = _run_search(
+        combined_hits = _fixture_hits(
             auth_session,
-            [
-                "*",
-                "--filter",
-                "entity_type=dataset",
-                "--filter",
-                "platform=snowflake",
-                "--limit",
-                "1",
-            ],
+            search_data,
+            ["--filter", "entity_type=dataset", "--filter", "platform=snowflake"],
         )
 
-        type_total = json.loads(type_stdout)["total"]
-        combined_total = json.loads(combined_stdout)["total"]
-        assert combined_total <= type_total
+        assert type_hits == set(search_data.dataset_urns)
+        assert combined_hits == set(search_data.snowflake_dataset_urns)
 
+    @with_test_retry()
     def test_comma_or_logic_returns_union(
         self, auth_session, search_data: SearchTestData
     ):
         """platform=snowflake,bigquery returns entities from both platforms."""
-        _, snow_stdout, _ = _run_search(
-            auth_session, ["*", "--filter", "platform=snowflake", "--limit", "1"]
+        snow_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=snowflake"]
         )
-        _, bq_stdout, _ = _run_search(
-            auth_session, ["*", "--filter", "platform=bigquery", "--limit", "1"]
+        bq_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=bigquery"]
         )
-        _, or_stdout, _ = _run_search(
-            auth_session,
-            ["*", "--filter", "platform=snowflake,bigquery", "--limit", "50"],
+        or_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=snowflake,bigquery"]
         )
 
-        snow_total = json.loads(snow_stdout)["total"]
-        bq_total = json.loads(bq_stdout)["total"]
-        or_total = json.loads(or_stdout)["total"]
+        assert snow_hits == set(search_data.snowflake_dataset_urns)
+        assert bq_hits == set(search_data.bigquery_dataset_urns)
+        assert or_hits == snow_hits | bq_hits
 
-        assert or_total >= snow_total
-        assert or_total >= bq_total
-
-        or_urns = {r["entity"]["urn"] for r in json.loads(or_stdout)["searchResults"]}
-        for urn in (
-            search_data.snowflake_dataset_urns + search_data.bigquery_dataset_urns
-        ):
-            assert urn in or_urns, f"Expected URN missing from OR results: {urn}"
-
+    @with_test_retry()
     def test_complex_filters_json_and(self, auth_session, search_data: SearchTestData):
         """--filters JSON AND logic returns correct entity type."""
-        exit_code, stdout, _ = _run_search(
+        hits = _fixture_hits(
             auth_session,
+            search_data,
             [
-                "*",
                 "--filters",
                 '{"and": [{"entity_type": ["dataset"]}, {"platform": ["snowflake"]}]}',
-                "--limit",
-                "20",
             ],
         )
 
-        assert exit_code == 0
-        data = json.loads(stdout)
-        assert data["total"] > 0
-        result_urns = {r["entity"]["urn"] for r in data["searchResults"]}
-        for urn in search_data.snowflake_dataset_urns:
-            assert urn in result_urns
+        assert hits == set(search_data.snowflake_dataset_urns)
 
 
 class TestSearchPagination:
     """Prove --limit + --offset return non-overlapping pages."""
 
+    @with_test_retry()
     def test_offset_returns_different_results(
         self, auth_session, search_data: SearchTestData
     ):
-        # Scope to this module's unique seeded namespace — not global ``*``.
-        _, page1_stdout, _ = _run_search(
-            auth_session, [search_data.ns, "--limit", "3", "--offset", "0"]
+        # Restrict the search to this run's 5 URNs, so entities that other
+        # workers create or delete can neither enter the result set nor shift
+        # the ranking between the two page fetches.
+        own_urns_filter = json.dumps(
+            {
+                "field": "urn",
+                "condition": "EQUAL",
+                "values": list(search_data.all_test_urns),
+            }
         )
-        _, page2_stdout, _ = _run_search(
-            auth_session, [search_data.ns, "--limit", "3", "--offset", "3"]
+        page1 = _search_json(
+            auth_session,
+            ["*", "--filters", own_urns_filter, "--limit", "3", "--offset", "0"],
+        )
+        page2 = _search_json(
+            auth_session,
+            ["*", "--filters", own_urns_filter, "--limit", "3", "--offset", "3"],
         )
 
-        page1 = json.loads(page1_stdout)
-        page2 = json.loads(page2_stdout)
-
-        if page1["total"] <= 3:
-            pytest.skip("Not enough entities for pagination test")
-
-        # Guard on page content, not aggregate total (ES lag can empty a page).
+        assert page1["total"] == page2["total"] == len(search_data.all_test_urns)
         urns1 = {r["entity"]["urn"] for r in page1["searchResults"]}
         urns2 = {r["entity"]["urn"] for r in page2["searchResults"]}
-        if not urns1 or not urns2:
-            pytest.skip("Empty searchResults page under ES lag")
+        assert len(urns1) == 3 and len(urns2) == 2
         assert not urns1 & urns2, f"Pages should not overlap, shared: {urns1 & urns2}"
+        assert urns1 | urns2 == set(search_data.all_test_urns)
 
     def test_total_is_consistent_across_pages(
         self, auth_session, search_data: SearchTestData
@@ -398,7 +411,7 @@ class TestSearchPagination:
         # Fast path (typical x64): first pair matches → no sleep.
         # Slow path: re-sample only after a mismatch, using the env-driven
         # DATAHUB_TEST_SLEEP_* budget (same as with_test_retry).
-        query = search_data.ns.rsplit("-", 1)[-1]
+        query = search_data.suffix
         sleep_sec, sleep_times = get_sleep_info()
         last_totals: tuple[int, int] | None = None
 
@@ -581,101 +594,46 @@ class TestSearchProjectionLive:
 class TestSearchWhereFilter:
     """Prove --where SQL-like expressions filter correctly against a live instance."""
 
+    @with_test_retry()
     def test_where_platform_eq(self, auth_session, search_data: SearchTestData):
-        """--where 'platform = snowflake' returns only snowflake entities.
-
-        Query is scoped to this fixture's namespace so parallel migrate/search
-        workers cannot crowd fixture URNs out of a small --limit page.
-        """
-        exit_code, stdout, _ = _run_search(
-            auth_session,
-            [
-                search_data.ns,
-                "--where",
-                "platform = snowflake",
-                "--limit",
-                "20",
-            ],
+        """--where 'platform = snowflake' returns only snowflake entities."""
+        hits = _fixture_hits(
+            auth_session, search_data, ["--where", "platform = snowflake"]
         )
 
-        assert exit_code == 0
-        data = json.loads(stdout)
-        assert data["total"] > 0
-        # Guard on page content, not aggregate total (ES lag can empty a page).
-        result_urns = {r["entity"]["urn"] for r in data["searchResults"]}
-        if not result_urns:
-            pytest.skip("Empty searchResults page under ES lag")
-        for urn in search_data.snowflake_dataset_urns:
-            assert urn in result_urns, f"Expected snowflake URN not found: {urn}"
-        for urn in search_data.bigquery_dataset_urns:
-            assert urn not in result_urns, (
-                f"BigQuery URN leaked into snowflake --where results: {urn}"
-            )
+        assert hits == set(search_data.snowflake_dataset_urns)
 
-    def test_where_and_narrows_results(self, auth_session):
+    @with_test_retry()
+    def test_where_and_narrows_results(self, auth_session, search_data: SearchTestData):
         """--where 'entity_type = dataset AND platform = snowflake' is more selective than either alone."""
-        _, type_stdout, _ = _run_search(
-            auth_session, ["*", "--filter", "entity_type=dataset", "--limit", "1"]
+        type_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "entity_type=dataset"]
         )
-        _, where_stdout, _ = _run_search(
+        where_hits = _fixture_hits(
             auth_session,
-            [
-                "*",
-                "--where",
-                "entity_type = dataset AND platform = snowflake",
-                "--limit",
-                "1",
-            ],
+            search_data,
+            ["--where", "entity_type = dataset AND platform = snowflake"],
         )
 
-        type_total = json.loads(type_stdout)["total"]
-        where_total = json.loads(where_stdout)["total"]
-        assert where_total <= type_total
+        assert type_hits == set(search_data.dataset_urns)
+        assert where_hits == set(search_data.snowflake_dataset_urns)
 
+    @with_test_retry()
     def test_where_in_list(self, auth_session, search_data: SearchTestData):
         """--where 'platform IN (snowflake, bigquery)' returns entities from both platforms."""
-        _, snow_stdout, _ = _run_search(
-            auth_session, ["*", "--filter", "platform=snowflake", "--limit", "1"]
+        snow_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=snowflake"]
         )
-        _, bq_stdout, _ = _run_search(
-            auth_session, ["*", "--filter", "platform=bigquery", "--limit", "1"]
+        bq_hits = _fixture_hits(
+            auth_session, search_data, ["--filter", "platform=bigquery"]
         )
-        _, where_stdout, _ = _run_search(
-            auth_session,
-            ["*", "--where", "platform IN (snowflake, bigquery)", "--limit", "50"],
+        where_hits = _fixture_hits(
+            auth_session, search_data, ["--where", "platform IN (snowflake, bigquery)"]
         )
 
-        snow_total = json.loads(snow_stdout)["total"]
-        bq_total = json.loads(bq_stdout)["total"]
-        where_total = json.loads(where_stdout)["total"]
-
-        assert where_total >= snow_total
-        assert where_total >= bq_total
-
-        # Namespace-scoped page avoids parallel-worker crowding for fixture URN checks.
-        scoped_exit, scoped_stdout, _ = _run_search(
-            auth_session,
-            [
-                search_data.ns,
-                "--where",
-                "platform IN (snowflake, bigquery)",
-                "--limit",
-                "50",
-            ],
-        )
-        assert scoped_exit == 0
-        scoped = json.loads(scoped_stdout)
-        assert scoped["total"] > 0
-        # Guard on page content, not aggregate total (ES lag can empty a page).
-        where_urns = {r["entity"]["urn"] for r in scoped["searchResults"]}
-        if not where_urns:
-            pytest.skip("Empty searchResults page under ES lag")
-        for urn in (
-            search_data.snowflake_dataset_urns + search_data.bigquery_dataset_urns
-        ):
-            assert urn in where_urns, (
-                f"Expected URN missing from --where IN results: {urn}"
-            )
+        assert snow_hits == set(search_data.snowflake_dataset_urns)
+        assert bq_hits == set(search_data.bigquery_dataset_urns)
+        assert where_hits == snow_hits | bq_hits
 
 
 class TestSearchDiagnose:

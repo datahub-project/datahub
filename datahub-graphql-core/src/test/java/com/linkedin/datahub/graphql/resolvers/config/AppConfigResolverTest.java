@@ -11,11 +11,15 @@ import com.datahub.authorization.DefaultAuthorizerConfiguration;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.featureflags.FeatureFlags;
 import com.linkedin.datahub.graphql.generated.AppConfig;
+import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.PersonalSidebarSection;
+import com.linkedin.datahub.graphql.generated.ResourcePrivileges;
 import com.linkedin.datahub.graphql.generated.SearchBarAPI;
+import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.config.*;
 import com.linkedin.metadata.config.search.EmbeddingProviderConfiguration;
 import com.linkedin.metadata.config.search.ModelEmbeddingConfig;
+import com.linkedin.metadata.config.search.SemanticProfilesConfiguration;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.config.telemetry.TelemetryConfiguration;
 import com.linkedin.metadata.service.SettingsService;
@@ -25,6 +29,7 @@ import com.linkedin.settings.global.GlobalSettingsInfo;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import org.mockito.Mock;
@@ -136,13 +141,13 @@ public class AppConfigResolverTest {
     when(mockFeatureFlags.isShowSearchBarAutocompleteRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowManageTags()).thenReturn(false);
     when(mockFeatureFlags.isShowIntroducePage()).thenReturn(false);
-    when(mockFeatureFlags.isShowIngestionPageRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowLineageExpandMore()).thenReturn(false);
     when(mockFeatureFlags.isShowStatsTabRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowHomePageRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowProductUpdates()).thenReturn(false);
     when(mockFeatureFlags.isLogicalModelsEnabled()).thenReturn(false);
     when(mockFeatureFlags.isShowHomepageUserRole()).thenReturn(false);
+    when(mockFeatureFlags.isShowGithubStarPrompt()).thenReturn(true);
     when(mockFeatureFlags.isAssetSummaryPageV1()).thenReturn(false);
     when(mockFeatureFlags.isDatasetSummaryPageV1()).thenReturn(false);
     when(mockFeatureFlags.isDocumentationFileUploadV1()).thenReturn(false);
@@ -185,6 +190,9 @@ public class AppConfigResolverTest {
     assertEquals(
         result.getHomePageConfig().getFirstInPersonalSidebar(), PersonalSidebarSection.YOUR_ASSETS);
     assertNotNull(result.getFeatureFlags());
+    assertTrue(result.getFeatureFlags().getShowIngestionPageRedesign());
+    assertTrue(result.getFeatureFlags().getIngestionOnboardingRedesignV1());
+    assertTrue(result.getFeatureFlags().getShowGithubStarPrompt());
     assertNotNull(result.getChromeExtensionConfig());
     assertFalse(result.getChromeExtensionConfig().getEnabled());
   }
@@ -328,6 +336,7 @@ public class AppConfigResolverTest {
     when(mockFeatureFlags.isBusinessAttributeEntityEnabled()).thenReturn(true);
     when(mockFeatureFlags.isReadOnlyModeEnabled()).thenReturn(true);
     when(mockFeatureFlags.isThemeV2Enabled()).thenReturn(true);
+    when(mockFeatureFlags.isCreateMcpServersEnabled()).thenReturn(true);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
 
@@ -336,6 +345,7 @@ public class AppConfigResolverTest {
     assertTrue(result.getFeatureFlags().getBusinessAttributeEntityEnabled());
     assertTrue(result.getFeatureFlags().getReadOnlyModeEnabled());
     assertTrue(result.getFeatureFlags().getThemeV2Enabled());
+    assertTrue(result.getFeatureFlags().getCreateMcpServersEnabled());
   }
 
   @Test
@@ -436,6 +446,45 @@ public class AppConfigResolverTest {
     // Verify that the privileges lists are populated (they come from static config)
     assertFalse(result.getPoliciesConfig().getPlatformPrivileges().isEmpty());
     assertFalse(result.getPoliciesConfig().getResourcePrivileges().isEmpty());
+  }
+
+  @Test
+  public void testResourcePrivilegesEntityTypeMapping() throws Exception {
+    AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
+
+    // The policy builder narrows resource search to these entity types; a null entityType
+    // drops the resource type from the search.
+    Map<String, EntityType> entityTypeByResourceType = new HashMap<>();
+    for (ResourcePrivileges privileges : result.getPoliciesConfig().getResourcePrivileges()) {
+      entityTypeByResourceType.put(privileges.getResourceType(), privileges.getEntityType());
+    }
+
+    assertEquals(
+        entityTypeByResourceType.get(
+            PoliciesConfig.STRUCTURED_PROPERTIES_PRIVILEGES.getResourceType()),
+        EntityType.STRUCTURED_PROPERTY);
+    assertEquals(
+        entityTypeByResourceType.get(
+            PoliciesConfig.DATA_PROCESS_INSTANCE_PRIVILEGES.getResourceType()),
+        EntityType.DATA_PROCESS_INSTANCE);
+    assertEquals(
+        entityTypeByResourceType.get(PoliciesConfig.NOTEBOOK_PRIVILEGES.getResourceType()),
+        EntityType.NOTEBOOK);
+    assertEquals(
+        entityTypeByResourceType.get(PoliciesConfig.DATA_PRODUCT_PRIVILEGES.getResourceType()),
+        EntityType.DATA_PRODUCT);
+    assertEquals(
+        entityTypeByResourceType.get(PoliciesConfig.VERSION_SET_PRIVILEGES.getResourceType()),
+        EntityType.VERSION_SET);
+    assertEquals(
+        entityTypeByResourceType.get(PoliciesConfig.INGESTION_SOURCE_PRIVILEGES.getResourceType()),
+        EntityType.INGESTION_SOURCE);
+    assertEquals(
+        entityTypeByResourceType.get(PoliciesConfig.APPLICATION_PRIVILEGES.getResourceType()),
+        EntityType.APPLICATION);
+    assertEquals(
+        entityTypeByResourceType.get(PoliciesConfig.ASSERTION_PRIVILEGES.getResourceType()),
+        EntityType.ASSERTION);
   }
 
   @Test
@@ -586,8 +635,11 @@ public class AppConfigResolverTest {
     assertEquals(result.getSemanticSearchConfig().getEnabledEntities().size(), 2);
     assertTrue(result.getSemanticSearchConfig().getEnabledEntities().contains("document"));
     assertTrue(result.getSemanticSearchConfig().getEnabledEntities().contains("chart"));
+    assertTrue(result.getSemanticSearchConfig().getSemanticContentPatchSupported());
 
     assertNotNull(result.getSemanticSearchConfig().getEmbeddingConfig());
+    assertTrue(
+        result.getSemanticSearchConfig().getEmbeddingConfig().getSemanticContentPatchSupported());
     assertEquals(
         result.getSemanticSearchConfig().getEmbeddingConfig().getProvider(), "aws-bedrock");
     assertEquals(
@@ -600,6 +652,51 @@ public class AppConfigResolverTest {
     assertEquals(
         result.getSemanticSearchConfig().getEmbeddingConfig().getAwsProviderConfig().getRegion(),
         "us-west-2");
+    assertEquals(result.getSemanticSearchConfig().getGenerationEnabled(), Boolean.FALSE);
+    assertNull(result.getSemanticSearchConfig().getServiceProfileKey());
+  }
+
+  @Test
+  public void testSemanticSearchConfigReportsTheServiceProfileKey() throws Exception {
+    ModelEmbeddingConfig service = new ModelEmbeddingConfig();
+    service.setServiceOwned(true);
+    SemanticProfilesConfiguration profiles = new SemanticProfilesConfiguration();
+    profiles.setGenerationEnabled(true);
+    profiles.setActive(new LinkedHashMap<>(Map.of("document", "cohere_embed_v3")));
+    SemanticSearchConfiguration semanticSearchConfig = new SemanticSearchConfiguration();
+    semanticSearchConfig.setEnabled(true);
+    semanticSearchConfig.setEnabledEntities(Set.of("document"));
+    semanticSearchConfig.setModels(Map.of("cohere_embed_v3", service));
+    semanticSearchConfig.setProfiles(profiles);
+
+    resolver =
+        new AppConfigResolver(
+            mockGitVersion,
+            true,
+            mockIngestionConfiguration,
+            mockAuthenticationConfiguration,
+            mockAuthorizationConfiguration,
+            true,
+            mockVisualConfiguration,
+            mockTelemetryConfiguration,
+            mockTestsConfiguration,
+            mockDatahubConfiguration,
+            mockViewsConfiguration,
+            mockSearchBarConfiguration,
+            mockSearchCardConfiguration,
+            mockSearchFlagsConfiguration,
+            mockHomePageConfiguration,
+            mockFeatureFlags,
+            mockChromeExtensionConfiguration,
+            mockSettingsService,
+            false,
+            semanticSearchConfig,
+            false);
+
+    AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
+
+    assertEquals(result.getSemanticSearchConfig().getGenerationEnabled(), Boolean.TRUE);
+    assertEquals(result.getSemanticSearchConfig().getServiceProfileKey(), "cohere_embed_v3");
   }
 
   /**
@@ -822,6 +919,20 @@ public class AppConfigResolverTest {
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
 
     assertNotNull(result);
+  }
+
+  @Test
+  public void testSemanticSearchConfigWithoutProviderReportsPatchSupport() throws Exception {
+    SemanticSearchConfiguration semanticSearchConfig = new SemanticSearchConfiguration();
+    semanticSearchConfig.setEnabled(true);
+    semanticSearchConfig.setEnabledEntities(java.util.Set.of("document"));
+    resolver = resolverWithSemanticSearchConfig(semanticSearchConfig);
+
+    AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
+
+    assertNotNull(result.getSemanticSearchConfig());
+    assertNull(result.getSemanticSearchConfig().getEmbeddingConfig());
+    assertTrue(result.getSemanticSearchConfig().getSemanticContentPatchSupported());
   }
 
   /**
@@ -1158,5 +1269,16 @@ public class AppConfigResolverTest {
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
     assertNotNull(result.getEntityIndexV3());
     assertFalse(Boolean.TRUE.equals(result.getEntityIndexV3().getEnabled()));
+  }
+
+  @Test
+  public void testMcpServerEnabledFollowsTheFeatureFlag() throws Exception {
+    when(mockFeatureFlags.isMcpServerEnabled()).thenReturn(false);
+    assertFalse(
+        resolver.get(mockDataFetchingEnvironment).get().getFeatureFlags().getMcpServerEnabled());
+
+    when(mockFeatureFlags.isMcpServerEnabled()).thenReturn(true);
+    assertTrue(
+        resolver.get(mockDataFetchingEnvironment).get().getFeatureFlags().getMcpServerEnabled());
   }
 }

@@ -12,6 +12,7 @@ import {
 import { EmptyStateProps, EmptyStateSize } from '@components/components/EmptyState/types';
 import { Icon } from '@components/components/Icon';
 import { Text } from '@components/components/Text';
+import { Tooltip } from '@components/components/Tooltip';
 import { FontSizeOptions } from '@components/theme/config';
 
 const ICON_SIZE: Record<EmptyStateSize, FontSizeOptions> = {
@@ -20,6 +21,38 @@ const ICON_SIZE: Record<EmptyStateSize, FontSizeOptions> = {
     lg: '4xl',
 };
 
+function EmptyStateButton({
+    action,
+    variant,
+}: {
+    action: NonNullable<EmptyStateProps['action']>;
+    variant: 'filled' | 'text';
+}): React.ReactElement {
+    const button = (
+        <Button
+            onClick={action.onClick}
+            icon={action.icon}
+            iconPosition={action.iconPosition}
+            variant={action.variant ?? variant}
+            size="md"
+            disabled={action.disabled}
+            data-testid={action.dataTestId}
+        >
+            {action.label}
+        </Button>
+    );
+
+    if (!action.tooltip) {
+        return button;
+    }
+
+    return (
+        <Tooltip title={action.tooltip} showArrow={false}>
+            <span>{button}</span>
+        </Tooltip>
+    );
+}
+
 export function EmptyState({
     title,
     description,
@@ -27,6 +60,7 @@ export function EmptyState({
     image,
     action,
     secondaryAction,
+    children,
     size = 'default',
     className,
     style,
@@ -53,32 +87,11 @@ export function EmptyState({
                     </DescriptionText>
                 )}
             </TextWrapper>
-            {(action || secondaryAction) && (
+            {(action || secondaryAction || children) && (
                 <ActionsWrapper>
-                    {action && (
-                        <Button
-                            onClick={action.onClick}
-                            icon={action.icon}
-                            iconPosition={action.iconPosition}
-                            variant={action.variant ?? 'filled'}
-                            size="md"
-                            data-testid={action.dataTestId}
-                        >
-                            {action.label}
-                        </Button>
-                    )}
-                    {secondaryAction && (
-                        <Button
-                            onClick={secondaryAction.onClick}
-                            icon={secondaryAction.icon}
-                            iconPosition={secondaryAction.iconPosition}
-                            variant={secondaryAction.variant ?? 'text'}
-                            size="md"
-                            data-testid={secondaryAction.dataTestId}
-                        >
-                            {secondaryAction.label}
-                        </Button>
-                    )}
+                    {action && <EmptyStateButton action={action} variant="filled" />}
+                    {secondaryAction && <EmptyStateButton action={secondaryAction} variant="text" />}
+                    {children}
                 </ActionsWrapper>
             )}
         </Container>

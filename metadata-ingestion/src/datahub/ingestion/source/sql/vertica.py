@@ -1,7 +1,7 @@
 import logging
 import traceback
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import pydantic
 from pydantic import field_validator
@@ -31,7 +31,6 @@ from datahub.ingestion.source.common.subtypes import (
 )
 from datahub.ingestion.source.sql.sql_common import (
     SQLAlchemySource,
-    SqlWorkUnit,
     get_schema_metadata,
 )
 from datahub.ingestion.source.sql.sql_config import (
@@ -43,8 +42,6 @@ from datahub.ingestion.source.sql.sql_utils import get_domain_wu
 from datahub.ingestion.source.sql.vertica_inspector import VerticaInspector
 from datahub.metadata.com.linkedin.pegasus2avro.common import StatusClass
 from datahub.metadata.com.linkedin.pegasus2avro.dataset import UpstreamLineage
-from datahub.metadata.com.linkedin.pegasus2avro.metadata.snapshot import DatasetSnapshot
-from datahub.metadata.com.linkedin.pegasus2avro.mxe import MetadataChangeEvent
 from datahub.metadata.schema_classes import (
     DatasetLineageTypeClass,
     DatasetPropertiesClass,
@@ -163,11 +160,12 @@ class VerticaSource(SQLAlchemySource):
         for inspector in super().get_inspectors():
             yield VerticaInspector(inspector)
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         yield from super().get_workunits_internal()
         sql_config = self.config
 
         for inspector in self.get_inspectors():
+            self._sql_object_in_progress = None
             profiler = None
             profile_requests: List["ProfilerRequest"] = []
             if sql_config.is_profiling_enabled():
@@ -201,6 +199,10 @@ class VerticaSource(SQLAlchemySource):
                     profile_requests += list(
                         self.loop_profiler_requests(inspector, schema, sql_config)
                     )
+
+            # As in the base pass: a drop while reading this database's last
+            # projection or model is reported as a failure, not left a warning.
+            self.recover_lost_connection(inspector, context=db_name)
 
             if profiler and profile_requests:
                 yield from self.loop_profiler(
@@ -257,7 +259,7 @@ class VerticaSource(SQLAlchemySource):
         table: str,
         sql_config: SQLCommonConfig,
         data_reader: Optional[DataReader],
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
             dataset_name,
@@ -279,7 +281,7 @@ class VerticaSource(SQLAlchemySource):
         inspector: Inspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         try:
             for view in inspector.get_view_names(schema):
                 dataset_name = self.get_identifier(
@@ -292,6 +294,9 @@ class VerticaSource(SQLAlchemySource):
                     self.report.report_dropped(dataset_name)
                     continue
 
+                if not self.recover_lost_connection(inspector, context=dataset_name):
+                    self.report_skipped_after_connection_loss()
+                    continue
                 try:
                     yield from self._process_view(
                         dataset_name=dataset_name,
@@ -301,6 +306,7 @@ class VerticaSource(SQLAlchemySource):
                         sql_config=sql_config,
                     )
                 except Exception as e:
+                    self.recover_lost_connection(inspector, context=dataset_name)
                     logger.warning(
                         f"Unable to ingest view {schema}.{view} due to an exception.\n {traceback.format_exc()}"
                     )
@@ -319,10 +325,6 @@ class VerticaSource(SQLAlchemySource):
                             self.config.env,
                         )
 
-                        dataset_snapshot = DatasetSnapshot(
-                            urn=dataset_urn, aspects=[StatusClass(removed=False)]
-                        )
-
                         lineage_info = self._get_upstream_lineage_info(
                             dataset_urn,
                             _as_vertica_inspector(inspector),
@@ -333,7 +335,7 @@ class VerticaSource(SQLAlchemySource):
                         if lineage_info is not None:
                             # upstream_column_props = []
                             yield MetadataChangeProposalWrapper(
-                                entityUrn=dataset_snapshot.urn,
+                                entityUrn=dataset_urn,
                                 aspect=lineage_info,
                             ).as_workunit()
 
@@ -361,24 +363,8 @@ class VerticaSource(SQLAlchemySource):
         schema: str,
         view: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
-        """
-        This function is used for performing operation and gets data for every view inside a schema
-
-        Args:
-            dataset_name (str)
-            inspector (Inspector)
-            schema (str): schema name
-            view (str): name of the view to inspect
-            sql_config (SQLCommonConfig)
-            table_tags (Dict[str, str], optional) Defaults to dict().
-
-        Returns:
-            Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]
-
-        Yields:
-            Iterator[Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]]
-        """
+    ) -> Iterable[MetadataWorkUnit]:
+        """Yield the work units for one view in a schema."""
 
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
@@ -403,7 +389,7 @@ class VerticaSource(SQLAlchemySource):
         inspector: VerticaInspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         """
         this function loop through all the projection in the given schema.
         projection is just like table is introduced by vertica db to store data
@@ -415,10 +401,10 @@ class VerticaSource(SQLAlchemySource):
             sql_config (SQLCommonConfig): config
 
         Returns:
-            Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]: [description]
+            Iterable[MetadataWorkUnit]: [description]
 
         Yields:
-            Iterator[Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]]: [description]
+            Iterator[Iterable[MetadataWorkUnit]]: [description]
         """
         projections_seen: Set[str] = set()
 
@@ -436,11 +422,15 @@ class VerticaSource(SQLAlchemySource):
                 if not sql_config.table_pattern.allowed(dataset_name):
                     self.report.report_dropped(dataset_name)
                     continue
+                if not self.recover_lost_connection(inspector, context=dataset_name):
+                    self.report_skipped_after_connection_loss()
+                    continue
                 try:
                     yield from self._process_projections(
                         dataset_name, inspector, schema, projection, sql_config
                     )
                 except Exception as ex:
+                    self.recover_lost_connection(inspector, context=dataset_name)
                     logger.warning(
                         f"Unable to ingest {schema}.{projection} due to an exception %s",
                         ex,
@@ -460,17 +450,13 @@ class VerticaSource(SQLAlchemySource):
                             self.config.env,
                         )
 
-                        dataset_snapshot = DatasetSnapshot(
-                            urn=dataset_urn, aspects=[StatusClass(removed=False)]
-                        )
-
                         lineage_info = self._get_upstream_lineage_info_projection(
                             dataset_urn, inspector, projection, schema
                         )
 
                         if lineage_info is not None:
                             yield MetadataChangeProposalWrapper(
-                                entityUrn=dataset_snapshot.urn, aspect=lineage_info
+                                entityUrn=dataset_urn, aspect=lineage_info
                             ).as_workunit()
 
                     except Exception as e:
@@ -497,17 +483,13 @@ class VerticaSource(SQLAlchemySource):
         schema: str,
         projection: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         columns = inspector.get_projection_columns(projection, schema)
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
             dataset_name,
             self.config.platform_instance,
             self.config.env,
-        )
-        dataset_snapshot = DatasetSnapshot(
-            urn=dataset_urn,
-            aspects=[StatusClass(removed=False)],
         )
         description, properties, location_urn = self.get_projection_properties(
             inspector, schema, projection
@@ -518,7 +500,6 @@ class VerticaSource(SQLAlchemySource):
             description=description,
             customProperties=properties,
         )
-        dataset_snapshot.aspects.append(dataset_properties)
 
         projection_owner = inspector.get_projection_owner(projection, schema)
         yield from add_owner_to_entity_wu(
@@ -546,11 +527,14 @@ class VerticaSource(SQLAlchemySource):
             foreign_keys,
             schema_fields,
         )
-        dataset_snapshot.aspects.append(schema_metadata)
         db_name = self.get_db_name(inspector)
         yield from self.add_table_to_schema_container(dataset_urn, db_name, schema)
-        mce = MetadataChangeEvent(proposedSnapshot=dataset_snapshot)
-        yield SqlWorkUnit(id=dataset_name, mce=mce)
+        # Between the container and DataPlatformInstance/SubTypes, the same per-entity
+        # order as tables and views.
+        for aspect in (StatusClass(removed=False), dataset_properties, schema_metadata):
+            yield MetadataChangeProposalWrapper(
+                entityUrn=dataset_urn, aspect=aspect
+            ).as_workunit()
         dpi_aspect = self.get_dataplatform_instance_aspect(dataset_urn=dataset_urn)
         if dpi_aspect:
             yield dpi_aspect
@@ -649,7 +633,7 @@ class VerticaSource(SQLAlchemySource):
         inspector: VerticaInspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         """
         This function is for iterating over the ml models in vertica db
 
@@ -659,10 +643,10 @@ class VerticaSource(SQLAlchemySource):
             sql_config (SQLCommonConfig): config
 
         Returns:
-            Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]
+            Iterable[MetadataWorkUnit]
 
         Yields:
-            Iterator[Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]]:
+            Iterator[Iterable[MetadataWorkUnit]]:
         """
         models_seen: Set[str] = set()
         try:
@@ -680,6 +664,9 @@ class VerticaSource(SQLAlchemySource):
                 if not sql_config.table_pattern.allowed(dataset_name):
                     self.report.report_dropped(dataset_name)
                     continue
+                if not self.recover_lost_connection(inspector, context=dataset_name):
+                    self.report_skipped_after_connection_loss()
+                    continue
                 try:
                     yield from self._process_models(
                         dataset_name,
@@ -689,6 +676,7 @@ class VerticaSource(SQLAlchemySource):
                         sql_config,
                     )
                 except Exception as error:
+                    self.recover_lost_connection(inspector, context=dataset_name)
                     logger.warning(
                         f"Unable to ingest {schema}.{models} due to an exception. %s {traceback.format_exc()}"
                     )
@@ -712,7 +700,7 @@ class VerticaSource(SQLAlchemySource):
         schema: str,
         table: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         """
         To fetch ml models related information of ml_model from vertica db
         Args:
@@ -723,7 +711,7 @@ class VerticaSource(SQLAlchemySource):
             sql_config (SQLCommonConfig)
 
         Returns:
-            Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]: [description]
+            Iterable[MetadataWorkUnit]: [description]
         """
         columns: List[Dict[Any, Any]] = []
         dataset_urn = make_dataset_urn_with_platform_instance(
@@ -731,10 +719,6 @@ class VerticaSource(SQLAlchemySource):
             dataset_name,
             self.config.platform_instance,
             self.config.env,
-        )
-        dataset_snapshot = DatasetSnapshot(
-            urn=dataset_urn,
-            aspects=[StatusClass(removed=False)],
         )
         description, properties, location = self.get_model_properties(
             inspector, schema, table
@@ -745,7 +729,6 @@ class VerticaSource(SQLAlchemySource):
             description=description,
             customProperties=properties,
         )
-        dataset_snapshot.aspects.append(dataset_properties)
 
         schema_fields = self.get_schema_fields(dataset_name, columns, inspector)
 
@@ -757,12 +740,15 @@ class VerticaSource(SQLAlchemySource):
             schema_fields,  # type: ignore
         )
 
-        dataset_snapshot.aspects.append(schema_metadata)
         db_name = self.get_db_name(inspector)
 
         yield from self.add_table_to_schema_container(dataset_urn, db_name, schema)
-        mce = MetadataChangeEvent(proposedSnapshot=dataset_snapshot)
-        yield SqlWorkUnit(id=dataset_name, mce=mce)
+        # Between the container and DataPlatformInstance/SubTypes, the same per-entity
+        # order as tables and views.
+        for aspect in (StatusClass(removed=False), dataset_properties, schema_metadata):
+            yield MetadataChangeProposalWrapper(
+                entityUrn=dataset_urn, aspect=aspect
+            ).as_workunit()
         dpi_aspect = self.get_dataplatform_instance_aspect(dataset_urn=dataset_urn)
         if dpi_aspect:
             yield dpi_aspect

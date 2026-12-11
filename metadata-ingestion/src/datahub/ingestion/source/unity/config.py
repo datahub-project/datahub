@@ -19,10 +19,10 @@ from datahub.configuration.common import (
 from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    validate_env,
 )
 from datahub.configuration.validate_field_removal import pydantic_removed_field
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
-from datahub.emitter.mce_builder import ALL_ENV_TYPES
 from datahub.ingestion.agent.verdicts import (
     ClassifyContext,
     Verdict,
@@ -68,6 +68,12 @@ logger = logging.getLogger(__name__)
 # Configuration default constants
 INCLUDE_TAGS_DEFAULT = True
 INCLUDE_HIVE_METASTORE_DEFAULT = True
+
+# Each catalog's information_schema holds Databricks metadata views, never
+# user data. The deny is anchored so a schema such as information_schema_archive
+# is still ingested.
+INFORMATION_SCHEMA = "information_schema"
+INFORMATION_SCHEMA_DENY = rf".*\.{INFORMATION_SCHEMA}$"
 
 # The kinds process_tables judges in one loop, by table_like_rejected_by.
 _TABLE_LIKE_KINDS = (
@@ -211,9 +217,45 @@ class FederationConnectionDetail(ConfigModel):
     @field_validator("env", mode="after")
     @classmethod
     def env_must_be_one_of(cls, v: Optional[str]) -> Optional[str]:
-        if v is not None and v.upper() not in ALL_ENV_TYPES:
-            raise ValueError(f"env must be one of {ALL_ENV_TYPES}, found {v}")
-        return v.upper() if v is not None else v
+        return validate_env(v) if v is not None else v
+
+
+class UnityCatalogDataQualityConfig(ConfigModel):
+    enabled: bool = Field(
+        default=False,
+        description="Publish Databricks anomaly-detection results "
+        "(system.data_quality_monitoring.table_results) as DataHub assertions: one "
+        "assertion per table per check (commit freshness, daily row count, total row "
+        "count), with a run event per scan carrying Databricks' own verdict. Requires "
+        "warehouse_id, since the system table is read over SQL. Disabled by default.",
+    )
+    max_window_days: int = Field(
+        default=7,
+        ge=1,
+        description="Only publish anomaly-detection scans whose event_time is within "
+        "this many days before the ingestion end_time, so each run reports the most "
+        "recent scans rather than replaying all history. Defaults to 7 so a daily "
+        "monitor that last scanned a day or two ago still surfaces its latest results. "
+        "The window is counted back from end_time and ignores start_time, so pinning "
+        "end_time (for example to backfill lineage or usage) moves this window too.",
+    )
+
+
+class UnityCatalogPipelineExpectationsConfig(ConfigModel):
+    enabled: bool = Field(
+        default=False,
+        description="Publish pipeline expectation results from Lakeflow pipelines "
+        "(also called Spark Declarative Pipelines, formerly Delta Live Tables) as "
+        "DataHub dataset assertions. Reads the pipeline event log over the REST API, "
+        "so no SQL warehouse is required. An update is published once it has both "
+        "started and finished between start_time and end_time; continuous pipelines "
+        "are not supported. Disabled by default.",
+    )
+    pipeline_pattern: AllowDenyPattern = Field(
+        default=AllowDenyPattern.allow_all(),
+        description="Which pipelines to publish expectation assertions for, matched "
+        "on the pipeline name (not its id).",
+    )
 
 
 class UnityCatalogSourceConfig(
@@ -280,10 +322,22 @@ class UnityCatalogSourceConfig(
         AllowDenyPattern, Filters(DatasetContainerSubTypes.SCHEMA)
     ] = Field(
         default=AllowDenyPattern.allow_all(),
-        description="Regex patterns for schemas to filter in ingestion. Specify regex to the full `metastore.catalog.schema` name. e.g. to match all tables in schema analytics, use the regex `^mymetastore\\.mycatalog\\.analytics$`.",
+        # pydantic v2 skips validators on defaults, and the information_schema deny lives in one.
+        validate_default=True,
+        description="Regex patterns for schemas to filter in ingestion. Specify regex to the full `metastore.catalog.schema` name. e.g. to match all tables in schema analytics, use the regex `^mymetastore\\.mycatalog\\.analytics$`. Every catalog's `information_schema` is always denied, whether or not this is set.",
     )
 
-    table_pattern: Annotated[AllowDenyPattern, Filters(DatasetSubTypes.TABLE)] = Field(
+    # also_filters: process_tables checks table_pattern first whatever the
+    # kind, so a view or metric view can be decided by it. `view_pattern` and
+    # `metric_view_pattern` stay the fields a caller edits for those kinds;
+    # this only tells the probe which patterns a verdict may have consulted.
+    table_pattern: Annotated[
+        AllowDenyPattern,
+        Filters(
+            DatasetSubTypes.TABLE,
+            also_filters=[DatasetSubTypes.VIEW, DatasetSubTypes.METRIC_VIEW],
+        ),
+    ] = Field(
         default=AllowDenyPattern.allow_all(),
         description="Regex patterns for tables to filter in ingestion. Specify regex to match the entire table name in `catalog.schema.table` format. e.g. to match all tables starting with customer in Customer catalog and public schema, use the regex `Customer\\.public\\.customer.*`.",
     )
@@ -297,6 +351,13 @@ class UnityCatalogSourceConfig(
                 " e.g. to match all notebooks in the root Shared directory, use the regex `/Shared/.*`."
             ),
         )
+    )
+
+    volume_pattern: Annotated[
+        AllowDenyPattern, Filters(DatasetContainerSubTypes.DATABRICKS_VOLUME)
+    ] = Field(
+        default=AllowDenyPattern.allow_all(),
+        description="Regex patterns for volumes to filter in ingestion. Specify regex to match the entire volume name in `catalog.schema.volume` format. e.g. to match all volumes starting with landing in the Customer catalog and public schema, use the regex `Customer\\.public\\.landing.*`.",
     )
 
     # view_pattern and include_views are inherited from SQLCommonConfig and applied
@@ -313,6 +374,16 @@ class UnityCatalogSourceConfig(
         ),
     )
 
+    include_genie_spaces: bool = Field(
+        default=False,
+        description="Ingest Genie spaces as external AI agents, including text instructions and declared dataset lineage. Requires CAN EDIT permission on each space. Requires a DataHub server with the aiAgent entity (v1.7.0 or later).",
+    )
+
+    genie_space_pattern: AllowDenyPattern = Field(
+        default=AllowDenyPattern.allow_all(),
+        description="Regex patterns for Genie agent IDs. Only applies when include_genie_spaces is enabled.",
+    )
+
     include_metric_views: bool = pydantic.Field(
         default=False,
         description=(
@@ -325,6 +396,30 @@ class UnityCatalogSourceConfig(
             " Tables); this flag only controls the additional enrichment above."
             " Requires a `databricks-sdk` recent enough to expose"
             " `TableType.METRIC_VIEW`."
+        ),
+    )
+
+    emit_semantic_model_entities: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Tri-state control for emitting metric views as semanticModel entities"
+            " (one logical dataset per `source` / `joins` entry, and a metric entity"
+            " per measure) instead of datasets subtyped `Metric View`. Only applies"
+            " when `include_metric_views` is true. "
+            "`None` (default): follow the server - on DataHub Cloud >= 2.1.0 it is"
+            " enabled unless the Metrics feature is explicitly disabled; OSS/self-hosted,"
+            " older Cloud, and connectionless runs (e.g. file sink) stay off. It also"
+            " falls back to datasets if the server version cannot be parsed or the"
+            " Metrics probe cannot be read. "
+            "`true`: request emission - on Cloud it is honored unless the server is"
+            " below 2.1.0 or Metrics is disabled (else warns and falls back to"
+            " datasets); on OSS it enables emission (the operator must run a server"
+            " that registers these entities). "
+            "`false`: always emit metric views as datasets. "
+            "In semantic-model mode, usage statistics and profiling are not collected"
+            " for metric views, and previously ingested `Metric View` datasets are"
+            " removed by stateful ingestion. A metric view whose YAML cannot be read is"
+            " still emitted as a dataset."
         ),
     )
 
@@ -354,6 +449,15 @@ class UnityCatalogSourceConfig(
         )
     )
 
+    include_volumes: Annotated[
+        bool, Enables(DatasetContainerSubTypes.DATABRICKS_VOLUME)
+    ] = pydantic.Field(
+        default=False,
+        description="Ingest Unity Catalog volumes, represented as DataHub containers "
+        "with the `Volume` subtype inside their schema container. Only volume-level "
+        "metadata is ingested, not the files or folders inside.",
+    )
+
     include_ownership: bool = pydantic.Field(
         default=False,
         description="Option to enable/disable ownership generation for metastores, catalogs, schemas, and tables.",
@@ -374,7 +478,8 @@ class UnityCatalogSourceConfig(
 
     include_column_lineage: bool = pydantic.Field(
         default=True,
-        description="Option to enable/disable lineage generation. Currently we have to call a rest call per column to get column level lineage due to the Databrick api which can slow down ingestion. ",
+        description="Option to enable/disable lineage generation. Currently we have to call a rest call per column to get column level lineage due to the Databrick api which can slow down ingestion. "
+        "Also controls the column lineage of metric views and their metrics.",
     )
 
     include_federation_lineage: bool = pydantic.Field(
@@ -425,6 +530,25 @@ class UnityCatalogSourceConfig(
             "for columns that are part of the table's partition key. "
             "Partition key information is already present in the tables.list() response "
             "so no additional API calls are made."
+        ),
+    )
+
+    data_quality: UnityCatalogDataQualityConfig = pydantic.Field(
+        default_factory=UnityCatalogDataQualityConfig,
+        description=(
+            "Publish Databricks anomaly-detection results as DataHub assertions. "
+            "Disabled by default; requires warehouse_id since the "
+            "system.data_quality_monitoring.table_results system table is queried "
+            "over SQL."
+        ),
+    )
+
+    pipeline_expectations: UnityCatalogPipelineExpectationsConfig = pydantic.Field(
+        default_factory=UnityCatalogPipelineExpectationsConfig,
+        description=(
+            "Publish expectation results from Lakeflow pipelines (Spark Declarative "
+            "Pipelines, formerly Delta Live Tables) as DataHub assertions. Disabled by "
+            "default; reads the pipeline event log over the REST API."
         ),
     )
 
@@ -590,6 +714,7 @@ class UnityCatalogSourceConfig(
 
     _forced_disable_tag_extraction: bool = pydantic.PrivateAttr(default=False)
     _forced_disable_hive_metastore_extraction = pydantic.PrivateAttr(default=False)
+    _forced_disable_data_quality_extraction = pydantic.PrivateAttr(default=False)
 
     include_hive_metastore: bool = pydantic.Field(
         default=INCLUDE_HIVE_METASTORE_DEFAULT,
@@ -635,10 +760,24 @@ class UnityCatalogSourceConfig(
                 "Set warehouse_id to enable hive metastore extraction."
             )
 
+        forced_disable_data_quality_extraction = False
+        if self.data_quality.enabled and not self.warehouse_id:
+            forced_disable_data_quality_extraction = True
+            self.data_quality.enabled = False
+            logger.warning(
+                "warehouse_id is not set but data_quality.enabled=True. "
+                "Automatically disabling data-quality assertion extraction since it "
+                "requires SQL queries against the anomaly-detection results system "
+                "table. Set warehouse_id to enable it."
+            )
+
         # Set private attributes
         self._forced_disable_tag_extraction = forced_disable_tag_extraction
         self._forced_disable_hive_metastore_extraction = (
             forced_disable_hive_metastore_extraction
+        )
+        self._forced_disable_data_quality_extraction = (
+            forced_disable_data_quality_extraction
         )
 
     def usage_uses_system_tables(self, warehouse_id: Optional[str]) -> bool:
@@ -739,7 +878,12 @@ class UnityCatalogSourceConfig(
         return ancestors_in(
             (DatasetContainerSubTypes.CATALOG, DatasetContainerSubTypes.SCHEMA),
             kind,
-            (DatasetSubTypes.TABLE, DatasetSubTypes.VIEW, DatasetSubTypes.METRIC_VIEW),
+            (
+                DatasetSubTypes.TABLE,
+                DatasetSubTypes.VIEW,
+                DatasetSubTypes.METRIC_VIEW,
+                DatasetContainerSubTypes.DATABRICKS_VOLUME,
+            ),
         )
 
     def pinned_catalogs(self) -> Optional[List[str]]:
@@ -982,8 +1126,7 @@ class UnityCatalogSourceConfig(
     def schema_pattern_should__always_deny_information_schema(
         cls, v: AllowDenyPattern
     ) -> AllowDenyPattern:
-        v.deny.append(".*\\.information_schema")
-        return v
+        return v.with_deny(INFORMATION_SCHEMA_DENY)
 
     @field_validator("profiling", mode="before")
     @classmethod

@@ -7,6 +7,7 @@ import com.datahub.util.exception.ESQueryException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.linkedin.common.urn.Urn;
@@ -43,6 +44,7 @@ import com.linkedin.metadata.search.SearchSuggestion;
 import com.linkedin.metadata.search.SearchSuggestionArray;
 import com.linkedin.metadata.search.api.SearchDocFieldFetchConfig;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MultiEntitySettingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
@@ -50,6 +52,7 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.EntityFilter;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchEvidence;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchHighlightSelection;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3AggregationQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
@@ -65,6 +68,7 @@ import com.linkedin.metadata.search.utils.UrnExtractionUtils;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import io.datahubproject.metadata.context.SearchContext;
 import io.opentelemetry.instrumentation.annotations.WithSpan;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -79,6 +83,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -125,6 +131,10 @@ public class SearchRequestHandler extends BaseRequestHandler {
   @Getter @Nullable private final SearchFieldResolver v3SearchFieldResolver;
   // Words shorter than this are dropped by the analyzers, so they never match on V3
   private final int v3MinWordLength;
+  // The longest word the V3 analyzers keep, from the analyzer settings this cluster's index is
+  // built with. Read on the first matched-field scan, so a handler that never scans, such as one
+  // for a count or a browse, reads no analyzer file.
+  private final IntSupplier v3MaxWordLength;
   private final AggregationQueryBuilder aggregationQueryBuilder;
   private final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes;
   private final CustomizedQueryHandler customizedQueryHandler;
@@ -182,6 +192,11 @@ public class SearchRequestHandler extends BaseRequestHandler {
             : new SearchQueryBuilder(configs.getSearch(), customSearchConfiguration);
     v3MinWordLength =
         configs.getIndex() != null ? configs.getIndex().getMinSearchFilterLength() : 0;
+    final String v3AnalyzerConfig =
+        readV3 ? configs.getEntityIndex().getV3().getAnalyzerConfig() : null;
+    final Supplier<Integer> v3MaxTokenLength =
+        Suppliers.memoize(() -> MultiEntitySettingsBuilder.maxTokenLength(v3AnalyzerConfig));
+    v3MaxWordLength = v3MaxTokenLength::get;
     aggregationQueryBuilder =
         readV3
             ? new V3AggregationQueryBuilder(
@@ -203,6 +218,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
             entitySpecs,
             v3SearchFieldResolver,
             v3MinWordLength,
+            v3MaxWordLength,
             v3SearchQueryBuilder);
   }
 
@@ -235,7 +251,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
             configs,
             customSearchConfiguration,
             queryFilterRewriteChain,
-            searchServiceConfiguration),
+            searchServiceConfiguration,
+            new SearchFieldMetadataIdentity(systemOperationContext.getSearchContext())),
         k ->
             new SearchRequestHandler(
                 systemOperationContext,
@@ -524,7 +541,6 @@ public class SearchRequestHandler extends BaseRequestHandler {
       boolean scroll) {
     SearchFlags searchFlags = opContext.getSearchContext().getSearchFlags();
     SearchRequest searchRequest = new SearchRequest();
-    applySearchType(searchRequest, opContext);
     SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
     searchSourceBuilder.from(from);
     searchSourceBuilder.size(ConfigUtils.applyLimit(searchServiceConfig, size));
@@ -537,23 +553,25 @@ public class SearchRequestHandler extends BaseRequestHandler {
             Boolean.TRUE.equals(searchFlags.isFulltext()),
             renderUrn,
             scroll);
+    applyTemplateSearchType(searchRequest, queryPlan.template());
     searchSourceBuilder.query(
         QueryBuilders.boolQuery().must(queryPlan.query()).filter(filterQuery));
-    templateRequests.apply(
-        opContext,
-        searchSourceBuilder,
-        searchFlags,
-        sortCriteria,
-        facets,
-        queryPlan.template(),
-        scroll,
-        size,
-        input);
+    boolean templateSort =
+        templateRequests.apply(
+            opContext,
+            searchSourceBuilder,
+            searchFlags,
+            sortCriteria,
+            facets,
+            queryPlan.template(),
+            scroll,
+            size,
+            input);
     if (Boolean.TRUE.equals(searchFlags.isIncludeExplain())) {
       searchSourceBuilder.explain(true);
     }
     searchRequest.source(searchSourceBuilder);
-    return new PreparedSearchRequest(searchRequest, queryPlan.template());
+    return new PreparedSearchRequest(searchRequest, queryPlan.template(), templateSort);
   }
 
   @Nonnull
@@ -571,7 +589,6 @@ public class SearchRequestHandler extends BaseRequestHandler {
       boolean scroll) {
     SearchFlags searchFlags = opContext.getSearchContext().getSearchFlags();
     SearchRequest searchRequest = new PITAwareSearchRequest();
-    applySearchType(searchRequest, opContext);
     SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
     ESUtils.setSearchAfter(searchSourceBuilder, sort, pitId, keepAlive);
     ESUtils.setSliceOptions(searchSourceBuilder, searchFlags.getSliceOptions());
@@ -585,24 +602,26 @@ public class SearchRequestHandler extends BaseRequestHandler {
             Boolean.TRUE.equals(searchFlags.isFulltext()),
             renderUrn,
             scroll);
+    applyTemplateSearchType(searchRequest, queryPlan.template());
     searchSourceBuilder.query(
         QueryBuilders.boolQuery().must(queryPlan.query()).filter(filterQuery));
-    templateRequests.apply(
-        opContext,
-        searchSourceBuilder,
-        searchFlags,
-        sortCriteria,
-        facets,
-        queryPlan.template(),
-        scroll,
-        size,
-        input);
+    boolean templateSort =
+        templateRequests.apply(
+            opContext,
+            searchSourceBuilder,
+            searchFlags,
+            sortCriteria,
+            facets,
+            queryPlan.template(),
+            scroll,
+            size,
+            input);
     if (Boolean.TRUE.equals(searchFlags.isIncludeExplain())) {
       searchSourceBuilder.explain(true);
     }
     searchRequest.source(searchSourceBuilder);
     searchRequest.indicesOptions(null);
-    return new PreparedSearchRequest(searchRequest, queryPlan.template());
+    return new PreparedSearchRequest(searchRequest, queryPlan.template(), templateSort);
   }
 
   private static boolean templatesActive(@Nonnull OperationContext opContext) {
@@ -618,15 +637,27 @@ public class SearchRequestHandler extends BaseRequestHandler {
     return true;
   }
 
-  /**
-   * Applies search type from SearchFlags to the SearchRequest.
-   *
-   * @param searchRequest the search request to configure
-   * @param opContext operation context holding the search flags
-   */
+  /** The Java query builder uses {@code SearchFlags.searchType}. */
   private void applySearchType(SearchRequest searchRequest, OperationContext opContext) {
-    SearchFlags searchFlags = opContext.getSearchContext().getSearchFlags();
-    String searchType = searchFlags.getSearchType();
+    applyResolvedSearchType(
+        searchRequest, opContext.getSearchContext().getSearchFlags().getSearchType());
+  }
+
+  /**
+   * A template request uses the resolved template search type. Unset is query-then-fetch, so DFS
+   * stays off unless the template sets it. The request flag is not consulted.
+   */
+  private void applyTemplateSearchType(
+      SearchRequest searchRequest, @Nullable RenderedSearchTemplate template) {
+    String searchType =
+        template != null && template.searchType() != null
+            ? template.searchType().name()
+            : SearchType.QUERY_THEN_FETCH.name();
+    applyResolvedSearchType(searchRequest, searchType);
+  }
+
+  private static void applyResolvedSearchType(
+      SearchRequest searchRequest, @Nullable String searchType) {
     if (SearchType.DFS_QUERY_THEN_FETCH.name().equalsIgnoreCase(searchType)) {
       searchRequest.searchType(SearchType.DFS_QUERY_THEN_FETCH);
     } else {
@@ -670,6 +701,31 @@ public class SearchRequestHandler extends BaseRequestHandler {
   }
 
   /**
+   * A request with no hits for the facets of {@code urns} inside {@link #getFilterQuery}: the
+   * facets of a search template vector rung, which count only the hits it serves.
+   */
+  @Nonnull
+  public SearchRequest getUrnFacetRequest(
+      @Nonnull OperationContext opContext,
+      @Nullable Filter filter,
+      @Nonnull Collection<String> urns,
+      @Nonnull List<String> facets) {
+    final SearchSourceBuilder searchSourceBuilder =
+        new SearchSourceBuilder()
+            .size(0)
+            .query(
+                QueryBuilders.boolQuery()
+                    .filter(getFilterQuery(opContext, filter))
+                    .filter(QueryBuilders.termsQuery("urn", urns)));
+    if (Boolean.FALSE.equals(opContext.getSearchContext().getSearchFlags().isSkipAggregates())) {
+      aggregationQueryBuilder
+          .getAggregations(opContext, facets)
+          .forEach(searchSourceBuilder::aggregation);
+    }
+    return new SearchRequest().source(searchSourceBuilder);
+  }
+
+  /**
    * Get search request to aggregate and get document counts per field value
    *
    * @param field Field to aggregate by
@@ -695,7 +751,12 @@ public class SearchRequestHandler extends BaseRequestHandler {
     String aggregationField =
         v3SearchFieldResolver != null && v3SearchFieldResolver.contains(field)
             ? v3SearchFieldResolver.exactPath(field, SearchFieldResolver.Intent.FACET)
-            : ESUtils.toKeywordField(opContext, field, false, opContext.getAspectRetriever());
+            : ESUtils.toKeywordField(
+                opContext,
+                field,
+                false,
+                opContext.getAspectRetriever(),
+                v3SearchFieldResolver != null);
     searchSourceBuilder.aggregation(
         AggregationBuilders.terms(field)
             .field(aggregationField)
@@ -740,8 +801,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
 
   /**
    * Source paths for the resolved highlight set on a Search V3 keyword read. Empty when that set is
-   * empty, on V2, for a count, for a structured query, and for a query with no word that could
-   * match, such as only stop words.
+   * empty, on V2, for a count, for a structured query, and for a query with no word, such as {@code
+   * *}.
    */
   @Nonnull
   private List<String> getV3MatchedFieldSources(
@@ -755,7 +816,9 @@ public class SearchRequestHandler extends BaseRequestHandler {
         || !Boolean.TRUE.equals(searchFlags.isFulltext())
         || input == null
         || input.startsWith(SearchQueryBuilder.STRUCTURED_QUERY_PREFIX)
-        || !new MatchedFields(input, v3MinWordLength).hasQueryWords()) {
+        || !new MatchedFields(
+                input, v3MinWordLength, v3MaxWordLength.getAsInt(), List.of(), Set.of())
+            .hasQueryWords()) {
       return List.of();
     }
     List<String> selected =
@@ -948,7 +1011,9 @@ public class SearchRequestHandler extends BaseRequestHandler {
     // Build per-hit results and attach a per-element scrollId
     final SearchHit[] searchHits = searchResponse.getHits().getHits();
     long expirationTimeMs = 0L;
-    if (keepAlive != null && supportsPointInTime) {
+    // Sliced scrolls open a PIT even when PIT creation is disabled, so key off the response's PIT
+    // too. Without an expiration the next page cannot reuse the PIT and opens a new one.
+    if (keepAlive != null && (supportsPointInTime || searchResponse.pointInTimeId() != null)) {
       expirationTimeMs =
           TimeValue.parseTimeValue(keepAlive, "expirationTime").getMillis()
               + System.currentTimeMillis();
@@ -1076,7 +1141,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
   /**
    * How the hits of one response find their matched fields: from the highlights on V2, and on V3
    * from the fetched values of the fields the query searched, which are worked out once for the
-   * response.
+   * response, on its first hit. A response with no hits, such as a count's, works out nothing and
+   * reads no analyzer settings.
    */
   @Nonnull
   private Function<SearchHit, SearchHitMatches> matchedFieldsOf(
@@ -1084,13 +1150,37 @@ public class SearchRequestHandler extends BaseRequestHandler {
     if (v3SearchQueryBuilder == null) {
       return this::extractMatchedFields;
     }
+    final Supplier<Function<SearchHit, SearchHitMatches>> v3MatchedFields =
+        Suppliers.memoize(() -> v3MatchedFieldsOf(opContext, input));
+    return hit -> v3MatchedFields.get().apply(hit);
+  }
+
+  @Nonnull
+  private Function<SearchHit, SearchHitMatches> v3MatchedFieldsOf(
+      @Nonnull OperationContext opContext, @Nullable String input) {
     final List<String> fields =
         getV3MatchedFieldSources(
             opContext, opContext.getSearchContext().getSearchFlags(), input, null);
     if (fields.isEmpty()) {
       return hit -> SearchHitMatches.EMPTY;
     }
-    final MatchedFields matcher = new MatchedFields(input, v3MinWordLength);
+    // No template body searched synonyms of its own: only the analyzers' synonym graph applies
+    final MatchedFields wordMatcher =
+        new MatchedFields(input, v3MinWordLength, v3MaxWordLength.getAsInt(), List.of(), Set.of());
+    // A query too short for the analyzers matched only on keyword clauses, so the fields those
+    // clauses compared, in the query this search built, are the ones that can hold an exact match.
+    // A search reaches this path only when the template rollout does not serve it, so the Java
+    // builder's query is the one it ran. It is built again without the rollout's shadow run, which
+    // runs once per search.
+    final MatchedFields matcher =
+        wordMatcher.comparesWholeValuesOnly()
+            ? new MatchedFields(
+                input,
+                v3MinWordLength,
+                v3MaxWordLength.getAsInt(),
+                List.of(),
+                RenderedQueryFields.keywordRoots(getQuery(opContext, input, true, false)))
+            : wordMatcher;
     final Map<String, String> labels = V3SearchFieldModel.of(entitySpecs).storedParsedNameLabels();
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     boolean explain = flags != null && Boolean.TRUE.equals(flags.isIncludeExplain());
@@ -1363,8 +1453,12 @@ public class SearchRequestHandler extends BaseRequestHandler {
   }
 
   @Nonnull
-  private Urn getUrnFromSearchHit(@Nonnull SearchHit hit) {
+  public static Urn urnFromSearchHit(@Nonnull SearchHit hit) {
     return UrnExtractionUtils.extractUrnFromSearchHit(hit);
+  }
+
+  private Urn getUrnFromSearchHit(@Nonnull SearchHit hit) {
+    return urnFromSearchHit(hit);
   }
 
   /**
@@ -1433,6 +1527,11 @@ public class SearchRequestHandler extends BaseRequestHandler {
    * account for all configuration variants. Identical entitySpecs with different search
    * configurations would incorrectly share handlers, leading to test instability.
    *
+   * <p>A handler also copies searchable field metadata out of the {@link SearchContext} it is first
+   * built with, so {@link SearchFieldMetadataIdentity} is part of the key as well. Without it, two
+   * callers sharing a configuration but not a context get whichever metadata happened to be
+   * installed first, and a field the loser's context knows about silently loses its type.
+   *
    * <p>This key ensures each unique configuration combination gets its own handler instance.
    */
   @Value
@@ -1442,5 +1541,43 @@ public class SearchRequestHandler extends BaseRequestHandler {
     @Nullable private final CustomSearchConfiguration customSearchConfiguration;
     @Nonnull private final QueryFilterRewriteChain queryFilterRewriteChain;
     @Nonnull private final SearchServiceConfiguration searchServiceConfiguration;
+    @Nonnull private final SearchFieldMetadataIdentity searchFieldMetadata;
+  }
+
+  /**
+   * The searchable field metadata a handler copies out of the {@link SearchContext} it was first
+   * built with, as a cache key component.
+   *
+   * <p>Compared by reference, not by value. {@code SystemOperationContextFactory} builds both maps
+   * once per process and every derived context carries the same instances, so identity gives one
+   * cache entry per deployment while costing nothing on the search path — a value comparison would
+   * hash every searchable field of every entity on each request. Reference comparison also keeps
+   * contexts that computed their own maps on separate handlers, which is what test contexts do.
+   */
+  private static final class SearchFieldMetadataIdentity {
+    private final Map<String, Set<SearchableAnnotation.FieldType>> fieldTypes;
+    private final Map<PathSpec, String> fieldPaths;
+
+    private SearchFieldMetadataIdentity(@Nonnull SearchContext searchContext) {
+      this.fieldTypes = searchContext.getSearchableFieldTypes();
+      this.fieldPaths = searchContext.getSearchableFieldPaths();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof SearchFieldMetadataIdentity)) {
+        return false;
+      }
+      SearchFieldMetadataIdentity that = (SearchFieldMetadataIdentity) other;
+      return this.fieldTypes == that.fieldTypes && this.fieldPaths == that.fieldPaths;
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * System.identityHashCode(fieldTypes) + System.identityHashCode(fieldPaths);
+    }
   }
 }

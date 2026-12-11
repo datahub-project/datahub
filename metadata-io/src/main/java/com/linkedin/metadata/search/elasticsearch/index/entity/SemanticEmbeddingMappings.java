@@ -3,12 +3,16 @@ package com.linkedin.metadata.search.elasticsearch.index.entity;
 import com.google.common.collect.ImmutableMap;
 import com.linkedin.metadata.config.search.ModelEmbeddingConfig;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.search.elasticsearch.client.shim.builder.es8.Es8SemanticIndexMapper;
 import com.linkedin.metadata.search.elasticsearch.client.shim.builder.opensearch2.OpenSearch2SemanticIndexMapper;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim.SearchEngineType;
 import com.linkedin.metadata.utils.elasticsearch.shim.SemanticIndexSpec;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -26,6 +30,15 @@ public final class SemanticEmbeddingMappings {
   public static final String RESOLVED_TEXT_SHA256_FIELD = "resolvedTextSha256";
   public static final String SKIP_REASON_FIELD = "skipReason";
   public static final String SKIPPED_AT_FIELD = "skippedAt";
+
+  /**
+   * Root fields that {@code semanticContent} projects into a search document and that only the V2
+   * semantic sidecar (or a V3 index) may hold. A V2 base entity index must never carry them: on
+   * Elasticsearch 8 the dynamic mapping types {@code embeddings} as a {@code dense_vector} under a
+   * plain object and rejects a document with more than one chunk.
+   */
+  public static final List<String> V2_BASE_EXCLUDED_ROOT_FIELDS =
+      List.of(EMBEDDINGS_FIELD, SKIP_REASON_FIELD, SKIPPED_AT_FIELD);
 
   private SemanticEmbeddingMappings() {}
 
@@ -96,6 +109,18 @@ public final class SemanticEmbeddingMappings {
   }
 
   /**
+   * True when any of {@code entitySpecs}, the entity types stored in one V3 index, is enabled for
+   * semantic search. Unlike {@link #isSemanticEnabledV3Index} this does not read the index name, so
+   * it holds when a search group puts several entity types in one index.
+   */
+  public static boolean holdsSemanticEnabledEntity(
+      @Nullable SemanticSearchConfiguration semanticConfig,
+      @Nonnull Collection<EntitySpec> entitySpecs) {
+    return entitySpecs.stream()
+        .anyMatch(spec -> isEnabledForEntity(semanticConfig, spec.getName()));
+  }
+
+  /**
    * OpenSearch (including OS 3) uses index-level {@code knn: true}. Elasticsearch 8/9 reject that
    * setting because {@code dense_vector} handles kNN at the field level.
    */
@@ -114,7 +139,9 @@ public final class SemanticEmbeddingMappings {
         SKIP_REASON_FIELD,
         ImmutableMap.of("type", "keyword"),
         SKIPPED_AT_FIELD,
-        ImmutableMap.of("type", "date"));
+        ImmutableMap.of("type", "date"),
+        "refreshMarker",
+        ImmutableMap.of("type", "object", "enabled", false));
   }
 
   /**
@@ -163,8 +190,20 @@ public final class SemanticEmbeddingMappings {
       Map<String, Object> modelEntryProps =
           new HashMap<>((Map<String, Object>) modelEntry.get("properties"));
       modelEntryProps.put("sourceTextSha256", ImmutableMap.of("type", "keyword"));
+      modelEntryProps.put("vectorState", ImmutableMap.of("type", "keyword"));
+      modelEntryProps.put("workState", ImmutableMap.of("type", "keyword"));
+      modelEntryProps.put("stateReason", ImmutableMap.of("type", "keyword"));
+      modelEntryProps.put("policyVersion", ImmutableMap.of("type", "keyword"));
+      modelEntryProps.put("contentHash", ImmutableMap.of("type", "keyword"));
+      modelEntryProps.put("current", ImmutableMap.of("type", "boolean"));
+      modelEntryProps.put("partial", ImmutableMap.of("type", "boolean"));
+      modelEntryProps.put("dirty", ImmutableMap.of("type", "boolean"));
+      modelEntryProps.put("generatedAt", ImmutableMap.of("type", "date"));
+      modelEntryProps.put("refreshMarker", ImmutableMap.of("type", "object", "enabled", false));
       Map<String, Object> augmentedModelEntry = new HashMap<>(modelEntry);
       augmentedModelEntry.put("properties", modelEntryProps);
+      // Writers retain model metadata in _source; only declared search fields should be indexed.
+      augmentedModelEntry.put("dynamic", false);
 
       modelProperties.put(modelKey, augmentedModelEntry);
     }
@@ -184,20 +223,31 @@ public final class SemanticEmbeddingMappings {
    * for both engines, the configured value may be in either vocabulary — this method normalises it
    * for the target engine in both directions.
    */
+  static String canonicalSpaceType(@Nonnull String spaceType) {
+    String canonical = spaceType.trim().toLowerCase(Locale.ROOT);
+    return switch (canonical) {
+      case "cosinesimil", "cosine", "l2", "l2_norm", "innerproduct", "dotproduct", "dot_product" ->
+          canonical;
+      default ->
+          throw new IllegalArgumentException("Unsupported semantic space type '" + spaceType + "'");
+    };
+  }
+
   static String translateSpaceType(@Nonnull String spaceType, @Nonnull SearchEngineType engine) {
+    String canonical = canonicalSpaceType(spaceType);
     if (usesEs8VectorMappings(engine)) {
-      return switch (spaceType) {
+      return switch (canonical) {
         case "cosinesimil" -> "cosine";
         case "l2" -> "l2_norm";
         case "innerproduct", "dotproduct" -> "dot_product";
-        default -> spaceType;
+        default -> canonical;
       };
     }
-    return switch (spaceType) {
+    return switch (canonical) {
       case "cosine" -> "cosinesimil";
       case "l2_norm" -> "l2";
-      case "dot_product" -> "innerproduct";
-      default -> spaceType;
+      case "dot_product", "dotproduct" -> "innerproduct";
+      default -> canonical;
     };
   }
 }

@@ -17,32 +17,57 @@ import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.datahub.graphql.types.post.PostMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchResult;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstants;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver.Intent;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-@RequiredArgsConstructor
 public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPostsResult>> {
   private static final Integer DEFAULT_START = 0;
   private static final Integer DEFAULT_COUNT = 20;
   private static final String DEFAULT_QUERY = "";
+  private static final String CREATED_FIELD_NAME = "created";
+
+  /** Post audit times Search V3 does not index; their V3 equivalents under {@code _system}. */
+  private static final Map<String, String> V3_AUDIT_TIME_FIELDS =
+      Map.of(
+          LAST_MODIFIED_FIELD_NAME, MappingConstants.SYSTEM_MODIFIED_TIME_FIELD,
+          CREATED_FIELD_NAME, MappingConstants.SYSTEM_CREATED_TIME_FIELD);
 
   private final EntityClient _entityClient;
+  @Nullable private final EntityIndexConfiguration _entityIndexConfiguration;
+
+  public ListPostsResolver(@Nonnull final EntityClient entityClient) {
+    this(entityClient, null);
+  }
+
+  public ListPostsResolver(
+      @Nonnull final EntityClient entityClient,
+      @Nullable final EntityIndexConfiguration entityIndexConfiguration) {
+    _entityClient = entityClient;
+    _entityIndexConfiguration = entityIndexConfiguration;
+  }
 
   @Override
   public CompletableFuture<ListPostsResult> get(final DataFetchingEnvironment environment)
@@ -64,7 +89,13 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
             final List<SortCriterion> sortCriteria =
                 Collections.singletonList(
                     new SortCriterion()
-                        .setField(LAST_MODIFIED_FIELD_NAME)
+                        .setField(
+                            EntitySearchIndexResolver.indexedField(
+                                _entityIndexConfiguration,
+                                context.getOperationContext(),
+                                LAST_MODIFIED_FIELD_NAME,
+                                MappingConstants.SYSTEM_MODIFIED_TIME_FIELD,
+                                Intent.SORT))
                         .setOrder(SortOrder.DESCENDING));
 
             // First, get all Post Urns.
@@ -73,7 +104,7 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
                     context.getOperationContext().withSearchFlags(flags -> flags.setFulltext(true)),
                     POST_ENTITY_NAME,
                     query,
-                    buildFilters(maybeResourceUrn, filters),
+                    buildFilters(context.getOperationContext(), maybeResourceUrn, filters),
                     sortCriteria,
                     start,
                     count);
@@ -93,8 +124,12 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
             result.setStart(gmsResult.getFrom());
             result.setCount(gmsResult.getPageSize());
             result.setTotal(gmsResult.getNumEntities());
+            // batchGetV2 returns an unordered map, so follow the search hits to keep the
+            // lastModified sort.
             result.setPosts(
-                entities.values().stream()
+                gmsResult.getEntities().stream()
+                    .map(entity -> entities.get(entity.getEntity()))
+                    .filter(Objects::nonNull)
                     .map(e -> PostMapper.map(context, e))
                     .collect(Collectors.toList()));
             return result;
@@ -107,7 +142,16 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
   }
 
   @Nullable
-  private Filter buildFilters(@Nullable String maybeResourceUrn, List<AndFilterInput> filters) {
+  private Filter buildFilters(
+      @Nonnull OperationContext opContext,
+      @Nullable final String maybeResourceUrn,
+      @Nonnull final List<AndFilterInput> filters) {
+    filters.forEach(
+        andFilter ->
+            Optional.ofNullable(andFilter.getAnd())
+                .orElse(List.of())
+                .forEach(criterion -> remapAuditTimeField(opContext, criterion)));
+
     // Or between filters provided by the user and the maybeResourceUrn if present
     if (maybeResourceUrn != null) {
       filters.add(
@@ -118,5 +162,16 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
     }
 
     return ResolverUtils.buildFilter(null, filters);
+  }
+
+  /** Search V3 stores post audit times under {@code _system}; V2 keeps the requested field. */
+  private void remapAuditTimeField(
+      @Nonnull OperationContext opContext, @Nonnull final FacetFilterInput criterion) {
+    final String v3Field = V3_AUDIT_TIME_FIELDS.get(criterion.getField());
+    if (v3Field != null) {
+      criterion.setField(
+          EntitySearchIndexResolver.indexedField(
+              _entityIndexConfiguration, opContext, criterion.getField(), v3Field, Intent.FILTER));
+    }
   }
 }

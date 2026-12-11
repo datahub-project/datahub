@@ -3,16 +3,6 @@ Test for validating Kafka Connect configurations end-to-end.
 This test can take any connector config and validate the expected lineage results.
 """
 
-# Initialize JPype with explicit Java 17 path to match command line environment
-try:
-    import jpype
-    import jpype.imports
-
-    if not jpype.isJVMStarted():
-        jpype.startJVM(jpype.getDefaultJVMPath())
-except Exception as e:
-    print(f"JPype initialization failed: {e}")
-
 from typing import Dict, List
 from unittest.mock import Mock
 
@@ -24,6 +14,7 @@ from datahub.ingestion.source.kafka_connect.common import (
     get_dataset_name,
     has_three_level_hierarchy,
 )
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
 from datahub.ingestion.source.kafka_connect.source_connectors import (
     ConfluentJDBCSourceConnector,
 )
@@ -287,7 +278,7 @@ class TestConnectorConfigValidation:
 
             # Apply regex transformation
             try:
-                from java.util.regex import Pattern
+                Pattern = java_pattern_class()
 
                 pattern = Pattern.compile(transform_regex)
                 matcher = pattern.matcher(original_topic)

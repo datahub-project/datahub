@@ -2,7 +2,9 @@ package com.linkedin.gms.factory.entity;
 
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.entity.DeleteEntityService;
+import com.linkedin.metadata.entity.DependentEntityCleanup;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.GraphReferenceOverLimit;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.metadata.service.async.delete.ReliableHardDelete;
@@ -11,6 +13,7 @@ import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -45,7 +48,11 @@ public class ReliableHardDeleteFactory {
       @Qualifier("deleteEntityService") final DeleteEntityService deleteEntityService,
       @Qualifier("timeseriesAspectService") final TimeseriesAspectService timeseriesAspectService,
       @Qualifier("reliableHardDelete") final ReliableHardDelete reliableHardDelete,
-      final ObjectProvider<HardDeleteDispatcher> dispatcher) {
+      final ObjectProvider<HardDeleteDispatcher> dispatcher,
+      @Value("${hardDelete.graph-reference-cleanup-limit:100}")
+          final int graphReferenceCleanupLimit,
+      @Value("${hardDelete.graph-reference-over-limit:SKIP}") final String graphReferenceOverLimit,
+      final ObjectProvider<DependentEntityCleanup> dependentCleanups) {
     final HardDeleteDispatcher resolvedDispatcher = dispatcher.getIfAvailable();
     if (resolvedDispatcher != null) {
       log.info(
@@ -63,6 +70,10 @@ public class ReliableHardDeleteFactory {
         deleteEntityService,
         timeseriesAspectService,
         reliableHardDelete,
-        resolvedDispatcher);
+        resolvedDispatcher,
+        graphReferenceCleanupLimit,
+        GraphReferenceOverLimit.parse(graphReferenceOverLimit),
+        // Resolved at each delete, so a cleanup bean may itself depend on this service.
+        () -> dependentCleanups.orderedStream().toList());
   }
 }

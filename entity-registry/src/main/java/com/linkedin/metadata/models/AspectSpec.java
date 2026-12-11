@@ -1,6 +1,7 @@
 package com.linkedin.metadata.models;
 
 import com.linkedin.data.DataMap;
+import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.metadata.models.annotation.AspectAnnotation;
@@ -8,8 +9,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.Setter;
@@ -233,6 +236,74 @@ public class AspectSpec {
       _timeseriesFieldCollectionSpecsList = list;
     }
     return list;
+  }
+
+  /**
+   * Returns a copy of this aspect with the {@code @Relationship} and {@code @UrnValidation} specs
+   * at the replacements' paths swapped in. A {@code null} replacement keeps that spec. Search and
+   * other field specs are shared with this instance.
+   */
+  @Nonnull
+  public AspectSpec withUrnFieldSpecs(
+      @Nullable final RelationshipFieldSpec relationship,
+      @Nullable final UrnValidationFieldSpec urnValidation) {
+    List<RelationshipFieldSpec> relationships =
+        replaceAtPath(
+            getRelationshipFieldSpecs(),
+            relationship,
+            RelationshipFieldSpec::getPath,
+            "@Relationship");
+    List<UrnValidationFieldSpec> urnValidations =
+        replaceAtPath(
+            new ArrayList<>(getUrnValidationFieldSpecMap().values()),
+            urnValidation,
+            UrnValidationFieldSpec::getPath,
+            "@UrnValidation");
+    AspectSpec copy =
+        new AspectSpec(
+            _aspectAnnotation,
+            getSearchableFieldSpecs(),
+            getSearchScoreFieldSpecs(),
+            relationships,
+            getTimeseriesFieldSpecs(),
+            getTimeseriesFieldCollectionSpecs(),
+            getSearchableRefFieldSpecs(),
+            urnValidations,
+            _schema,
+            _aspectClass);
+    copy.setRegistryName(registryName);
+    copy.setRegistryVersion(registryVersion);
+    return copy;
+  }
+
+  private <T> List<T> replaceAtPath(
+      @Nonnull final List<T> specs,
+      @Nullable final T replacement,
+      @Nonnull final Function<T, PathSpec> pathOf,
+      @Nonnull final String annotationName) {
+    if (replacement == null) {
+      return specs;
+    }
+    List<T> updated = new ArrayList<>();
+    boolean replaced = false;
+    for (T spec : specs) {
+      if (pathOf.apply(spec).equals(pathOf.apply(replacement))) {
+        updated.add(replacement);
+        replaced = true;
+      } else {
+        updated.add(spec);
+      }
+    }
+    if (!replaced) {
+      throw new IllegalArgumentException(
+          "No "
+              + annotationName
+              + " field at "
+              + pathOf.apply(replacement)
+              + " on aspect "
+              + getName());
+    }
+    return updated;
   }
 
   public RecordDataSchema getPegasusSchema() {

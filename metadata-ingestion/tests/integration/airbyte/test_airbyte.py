@@ -9,8 +9,6 @@ import time_machine
 
 from datahub.testing import mce_helpers
 from tests.integration.airbyte.airbyte_test_setup import (  # type: ignore[import-untyped]
-    AIRBYTE_API_PORT,
-    AIRBYTE_CHART_VERSION,
     BASIC_AUTH_PASSWORD,
     BASIC_AUTH_USERNAME,
     cleanup_airbyte,
@@ -18,16 +16,22 @@ from tests.integration.airbyte.airbyte_test_setup import (  # type: ignore[impor
     get_airbyte_credentials,
     init_test_data,
     install_abctl,
+    install_airbyte,
     is_mysql_ready,
     is_postgres_ready,
     setup_airbyte_connections,
     wait_for_airbyte_ready,
+    wait_for_workspace,
 )
 from tests.test_helpers.click_helpers import run_datahub_cmd
 
 pytestmark = pytest.mark.integration_batch_5
 
 FROZEN_TIME = "2023-10-15 07:00:00"
+
+AIRBYTE_READY_TIMEOUT_SECONDS = 300
+DB_READY_ATTEMPTS = 30
+DB_READY_POLL_SECONDS = 2
 
 
 @pytest.fixture(scope="module")
@@ -120,73 +124,49 @@ def airbyte_service(
     except Exception as e:
         print(f"Status check failed: {e}, proceeding with install...")
 
-    print("\nInstalling Airbyte with abctl...")
-    install_cmd = [
-        str(abctl_path),
-        "local",
-        "install",
-        "--chart-version",
-        AIRBYTE_CHART_VERSION,
-        "--port",
-        str(AIRBYTE_API_PORT),
-        "--no-browser",
-        "--insecure-cookies",
-    ]
-
+    # Teardown also runs when setup fails part-way, so a failed setup does not
+    # leave the Airbyte deployment running.
     try:
-        result = subprocess.run(
-            install_cmd,
-            cwd=test_resources_dir,
-            capture_output=True,
-            text=True,
-            timeout=600,
+        install_airbyte(abctl_path, test_resources_dir)
+
+        # Credentials must be fetched BEFORE onboarding so the onboarding call can authenticate.
+        get_airbyte_credentials(abctl_path, test_resources_dir)
+
+        # After onboarding, poll until it has taken effect instead of waiting a fixed time.
+        if complete_airbyte_onboarding():
+            ready = wait_for_workspace(AIRBYTE_READY_TIMEOUT_SECONDS)
+        else:
+            ready = wait_for_airbyte_ready(timeout=AIRBYTE_READY_TIMEOUT_SECONDS)
+        if not ready:
+            raise RuntimeError("Airbyte failed to become ready")
+
+        # Airbyte schema discovery only finds tables present at connection-creation time,
+        # so we have to confirm the source databases are populated before we register them.
+        # Right after the install the runner is busy starting Airbyte's pods, so
+        # `docker exec` health checks can be slow for a while.
+        print(
+            "\nVerifying test databases have data before creating Airbyte connections..."
         )
+        for _attempt in range(DB_READY_ATTEMPTS):
+            if is_postgres_ready("test-postgres") and is_mysql_ready("test-mysql"):
+                print("Databases are ready")
+                break
+            time.sleep(DB_READY_POLL_SECONDS)
+        else:
+            raise RuntimeError("Test databases not ready after data initialization")
 
-        if result.returncode != 0:
-            print(f"abctl install failed: {result.stderr}")
-            raise RuntimeError("Failed to install Airbyte")
+        setup_airbyte_connections(test_resources_dir)
 
-        print("Airbyte installation completed")
+        print("\n" + "=" * 80)
+        print("AIRBYTE SETUP COMPLETE - STARTING TESTS")
+        print("=" * 80 + "\n")
 
-    except subprocess.TimeoutExpired as e:
-        raise RuntimeError("abctl install timed out") from e
-
-    # Credentials must be fetched BEFORE onboarding so the onboarding call can authenticate.
-    get_airbyte_credentials(abctl_path, test_resources_dir)
-
-    onboarding_succeeded = complete_airbyte_onboarding()
-
-    if onboarding_succeeded:
-        print("Waiting 15 seconds for Airbyte to process onboarding...")
-        time.sleep(15)
-        print("Onboarding completed - API is ready")
-    elif not wait_for_airbyte_ready(timeout=300):
-        raise RuntimeError("Airbyte failed to become ready")
-
-    # Airbyte schema discovery only finds tables present at connection-creation time,
-    # so we have to confirm the source databases are populated before we register them.
-    print("\nVerifying test databases have data before creating Airbyte connections...")
-    max_verify_attempts = 10
-    for _attempt in range(max_verify_attempts):
-        if is_postgres_ready("test-postgres") and is_mysql_ready("test-mysql"):
-            print("Databases are ready")
-            break
-        time.sleep(2)
-    else:
-        raise RuntimeError("Test databases not ready after data initialization")
-
-    setup_airbyte_connections(test_resources_dir)
-
-    print("\n" + "=" * 80)
-    print("AIRBYTE SETUP COMPLETE - STARTING TESTS")
-    print("=" * 80 + "\n")
-
-    yield
-
-    print("\n" + "=" * 80)
-    print("CLEANING UP AIRBYTE")
-    print("=" * 80)
-    cleanup_airbyte(abctl_path, test_resources_dir)
+        yield
+    finally:
+        print("\n" + "=" * 80)
+        print("CLEANING UP AIRBYTE")
+        print("=" * 80)
+        cleanup_airbyte(abctl_path, test_resources_dir)
 
 
 @time_machine.travel(FROZEN_TIME)

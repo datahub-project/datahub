@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.*;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.Api;
 import com.linkedin.datahub.graphql.generated.Application;
 import com.linkedin.datahub.graphql.generated.Assertion;
@@ -13,6 +14,7 @@ import com.linkedin.datahub.graphql.generated.Container;
 import com.linkedin.datahub.graphql.generated.CorpGroup;
 import com.linkedin.datahub.graphql.generated.CorpUser;
 import com.linkedin.datahub.graphql.generated.Dashboard;
+import com.linkedin.datahub.graphql.generated.DataContract;
 import com.linkedin.datahub.graphql.generated.DataFlow;
 import com.linkedin.datahub.graphql.generated.DataHubPageModule;
 import com.linkedin.datahub.graphql.generated.DataHubPageTemplate;
@@ -31,6 +33,7 @@ import com.linkedin.datahub.graphql.generated.ERModelRelationship;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.Form;
+import com.linkedin.datahub.graphql.generated.GenericEntity;
 import com.linkedin.datahub.graphql.generated.GlossaryNode;
 import com.linkedin.datahub.graphql.generated.GlossaryTerm;
 import com.linkedin.datahub.graphql.generated.MLFeature;
@@ -43,6 +46,7 @@ import com.linkedin.datahub.graphql.generated.Notebook;
 import com.linkedin.datahub.graphql.generated.OwnershipTypeEntity;
 import com.linkedin.datahub.graphql.generated.Post;
 import com.linkedin.datahub.graphql.generated.QueryEntity;
+import com.linkedin.datahub.graphql.generated.Repository;
 import com.linkedin.datahub.graphql.generated.Restricted;
 import com.linkedin.datahub.graphql.generated.Role;
 import com.linkedin.datahub.graphql.generated.SchemaFieldEntity;
@@ -51,7 +55,11 @@ import com.linkedin.datahub.graphql.generated.StructuredPropertyEntity;
 import com.linkedin.datahub.graphql.generated.Tag;
 import com.linkedin.datahub.graphql.generated.Test;
 import com.linkedin.datahub.graphql.generated.VersionSet;
+import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.PartialEntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -216,6 +224,10 @@ public class UrnToEntityMapper implements ModelMapper<com.linkedin.common.urn.Ur
       ((OwnershipTypeEntity) partialEntity).setUrn(input.toString());
       ((OwnershipTypeEntity) partialEntity).setType(EntityType.CUSTOM_OWNERSHIP_TYPE);
     }
+    if (input.getEntityType().equals(CUSTOM_FABRIC_TYPE_ENTITY_NAME)) {
+      partialEntity =
+          com.linkedin.datahub.graphql.types.customfabrictype.CustomFabricTypeMapper.fromUrn(input);
+    }
     if (input.getEntityType().equals(STRUCTURED_PROPERTY_ENTITY_NAME)) {
       partialEntity = new StructuredPropertyEntity();
       ((StructuredPropertyEntity) partialEntity).setUrn(input.toString());
@@ -266,6 +278,11 @@ public class UrnToEntityMapper implements ModelMapper<com.linkedin.common.urn.Ur
       ((Api) partialEntity).setUrn(input.toString());
       ((Api) partialEntity).setType(EntityType.API);
     }
+    if (input.getEntityType().equals(REPOSITORY_ENTITY_NAME)) {
+      partialEntity = new Repository();
+      ((Repository) partialEntity).setUrn(input.toString());
+      ((Repository) partialEntity).setType(EntityType.REPOSITORY);
+    }
     if (input.getEntityType().equals(DATAHUB_PAGE_TEMPLATE_ENTITY_NAME)) {
       partialEntity = new DataHubPageTemplate();
       ((DataHubPageTemplate) partialEntity).setUrn(input.toString());
@@ -275,6 +292,11 @@ public class UrnToEntityMapper implements ModelMapper<com.linkedin.common.urn.Ur
       partialEntity = new DataHubPageModule();
       ((DataHubPageModule) partialEntity).setUrn(input.toString());
       ((DataHubPageModule) partialEntity).setType(EntityType.DATAHUB_PAGE_MODULE);
+    }
+    if (input.getEntityType().equals(DATA_CONTRACT_ENTITY_NAME)) {
+      partialEntity = new DataContract();
+      ((DataContract) partialEntity).setUrn(input.toString());
+      ((DataContract) partialEntity).setType(EntityType.DATA_CONTRACT);
     }
     if (input.getEntityType().equals(DOCUMENT_ENTITY_NAME)) {
       partialEntity = new Document();
@@ -291,6 +313,58 @@ public class UrnToEntityMapper implements ModelMapper<com.linkedin.common.urn.Ur
       ((SemanticModel) partialEntity).setUrn(input.toString());
       ((SemanticModel) partialEntity).setType(EntityType.SEMANTIC_MODEL);
     }
+    if (partialEntity == null) {
+      // An entity type a model plugin defines has no typed GraphQL schema. Stock types GraphQL
+      // doesn't model still map to null.
+      final EntitySpec spec = pluginDefinedSpec(context, input.getEntityType());
+      if (spec != null) {
+        partialEntity =
+            GenericEntity.builder()
+                .setUrn(input.toString())
+                .setType(EntityType.OTHER)
+                .setEntityName(spec.getName())
+                .build();
+      }
+    }
     return partialEntity;
+  }
+
+  /**
+   * The spec of an entity type a model plugin defines, or null. A plugin's new entity types stay
+   * {@link PartialEntitySpec}s in the merged registry; stock types, including ones a plugin extends
+   * with aspects, are full specs.
+   */
+  @Nullable
+  private static EntitySpec pluginDefinedSpec(
+      @Nullable final QueryContext context, @Nonnull final String entityName) {
+    final EntityRegistry registry =
+        context == null || context.getOperationContext() == null
+            ? null
+            : context.getOperationContext().getEntityRegistry();
+    return registry == null
+        ? null
+        : registry
+            .findEntitySpec(entityName)
+            .filter(PartialEntitySpec.class::isInstance)
+            .orElse(null);
+  }
+
+  /**
+   * The registry name of an entity type GraphQL can return, given by name in {@code
+   * entityTypeNames}: a type with an {@link EntityType} value, or one a model plugin defines
+   * (mapped to {@link GenericEntity}). Rejects any other name, including stock types GraphQL
+   * doesn't model, whose hits would map to null.
+   */
+  @Nonnull
+  public static String graphQLEntityName(
+      @Nonnull final EntityRegistry registry, @Nonnull final String entityName) {
+    return registry
+        .findEntitySpec(entityName)
+        .filter(
+            spec ->
+                spec instanceof PartialEntitySpec
+                    || EntityTypeMapper.getType(spec.getName()) != EntityType.OTHER)
+        .map(EntitySpec::getName)
+        .orElseThrow(() -> new ValidationException("Unsupported entity type name: " + entityName));
   }
 }

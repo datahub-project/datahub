@@ -57,6 +57,11 @@ class SQLSourceReport(
     DetailedProfilerReportMixin,
 ):
     tables_scanned: int = 0
+    # Tables, views and procedures skipped one by one because the database
+    # connection dropped and could not be re-opened; see
+    # SQLAlchemySource.recover_lost_connection. Objects in a schema step that was
+    # skipped as a whole (for example all of a schema's views) are not counted.
+    objects_skipped_after_connection_loss: int = 0
     views_scanned: int = 0
     entities_profiled: int = 0
     filtered: LossyList[str] = field(default_factory=LossyList)
@@ -97,6 +102,11 @@ class SQLSourceReport(
     usage_references_suppressed_as_temp_sample: LossyList[str] = field(
         default_factory=LossyList
     )
+
+    # Partitions dropped by a source's _get_table_names override (e.g. Postgres
+    # with include_table_partitions disabled). The parent table is still ingested.
+    num_table_partitions_skipped: int = 0
+    table_partitions_skipped: LossyList[str] = field(default_factory=LossyList)
 
     def report_entity_scanned(self, name: str, ent_type: str = "table") -> None:
         """

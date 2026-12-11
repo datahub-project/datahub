@@ -3,9 +3,12 @@ package com.datahub.authentication.token;
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
 import com.datahub.authentication.Authentication;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import io.datahubproject.metadata.context.ActorContext;
+import io.datahubproject.metadata.context.ActorContext.InactiveReason;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtBuilder;
@@ -19,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -164,24 +168,60 @@ public class StatelessTokenService {
 
   /** Validates that the actor is active using the OperationContext's built-in validation */
   private void validateActor(@Nonnull final String actorId) throws TokenException {
+    final AspectRetriever aspectRetriever;
+    final Authentication authentication;
     try {
-      AspectRetriever aspectRetriever = systemOperationContext.getAspectRetriever();
-      ActorContext actorContext =
-          ActorContext.builder()
-              .authentication(new Authentication(new Actor(ActorType.USER, actorId), ""))
-              .enforceExistenceEnabled(true)
-              .build();
-
-      // Use the existing isActive check from ActorContext
-      if (!actorContext.isActive(systemOperationContext, aspectRetriever)) {
-        throw new TokenException("Actor is not active");
-      }
-    } catch (Exception e) {
-      if (e instanceof TokenException) {
-        throw (TokenException) e;
-      }
+      final Actor actor = new Actor(ActorType.USER, actorId);
+      // Fail a malformed actor id here, as an invalid token, before any store read.
+      UrnUtils.getUrn(actor.toUrnStr());
+      aspectRetriever = systemOperationContext.getAspectRetriever();
+      authentication = new Authentication(actor, "");
+    } catch (RuntimeException e) {
       throw new TokenException("Failed to validate actor status", e);
     }
+
+    Optional<InactiveReason> inactiveReason;
+    try {
+      inactiveReason = inactiveReason(authentication, systemOperationContext, aspectRetriever);
+      if (inactiveReason.filter(InactiveReason.NOT_FOUND::equals).isPresent()) {
+        // A user created moments ago may not be visible to a replica or cached read yet, and a
+        // token can be issued right after the create. Confirm against the primary store before
+        // refusing a validly signed token for a user that does not exist.
+        inactiveReason =
+            inactiveReason(
+                authentication,
+                systemOperationContext.withReadPreference(ReadPreference.PRIMARY),
+                aspectRetriever);
+      }
+    } catch (RuntimeException e) {
+      if (TokenStoreFailures.isStoreUnavailable(e)) {
+        // The actor's status could not be read, which says nothing about the token itself.
+        throw new TokenStoreUnavailableException(
+            "Failed to validate DataHub token: Unable to load actor status from store", e);
+      }
+      // Anything else (for example a corrupt status aspect) will not clear on retry.
+      throw new TokenException("Failed to validate actor status", e);
+    }
+    if (inactiveReason.isPresent()) {
+      if (inactiveReason.get() == InactiveReason.NOT_FOUND) {
+        throw new ActorNotFoundException("Actor is not active");
+      }
+      throw new ActorNotActiveException("Actor is not active");
+    }
+  }
+
+  /**
+   * A new {@link ActorContext} per call: it memoizes its result, which a re-read must not reuse.
+   */
+  private static Optional<InactiveReason> inactiveReason(
+      @Nonnull final Authentication authentication,
+      @Nonnull final OperationContext opContext,
+      @Nonnull final AspectRetriever aspectRetriever) {
+    return ActorContext.builder()
+        .authentication(authentication)
+        .enforceExistenceEnabled(true)
+        .build()
+        .inactiveReason(opContext, aspectRetriever);
   }
 
   private void validateTokenAlgorithm(final String algorithm) throws TokenException {

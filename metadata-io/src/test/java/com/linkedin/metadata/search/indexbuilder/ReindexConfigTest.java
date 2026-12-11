@@ -8,12 +8,16 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.collect.ImmutableMap;
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.Es8SearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import java.util.*;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.opensearch.common.settings.Settings;
 import org.testng.Assert;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -24,6 +28,11 @@ public class ReindexConfigTest {
   private static final String PROPERTIES_KEY = "properties";
   private static final String TYPE_KEY = "type";
   private static final String IGNORE_ABOVE_KEY = "ignore_above";
+
+  @BeforeMethod
+  public void tolerateUnknownDataByDefault() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+  }
 
   private static SearchClientShim<?> es8SettingsComparisonShim() {
     SearchClientShim<?> shim = mock(SearchClientShim.class);
@@ -43,6 +52,11 @@ public class ReindexConfigTest {
   @BeforeMethod
   void setUp() {
     // Reset any static state if needed
+  }
+
+  @AfterMethod
+  void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
   }
 
   @Test
@@ -202,6 +216,239 @@ public class ReindexConfigTest {
   }
 
   @Test
+  void testNewEmbeddingProfileKeyIsAppliedInPlace() {
+    Map<String, Object> modelA = embeddingModelMapping("knn_vector");
+    Map<String, Object> current = embeddingMappings(Map.of("model_a", modelA));
+    Map<String, Object> target =
+        embeddingMappings(
+            Map.of("model_a", modelA, "model_b", embeddingModelMapping("knn_vector")));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertTrue(config.requiresApplyMappings());
+    Assert.assertTrue(config.isPureMappingsAddition());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  @Test
+  void testClosingModelEntriesOfAnExistingSidecarIsAppliedInPlace() {
+    // A V2 sidecar built before its model entries were closed carries no dynamic parameter on
+    // them. Closing them is applied in place; it must not reindex every existing sidecar.
+    Map<String, Object> fields = Map.of("sourceTextSha256", Map.of(TYPE_KEY, "keyword"));
+    Map<String, Object> current = sidecarMappings(Map.of(PROPERTIES_KEY, fields));
+    Map<String, Object> target = sidecarMappings(Map.of("dynamic", false, PROPERTIES_KEY, fields));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertTrue(config.requiresApplyMappings());
+    Assert.assertTrue(config.isPureMappingsAddition());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  private static Map<String, Object> sidecarMappings(Map<String, Object> modelEntry) {
+    return Map.of(
+        PROPERTIES_KEY,
+        Map.of("embeddings", Map.of(PROPERTIES_KEY, Map.of("model_a", modelEntry))));
+  }
+
+  @Test
+  void testNewEmbeddingProfileKeyOnV3RequiresReindexAndBackfill() {
+    Map<String, Object> modelA = embeddingModelMapping("knn_vector");
+    Map<String, Object> current = embeddingMappings(Map.of("model_a", modelA));
+    Map<String, Object> target =
+        embeddingMappings(
+            Map.of("model_a", modelA, "model_b", embeddingModelMapping("knn_vector")));
+
+    ReindexConfig rebuilt = embeddingReindexConfig("datasetindex_v3", current, target, true);
+    Assert.assertTrue(rebuilt.requiresApplyMappings());
+    Assert.assertFalse(rebuilt.isPureMappingsAddition());
+    Assert.assertTrue(rebuilt.requiresReindex());
+    Assert.assertTrue(rebuilt.requiresDataBackfill());
+
+    ReindexConfig held = embeddingReindexConfig("datasetindex_v3", current, target, false);
+    Assert.assertFalse(held.isPureMappingsAddition());
+    Assert.assertFalse(held.requiresReindex());
+    Assert.assertTrue(held.requiresDataBackfill());
+  }
+
+  @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsRequiresReindex() {
+    ReindexConfig rebuilt =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), true);
+
+    Assert.assertTrue(rebuilt.hasLeakedSemanticFields());
+    Assert.assertTrue(rebuilt.requiresReindex());
+    Assert.assertTrue(rebuilt.requiresApplyMappings());
+    // The target is unchanged, so only the marker lets a completed row see this as new work.
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertNotEquals(rebuilt.targetStateHash(), clean.targetStateHash());
+  }
+
+  @Test
+  void testV2BaseIndexHoldingSemanticOnlyFieldsWaitsForTheReindexFlag() {
+    ReindexConfig held =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), baseMappings(), false);
+
+    Assert.assertTrue(held.hasLeakedSemanticFields());
+    Assert.assertFalse(held.requiresReindex());
+  }
+
+  @Test
+  void testSemanticSidecarAndCleanOrDeclaringIndicesDoNotReindexForSemanticFields() {
+    ReindexConfig sidecar =
+        embeddingReindexConfig(
+            "datasetindex_v2_semantic", leakedBaseMappings(), baseMappings(), true);
+    Assert.assertFalse(sidecar.hasLeakedSemanticFields());
+    Assert.assertFalse(sidecar.requiresReindex());
+
+    ReindexConfig clean =
+        embeddingReindexConfig("datasetindex_v2", baseMappings(), baseMappings(), true);
+    Assert.assertFalse(clean.hasLeakedSemanticFields());
+    Assert.assertFalse(clean.requiresReindex());
+
+    ReindexConfig declared =
+        embeddingReindexConfig("datasetindex_v2", leakedBaseMappings(), leakedBaseMappings(), true);
+    Assert.assertFalse(declared.hasLeakedSemanticFields());
+    Assert.assertFalse(declared.requiresReindex());
+  }
+
+  private static Map<String, Object> baseMappings() {
+    Map<String, Object> properties = new HashMap<>();
+    properties.put("name", Map.of(TYPE_KEY, "keyword"));
+    return new HashMap<>(Map.of(PROPERTIES_KEY, properties));
+  }
+
+  /** A V2 base index as Elasticsearch 8 maps leaked vectors dynamically. */
+  private static Map<String, Object> leakedBaseMappings() {
+    Map<String, Object> mappings = baseMappings();
+    @SuppressWarnings("unchecked")
+    Map<String, Object> properties = (Map<String, Object>) mappings.get(PROPERTIES_KEY);
+    properties.put(
+        "embeddings",
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "model_a",
+                Map.of(
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "chunks",
+                        Map.of(
+                            PROPERTIES_KEY,
+                            Map.of("vector", Map.of(TYPE_KEY, "dense_vector"))))))));
+    properties.put("skipReason", Map.of(TYPE_KEY, "keyword"));
+    return mappings;
+  }
+
+  @Test
+  void testNewProfileKeyWithAGeneratedAtTypeChangeReindexes() {
+    // An index built when generatedAt was dynamically mapped as long reindexes to the declared
+    // date. The new profile key rides on that reindex, but is never what forces it.
+    Map<String, Object> modelA =
+        Map.of(
+            "dynamic",
+            false,
+            PROPERTIES_KEY,
+            Map.of(
+                "vector",
+                Map.of(TYPE_KEY, "knn_vector", "dimension", 8),
+                "generatedAt",
+                Map.of(TYPE_KEY, "long")));
+    Map<String, Object> targetModelA =
+        Map.of(
+            "dynamic",
+            false,
+            PROPERTIES_KEY,
+            Map.of(
+                "vector",
+                Map.of(TYPE_KEY, "knn_vector", "dimension", 8),
+                "generatedAt",
+                Map.of(TYPE_KEY, "date")));
+
+    ReindexConfig keyOnly =
+        embeddingReindexConfig(
+            TEST_INDEX_NAME,
+            embeddingMappings(Map.of("model_a", modelA)),
+            embeddingMappings(
+                Map.of("model_a", modelA, "model_b", embeddingModelMapping("knn_vector"))),
+            true);
+    ReindexConfig withTypeChange =
+        embeddingReindexConfig(
+            TEST_INDEX_NAME,
+            embeddingMappings(Map.of("model_a", modelA)),
+            embeddingMappings(
+                Map.of("model_a", targetModelA, "model_b", embeddingModelMapping("knn_vector"))),
+            true);
+
+    Assert.assertFalse(keyOnly.requiresReindex());
+    Assert.assertTrue(withTypeChange.requiresReindex());
+  }
+
+  @Test
+  void testChangedEmbeddingVectorTypeReindexes() {
+    Map<String, Object> current =
+        embeddingMappings(Map.of("model_a", embeddingModelMapping("knn_vector")));
+    Map<String, Object> target =
+        embeddingMappings(Map.of("model_a", embeddingModelMapping("keyword")));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertFalse(config.isPureMappingsAddition());
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  // Mirrors V3EmbeddingMappings.explicit: dynamic false on the embeddings object, each model, and
+  // chunks. Production indices always carry this shape, so the in-place cases must use it too.
+  private static Map<String, Object> embeddingModelMapping(String vectorType) {
+    return Map.of(
+        "dynamic",
+        false,
+        PROPERTIES_KEY,
+        Map.of(
+            "vector",
+            Map.of(TYPE_KEY, vectorType, "dimension", 8),
+            "sourceTextSha256",
+            Map.of(TYPE_KEY, "keyword"),
+            "chunks",
+            Map.of(
+                TYPE_KEY,
+                "nested",
+                "dynamic",
+                false,
+                PROPERTIES_KEY,
+                Map.of("vector", Map.of(TYPE_KEY, vectorType, "dimension", 8)))));
+  }
+
+  private static Map<String, Object> embeddingMappings(Map<String, Object> models) {
+    Map<String, Object> mappings = new HashMap<>();
+    mappings.put(
+        PROPERTIES_KEY,
+        Map.of(
+            "resolvedTextSha256",
+            Map.of(TYPE_KEY, "keyword"),
+            "embeddings",
+            Map.of("dynamic", false, PROPERTIES_KEY, models)));
+    return mappings;
+  }
+
+  private static ReindexConfig embeddingReindexConfig(
+      String indexName,
+      Map<String, Object> currentMappings,
+      Map<String, Object> targetMappings,
+      boolean enableIndexMappingsReindex) {
+    return ReindexConfig.builder()
+        .name(indexName)
+        .exists(true)
+        .currentMappings(currentMappings)
+        .targetMappings(targetMappings)
+        .currentSettings(Settings.EMPTY)
+        .targetSettings(new HashMap<>())
+        .enableIndexMappingsReindex(enableIndexMappingsReindex)
+        .build();
+  }
+
+  @Test
   void testPureMappingsAddition() {
     // Arrange
     Map<String, Object> currentMappings = createBasicMappings();
@@ -231,6 +478,141 @@ public class ReindexConfigTest {
     Assert.assertTrue(config.requiresApplyMappings());
     Assert.assertTrue(config.isPureMappingsAddition());
     Assert.assertFalse(config.requiresReindex()); // Pure addition should not require reindex
+  }
+
+  @Test
+  void testNestedFieldsOnlyInCurrentMappingDoNotRequireReindex() {
+    // After a rollback the live index was built by a newer version whose mapping is a superset,
+    // e.g. extra aspects under a nested object such as _aspects. They need no reindex here.
+    Map<String, Object> target =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of("status", Map.of("type", "keyword")))));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "status", Map.of("type", "keyword"),
+                        "aspectFromNewerBuild", Map.of("type", "keyword")))));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertFalse(config.requiresApplyMappings());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  @Test
+  void testStrictHandlingComparesNestedFieldsOnlyInCurrentMapping() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    Map<String, Object> target =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of("status", Map.of("type", "keyword")))));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "status", Map.of("type", "keyword"),
+                        "aspectFromNewerBuild", Map.of("type", "keyword")))));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertTrue(config.requiresApplyMappings());
+  }
+
+  @Test
+  void testObjectChangedToKeywordStillRequiresReindex() {
+    // Pruning only drops field definitions the target lacks; a field the target now types
+    // differently (an object turned keyword) is still a change that needs a reindex.
+    Map<String, Object> target =
+        Map.of(PROPERTIES_KEY, Map.of("changed_field", Map.of("type", "keyword")));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "changed_field",
+                Map.of(
+                    "type", "object", PROPERTIES_KEY, Map.of("child", Map.of("type", "keyword")))));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  @Test
+  void testRemovedFieldParameterStillRequiresReindex() {
+    // Only whole field definitions missing from the target are ignored; a parameter removed from
+    // a field both have is still a change.
+    Map<String, Object> target =
+        Map.of(PROPERTIES_KEY, Map.of("existing_field", Map.of("type", "keyword")));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of("existing_field", Map.of("type", "keyword", IGNORE_ABOVE_KEY, 256)));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertTrue(config.requiresReindex());
   }
 
   @Test
@@ -1104,6 +1486,27 @@ public class ReindexConfigTest {
     Assert.assertTrue(config.hasRemovedStructuredProperty());
     Assert.assertFalse(config.hasNewStructuredProperty());
     Assert.assertTrue(config.requiresReindex()); // Removal requires reindex
+  }
+
+  @Test
+  void testTargetWithoutStructuredPropertiesContainerRemovesNoProperty() {
+    // LoadIndices builds configs from empty targets only to manage index settings.
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(
+                createMappingsWithStructuredProperties(
+                    ImmutableMap.of("prop1", ImmutableMap.of("type", "text"))))
+            .targetMappings(new HashMap<>())
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .enableStructuredPropertiesReindex(true)
+            .build();
+
+    Assert.assertFalse(config.hasRemovedStructuredProperty());
+    Assert.assertFalse(config.requiresReindex());
   }
 
   @Test
@@ -2447,5 +2850,379 @@ public class ReindexConfigTest {
     Assert.assertFalse(config.isInPlaceMappingParameterUpdate());
     Assert.assertFalse(config.requiresMappingReconciliation());
     Assert.assertFalse(config.requiresReindex());
+  }
+
+  // Versioned structured properties as each side really sees them: the mappings builder emits the
+  // field under one dotted key, Elasticsearch returns it as nested objects under "properties".
+  private static final String VERSIONED_NAME = "logicalDatasetBusinessName";
+  private static final String VERSION = "10000000000000";
+  private static final Map<String, Object> KEYWORD_FIELD =
+      ImmutableMap.of(
+          "type", "keyword",
+          "normalizer", "keyword_normalizer",
+          "fields", ImmutableMap.of("keyword", ImmutableMap.of("type", "keyword")));
+
+  private static Map<String, Object> builderVersionedMappings(
+      String name, Map<String, Object> field) {
+    return structuredPropertyContainer(
+        ImmutableMap.of(String.join(".", "_versioned", name, VERSION, "string"), field));
+  }
+
+  private static Map<String, Object> elasticsearchVersionedMappings(
+      String name, Map<String, Object> field) {
+    return structuredPropertyContainer(
+        ImmutableMap.of(
+            "_versioned",
+            ImmutableMap.of(
+                "properties",
+                ImmutableMap.of(
+                    name,
+                    ImmutableMap.of(
+                        "properties",
+                        ImmutableMap.of(
+                            VERSION,
+                            ImmutableMap.of("properties", ImmutableMap.of("string", field))))))));
+  }
+
+  private static Map<String, Object> structuredPropertyContainer(Map<String, Object> properties) {
+    return ImmutableMap.of(
+        "properties",
+        ImmutableMap.of(
+            STRUCTURED_PROPERTY_MAPPING_FIELD,
+            ImmutableMap.of("type", "object", "dynamic", false, "properties", properties)));
+  }
+
+  private static ReindexConfig versionedConfig(
+      Map<String, Object> currentMappings, Map<String, Object> targetMappings) {
+    return ReindexConfig.builder()
+        .name(TEST_INDEX_NAME)
+        .exists(true)
+        .currentMappings(currentMappings)
+        .targetMappings(targetMappings)
+        .currentSettings(Settings.EMPTY)
+        .targetSettings(new HashMap<>())
+        .enableIndexMappingsReindex(true)
+        .enableStructuredPropertiesReindex(true)
+        .enableStructuredPropertyTypeMismatchReindex(true)
+        .enableStructuredPropertyCopyToMismatchReindex(true)
+        .build();
+  }
+
+  @Test
+  void testUnchangedVersionedStructuredPropertyDoesNotRequireReindex() {
+    ReindexConfig config =
+        versionedConfig(
+            elasticsearchVersionedMappings(VERSIONED_NAME, KEYWORD_FIELD),
+            builderVersionedMappings(VERSIONED_NAME, KEYWORD_FIELD));
+
+    Assert.assertFalse(config.hasRemovedStructuredProperty());
+    Assert.assertFalse(config.hasNewStructuredProperty());
+    Assert.assertFalse(config.hasStructuredPropertyTypeMismatch());
+    Assert.assertFalse(config.hasStructuredPropertyCopyToMismatch());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  @Test
+  void testTextMappedVersionedStructuredPropertyRequiresReindex() {
+    Map<String, Object> dynamicText =
+        ImmutableMap.of(
+            "type",
+            "text",
+            "fields",
+            ImmutableMap.of("keyword", ImmutableMap.of("type", "keyword", "ignore_above", 256)));
+
+    ReindexConfig config =
+        versionedConfig(
+            elasticsearchVersionedMappings(VERSIONED_NAME, dynamicText),
+            builderVersionedMappings(VERSIONED_NAME, KEYWORD_FIELD));
+
+    Assert.assertTrue(config.hasStructuredPropertyTypeMismatch());
+    Assert.assertFalse(config.hasRemovedStructuredProperty());
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  @Test
+  void testVersionedStructuredPropertyCopyToMismatchRequiresReindex() {
+    Map<String, Object> withCopyTo = new HashMap<>(KEYWORD_FIELD);
+    withCopyTo.put("copy_to", List.of("customFullTextSearchFields"));
+
+    ReindexConfig config =
+        versionedConfig(
+            elasticsearchVersionedMappings(VERSIONED_NAME, KEYWORD_FIELD),
+            builderVersionedMappings(VERSIONED_NAME, withCopyTo));
+
+    Assert.assertTrue(config.hasStructuredPropertyCopyToMismatch());
+    Assert.assertFalse(config.hasRemovedStructuredProperty());
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  @Test
+  void testRemovedVersionedStructuredPropertyRequiresReindex() {
+    ReindexConfig config =
+        versionedConfig(
+            elasticsearchVersionedMappings(VERSIONED_NAME, KEYWORD_FIELD),
+            structuredPropertyContainer(ImmutableMap.of()));
+
+    Assert.assertTrue(config.hasRemovedStructuredProperty());
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  @Test
+  void testNewVersionedStructuredPropertyIsAppliedInPlace() {
+    ReindexConfig config =
+        versionedConfig(
+            elasticsearchVersionedMappings(VERSIONED_NAME, KEYWORD_FIELD),
+            structuredPropertyContainer(
+                ImmutableMap.of(
+                    String.join(".", "_versioned", VERSIONED_NAME, VERSION, "string"),
+                    KEYWORD_FIELD,
+                    String.join(".", "_versioned", "otherProperty", VERSION, "string"),
+                    KEYWORD_FIELD)));
+
+    Assert.assertTrue(config.hasNewStructuredProperty());
+    Assert.assertFalse(config.hasRemovedStructuredProperty());
+    Assert.assertTrue(config.isPureStructuredPropertyAddition());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  private static final Map<String, Object> HASHED_MAPPINGS =
+      Map.of(
+          PROPERTIES_KEY,
+          Map.of(
+              "urn", Map.of(TYPE_KEY, "keyword"),
+              "name", Map.of(TYPE_KEY, "text", "analyzer", "word_delimited")));
+
+  private static final Map<String, Object> HASHED_INDEX_SETTINGS =
+      Map.of(
+          "number_of_shards",
+          1,
+          "analysis",
+          Map.of(
+              "analyzer",
+              Map.of(
+                  "word_delimited",
+                  Map.of("type", "custom", "filter", List.of("lowercase", "asciifolding")))));
+
+  private static Settings hashedCurrentSettings() {
+    return Settings.builder()
+        .put("index.number_of_shards", "1")
+        .put("index.analysis.analyzer.word_delimited.type", "custom")
+        .putList("index.analysis.analyzer.word_delimited.filter", "lowercase", "asciifolding")
+        .build();
+  }
+
+  private static ReindexConfig hashedConfig(
+      Map<String, Object> mappings,
+      Map<String, Object> indexSettings,
+      Settings currentSettings,
+      boolean mappingsReindex) {
+    return ReindexConfig.builder()
+        .name(TEST_INDEX_NAME)
+        .exists(true)
+        .currentMappings(mappings)
+        .targetMappings(mappings)
+        .targetSettings(Map.<String, Object>of("index", indexSettings))
+        .currentSettings(currentSettings)
+        .enableIndexMappingsReindex(mappingsReindex)
+        .build();
+  }
+
+  private static ReindexConfig hashedConfig() {
+    return hashedConfig(HASHED_MAPPINGS, HASHED_INDEX_SETTINGS, hashedCurrentSettings(), true);
+  }
+
+  private static Map<String, Object> with(Map<String, Object> map, String key, Object value) {
+    Map<String, Object> copy = new LinkedHashMap<>(map);
+    copy.put(key, value);
+    return copy;
+  }
+
+  @Test
+  void testStateHashesDoNotDependOnMapOrder() {
+    Map<String, Object> reordered = new LinkedHashMap<>();
+    Map<String, Object> properties = new LinkedHashMap<>();
+    properties.put("name", Map.of("analyzer", "word_delimited", TYPE_KEY, "text"));
+    properties.put("urn", Map.of(TYPE_KEY, "keyword"));
+    reordered.put(PROPERTIES_KEY, properties);
+
+    ReindexConfig config =
+        hashedConfig(reordered, HASHED_INDEX_SETTINGS, hashedCurrentSettings(), true);
+
+    Assert.assertEquals(config.targetStateHash(), hashedConfig().targetStateHash());
+    Assert.assertEquals(config.currentStateHash(), hashedConfig().currentStateHash());
+  }
+
+  @Test
+  void testStateHashesIgnoreWhatNeverRequiresAReindex() {
+    // A fill completes with _meta.migration incomplete and catch-up flips it to complete; replicas,
+    // refresh interval, uuid and creation date never require a reindex either.
+    Map<String, Object> stamped =
+        with(HASHED_MAPPINGS, "_meta", Map.of("migration", "complete", "idScheme", "sha256"));
+    Map<String, Object> dynamicSettings =
+        with(with(HASHED_INDEX_SETTINGS, "number_of_replicas", 2), "refresh_interval", "30s");
+    Settings volatileSettings =
+        Settings.builder()
+            .put(hashedCurrentSettings())
+            .put("index.number_of_replicas", "2")
+            .put("index.refresh_interval", "30s")
+            .put("index.uuid", "abc123")
+            .put("index.creation_date", "1679000000000")
+            .build();
+
+    ReindexConfig config = hashedConfig(stamped, dynamicSettings, volatileSettings, true);
+
+    Assert.assertEquals(config.targetStateHash(), hashedConfig().targetStateHash());
+    Assert.assertEquals(config.currentStateHash(), hashedConfig().currentStateHash());
+  }
+
+  @Test
+  void testStateHashesFollowMappingProperties() {
+    Map<String, Object> changed =
+        Map.of(PROPERTIES_KEY, Map.of("urn", Map.of(TYPE_KEY, "keyword")));
+
+    ReindexConfig config =
+        hashedConfig(changed, HASHED_INDEX_SETTINGS, hashedCurrentSettings(), true);
+
+    Assert.assertNotEquals(config.targetStateHash(), hashedConfig().targetStateHash());
+    Assert.assertNotEquals(config.currentStateHash(), hashedConfig().currentStateHash());
+  }
+
+  @Test
+  void testStateHashesFollowStaticSettings() {
+    ReindexConfig config =
+        hashedConfig(
+            HASHED_MAPPINGS,
+            with(HASHED_INDEX_SETTINGS, "number_of_shards", 3),
+            Settings.builder()
+                .put(hashedCurrentSettings())
+                .put("index.number_of_shards", "3")
+                .build(),
+            true);
+
+    Assert.assertNotEquals(config.targetStateHash(), hashedConfig().targetStateHash());
+    Assert.assertNotEquals(config.currentStateHash(), hashedConfig().currentStateHash());
+  }
+
+  @Test
+  void testStateHashesFollowAnalysis() {
+    ReindexConfig config =
+        hashedConfig(
+            HASHED_MAPPINGS,
+            with(
+                HASHED_INDEX_SETTINGS,
+                "analysis",
+                Map.of(
+                    "analyzer",
+                    Map.of("word_delimited", Map.of("type", "custom", "filter", List.of())))),
+            Settings.builder()
+                .put("index.number_of_shards", "1")
+                .put("index.analysis.analyzer.word_delimited.type", "custom")
+                .putList("index.analysis.analyzer.word_delimited.filter", "lowercase")
+                .build(),
+            true);
+
+    Assert.assertNotEquals(config.targetStateHash(), hashedConfig().targetStateHash());
+    Assert.assertNotEquals(config.currentStateHash(), hashedConfig().currentStateHash());
+  }
+
+  @Test
+  void testTargetStateHashFollowsTheReindexSwitches() {
+    ReindexConfig disabled =
+        hashedConfig(HASHED_MAPPINGS, HASHED_INDEX_SETTINGS, hashedCurrentSettings(), false);
+
+    Assert.assertNotEquals(disabled.targetStateHash(), hashedConfig().targetStateHash());
+    Assert.assertEquals(disabled.currentStateHash(), hashedConfig().currentStateHash());
+  }
+
+  @Test
+  void testStateHashesIgnoreStructuredPropertiesAndUrnStopFilter() {
+    // requiresReindex ignores both, so a structured property added live or a new entity's stop
+    // filter must not rebuild an index whose rebuild already completed.
+    Map<String, Object> withStructuredProperty =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "urn", Map.of(TYPE_KEY, "keyword"),
+                "name", Map.of(TYPE_KEY, "text", "analyzer", "word_delimited"),
+                "structuredProperties",
+                    Map.of(
+                        TYPE_KEY,
+                        "object",
+                        PROPERTIES_KEY,
+                        Map.of("io_acme_owner", Map.of(TYPE_KEY, "keyword")))));
+    Settings withStopFilter =
+        Settings.builder()
+            .put(hashedCurrentSettings())
+            .put("index.analysis.filter.urn_stop_filter.type", "stop")
+            .put("index.analysis.filter.urn_stop_filter.stopwords", "new_entity")
+            .build();
+
+    ReindexConfig live =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(withStructuredProperty)
+            .targetMappings(HASHED_MAPPINGS)
+            .targetSettings(Map.<String, Object>of("index", HASHED_INDEX_SETTINGS))
+            .currentSettings(withStopFilter)
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertEquals(live.currentStateHash(), hashedConfig().currentStateHash());
+    Assert.assertEquals(live.targetStateHash(), hashedConfig().targetStateHash());
+  }
+
+  @Test
+  void testTargetStateHashIgnoresUrnStopFilterInTargetSettings() {
+    Map<String, Object> targetSettings =
+        with(
+            HASHED_INDEX_SETTINGS,
+            "analysis",
+            Map.of(
+                "analyzer",
+                Map.of(
+                    "word_delimited",
+                    Map.of("type", "custom", "filter", List.of("lowercase", "asciifolding"))),
+                "filter",
+                Map.of("urn_stop_filter", Map.of("type", "stop", "stopwords", "new_entity"))));
+
+    ReindexConfig config =
+        hashedConfig(HASHED_MAPPINGS, targetSettings, hashedCurrentSettings(), true);
+
+    Assert.assertEquals(config.targetStateHash(), hashedConfig().targetStateHash());
+  }
+
+  @Test
+  void testTargetStateHashFollowsTheSettingsComparisonRulesNotTheClientClass() {
+    SearchClientShim<?> sameRules = mock(SearchClientShim.class);
+    when(sameRules.comparisonId()).thenReturn("strict");
+    SearchClientShim<?> otherRules = mock(SearchClientShim.class);
+    when(otherRules.comparisonId()).thenReturn("other-rules");
+
+    String strict = hashedConfig().targetStateHash();
+
+    Assert.assertEquals(hashedConfigComparedBy(sameRules).targetStateHash(), strict);
+    Assert.assertNotEquals(hashedConfigComparedBy(otherRules).targetStateHash(), strict);
+  }
+
+  private static ReindexConfig hashedConfigComparedBy(SearchClientShim<?> comparison) {
+    return ReindexConfig.builder()
+        .name(TEST_INDEX_NAME)
+        .exists(true)
+        .currentMappings(HASHED_MAPPINGS)
+        .targetMappings(HASHED_MAPPINGS)
+        .targetSettings(Map.<String, Object>of("index", HASHED_INDEX_SETTINGS))
+        .currentSettings(hashedCurrentSettings())
+        .enableIndexMappingsReindex(true)
+        .settingsComparisonShim(comparison)
+        .build();
+  }
+
+  @Test
+  void testTargetStateHashFollowsUnknownDataHandling() {
+    String tolerant = hashedConfig().targetStateHash();
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+
+    Assert.assertNotEquals(hashedConfig().targetStateHash(), tolerant);
   }
 }

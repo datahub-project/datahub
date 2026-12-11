@@ -10,7 +10,9 @@ import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_URN;
 import static io.datahubproject.test.search.SearchTestUtils.TEST_SEARCH_SERVICE_CONFIG;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -50,12 +52,20 @@ import com.linkedin.metadata.config.search.custom.HighlightFields;
 import com.linkedin.metadata.config.search.custom.SearchFields;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.query.SearchFlags;
+import com.linkedin.metadata.query.filter.Condition;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
+import com.linkedin.metadata.query.filter.Criterion;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
 import com.linkedin.metadata.search.ExplainMatch;
 import com.linkedin.metadata.search.MatchedField;
+import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchResult;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
 import com.linkedin.metadata.search.elasticsearch.query.ESSearchDAO;
+import com.linkedin.metadata.search.elasticsearch.query.MatchedFieldSourceRequests;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.request.AggregationQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.PreparedSearchRequest;
@@ -63,10 +73,14 @@ import com.linkedin.metadata.search.elasticsearch.query.request.SearchHitMatches
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchTemplateRequestApplier;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.StageMatchedFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.v3.RenderedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
 import com.linkedin.metadata.search.utils.SearchUtils;
+import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.PolicyMatchCondition;
@@ -76,21 +90,30 @@ import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
 import com.linkedin.search.template.SearchTemplateBoost;
 import com.linkedin.search.template.SearchTemplateBoostArray;
+import com.linkedin.search.template.SearchTemplateComponentMode;
 import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateSearchType;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.mockito.ArgumentCaptor;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.search.SearchType;
+import org.opensearch.client.RequestOptions;
 import org.opensearch.client.core.CountRequest;
 import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.index.query.QueryBuilders;
@@ -113,7 +136,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
 
     OperationContext unset =
         opContext.withSearchFlags(flags -> new SearchFlags()).withSearchSurface(null);
@@ -145,7 +169,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
 
     SearchRequestHandler handler =
         SearchRequestHandler.getBuilder(
@@ -193,7 +218,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     useRuntime(coordinator);
     OperationContext searching =
         opContext.withSearchFlags(
@@ -431,7 +457,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
     SearchConfiguration search = new SearchConfiguration();
     search.setPartial(new PartialConfiguration());
     search.setExactMatch(new ExactMatchConfiguration());
@@ -455,7 +482,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     OperationContext first = coordinator.bind(opContext, "customer orders");
     OperationContext second = coordinator.bind(first, "*");
     assertEquals(
@@ -509,7 +537,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     OperationContext bound = coordinator.bind(opContext, "customer orders");
     String key = bound.getSearchContext().getResolvedSearchTemplate().cacheKeyComponent();
     assertTrue(key.contains("@viewer=" + opContext.getSessionActorContext().getActorUrn()));
@@ -561,7 +590,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     OperationContext bound = coordinator.bind(opContext, "customer orders");
     assertTrue(
         bound
@@ -630,7 +660,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     OperationContext financeBound = coordinator.bind(financeViewer, "customer orders");
     OperationContext otherBound = coordinator.bind(otherViewer, "customer orders");
 
@@ -696,7 +727,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             storage,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     OperationContext bound = coordinator.bind(viewer, "*");
     assertEquals(
         bound.getSearchContext().getResolvedSearchTemplate().getUrn(), SEARCH_TEMPLATE_LIST_URN);
@@ -781,7 +813,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
               null,
               classpath,
               ForkJoinPool.commonPool(),
-              SearchTemplateComponentRegistry.empty()));
+              SearchTemplateComponentRegistry.empty(),
+              SearchTemplateGates.none()));
 
       OperationContext aggregate =
           opContext.withSearchSurface(SearchTemplateSurfaces.AGGREGATE_ENTITIES);
@@ -942,7 +975,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
     OperationContext bound =
         opContext.withResolvedSearchTemplate(
             new ResolvedSearchTemplate(
@@ -960,7 +994,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
 
   @Test
   public void testTemplateSearchReportsAMatchedFieldFromSource() throws Exception {
-    SearchTemplateProperties template = body("Fulltext", "{ \"match_all\": {} }", null);
+    SearchTemplateProperties template =
+        body("Fulltext", "{ \"match\": { \"name.text\": { \"query\": \"{{query}}\" } } }", null);
     SearchFieldOverrides fields = new SearchFieldOverrides();
     SearchFieldBoost name = new SearchFieldBoost();
     name.setFieldName("name");
@@ -984,7 +1019,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
     OperationContext searching =
         opContext
             .withSearchFlags(
@@ -1043,7 +1079,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         matched.toString());
     assertFalse(
         matched.stream().anyMatch(field -> "tags".equals(field.getName())), matched.toString());
-    assertTrue(
+    assertFalse(
         matched.stream().anyMatch(field -> "exactName".equals(field.getName())),
         matched.toString());
     assertFalse(result.getEntities().get(0).hasExplainMatches());
@@ -1071,7 +1107,6 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     EntityIndexVersionConfiguration indexV3 = new EntityIndexVersionConfiguration();
     indexV3.setEnabled(true);
     indexV3.setKeywordReadEnabled(true);
-    indexV3.setSemanticReadEnabled(true);
     ElasticSearchConfiguration elastic = v3Config();
     elastic.getEntityIndex().setV3(indexV3);
     elastic.getSearch().getV3().setTemplates(templates);
@@ -1082,7 +1117,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     assertThrows(
         SearchTemplateException.class,
         () -> coordinator.bind(opContext, "customer orders", false, List.of("dataset")));
@@ -1123,7 +1159,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
     OperationContext searching =
         opContext.withSearchFlags(
             flags ->
@@ -1172,7 +1209,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
     try {
       ESSearchDAO dao =
           new ESSearchDAO(
@@ -1214,7 +1252,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty()));
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
     ESSearchDAO dao =
         new ESSearchDAO(
             false, elastic, null, QueryFilterRewriteChain.EMPTY, TEST_SEARCH_SERVICE_CONFIG);
@@ -1347,6 +1386,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             List.of(TestEntitySpecBuilder.getSpec()),
             null,
             3,
+            () -> Integer.MAX_VALUE,
             null);
     RenderedSearchTemplate template =
         new RenderedSearchTemplate(
@@ -1355,10 +1395,16 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             null,
             List.of(new FieldSortBuilder("name.keyword")),
             List.of(),
+            true,
             List.of(),
             "orders",
             Map.of(),
-            12);
+            12,
+            List.of(),
+            List.of(),
+            Map.of(),
+            null,
+            List.of());
     SearchSourceBuilder source = new SearchSourceBuilder();
     SearchFlags flags = new SearchFlags().setSkipHighlighting(true).setSkipAggregates(true);
     applier.apply(opContext, source, flags, null, List.of(), template, false, 10, "orders");
@@ -1376,6 +1422,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             List.of(opContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME)),
             null,
             3,
+            () -> Integer.MAX_VALUE,
             new V3SearchQueryBuilder(v3Config().getSearch(), null));
     SearchHit hit = new SearchHit(1);
     hit.sourceRef(
@@ -1395,6 +1442,1044 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     assertTrue(matchAll.apply(hit).explain().isEmpty(), matchAll.apply(hit).toString());
   }
 
+  /**
+   * The matched fields of a response are worked out on its first hit, so a response with none, such
+   * as a count's, reads no analyzer settings.
+   */
+  @Test
+  public void testRequestApplierReadsTheMaxWordLengthOnTheFirstHit() {
+    AtomicInteger reads = new AtomicInteger();
+    SearchTemplateRequestApplier applier =
+        new SearchTemplateRequestApplier(
+            mock(AggregationQueryBuilder.class),
+            25,
+            List.of(opContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME)),
+            null,
+            3,
+            () -> {
+              reads.incrementAndGet();
+              return Integer.MAX_VALUE;
+            },
+            new V3SearchQueryBuilder(v3Config().getSearch(), null));
+
+    Function<SearchHit, SearchHitMatches> matched =
+        applier.matchedFieldsOf(opContext, queriedNameTemplate("orders"));
+
+    assertEquals(reads.get(), 0);
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"orders\"}");
+    assertTrue(
+        matched.apply(hit).matched().stream().anyMatch(field -> "name".equals(field.getName())));
+    matched.apply(hit);
+    assertEquals(reads.get(), 1);
+  }
+
+  /**
+   * A query too short for the analyzers matched only on the keyword clauses, so only a field such a
+   * clause compared reports an exact match: a description searched as analyzed text that equals the
+   * query is no match. The same holds for a stop word.
+   */
+  @Test
+  public void testAShortQueryReportsAnExactMatchOnlyOnAFieldAKeywordClauseSearched() {
+    for (String query : List.of("id", "the")) {
+      SearchHit hit =
+          sourceHit(
+              "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                  + "\"name\":\""
+                  + query
+                  + "\",\"description\":\""
+                  + query
+                  + "\"}");
+      List<String> fields = List.of("name", "description");
+      RenderedSearchTemplate template =
+          new RenderedSearchTemplate(
+              QueryBuilders.boolQuery()
+                  .should(QueryBuilders.termQuery("name", query).caseInsensitive(true))
+                  .should(QueryBuilders.matchQuery("description.stemmed", query)),
+              null,
+              null,
+              null,
+              fields,
+              true,
+              fields,
+              query,
+              Map.of(),
+              1,
+              List.of(),
+              List.of(),
+              identitySources(fields),
+              null,
+              List.of());
+      List<MatchedField> matched = matched(template, hit);
+      assertEquals(
+          matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+          List.of("name"),
+          query);
+    }
+  }
+
+  @Test
+  public void testDeferredSourceKeepsOnlyTheMatchTierPaths() {
+    String descriptionPath = storedDescriptionPath();
+    RenderedSearchTemplate template = tierTemplate("orders", descriptionPath);
+
+    Set<String> whole = includes(template);
+    assertTrue(
+        whole.containsAll(Set.of("description", descriptionPath, "platform")), whole.toString());
+    try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+      assertEquals(includes(template), whole, "no carry, so nothing is read late");
+    }
+
+    HighlightCarry.begin();
+    try {
+      try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+        Set<String> deferred = includes(template);
+        assertTrue(deferred.contains("description"), deferred.toString());
+        assertTrue(deferred.contains(descriptionPath), deferred.toString());
+        assertFalse(deferred.contains("platform"), deferred.toString());
+        assertTrue(deferred.contains("urn"), deferred.toString());
+      }
+      assertEquals(includes(template), whole);
+    } finally {
+      HighlightCarry.clear();
+    }
+  }
+
+  @Test
+  public void testDeferredSourceIsReadForThePageRow() throws Exception {
+    String descriptionPath = storedDescriptionPath();
+    RenderedSearchTemplate template = tierTemplate("orders", descriptionPath);
+    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)";
+    SearchHit hit =
+        parseSearchResponse(
+                hitsResponse(
+                    "window_index", "{\"urn\":\"" + urn + "\",\"description\":\"orders\"}", "d1"))
+            .getHits()
+            .getHits()[0];
+    HighlightCarry.begin();
+    try {
+      try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+        assertTrue(
+            datasetApplier().matchedFieldsOf(opContext, template).apply(hit).matched().isEmpty());
+      }
+      List<SearchEntity> page = List.of(new SearchEntity().setEntity(UrnUtils.getUrn(urn)));
+      HighlightCarry.LateFetch lateFetch = HighlightCarry.lateFetch(page);
+      HighlightCarry.DocumentKey document = new HighlightCarry.DocumentKey("window_index", "d1");
+      assertEquals(lateFetch.documents(), List.of(document));
+      assertTrue(lateFetch.paths().contains("platform"), lateFetch.paths().toString());
+
+      Map<String, Object> lateSource = new HashMap<>();
+      lateSource.put("platform", "orders platform");
+      lateSource.put("qualifiedName", null);
+      HighlightCarry.apply(page, false, Map.of(document, lateSource));
+      assertEquals(
+          page.get(0).getMatchedFields().stream()
+              .map(MatchedField::getName)
+              .collect(Collectors.toSet()),
+          Set.of("description", "platform"));
+      HighlightCarry.apply(page, false, Map.of());
+      assertTrue(page.get(0).getMatchedFields().isEmpty(), page.get(0).toString());
+
+      // A query with no words scans nothing, so it has nothing to read late
+      try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+        datasetApplier().matchedFieldsOf(opContext, tierTemplate("*", descriptionPath)).apply(hit);
+      }
+      assertTrue(HighlightCarry.lateFetch(page).isEmpty());
+    } finally {
+      HighlightCarry.clear();
+    }
+  }
+
+  @Test
+  public void testOnlyAWidenedFetchReadsMatchedSourceAfterRanking() throws Exception {
+    SearchTemplateProperties template =
+        body("Fulltext", "{ \"match\": { \"name.text\": { \"query\": \"{{query}}\" } } }", null);
+    template.setCapabilities(new StringArray("component"));
+    com.linkedin.search.template.SearchTemplateComponent component =
+        new com.linkedin.search.template.SearchTemplateComponent();
+    component.setName(WindowedPostProcess.NAME);
+    component.setVersion(1);
+    component.setMode(SearchTemplateComponentMode.POST_PROCESS);
+    component.setConfig(new StringMap(Map.of("window", "50")));
+    template.setComponent(component);
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
+
+    ElasticSearchConfiguration deferred = v3Config();
+    deferred.getSearch().getV3().setDeferMatchedFieldSource(true);
+
+    TemplateSearch widened = templateSearch(deferred);
+    assertEquals(widened.requests().size(), 2, widened.requests().toString());
+    SearchRequest window = widened.requests().get(0);
+    SearchRequest late = widened.requests().get(1);
+    assertFalse(includes(window).contains("name"), window.toString());
+    Map<String, Set<String>> lateIds = MatchedFieldSourceRequests.idsByIndex(late);
+    assertNotNull(lateIds, late.toString());
+    assertEquals(
+        lateIds.values().stream().flatMap(Set::stream).collect(Collectors.toSet()),
+        Set.of("d0", "d1"));
+    assertEquals(late.source().size(), 2);
+    assertTrue(includes(late).contains("name"), late.toString());
+    assertEquals(widened.names(), List.of("late orders", "late orders"));
+
+    ElasticSearchConfiguration flagOff = v3Config();
+    flagOff.getSearch().getV3().setDeferMatchedFieldSource(false);
+    TemplateSearch whole = templateSearch(flagOff);
+    assertEquals(whole.requests().size(), 1, whole.requests().toString());
+    assertTrue(includes(whole.requests().get(0)).contains("name"));
+    assertEquals(whole.names(), List.of("window orders", "window orders"));
+
+    component.setConfig(new StringMap(Map.of("window", "0")));
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
+    expire();
+    TemplateSearch pageSized = templateSearch(deferred);
+    assertEquals(pageSized.requests().size(), 1, pageSized.requests().toString());
+    assertTrue(includes(pageSized.requests().get(0)).contains("name"));
+    assertFalse(pageSized.names().isEmpty());
+    assertTrue(
+        pageSized.names().stream().allMatch("window orders"::equals), pageSized.names().toString());
+  }
+
+  /** The requests a search sent, and the matched name each returned row reports. */
+  private record TemplateSearch(List<SearchRequest> requests, List<String> names) {}
+
+  /**
+   * A two-row template search on datasets. The window has three hits whose source names read
+   * "window orders"; a late request returns "late orders" for the rows it asks for.
+   */
+  private TemplateSearch templateSearch(ElasticSearchConfiguration elastic) throws Exception {
+    String index =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                opContext, V3IndexKeys.resolve(registry.getEntitySpec(DATASET_ENTITY_NAME)));
+    SearchClientShim<?> client = mock(SearchClientShim.class);
+    SearchResponse window =
+        parseSearchResponse(
+            hitsResponse(
+                index,
+                "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders0,PROD)\",\"name\":\"window orders\"}",
+                "d0",
+                "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders1,PROD)\",\"name\":\"window orders\"}",
+                "d1",
+                "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders2,PROD)\",\"name\":\"window orders\"}",
+                "d2"));
+    SearchResponse late =
+        parseSearchResponse(
+            hitsResponse(
+                index, "{\"name\":\"late orders\"}", "d0", "{\"name\":\"late orders\"}", "d1"));
+    when(client.search(any(OperationContext.class), any(), eq(RequestOptions.DEFAULT)))
+        .thenAnswer(
+            invocation ->
+                MatchedFieldSourceRequests.isMatchedFieldSourceFetch(
+                        (SearchRequest) invocation.getArgument(1))
+                    ? late
+                    : window);
+    SearchTemplateCoordinator coordinator =
+        new SearchTemplateCoordinator(
+            elastic,
+            null,
+            loader,
+            ForkJoinPool.commonPool(),
+            new SearchTemplateComponentRegistry(List.of(new WindowedPostProcess())),
+            SearchTemplateGates.none());
+    OperationContext searching =
+        TestOperationContexts.withFixedSearchClient(opContext, client)
+            .withSearchTemplateRuntime(coordinator)
+            .withSearchFlags(
+                flags ->
+                    flags
+                        .setFulltext(true)
+                        .setSkipAggregates(true)
+                        .setSearchTemplate(UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN)));
+    SearchResult result =
+        new ESSearchDAO(
+                false, elastic, null, QueryFilterRewriteChain.EMPTY, TEST_SEARCH_SERVICE_CONFIG)
+            .search(searching, List.of(DATASET_ENTITY_NAME), "orders", null, null, 0, 2, List.of());
+    ArgumentCaptor<SearchRequest> sent = ArgumentCaptor.forClass(SearchRequest.class);
+    verify(client, atLeastOnce())
+        .search(any(OperationContext.class), sent.capture(), eq(RequestOptions.DEFAULT));
+    return new TemplateSearch(
+        sent.getAllValues(),
+        result.getEntities().stream()
+            .map(
+                entity ->
+                    entity.getMatchedFields().stream()
+                        .filter(field -> "name".equals(field.getName()))
+                        .map(MatchedField::getValue)
+                        .findFirst()
+                        .orElse(null))
+            .toList());
+  }
+
+  private static Set<String> includes(SearchRequest request) {
+    return Set.of(request.source().fetchSource().includes());
+  }
+
+  private Set<String> includes(RenderedSearchTemplate template) {
+    SearchSourceBuilder source = new SearchSourceBuilder();
+    datasetApplier()
+        .apply(
+            opContext, source, new SearchFlags(), null, List.of(), template, false, 10, "orders");
+    return Set.of(source.fetchSource().includes());
+  }
+
+  /** A stored path the match-tier scan reads under the description label. */
+  private String storedDescriptionPath() {
+    return V3SearchFieldModel.of(List.of(registry.getEntitySpec(DATASET_ENTITY_NAME)))
+        .storedParsedNameLabels()
+        .entrySet()
+        .stream()
+        .filter(label -> "description".equals(label.getValue()))
+        .map(Map.Entry::getKey)
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /** Queries description and platform; the match-tier scan reads description. */
+  private static RenderedSearchTemplate tierTemplate(String query, String descriptionPath) {
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("description", List.of("description", descriptionPath));
+    sources.put("platform", List.of("platform"));
+    return new RenderedSearchTemplate(
+        QueryBuilders.matchAllQuery(),
+        null,
+        null,
+        null,
+        List.of(),
+        true,
+        List.of("description", "platform"),
+        query,
+        Map.of(),
+        1,
+        List.of(),
+        List.of("description"),
+        sources,
+        null,
+        List.of());
+  }
+
+  /** A search response of {@code source, id} pairs in {@code index}. */
+  private static String hitsResponse(String index, String... sourceAndId) {
+    StringBuilder hits = new StringBuilder();
+    for (int i = 0; i < sourceAndId.length; i += 2) {
+      if (i > 0) {
+        hits.append(',');
+      }
+      hits.append("{\"_index\":\"")
+          .append(index)
+          .append("\",\"_id\":\"")
+          .append(sourceAndId[i + 1])
+          .append("\",\"_score\":")
+          .append(10 - i)
+          .append(",\"_source\":")
+          .append(sourceAndId[i])
+          .append('}');
+    }
+    return "{\"took\":1,\"timed_out\":false,"
+        + "\"_shards\":{\"total\":1,\"successful\":1,\"skipped\":0,\"failed\":0},"
+        + "\"hits\":{\"total\":{\"value\":"
+        + sourceAndId.length / 2
+        + ",\"relation\":\"eq\"},\"max_score\":10.0,\"hits\":["
+        + hits
+        + "]}}";
+  }
+
+  /** A post-process stage that fetches its configured window and keeps keyword order. */
+  private static final class WindowedPostProcess implements PostProcessComponent {
+    static final String NAME = "windowed";
+    private final EmptyPostProcessComponent keywordOrder = new EmptyPostProcessComponent();
+
+    @Override
+    public String name() {
+      return NAME;
+    }
+
+    @Override
+    public int version() {
+      return 1;
+    }
+
+    @Override
+    public void validate(SearchTemplateComponentMode mode, Map<String, String> config) {
+      keywordOrder.validate(mode, config);
+    }
+
+    @Override
+    public int plan(
+        SearchTemplateComponentRequest request,
+        Map<String, String> config,
+        SearchTemplateRanking ranking) {
+      return Integer.parseInt(config.get("window"));
+    }
+
+    @Override
+    public List<SearchEntity> rescore(
+        SearchTemplateComponentRequest request, List<SearchEntity> entities) {
+      return entities;
+    }
+
+    @Override
+    public List<SearchEntity> postProcess(
+        SearchTemplateComponentRequest request, List<SearchEntity> mergedEntities) {
+      return mergedEntities;
+    }
+
+    @Override
+    public Set<String> sourceFields(MergedSearchTemplate template) {
+      return Set.of();
+    }
+
+    @Override
+    public List<String> matchTierSourceFields(Map<String, String> config) {
+      return List.of();
+    }
+
+    @Override
+    public boolean runsMatchTier(Map<String, String> config) {
+      return false;
+    }
+
+    @Override
+    public List<String> matchTierFieldSources(Map<String, String> config) {
+      return List.of();
+    }
+
+    @Override
+    public boolean includeExplain(SearchFlags flags) {
+      return keywordOrder.includeExplain(flags);
+    }
+
+    @Override
+    public boolean rescoreEnabled(SearchFlags flags) {
+      return true;
+    }
+
+    @Override
+    public int fetchSize(int from, Integer size, int window) {
+      return keywordOrder.fetchSize(from, size, window);
+    }
+
+    @Override
+    public String normalizeQuery(String query) {
+      return query;
+    }
+  }
+
+  @Test
+  public void testQueriedStoredFieldsAreReportedWithoutHighlighting() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,user_basic_info,PROD)\","
+                + "\"name\":\"user_basic_info\","
+                + "\"qualifiedName\":\"demo_pipeline.public.user_basic_info\"}");
+    List<MatchedField> matched =
+        matched(queriedTemplate("user", List.of(), List.of("name", "qualifiedName")), hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("name", "qualifiedName"));
+    assertEquals(matched.get(0).getValue(), "user_basic_info");
+    assertEquals(matched.get(1).getValue(), "demo_pipeline.public.user_basic_info");
+  }
+
+  @Test
+  public void testAHitOnlyInOtherReturnsNoMatchedField() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\",\"domains\":[\"orders\"]}");
+    List<MatchedField> matched =
+        matched(
+            queriedTemplate(
+                "orders", List.of("name", "description", "other"), List.of("name", "description")),
+            hit);
+    assertTrue(matched.isEmpty(), matched.toString());
+  }
+
+  @Test
+  public void testAStoredFieldTheQueryDoesNotSearchIsNotReported() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\",\"description\":\"orders\"}");
+    List<MatchedField> matched =
+        matched(queriedTemplate("orders", List.of(), List.of("name")), hit);
+    assertTrue(matched.isEmpty(), matched.toString());
+  }
+
+  @Test
+  public void testHighlightOptInSelectsDescription() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\",\"description\":\"orders\"}");
+    List<MatchedField> nameOnly =
+        matched(queriedTemplate("orders", List.of("name"), List.of("name")), hit);
+    assertTrue(nameOnly.isEmpty(), nameOnly.toString());
+    List<MatchedField> description =
+        matched(queriedTemplate("orders", List.of("description"), List.of("description")), hit);
+    assertEquals(
+        description.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("description"));
+    assertEquals(description.get(0).getValue(), "orders");
+  }
+
+  @Test
+  public void testQueriedLabelReadsTheStoredSourcePath() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"editedDescription\":\"orders\"}");
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("description", List.of("editedDescription"));
+    List<MatchedField> matched =
+        matched(
+            new RenderedSearchTemplate(
+                QueryBuilders.matchAllQuery(),
+                null,
+                null,
+                null,
+                List.of("description"),
+                true,
+                List.of("description"),
+                "orders",
+                Map.of(),
+                1,
+                List.of(),
+                List.of(),
+                sources,
+                null,
+                List.of()),
+            hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("description"));
+    assertEquals(matched.get(0).getValue(), "orders");
+  }
+
+  @Test
+  public void testCopyToOtherReportsTheLabelFromTheStoredSource() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"editedDescription\":\"orders\"}");
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("other", List.of("editedDescription"));
+    List<MatchedField> matched =
+        matched(
+            new RenderedSearchTemplate(
+                QueryBuilders.matchAllQuery(),
+                null,
+                null,
+                null,
+                List.of("other"),
+                true,
+                List.of("other"),
+                "orders",
+                Map.of(),
+                1,
+                List.of(),
+                List.of(),
+                sources,
+                null,
+                List.of()),
+            hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("other"));
+    assertEquals(matched.get(0).getValue(), "orders");
+  }
+
+  @Test
+  public void testALabelMatchStillReportsAnotherLabelsStoredSource() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"orders\",\"editedDescription\":\"orders\",\"alias\":\"orders\"}");
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("name", List.of("name", "alias"));
+    sources.put("description", List.of("editedDescription"));
+    List<MatchedField> matched =
+        matched(
+            new RenderedSearchTemplate(
+                QueryBuilders.matchAllQuery(),
+                null,
+                null,
+                null,
+                List.of("name", "description"),
+                true,
+                List.of("name", "description"),
+                "orders",
+                Map.of(),
+                1,
+                List.of(),
+                List.of(),
+                sources,
+                null,
+                List.of()),
+            hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("name", "description"));
+    assertEquals(matched.get(0).getValue(), "orders");
+    assertEquals(matched.get(1).getValue(), "orders");
+  }
+
+  @Test
+  public void testALabelKeyKeepsItsNameWhenAnotherLabelReadsIt() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\",\"alias\":\"orders_term\"}");
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("name", List.of("name", "alias"));
+    sources.put("alias", List.of("alias"));
+    List<MatchedField> matched =
+        matched(
+            new RenderedSearchTemplate(
+                QueryBuilders.matchAllQuery(),
+                null,
+                null,
+                null,
+                List.of("name", "alias"),
+                true,
+                List.of("name", "alias"),
+                "orders",
+                Map.of(),
+                1,
+                List.of(),
+                List.of(),
+                sources,
+                null,
+                List.of()),
+            hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("name", "alias"));
+    assertEquals(matched.get(0).getValue(), "orders_term");
+    assertEquals(matched.get(1).getValue(), "orders_term");
+  }
+
+  @Test
+  public void testATypedStoredPathWinsOverASynonymOnTheLabelKey() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"stg_orders\",\"editedName\":\"Staging Orders\"}");
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("name", List.of("name", "editedName"));
+    List<MatchedField> matched =
+        matched(
+            new RenderedSearchTemplate(
+                QueryBuilders.matchAllQuery(),
+                null,
+                null,
+                null,
+                List.of("name"),
+                true,
+                List.of("name"),
+                "staging",
+                Map.of(),
+                1,
+                List.of(),
+                List.of(),
+                sources,
+                null,
+                List.of()),
+            hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("name"));
+    assertEquals(matched.get(0).getValue(), "Staging Orders");
+  }
+
+  /**
+   * A body that loops synonyms searched each word's own synonyms, which the synonym graph skips for
+   * a word inside a longer phrase: for multi-factor authentication, those of authentication too,
+   * such as authorization. The list the body rendered reaches the scan; a body that does not loop
+   * it carries none.
+   */
+  @Test
+  public void testTheSynonymsABodyLoopedOverReachTheScan() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\",\"description\":\"authorization checks\"}");
+    List<String> looped = List.of("mfa", "2fa", "auth", "authorize", "authorization");
+    List<MatchedField> matched =
+        matched(synonymTemplate("multi-factor authentication", looped), hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("description"));
+    assertEquals(matched.get(0).getValue(), "authorization checks");
+    List<MatchedField> unlooped =
+        matched(synonymTemplate("multi-factor authentication", List.of()), hit);
+    assertTrue(unlooped.isEmpty(), unlooped.toString());
+
+    // A ranking stage scans the same hit with the same list
+    HighlightCarry.begin();
+    try {
+      datasetApplier()
+          .matchedFieldsOf(opContext, synonymTemplate("multi-factor authentication", looped))
+          .apply(hit);
+      SearchEntity entity =
+          new SearchEntity()
+              .setEntity(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)"));
+      StageMatchedFields.fill(List.of(entity), List.of("description"));
+      assertEquals(entity.getMatchedFields().get(0).getValue(), "authorization checks");
+    } finally {
+      HighlightCarry.clear();
+    }
+  }
+
+  @Test
+  public void testAHighlightedPathCountsWithTheQueriedPathsOfALabel() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\",\"description\":\"stg notes\","
+                + "\"alias\":\"staging copy\"}");
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("name", List.of("name", "alias"));
+    sources.put("description", List.of("description", "alias"));
+    List<MatchedField> matched =
+        matched(
+            new RenderedSearchTemplate(
+                QueryBuilders.matchAllQuery(),
+                null,
+                null,
+                null,
+                List.of("description"),
+                true,
+                List.of("name", "description"),
+                "staging",
+                Map.of(),
+                1,
+                List.of(),
+                List.of(),
+                sources,
+                null,
+                List.of()),
+            hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("name", "description"));
+    // The queried label set gives alias to name only; the highlighted set gives it to description
+    assertEquals(matched.get(1).getValue(), "staging copy");
+  }
+
+  @Test
+  public void testCopyToOtherHasNoStoredMatchedField() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\",\"other\":\"orders\"}");
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("other", List.of("editedDescription"));
+    List<MatchedField> matched =
+        matched(
+            new RenderedSearchTemplate(
+                QueryBuilders.matchAllQuery(),
+                null,
+                null,
+                null,
+                List.of("other"),
+                true,
+                List.of("other"),
+                "orders",
+                Map.of(),
+                1,
+                List.of(),
+                List.of(),
+                sources,
+                null,
+                List.of()),
+            hit);
+    assertTrue(matched.isEmpty(), matched.toString());
+  }
+
+  @Test
+  public void testNamedQueryDoesNotDuplicateAScannedLabel() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"orders\"}");
+    hit.matchedQueries(new String[] {SearchTemplateMatchReport.queryName("name")});
+    List<MatchedField> matched = matched(queriedNameTemplate("orders"), hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("name"));
+    assertEquals(matched.get(0).getValue(), "orders");
+  }
+
+  @Test
+  public void testNamedQueryStillReportsALabelTheScanMissed() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\"}");
+    hit.matchedQueries(new String[] {SearchTemplateMatchReport.queryName("name")});
+    List<MatchedField> matched = matched(queriedNameTemplate("orders"), hit);
+    assertEquals(matched.size(), 1, matched.toString());
+    assertEquals(matched.get(0).getName(), "name");
+    assertEquals(matched.get(0).getValue(), "");
+  }
+
+  @Test
+  public void testReportDropsAPrefixedEmptyLabelWhenTheBareLabelIsPresent() {
+    Map<String, Set<String>> matched = new LinkedHashMap<>();
+    matched.put("name", Set.of("orders"));
+    matched.put(SearchTemplateMatchReport.queryName("name"), Set.of(""));
+    List<MatchedField> fields =
+        SearchTemplateMatchReport.fields(matched, Map.of("name", "orders"), "orders", Map.of());
+    assertEquals(fields.size(), 1);
+    assertEquals(fields.get(0).getName(), "name");
+    assertEquals(fields.get(0).getValue(), "orders");
+  }
+
+  @Test
+  public void testReplacedFieldsDoNotReportTheRemovedLabel() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"orders\",\"description\":\"orders\"}");
+    List<MatchedField> matched =
+        matched(queriedTemplate("orders", List.of("name", "description"), List.of("name")), hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("name"));
+  }
+
+  @Test
+  public void testTemplateSearchTypeIgnoresTheRequestFlag() {
+    SearchTemplateProperties queryThenFetch = body("List", "{ \"match_all\": {} }", null);
+    queryThenFetch.setSearchType(SearchTemplateSearchType.QUERY_THEN_FETCH);
+    store(SEARCH_TEMPLATE_LIST_URN, queryThenFetch);
+    assertEquals(
+        preparedSearch("orders", "DFS_QUERY_THEN_FETCH", SEARCH_TEMPLATE_LIST_URN).searchType(),
+        SearchType.QUERY_THEN_FETCH);
+
+    SearchTemplateProperties dfs = body("Fulltext", "{ \"match_all\": {} }", null);
+    dfs.setSearchType(SearchTemplateSearchType.DFS_QUERY_THEN_FETCH);
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, dfs);
+    expire();
+    assertEquals(
+        preparedSearch("orders", null, SEARCH_TEMPLATE_FULLTEXT_URN).searchType(),
+        SearchType.DFS_QUERY_THEN_FETCH);
+
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, body("Fulltext", "{ \"match_all\": {} }", null));
+    expire();
+    assertEquals(
+        preparedSearch("orders", null, SEARCH_TEMPLATE_FULLTEXT_URN).searchType(),
+        SearchType.QUERY_THEN_FETCH);
+    assertEquals(
+        preparedSearch("orders", "DFS_QUERY_THEN_FETCH", SEARCH_TEMPLATE_FULLTEXT_URN).searchType(),
+        SearchType.QUERY_THEN_FETCH);
+  }
+
+  /**
+   * A star query on list and listUrn keeps the template body and compiles every criterion through
+   * the shared filter path. Equality and IN are terms on the keyword path. Contain stays analyzed.
+   */
+  @Test
+  public void testStarQueryCriteriaStayOnTheKeywordPath() {
+    SearchTemplateConfiguration previous = templates;
+    SearchTemplateConfiguration shipped = new SearchTemplateConfiguration();
+    shipped.setEnabled(true);
+    SearchTemplateFixtures.setShippedLimits(shipped);
+    shipped.setDefaults(Map.of("fulltext", Map.of("default", SEARCH_TEMPLATE_SEARCH_URN)));
+    templates = shipped;
+    try {
+      ElasticSearchConfiguration elastic = v3Config();
+      SearchTemplateLoader classpath = new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH);
+      useRuntime(
+          new SearchTemplateCoordinator(
+              elastic,
+              null,
+              classpath,
+              ForkJoinPool.commonPool(),
+              SearchTemplateComponentRegistry.empty(),
+              SearchTemplateGates.none()));
+      OperationContext flags =
+          opContext.withSearchFlags(flag -> flag.setFulltext(true).setSkipAggregates(true));
+      assertStarCriteria(flags, elastic, false);
+      OperationContext ranked =
+          flags.withSearchFlags(
+              flag ->
+                  flag.setFulltext(true)
+                      .setSkipAggregates(true)
+                      .setSearchTemplate(UrnUtils.getUrn(SEARCH_TEMPLATE_LIST_URN)));
+      assertStarCriteria(ranked, elastic, true);
+    } finally {
+      templates = previous;
+      useRuntime(null);
+    }
+  }
+
+  private void assertStarCriteria(
+      OperationContext context, ElasticSearchConfiguration elastic, boolean ranked) {
+    SearchRequestHandler handler =
+        SearchRequestHandler.getBuilder(
+            context,
+            registry.getEntitySpec(DATASET_ENTITY_NAME),
+            elastic,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG);
+    String datasetUrn = "urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset,PROD)";
+    String containerUrn = "urn:li:container:DATABASE";
+
+    String urns =
+        starQuery(
+            handler,
+            context,
+            CriterionUtils.buildCriterion("urn", Condition.EQUAL, datasetUrn, containerUrn));
+    assertListBody(urns, ranked);
+    assertFalse(compact(urns).contains("\"must_not\":[{\"match_all\""), urns);
+    assertTrue(compact(urns).contains("\"terms\":{\"urn\":["), urns);
+    assertTrue(urns.contains(datasetUrn), urns);
+    assertTrue(urns.contains(containerUrn), urns);
+    assertFalse(urns.contains("urn.keyword"), urns);
+    assertFalse(urns.contains("urn_name"), urns);
+    assertTrue(urns.contains("\"_entityType\""), urns);
+    assertTrue(urns.contains("case_insensitive"), urns);
+    assertFalse(urns.contains("\"wildcard\""), urns);
+
+    String platform =
+        starQuery(
+            handler,
+            context,
+            CriterionUtils.buildCriterion("platform", Condition.EQUAL, "urn:li:dataPlatform:hive"));
+    assertTrue(platform.contains("\"platform_urn\""), platform);
+    assertFalse(platform.contains("platform_urn.keyword"), platform);
+    assertFalse(platform.contains("platform.keyword"), platform);
+    assertFalse(compact(platform).contains("\"terms\":{\"urn\":["), platform);
+
+    String membership =
+        starQuery(
+            handler,
+            context,
+            CriterionUtils.buildCriterion(
+                "platform", Condition.IN, "urn:li:dataPlatform:hive", "urn:li:dataPlatform:kafka"));
+    assertTrue(compact(membership).contains("\"terms\":{\"platform_urn\":["), membership);
+    assertFalse(membership.contains("platform_urn.keyword"), membership);
+    assertFalse(membership.contains("platform.keyword"), membership);
+
+    String contain =
+        starQuery(
+            handler,
+            context,
+            CriterionUtils.buildCriterion("description", Condition.CONTAIN, "data warehouse"));
+    assertTrue(contain.contains("\"description.text\""), contain);
+    assertTrue(contain.contains("\"description.stemmed\""), contain);
+    assertFalse(compact(contain).contains("\"terms\":{\"description\""), contain);
+
+    String both =
+        starQuery(
+            handler,
+            context,
+            CriterionUtils.buildCriterion("urn", Condition.EQUAL, datasetUrn),
+            CriterionUtils.buildCriterion("platform", Condition.EQUAL, "urn:li:dataPlatform:hive"));
+    assertTrue(compact(both).contains("\"terms\":{\"urn\":["), both);
+    assertTrue(both.contains("\"platform_urn\""), both);
+  }
+
+  private static void assertListBody(String query, boolean ranked) {
+    assertTrue(query.contains("match_all"), query);
+    if (ranked) {
+      assertTrue(query.contains("function_score"), query);
+    } else {
+      assertFalse(query.contains("function_score"), query);
+    }
+  }
+
+  private static String starQuery(
+      SearchRequestHandler handler, OperationContext context, Criterion... criteria) {
+    Filter filter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(CriterionUtils.buildConjunctiveCriterion(criteria)));
+    return handler
+        .getSearchRequest(context, "*", filter, null, 0, 10, List.of())
+        .source()
+        .query()
+        .toString();
+  }
+
+  private static String compact(String query) {
+    return query.replaceAll("\\s+", "");
+  }
+
+  private SearchRequest preparedSearch(String query, String flagSearchType, String templateUrn) {
+    useRuntime(
+        new SearchTemplateCoordinator(
+            v3Config(),
+            null,
+            loader,
+            ForkJoinPool.commonPool(),
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none()));
+    OperationContext searching =
+        opContext
+            .withSearchFlags(
+                flags -> {
+                  flags.setFulltext(true).setSkipAggregates(true);
+                  if (flagSearchType != null) {
+                    flags.setSearchType(flagSearchType);
+                  }
+                  return flags;
+                })
+            .withResolvedSearchTemplate(
+                new ResolvedSearchTemplate(templateUrn, 1L, "template", null));
+    return SearchRequestHandler.getBuilder(
+            searching,
+            registry.getEntitySpec(DATASET_ENTITY_NAME),
+            v3Config(),
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG)
+        .prepareSearchRequest(searching, query, null, null, 0, 10, List.of(), null, false)
+        .request();
+  }
+
+  private SearchTemplateRequestApplier datasetApplier() {
+    return new SearchTemplateRequestApplier(
+        mock(AggregationQueryBuilder.class),
+        25,
+        List.of(opContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME)),
+        null,
+        3,
+        () -> Integer.MAX_VALUE,
+        new V3SearchQueryBuilder(v3Config().getSearch(), null));
+  }
+
+  private List<MatchedField> matched(RenderedSearchTemplate template, SearchHit hit) {
+    return datasetApplier().matchedFieldsOf(opContext, template).apply(hit).matched();
+  }
+
+  private static SearchHit sourceHit(String source) {
+    SearchHit hit = new SearchHit(1);
+    hit.sourceRef(new BytesArray(source));
+    return hit;
+  }
+
+  private static RenderedSearchTemplate queriedTemplate(
+      String query, List<String> highlights, List<String> queriedFields) {
+    return new RenderedSearchTemplate(
+        QueryBuilders.matchAllQuery(),
+        null,
+        null,
+        null,
+        highlights,
+        true,
+        queriedFields,
+        query,
+        Map.of(),
+        1,
+        List.of(),
+        List.of(),
+        identitySources(queriedFields),
+        null,
+        List.of());
+  }
+
   private static RenderedSearchTemplate queriedNameTemplate(String query) {
     return new RenderedSearchTemplate(
         QueryBuilders.matchAllQuery(),
@@ -1402,10 +2487,44 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         null,
         null,
         List.of("name"),
+        true,
         List.of("name"),
         query,
         Map.of(),
-        1);
+        1,
+        List.of(),
+        List.of(),
+        identitySources(List.of("name")),
+        null,
+        List.of());
+  }
+
+  private static RenderedSearchTemplate synonymTemplate(String query, List<String> synonyms) {
+    List<String> fields = List.of("name", "description");
+    return new RenderedSearchTemplate(
+        QueryBuilders.matchAllQuery(),
+        null,
+        null,
+        null,
+        fields,
+        true,
+        fields,
+        query,
+        Map.of(),
+        1,
+        List.of(),
+        List.of(),
+        identitySources(fields),
+        null,
+        synonyms);
+  }
+
+  private static Map<String, List<String>> identitySources(List<String> fields) {
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    for (String field : fields) {
+      sources.put(field, List.of(field));
+    }
+    return sources;
   }
 
   private static int occurrences(String value, String needle) {

@@ -28,6 +28,10 @@ import pathlib
 # tests/zdu/framework/constants.py → framework → zdu → tests → smoke-test → repo
 REPO_ROOT: pathlib.Path = pathlib.Path(__file__).parents[4]
 
+# Compose job layer (env/README.md) holding the ZDU authz bypass and test
+# flags. Absolute: compose resolves a relative job dir from docker/profiles.
+ZDU_ENV_JOB_DIR: pathlib.Path = REPO_ROOT / "smoke-test" / "env" / "zdu"
+
 
 @dataclasses.dataclass(frozen=True)
 class ProfileServices:
@@ -77,6 +81,17 @@ DEFAULT_PROFILE: str = "debug"
 # not make dual-write engage — the reindex deletes the old backing index, so
 # there is no dual-write target regardless.
 ZDU_NEW_REVISION: str = "1"
+
+# Every Search V3 entity alias. Matched against alias names, so timestamped
+# backing indices (including ones a reindex retired) are excluded. OSS keeps
+# one index per entity type (datasetindex_v3); a build that sets
+# ``searchGroup`` in entity-registry.yml groups types (primaryindex_v3).
+# Searching the pattern finds an entity's doc under either layout.
+ENTITY_INDEX_PATTERN: str = "*index_v3"
+
+# TC-103's settings-only upgrade runs under its own revision so it does not
+# inherit revision 1's COMPLETED state and skip the pass.
+ZDU_SETTINGS_ONLY_REVISION: str = "2"
 
 GMS_SERVICE: str = PROFILE_SERVICES[DEFAULT_PROFILE].gms
 UPGRADE_SERVICE: str = PROFILE_SERVICES[DEFAULT_PROFILE].upgrade

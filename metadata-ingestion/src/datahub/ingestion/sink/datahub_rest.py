@@ -20,15 +20,16 @@ from datahub.configuration.common import (
     ConfigEnum,
     ConfigurationError,
     OperationalError,
+    TraceTimeoutError,
+    TraceValidationError,
 )
 from datahub.configuration.env_vars import (
+    get_emit_mode,
     get_rest_sink_default_max_threads,
     get_rest_sink_default_mode,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import mcps_from_mce
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
 from datahub.emitter.rest_emitter import (
-    _DEFAULT_EMIT_MODE,
     BATCH_INGEST_MAX_PAYLOAD_LENGTH,
     DEFAULT_REST_EMITTER_ENDPOINT,
     DataHubRestEmitter,
@@ -142,6 +143,17 @@ def _get_partition_key(record_envelope: RecordEnvelope) -> str:
     return str(uuid.uuid4())
 
 
+def _configured_gms_emit_mode() -> EmitMode:
+    """DATAHUB_EMIT_MODE as it is now, not as it was when rest_emitter was imported.
+
+    Callers such as the datapack loader set the variable per pipeline run, after
+    the module-level default has already been computed.
+    """
+    return pydantic.TypeAdapter(EmitMode).validate_python(
+        get_emit_mode() or EmitMode.SYNC_PRIMARY
+    )
+
+
 def _resolve_gms_emit_mode(
     rest_sink_mode: RestSinkMode, configured_gms_emit_mode: EmitMode
 ) -> EmitMode:
@@ -181,7 +193,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         self._resolved_auth = DatahubRestSink._resolve_auth(self.config)
         self._emitter_thread_local = threading.local()
         self._gms_emit_mode = _resolve_gms_emit_mode(
-            self.config.mode, _DEFAULT_EMIT_MODE
+            self.config.mode, _configured_gms_emit_mode()
         )
 
         try:
@@ -359,29 +371,36 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 self.report.report_record_written(record_envelope)
                 write_callback.on_success(record_envelope, {})
             elif isinstance(e, OperationalError):
+                # async_batch gives every record of a failed batch the same exception, so annotate a copy.
+                info = dict(e.info)
                 # only OperationalErrors should be ignored
                 # trim exception stacktraces in all cases when reporting
-                if "stackTrace" in e.info:
+                if "stackTrace" in info:
                     with contextlib.suppress(Exception):
-                        e.info["stackTrace"] = "\n".join(
-                            e.info["stackTrace"].split("\n")[:3]
+                        info["stackTrace"] = "\n".join(
+                            info["stackTrace"].split("\n")[:3]
                         )
-                        e.info["message"] = e.info.get("message", "").split("\n")[0][
-                            :200
-                        ]
+                        info["message"] = info.get("message", "").split("\n")[0][:200]
 
                 # Include information about the entity that failed.
                 record_urn = _get_urn(record_envelope)
                 if record_urn:
-                    e.info["urn"] = record_urn
+                    info["urn"] = record_urn
                 if workunit_id := record_envelope.metadata.get("workunit_id"):
-                    e.info["workunit_id"] = workunit_id
+                    info["workunit_id"] = workunit_id
+                # A trace error fails every record of the batch, though only some of
+                # their writes failed or timed out, so this record's may have succeeded.
+                if (
+                    isinstance(e, (TraceTimeoutError, TraceValidationError))
+                    and self.config.mode == RestSinkMode.ASYNC_BATCH
+                ):
+                    info["batch_error"] = True
 
                 if not self.treat_errors_as_warnings:
-                    self.report.report_failure({"error": e.message, "info": e.info})
+                    self.report.report_failure({"error": e.message, "info": info})
                 else:
-                    self.report.report_warning({"warning": e.message, "info": e.info})
-                write_callback.on_failure(record_envelope, e, e.info)
+                    self.report.report_warning({"warning": e.message, "info": info})
+                write_callback.on_failure(record_envelope, e, info)
             else:
                 logger.exception(f"Failure: {e}", exc_info=e)
                 self.report.report_failure({"e": e})
@@ -397,7 +416,10 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         emit_mode: EmitMode,
     ) -> None:
         # TODO: Add timing metrics
-        self.emitter.emit(record, emit_mode=emit_mode)
+        if isinstance(record, MetadataChangeEvent):
+            self.emitter.emit_mcps(list(mcps_from_mce(record)), emit_mode=emit_mode)
+        else:
+            self.emitter.emit(record, emit_mode=emit_mode)
 
     def _emit_batch_wrapper(
         self,
@@ -417,9 +439,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             event = record[0]
 
             if isinstance(event, MetadataChangeEvent):
-                # Unpack MCEs into MCPs.
-                mcps = mcps_from_mce(event)
-                events.extend(mcps)
+                events.extend(mcps_from_mce(event))
             else:
                 events.append(event)
 
@@ -448,6 +468,24 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         # should only have a high value if the sink is actually a bottleneck.
         with self.report.main_thread_blocking_timer:
             record = record_envelope.record
+            # Acknowledged here, not submitted, so it isn't counted as written (same as the Kafka sink).
+            if (
+                isinstance(record, MetadataChangeEvent)
+                and not record.proposedSnapshot.aspects
+            ):
+                logger.warning(
+                    f"Skipped MCE for {record.proposedSnapshot.urn}: no aspects"
+                )
+                self.report.report_warning(
+                    {
+                        "warning": "Skipped a MetadataChangeEvent with no aspects",
+                        "info": {"urn": record.proposedSnapshot.urn},
+                    }
+                )
+                write_callback.on_success(
+                    record_envelope, {"msg": "MCE had zero aspects"}
+                )
+                return
             if self.config.mode == RestSinkMode.ASYNC:
                 assert isinstance(self.executor, PartitionExecutor)
                 partition_key = _get_partition_key(record_envelope)

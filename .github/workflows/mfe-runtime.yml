@@ -1,0 +1,30 @@
+name: MFE runtime
+on:
+  pull_request:
+    paths:
+      - "datahub-web-react/devtools/mfe-fixture/**"
+      - "datahub-web-react/src/app/mfeframework/**"
+      - "datahub-web-react/vite.config.ts"
+      - "datahub-web-react/package.json"
+      - "datahub-web-react/yarn.lock"
+      - ".github/workflows/mfe-runtime.yml"
+permissions:
+  contents: read
+jobs:
+  browser:
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: datahub-web-react
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: yarn
+          cache-dependency-path: datahub-web-react/yarn.lock
+      - run: yarn install --frozen-lockfile
+      - run: yarn eslint devtools/mfe-fixture/host/main.js
+      - run: npm ci --prefix devtools/mfe-fixture/remote --ignore-scripts
+      - run: node devtools/mfe-fixture/build.mjs && python3 devtools/mfe-fixture/verify.py

@@ -1,4 +1,5 @@
 import dataclasses
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, TypedDict, Union
 from unittest import mock
@@ -48,6 +49,7 @@ from datahub.ingestion.source.dbt.dbt_tests import (
     make_assertion_result_from_freshness,
     make_assertion_result_from_test,
     parse_freshness_criteria,
+    select_test_results_to_emit,
 )
 from datahub.metadata.schema_classes import (
     AssertionInfoClass,
@@ -62,11 +64,14 @@ from datahub.metadata.schema_classes import (
     AuditStampClass,
     CustomAssertionInfoClass,
     DatasetAssertionScopeClass,
+    GlobalTagsClass,
+    GlossaryTermsClass,
     OwnerClass,
     OwnershipClass,
     OwnershipSourceClass,
     OwnershipSourceTypeClass,
     OwnershipTypeClass,
+    SchemaMetadataClass,
     StructuredPropertiesClass,
     StructuredPropertyValueAssignmentClass,
     SubTypesClass,
@@ -4866,7 +4871,7 @@ def test_dbt_meta_mapping_add_structured_property_model_level():
 
     aspects = source._generate_base_dbt_aspects(
         node,
-        mce_platform="dbt",
+        platform="dbt",
         meta_aspects=meta_aspects,
     )
 
@@ -4910,7 +4915,7 @@ def test_dbt_meta_mapping_add_structured_property_disabled_when_meta_mapping_off
     )
     aspects = source._generate_base_dbt_aspects(
         node,
-        mce_platform="dbt",
+        platform="dbt",
         meta_aspects={
             Constants.ADD_STRUCTURED_PROPERTY_OPERATION: pre_computed_sp_aspect,
         },
@@ -5128,7 +5133,7 @@ def test_dbt_column_meta_processed_once_per_column_across_schema_and_sp():
     ):
         source._generate_base_dbt_aspects(
             node,
-            mce_platform="dbt",
+            platform="dbt",
             meta_aspects={},
             column_meta_aspects=column_meta_aspects,
         )
@@ -5491,3 +5496,392 @@ def test_dbt_source_patching_dedupes_when_server_aspect_is_empty():
     )
 
     assert len(transformed) == 1
+
+
+def _test_result(invocation_id: str, status: str, day: int) -> DBTTestResult:
+    return DBTTestResult(
+        invocation_id=invocation_id,
+        status=status,
+        execution_time=datetime(2026, 1, day, tzinfo=timezone.utc),
+        native_results={},
+    )
+
+
+def test_select_test_results_to_emit_latest_only_ignores_file_order() -> None:
+    # Newest run_results file listed first: the superseded failure must not be
+    # emitted after (or at all alongside) the current pass.
+    current = _test_result("inv-current", "pass", day=2)
+    previous = _test_result("inv-previous", "fail", day=1)
+
+    assert select_test_results_to_emit([current, previous], latest_only=True) == [
+        current
+    ]
+    assert select_test_results_to_emit([], latest_only=True) == []
+
+
+def test_select_test_results_to_emit_all_is_chronological_and_deduped() -> None:
+    current = _test_result("inv-current", "pass", day=3)
+    previous = _test_result("inv-previous", "fail", day=1)
+    # Same invocation loaded twice, e.g. overlapping run_results globs.
+    previous_again = _test_result("inv-previous", "fail", day=1)
+
+    assert select_test_results_to_emit(
+        [current, previous, previous_again], latest_only=False
+    ) == [previous, current]
+
+
+def test_select_test_results_to_emit_mixes_offset_and_naive_timestamps() -> None:
+    # Older run_results may omit the UTC offset; mixing them with offset-aware
+    # timestamps must not raise.
+    current = _test_result("inv-current", "pass", day=3)
+    previous = DBTTestResult(
+        invocation_id="inv-previous",
+        status="fail",
+        execution_time=datetime(2026, 1, 1),
+        native_results={},
+    )
+    previous_again = DBTTestResult(
+        invocation_id="inv-previous",
+        status="fail",
+        execution_time=datetime(2026, 1, 2, tzinfo=timezone.utc),
+        native_results={},
+    )
+
+    assert select_test_results_to_emit(
+        [current, previous, previous_again], latest_only=False
+    ) == [previous_again, current]
+    assert select_test_results_to_emit([previous, current], latest_only=True) == [
+        current
+    ]
+
+
+def test_select_test_results_to_emit_reads_offset_less_timestamps_as_utc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On a host west of UTC, reading 06:00 as local time would put it after 08:00Z.
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    try:
+        build_failure = DBTTestResult(
+            invocation_id="inv-build",
+            status="fail",
+            execution_time=datetime(2026, 1, 1, 6, 0),
+            native_results={},
+        )
+        retry_pass = DBTTestResult(
+            invocation_id="inv-retry",
+            status="pass",
+            execution_time=datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc),
+            native_results={},
+        )
+
+        assert select_test_results_to_emit(
+            [retry_pass, build_failure], latest_only=True
+        ) == [retry_pass]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_dbt_meta_mapping_list_values_yield_one_tag_and_term_per_item():
+    """A list-valued meta key (nested, at model and column level) maps to one
+    tag/term per list item rather than one tag built from the joined list."""
+    governance_mapping = {
+        "governance.tags": {
+            "match": ".*",
+            "operation": "add_tag",
+            "config": {"tag": "{{ $match }}"},
+        },
+        "governance.glossary_terms": {
+            "match": ".*",
+            "operation": "add_term",
+            "config": {"term": "{{ $match }}"},
+        },
+    }
+    config_dict = create_base_dbt_config()
+    config_dict["enable_meta_mapping"] = True
+    config_dict["meta_mapping"] = governance_mapping
+    config_dict["column_meta_mapping"] = governance_mapping
+    source = DBTCoreSource(DBTCoreConfig(**config_dict), PipelineContext(run_id="t"))
+
+    governance_meta = {
+        "governance": {
+            "tags": ["Domain: Sales", "PII"],
+            "glossary_terms": ["customer.customer_id", "customer.gender"],
+        }
+    }
+    node = _make_dbt_node_with_meta(
+        governance_meta,
+        columns=[
+            DBTColumn(
+                name="col_a",
+                comment="",
+                description="",
+                index=0,
+                data_type="VARCHAR",
+                meta=governance_meta,
+            )
+        ],
+    )
+
+    meta_aspects = OperationProcessor(
+        source.config.meta_mapping,
+        source.config.tag_prefix,
+        "SOURCE_CONTROL",
+        source.config.strip_user_ids_from_email,
+        match_nested_props=True,
+    ).process(node.meta)
+    aspects = source._generate_base_dbt_aspects(
+        node, platform="dbt", meta_aspects=meta_aspects
+    )
+
+    # The default dbt tag_prefix ("dbt:") is applied to every tag.
+    expected_tags = ["urn:li:tag:dbt:Domain: Sales", "urn:li:tag:dbt:PII"]
+    expected_terms = [
+        "urn:li:glossaryTerm:customer.customer_id",
+        "urn:li:glossaryTerm:customer.gender",
+    ]
+
+    (model_tags,) = [a for a in aspects if isinstance(a, GlobalTagsClass)]
+    assert [t.tag for t in model_tags.tags] == expected_tags
+    (model_terms,) = [a for a in aspects if isinstance(a, GlossaryTermsClass)]
+    assert [t.urn for t in model_terms.terms] == expected_terms
+
+    (schema_metadata,) = [a for a in aspects if isinstance(a, SchemaMetadataClass)]
+    (field,) = schema_metadata.fields
+    assert field.globalTags is not None
+    assert [t.tag for t in field.globalTags.tags] == expected_tags
+    assert field.glossaryTerms is not None
+    assert [t.urn for t in field.glossaryTerms.terms] == expected_terms
+
+
+@pytest.mark.parametrize(
+    "materialization, materialized",
+    [
+        ("view", False),
+        ("ephemeral", False),
+        ("semantic_view", False),
+        ("metric_view", False),
+        ("table", True),
+        ("incremental", True),
+        ("snapshot", True),
+        ("materialized_view", True),
+        ("dynamic_table", True),
+        ("insert_by_period", True),
+        (None, True),
+    ],
+)
+def test_view_properties_materialized_follows_materialization(
+    materialization: Optional[str], materialized: bool
+) -> None:
+    node = dataclasses.replace(
+        _make_sibling_dbt_node(), materialization=materialization, raw_code="select 1"
+    )
+    view_properties = _make_dbt_source()._create_view_properties_aspect(node)
+    assert view_properties is not None
+    assert view_properties.materialized is materialized
+
+
+_DBT_CLOUD_JOB_ID = 123
+_DBT_CLOUD_RUN_ID = 456
+
+
+def _dbt_cloud_model_node() -> Dict[str, Any]:
+    return {
+        "runId": _DBT_CLOUD_RUN_ID,
+        "accountId": 1,
+        "projectId": 2,
+        "environmentId": 3,
+        "jobId": _DBT_CLOUD_JOB_ID,
+        "resourceType": "model",
+        "uniqueId": "model.my_project.my_table",
+        "name": "my_table",
+        "description": "",
+        "meta": {},
+        "dbtVersion": "1.7.0",
+        "tags": [],
+        "database": "my_db",
+        "schema": "my_schema",
+        "type": "table",
+        "owner": "my_db_user",
+        "comment": None,
+        "columns": [
+            {
+                "name": "col_a",
+                "index": 0,
+                "type": "VARCHAR",
+                "comment": None,
+                "description": "",
+                "tags": [],
+                "meta": {},
+            }
+        ],
+        "packageName": "my_project",
+        "alias": None,
+        "error": None,
+        "status": "success",
+        "skip": False,
+        "rawSql": "select 1 as col_a",
+        "rawCode": "select 1 as col_a",
+        "compiledSql": "select 1 as col_a",
+        "compiledCode": "select 1 as col_a",
+        "dependsOn": [],
+        "materializedType": "table",
+    }
+
+
+def _dbt_cloud_test_node(
+    execute_started_at: Optional[str], run_generated_at: Optional[str]
+) -> Dict[str, Any]:
+    return {
+        "runId": _DBT_CLOUD_RUN_ID,
+        "accountId": 1,
+        "projectId": 2,
+        "environmentId": 3,
+        "jobId": _DBT_CLOUD_JOB_ID,
+        "resourceType": "test",
+        "uniqueId": "test.my_project.not_null_my_table_col_a.aaaaaaaaaa",
+        "name": "not_null_my_table_col_a",
+        "description": "",
+        "meta": {},
+        "dbtVersion": "1.7.0",
+        "tags": [],
+        "state": "active",
+        "columnName": "col_a",
+        "status": "pass",
+        "error": None,
+        "dependsOn": ["macro.dbt.test_not_null", "model.my_project.my_table"],
+        "fail": False,
+        "warn": False,
+        "skip": False,
+        "executeStartedAt": execute_started_at,
+        "runGeneratedAt": run_generated_at,
+        "rawSql": None,
+        "rawCode": None,
+        "compiledSql": "select * from my_db.my_schema.my_table where col_a is null",
+        "compiledCode": "select * from my_db.my_schema.my_table where col_a is null",
+    }
+
+
+def _ingest_dbt_cloud_test_result(
+    test_node: Dict[str, Any], wall_clock: datetime
+) -> Tuple[List[AssertionRunEventClass], DBTSourceReport]:
+    """Ingest a dbt Cloud job run holding one model and one test on that model."""
+    nodes_by_type: Dict[str, List[Dict[str, Any]]] = {
+        "models": [_dbt_cloud_model_node()],
+        "tests": [test_node],
+    }
+
+    def graphql_response(query: str, **kwargs: Any) -> Dict[str, Any]:
+        for node_type in dbt_cloud._DBT_FIELDS_BY_TYPE:
+            if f"DatahubMetadataQuery_{node_type}(" in query:
+                return {"job": {node_type: nodes_by_type.get(node_type, [])}}
+        raise AssertionError(f"unexpected dbt Cloud query: {query}")
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Optional[Any] = None) -> datetime:  # type: ignore[override]
+            return wall_clock if tz is None else wall_clock.astimezone(tz)
+
+    config = DBTCloudConfig(
+        access_url="https://cloud.getdbt.com",
+        token="dummy_token",
+        account_id=1,
+        project_id=2,
+        job_id=_DBT_CLOUD_JOB_ID,
+        target_platform="snowflake",
+        # Lets the run go without a DataHub graph.
+        write_semantics="OVERRIDE",
+    )
+    source = DBTCloudSource(config, PipelineContext(run_id="test-run-id"))
+    with (
+        mock.patch.object(
+            DBTCloudSource, "_send_graphql_query", side_effect=graphql_response
+        ) as mock_send,
+        mock.patch.object(dbt_cloud, "datetime", _FrozenDatetime),
+    ):
+        run_events = [
+            wu.metadata.aspect
+            for wu in source.get_workunits()
+            if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+            and isinstance(wu.metadata.aspect, AssertionRunEventClass)
+        ]
+
+    # The timing fields only reach the source if the tests query selects them.
+    (tests_query,) = [
+        call.kwargs["query"]
+        for call in mock_send.call_args_list
+        if "DatahubMetadataQuery_tests(" in call.kwargs["query"]
+    ]
+    assert "executeStartedAt" in tests_query
+    assert "runGeneratedAt" in tests_query
+    return run_events, source.report
+
+
+@pytest.mark.parametrize(
+    ("execute_started_at", "run_generated_at", "expected_time"),
+    [
+        pytest.param(
+            "2024-04-30T08:15:00.000Z",
+            "2024-04-30T08:20:00.000Z",
+            datetime(2024, 4, 30, 8, 15, tzinfo=timezone.utc),
+            id="execute-started-at",
+        ),
+        pytest.param(
+            None,
+            "2024-04-30T08:20:00.000Z",
+            datetime(2024, 4, 30, 8, 20, tzinfo=timezone.utc),
+            id="falls-back-to-run-generated-at",
+        ),
+    ],
+)
+def test_dbt_cloud_test_result_is_stamped_with_dbt_execution_time(
+    execute_started_at: Optional[str],
+    run_generated_at: Optional[str],
+    expected_time: datetime,
+) -> None:
+    test_node = _dbt_cloud_test_node(execute_started_at, run_generated_at)
+
+    # The same dbt Cloud run, ingested a day apart.
+    first, _ = _ingest_dbt_cloud_test_result(test_node, datetime(2024, 5, 1, 12))
+    second, _ = _ingest_dbt_cloud_test_result(test_node, datetime(2024, 5, 2, 12))
+
+    # The run event's timestamp is part of its timeseries document id, so
+    # re-ingesting the same run must reproduce it rather than add a new result.
+    expected_millis = int(expected_time.timestamp() * 1000)
+    assert [event.timestampMillis for event in first] == [expected_millis]
+    assert [event.timestampMillis for event in second] == [expected_millis]
+    assert first[0].runId == f"job{_DBT_CLOUD_JOB_ID}-run{_DBT_CLOUD_RUN_ID}"
+
+
+def test_dbt_cloud_test_result_without_execution_time_is_not_emitted() -> None:
+    test_node = _dbt_cloud_test_node(execute_started_at=None, run_generated_at=None)
+
+    run_events, report = _ingest_dbt_cloud_test_result(
+        test_node, datetime(2024, 5, 1, 12)
+    )
+
+    assert run_events == []
+    assert report.num_test_results_missing_execution_time == 1
+    (warning,) = [
+        w
+        for w in report.warnings
+        if w.title == "dbt Cloud test results without an execution time not emitted"
+    ]
+    assert list(warning.context) == [test_node["uniqueId"]]
+
+
+def test_dbt_node_owner_list_gets_the_extraction_pattern_per_owner() -> None:
+    # The pattern used to run on the list itself and raise a TypeError.
+    config = DBTCoreConfig(
+        **{
+            **create_base_dbt_config(),
+            "owner_extraction_pattern": r"^team:(?P<owner>.+)$",
+        }
+    )
+    source = DBTCoreSource(config, PipelineContext(run_id="test-run-id"))
+    node = dataclasses.replace(_make_sql_model_node(), owner=["team:alice", "bob"])
+
+    owners = source._aggregate_owners(node, None)
+
+    assert [o.owner for o in owners] == ["urn:li:corpuser:alice", "urn:li:corpuser:bob"]

@@ -16,7 +16,7 @@
  *   - Column:        within lineage-node, [data-testid="column-{name}"]
  *   - Column search: within lineage-node, [data-testid="column-search"]
  *   - Column pages:  within lineage-node, [data-testid="column-pagination"]
- *   - Filters panel: [data-testid="lineage-filters-panel"], toggles
+ *   - Filters:       [data-testid="lineage-filters-select"], a multi-select whose options are
  *                    [data-testid="lineage-filter-{name}"]
  *   - Node sidebar:  [data-testid="lineage-sidebar"]
  */
@@ -26,16 +26,9 @@ import * as fs from 'fs';
 import { Page, Locator, expect } from '@playwright/test';
 import { BasePage } from './base.page';
 import type { DataHubLogger } from '../utils/logger';
+import { TIMEOUTS } from '../utils/constants';
 
-/**
- * How long the graph viewport must hold still to count as settled: longer than the graph's own
- * deferred fitView (a 1s timer once entity data loads, then a 1s pan/zoom animation — see
- * useFitView in LineageDisplay.tsx), so a pending fit that has not visibly started yet is waited
- * out rather than declared settled.
- */
-const VIEWPORT_SETTLE_MS = 2200;
-
-/** Toggles in the graph's filters panel, keyed by the suffix of their test id. */
+/** Options in the graph's Filters select, keyed by the suffix of their test id. */
 export type LineageFilterToggle =
   | 'hide-transformations'
   | 'hide-process-instances'
@@ -62,12 +55,15 @@ export class LineageBasePage extends BasePage {
   readonly downloadCsvInput: Locator;
   readonly csvModalDownloadButton: Locator;
   readonly lineageEditSearchInput: Locator;
+  readonly setUpstreamsButton: Locator;
+  readonly setDownstreamsButton: Locator;
   readonly lineageTabDirectionSelect: Locator;
   readonly lineageTabDownstreamOption: Locator;
   readonly lineageTabUpstreamOption: Locator;
   readonly columnDropdownVirtualList: Locator;
   readonly resultTextLink: Locator;
-  readonly lineageFiltersPanel: Locator;
+  readonly lineageFiltersSelect: Locator;
+  readonly lineageFiltersDropdown: Locator;
   readonly lineageSidebar: Locator;
 
   constructor(page: Page, logger?: DataHubLogger, logDir?: string) {
@@ -87,20 +83,23 @@ export class LineageBasePage extends BasePage {
     this.filterByDescriptionOption = page.getByTestId('adv-search-add-filter-description');
     this.filterTextInput = page.getByTestId('edit-text-input');
     this.filterTextDoneButton = page.getByTestId('edit-text-done-btn');
-    // eslint-disable-next-line playwright/no-raw-locators -- Ant Design list container class; no data-testid or ARIA role on this wrapper
-    this.listItems = page.locator('.ant-list-items');
+    // The first result row, not the list container: the container also renders when there are no results.
+    this.listItems = page.getByTestId(/^search-result-row-/).first();
     this.downloadCsvButton = page.getByTestId('download-csv-button');
     this.downloadCsvInput = page.getByTestId('download-as-csv-input');
     this.csvModalDownloadButton = page.getByTestId('csv-modal-download-button');
     this.lineageEditSearchInput = page.getByRole('dialog').getByTestId('search-input');
+    this.setUpstreamsButton = page.getByRole('button', { name: /Set Upstreams/i });
+    this.setDownstreamsButton = page.getByRole('button', { name: /Set Downstreams/i });
     this.lineageTabDirectionSelect = page.getByTestId('lineage-tab-direction-select');
     this.lineageTabDownstreamOption = page.getByTestId('lineage-tab-direction-select-option-downstream');
     this.lineageTabUpstreamOption = page.getByTestId('lineage-tab-direction-select-option-upstream');
     // eslint-disable-next-line playwright/no-raw-locators -- rc-virtual-list internal class; no data-testid or ARIA role
     this.columnDropdownVirtualList = page.locator('.rc-virtual-list');
     // eslint-disable-next-line playwright/no-raw-locators -- CSS class substring match for generated class name; no data-testid on ResultText
-    this.resultTextLink = page.locator('.ant-list-items [class*="ResultText"]').first();
-    this.lineageFiltersPanel = page.getByTestId('lineage-filters-panel');
+    this.resultTextLink = page.getByTestId('entity-search-results').locator('[class*="ResultText"]').first();
+    this.lineageFiltersSelect = page.getByTestId('lineage-filters-select-base');
+    this.lineageFiltersDropdown = page.getByTestId('lineage-filters-select-dropdown');
     this.lineageSidebar = page.getByTestId('lineage-sidebar');
   }
 
@@ -135,10 +134,14 @@ export class LineageBasePage extends BasePage {
     await expect(this.page.getByText(datasetName).first()).toBeVisible({ timeout: 15000 });
   }
 
-  /** Navigate to a dataset entity page and open the Lineage tab. */
+  /**
+   * Open a dataset's Lineage tab by deep link (see LineageV3Page.navigateToDatasetLineage for
+   * why this avoids landing on the Summary tab first).
+   */
   async goToDatasetLineage(urn: string, name: string): Promise<void> {
-    await this.goToDataset(urn, name);
-    await this.clickLineageTab();
+    await this.navigate(`/dataset/${urn}/Lineage`);
+    await this.page.waitForLoadState('domcontentloaded');
+    await expect(this.page.getByText(name).first()).toBeVisible({ timeout: 15000 });
   }
 
   // ── Node existence checks ───────────────────────────────────────────────────
@@ -174,6 +177,12 @@ export class LineageBasePage extends BasePage {
   async checkEdgeExists(node1Urn: string, node2Urn: string): Promise<void> {
     await expect(this.page.getByTestId(`rf__edge-${node1Urn}-:-${node2Urn}`)).toBeAttached({
       timeout: 10000,
+    });
+  }
+
+  async checkEdgeNotExists(node1Urn: string, node2Urn: string): Promise<void> {
+    await expect(this.page.getByTestId(`rf__edge-${node1Urn}-:-${node2Urn}`)).toHaveCount(0, {
+      timeout: TIMEOUTS.MEDIUM,
     });
   }
 
@@ -251,7 +260,8 @@ export class LineageBasePage extends BasePage {
   }
 
   /**
-   * Wait for the graph viewport to stop moving before hover-driven interactions.
+   * Wait for the graph to finish loading and its viewport to stop moving before hover-driven
+   * interactions.
    *
    * The graph pans/zooms itself well after it looks ready: a deferred fitView fires up to a
    * second after all entity data loads and animates for another second. If that lands after a
@@ -260,20 +270,9 @@ export class LineageBasePage extends BasePage {
    * lineage controls) unmounts mid-assertion.
    */
   async waitForViewportToSettle(): Promise<void> {
-    await this.page.waitForFunction(
-      (settleMs) => {
-        const viewport = document.querySelector<HTMLElement>('.react-flow__viewport');
-        const transform = viewport?.style.transform ?? '';
-        const holder = window as { __viewportSettle?: { transform: string; since: number } };
-        if (holder.__viewportSettle?.transform !== transform) {
-          holder.__viewportSettle = { transform, since: Date.now() };
-          return false;
-        }
-        return Date.now() - holder.__viewportSettle.since >= settleMs;
-      },
-      VIEWPORT_SETTLE_MS,
-      { polling: 200, timeout: 15000 },
-    );
+    await expect(this.page.getByTestId('lineage-state')).toHaveAttribute('data-state', 'settled', {
+      timeout: 15000,
+    });
   }
 
   // ── Node interactions ───────────────────────────────────────────────────────
@@ -301,12 +300,16 @@ export class LineageBasePage extends BasePage {
 
   async expandContractColumns(nodeUrn: string): Promise<void> {
     const button = this.page.getByTestId(`lineage-node-${nodeUrn}`).getByTestId('expand-contract-columns');
-    await button.scrollIntoViewIfNeeded();
-    await button.click();
+    await expect(button).toBeVisible();
+    // The view controls float over the bottom left of the canvas and can cover a node there
+    await button.dispatchEvent('click');
   }
 
+  /** Dispatched rather than moving the mouse, since the view controls can cover columns near the bottom left. */
   async hoverColumn(nodeUrn: string, columnName: string): Promise<void> {
-    await this.page.getByTestId(`lineage-node-${nodeUrn}`).getByTestId(`column-${columnName}`).hover();
+    const column = this.page.getByTestId(`lineage-node-${nodeUrn}`).getByTestId(`column-${columnName}`);
+    await expect(column).toBeVisible();
+    await column.dispatchEvent('mouseover');
   }
 
   async unhoverColumn(nodeUrn: string, columnName: string): Promise<void> {
@@ -317,11 +320,9 @@ export class LineageBasePage extends BasePage {
   }
 
   async selectColumn(nodeUrn: string, columnName: string): Promise<void> {
-    await this.page
-      .getByTestId(`lineage-node-${nodeUrn}`)
-      .getByTestId(`column-${columnName}`)
-      .first()
-      .click({ force: true });
+    const column = this.page.getByTestId(`lineage-node-${nodeUrn}`).getByTestId(`column-${columnName}`).first();
+    await expect(column).toBeVisible();
+    await column.dispatchEvent('click');
   }
 
   // ── Filtering node helpers ──────────────────────────────────────────────────
@@ -526,8 +527,6 @@ export class LineageBasePage extends BasePage {
   /** Open the column selector dropdown and pick a column by name. */
   async selectColumnFromDropdown(columnName: string): Promise<void> {
     await this.page.getByText('Select column').click({ force: true });
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await this.page.waitForTimeout(1000);
     await this.columnDropdownVirtualList.getByText(columnName, { exact: true }).click();
   }
 
@@ -555,6 +554,21 @@ export class LineageBasePage extends BasePage {
     await this.lineageEditSearchInput.clear();
     await this.lineageEditSearchInput.fill(text);
     await this.lineageEditSearchInput.press('Enter');
+  }
+
+  /** Tick or untick a search result in the Edit Lineage modal. */
+  async toggleLineageEditResult(urn: string): Promise<void> {
+    await this.page.getByTestId(`checkbox-${urn}`).click();
+  }
+
+  /** Save the Edit Lineage modal's upstream selection. */
+  async clickSetUpstreams(): Promise<void> {
+    await this.setUpstreamsButton.click();
+  }
+
+  /** Save the Edit Lineage modal's downstream selection. */
+  async clickSetDownstreams(): Promise<void> {
+    await this.setDownstreamsButton.click();
   }
 
   async getSetUpstreamsButton(): Promise<Locator> {
@@ -590,31 +604,31 @@ export class LineageBasePage extends BasePage {
     await this.lineageTabUpstreamOption.last().click();
   }
 
-  // ── Filters panel ───────────────────────────────────────────────────────────
+  // ── Filters select ──────────────────────────────────────────────────────────
 
-  /** Open the graph's filters panel, if it is not already open. */
+  /** Open the graph's Filters select, if it is not already open. */
   async openFilterPanel(): Promise<void> {
-    if (!(await this.lineageFiltersPanel.isVisible())) {
-      await this.page.getByTestId('lineage-filters-button').click();
+    if (!(await this.lineageFiltersDropdown.isVisible())) {
+      await this.lineageFiltersSelect.click();
     }
-    await expect(this.lineageFiltersPanel).toBeVisible({ timeout: 10000 });
+    await expect(this.lineageFiltersDropdown).toBeVisible({ timeout: 10000 });
   }
 
+  /** The checkbox of a filter's option; it carries data-checked and data-disabled. */
   getFilterToggle(filter: LineageFilterToggle): Locator {
-    return this.lineageFiltersPanel.getByTestId(`lineage-filter-${filter}`);
+    return this.lineageFiltersDropdown.getByTestId(`lineage-filter-${filter}`).getByTestId('checkbox-base');
   }
 
-  /**
-   * Set a filter toggle, opening the panel first. The toggle's `<input>` is transparent and sits
-   * under the slider that paints it, so dispatch the click rather than fighting actionability.
-   */
+  /** Set a filter, opening the select first and closing it after so its menu doesn't cover the graph. */
   async setFilter(filter: LineageFilterToggle, enabled: boolean): Promise<void> {
     await this.openFilterPanel();
     const toggle = this.getFilterToggle(filter);
-    if ((await toggle.isChecked()) !== enabled) {
-      await toggle.dispatchEvent('click');
+    if ((await toggle.getAttribute('data-checked')) !== String(enabled)) {
+      await toggle.click();
     }
-    await expect(toggle).toBeChecked({ checked: enabled });
+    await expect(toggle).toHaveAttribute('data-checked', String(enabled));
+    await this.lineageFiltersSelect.click();
+    await expect(this.lineageFiltersDropdown).toBeHidden();
   }
 
   // ── Node selection and sidebar ──────────────────────────────────────────────

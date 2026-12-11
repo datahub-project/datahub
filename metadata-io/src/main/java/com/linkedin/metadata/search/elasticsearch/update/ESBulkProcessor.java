@@ -1,11 +1,16 @@
 package com.linkedin.metadata.search.elasticsearch.update;
 
+import com.linkedin.metadata.utils.elasticsearch.BulkProcessorFlushResult;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.annotation.Nonnull;
 import lombok.Builder;
 import lombok.Getter;
@@ -32,6 +37,8 @@ public class ESBulkProcessor implements Closeable {
   private static final String ES_SUBMIT_REINDEX_METRIC = "reindex_submit";
   private static final String ES_REINDEX_SUCCESS_METRIC = "reindex_success";
   private static final String ES_REINDEX_FAILED_METRIC = "reindex_failed";
+  private static final Duration DEFAULT_CLOSE_TIMEOUT = Duration.ofSeconds(30);
+  private static final int MAX_LOGGED_PENDING_ITEMS = 1000;
 
   public static ESBulkProcessor.ESBulkProcessorBuilder builder(
       SearchClientShim<?> searchClient, MetricUtils metricUtils) {
@@ -46,11 +53,14 @@ public class ESBulkProcessor implements Closeable {
   @Builder.Default private Integer numRetries = 3;
   @Builder.Default private Long retryInterval = 1L;
   @Builder.Default private Integer threadCount = 1; // Default to single processor
-  @Builder.Default private TimeValue defaultTimeout = TimeValue.timeValueMinutes(1);
+  @Getter @Builder.Default private TimeValue defaultTimeout = TimeValue.timeValueMinutes(1);
   @Builder.Default private Boolean itemRequeueEnabled = true;
   @Builder.Default private Integer itemRequeueMaxAttempts = 3;
   @Builder.Default private Boolean ackAfterTransfer = false;
   @Builder.Default private Integer ackAfterTransferTimeoutSeconds = 60;
+
+  /** Upper bound {@link #close()} waits for in-flight bulks before closing the processors. */
+  @Getter @Builder.Default private Duration closeTimeout = DEFAULT_CLOSE_TIMEOUT;
 
   /**
    * HTTP {@link RequestOptions} for by-query operations (delete/update-by-query, async submit,
@@ -78,6 +88,7 @@ public class ESBulkProcessor implements Closeable {
       Integer itemRequeueMaxAttempts,
       Boolean ackAfterTransfer,
       Integer ackAfterTransferTimeoutSeconds,
+      Duration closeTimeout,
       @Nonnull RequestOptions byQueryRequestOptions,
       WriteRequest.RefreshPolicy writeRequestRefreshPolicy,
       MetricUtils metricUtils) {
@@ -96,6 +107,7 @@ public class ESBulkProcessor implements Closeable {
     this.ackAfterTransfer = ackAfterTransfer != null ? ackAfterTransfer : false;
     this.ackAfterTransferTimeoutSeconds =
         ackAfterTransferTimeoutSeconds != null ? ackAfterTransferTimeoutSeconds : 60;
+    this.closeTimeout = closeTimeout != null ? closeTimeout : DEFAULT_CLOSE_TIMEOUT;
     this.byQueryRequestOptions = byQueryRequestOptions;
     this.writeRequestRefreshPolicy = writeRequestRefreshPolicy;
     searchClient.configureBulkProcessorWriteOptions(
@@ -120,6 +132,31 @@ public class ESBulkProcessor implements Closeable {
           threadCount);
     }
     this.metricUtils = metricUtils;
+  }
+
+  /**
+   * A view over {@code view}'s client and already-generated bulk processors. Never regenerates
+   * them: the builder constructor replaces the shim's processors, which would orphan the live ones.
+   * Subclasses use this to add behavior around writes without owning a processor.
+   */
+  protected ESBulkProcessor(@Nonnull ESBulkProcessor view) {
+    this.searchClient = view.searchClient;
+    this.async = view.async;
+    this.batchDelete = view.batchDelete;
+    this.bulkRequestsLimit = view.bulkRequestsLimit;
+    this.bulkFlushPeriod = view.bulkFlushPeriod;
+    this.numRetries = view.numRetries;
+    this.retryInterval = view.retryInterval;
+    this.threadCount = view.threadCount;
+    this.defaultTimeout = view.defaultTimeout;
+    this.itemRequeueEnabled = view.itemRequeueEnabled;
+    this.itemRequeueMaxAttempts = view.itemRequeueMaxAttempts;
+    this.ackAfterTransfer = view.ackAfterTransfer;
+    this.ackAfterTransferTimeoutSeconds = view.ackAfterTransferTimeoutSeconds;
+    this.closeTimeout = view.closeTimeout;
+    this.byQueryRequestOptions = view.byQueryRequestOptions;
+    this.writeRequestRefreshPolicy = view.writeRequestRefreshPolicy;
+    this.metricUtils = view.metricUtils;
   }
 
   /**
@@ -257,12 +294,68 @@ public class ESBulkProcessor implements Closeable {
 
   @Override
   public void close() throws IOException {
-    flush();
-    searchClient.closeBulkProcessor();
+    close(closeTimeout);
+  }
+
+  /**
+   * Waits up to {@code budget} for every pending bulk to reach a terminal outcome, then closes the
+   * native processors. The wait must finish before the client closes, since closing the client
+   * aborts a bulk still on the wire. Every step shares the same budget, so this returns when it
+   * expires. Work still running then is abandoned on a daemon thread and logged as unconfirmed. A
+   * no-op if another processor sharing this client already closed it.
+   */
+  public void close(@Nonnull Duration budget) {
+    if (!searchClient.claimBulkProcessorClose()) {
+      log.debug("Bulk processors for this client are already closing; skipping");
+      return;
+    }
+    try {
+      searchClient.closeBulkProcessorWithin(Math.max(0, budget.toMillis()));
+    } catch (TimeoutException e) {
+      logUnconfirmedOnClose(budget);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      log.error(
+          "Interrupted while waiting for in-flight bulk writes on close; {} item(s) unconfirmed",
+          searchClient.pendingBulkWriteCount());
+    } catch (RuntimeException e) {
+      log.error("Failed to drain bulk writes on close", e);
+    }
+    // Read after the native close so failures recorded while closing are reported too.
+    long failures = searchClient.drainBulkTransferFailures();
+    if (failures > 0) {
+      log.error(
+          "Closing bulk processor with {} unrecovered item failure(s); those writes were not"
+              + " applied",
+          failures);
+    }
+  }
+
+  private void logUnconfirmedOnClose(@Nonnull Duration budget) {
+    List<String> pending = searchClient.pendingBulkItems();
+    List<String> logged =
+        pending.size() > MAX_LOGGED_PENDING_ITEMS
+            ? pending.subList(0, MAX_LOGGED_PENDING_ITEMS)
+            : pending;
+    log.error(
+        "Timed out after {} waiting for in-flight bulk writes on close; {} item(s) unconfirmed and"
+            + " may not have been applied. Pending index/id (may be partial, {} listed of {}"
+            + " tracked): {}",
+        budget,
+        searchClient.pendingBulkWriteCount(),
+        logged.size(),
+        pending.size(),
+        logged);
   }
 
   public void flush() {
     searchClient.flushBulkProcessor();
+  }
+
+  @Nonnull
+  public BulkProcessorFlushResult flushAndAwait() {
+    return searchClient.flushBulkProcessorAndAwait(
+        defaultTimeout.getMillis(), TimeUnit.MILLISECONDS);
   }
 
   /**
