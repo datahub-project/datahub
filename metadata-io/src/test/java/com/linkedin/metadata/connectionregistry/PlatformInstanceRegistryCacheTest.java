@@ -226,6 +226,26 @@ public class PlatformInstanceRegistryCacheTest {
     }
   }
 
+  @Test
+  public void testAnAliasResolvesInItsTargetsState() {
+    Urn active = connection('1');
+    Urn withdrawn = connection('2');
+    List<Claim> resolved =
+        PlatformInstanceRegistryCache.resolveAliases(
+            List.of(
+                claim(active, "snowflake", null, null).toBuilder().state("ACTIVE").build(),
+                claim(withdrawn, "snowflake", null, null).toBuilder().state("RETIRED").build(),
+                claim(connection('3'), "snowflake", null, active).toBuilder()
+                    .state("RETIRED")
+                    .build(),
+                claim(connection('4'), "snowflake", null, withdrawn).toBuilder()
+                    .state("ACTIVE")
+                    .build()));
+
+    assertEquals(resolved.get(2).getState(), "ACTIVE");
+    assertEquals(resolved.get(3).getState(), "RETIRED");
+  }
+
   private static Urn connection(char id) {
     return UrnUtils.getUrn("urn:li:dataPlatformConnection:" + String.valueOf(id).repeat(64));
   }

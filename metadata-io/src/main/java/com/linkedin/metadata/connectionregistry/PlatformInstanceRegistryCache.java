@@ -242,7 +242,14 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
         log.debug("Alias {} names no live claim of its platform; leaving it out", claim.getUrn());
         continue;
       }
-      resolved.add(claim.toBuilder().instance(target.getInstance()).env(target.getEnv()).build());
+      // The state too: consumers read a retired claim with no instance as withdrawn, and an
+      // alias must resolve exactly as its target does, whatever its own state.
+      resolved.add(
+          claim.toBuilder()
+              .instance(target.getInstance())
+              .env(target.getEnv())
+              .state(target.getState())
+              .build());
     }
     return List.copyOf(resolved);
   }
