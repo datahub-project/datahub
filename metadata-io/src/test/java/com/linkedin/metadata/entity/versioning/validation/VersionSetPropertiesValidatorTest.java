@@ -27,6 +27,7 @@ import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
+import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
@@ -370,5 +371,63 @@ public class VersionSetPropertiesValidatorTest {
   public void testUnchangedLatestIsNotChecked() {
     Assert.assertFalse(
         rejected(OperationFingerprint.EMPTY, plainSetWithStoredV2(null), setProposal(V1)));
+  }
+
+  private static BatchItem setPropertiesDelete(Urn versionSet) {
+    BatchItem item = mock(BatchItem.class);
+    when(item.getUrn()).thenReturn(versionSet);
+    when(item.getAspectName()).thenReturn(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    when(item.getChangeType()).thenReturn(ChangeType.DELETE);
+    return item;
+  }
+
+  /** SET has a HEAD; PLAIN_SET has none. */
+  private static RetrieverContext storedSets() {
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getLatestAspectObject(
+            any(), eq(SET), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(set().setHead(HEAD_URN).setLatest(HEAD_URN).data()));
+    when(aspectRetriever.getLatestAspectObject(
+            any(), eq(PLAIN_SET), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(set().setLatest(V1).data()));
+    RetrieverContext retrieverContext = mock(RetrieverContext.class);
+    when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    return retrieverContext;
+  }
+
+  private static boolean deleteRejected(OperationFingerprint ctx, BatchItem item) {
+    return VersionSetPropertiesValidator.validateSetPropertiesDeletes(
+            ctx, List.of(item), storedSets())
+        .findAny()
+        .isPresent();
+  }
+
+  @Test
+  public void testSetPropertiesOfASetWithAHeadCanOnlyBeDeletedWithTheWholeSet() {
+    Assert.assertTrue(deleteRejected(OperationFingerprint.EMPTY, setPropertiesDelete(SET)));
+    Assert.assertFalse(deleteRejected(OperationFingerprint.EMPTY, setPropertiesDelete(PLAIN_SET)));
+  }
+
+  @Test
+  public void testExemptSystemUpdateAndRollbackMayDeleteSetPropertiesOfASetWithAHead()
+      throws Exception {
+    OperationContext system = TestOperationContexts.systemContextNoSearchAuthorization();
+    Assert.assertFalse(
+        deleteRejected(
+            VersionSnapshotWriters.markExempt(system, "test-writer"), setPropertiesDelete(SET)));
+    OperationContext rollback =
+        system.toBuilder()
+            .validationContext(
+                system.getValidationContext().toBuilder().isRollbackDeletion(true).build())
+            .build(system.getSessionActorContext(), false);
+    Assert.assertFalse(deleteRejected(rollback, setPropertiesDelete(SET)));
+
+    BatchItem systemUpdate = setPropertiesDelete(SET);
+    SystemMetadata sm = new SystemMetadata();
+    sm.setProperties(new StringMap(Map.of(APP_SOURCE, SYSTEM_UPDATE_SOURCE)));
+    when(systemUpdate.getSystemMetadata()).thenReturn(sm);
+    Assert.assertFalse(deleteRejected(system, systemUpdate));
+    // System credentials alone are not enough.
+    Assert.assertTrue(deleteRejected(system, setPropertiesDelete(SET)));
   }
 }
