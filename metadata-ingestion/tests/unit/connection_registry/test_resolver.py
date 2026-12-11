@@ -89,7 +89,9 @@ def test_drift_is_raised_once_as_a_warning_on_the_source_report() -> None:
     )
 
     for _ in range(2):
-        resolver.resolve("snowflake", "acme-prod", configured_instance="legacy")
+        resolver.resolve(
+            "snowflake", "acme-prod", configured_instance="legacy", label="c"
+        )
 
     [warning] = list(source_report.warnings)
     assert len(warning.context) == 1

@@ -128,6 +128,7 @@ def _resolve_platform_instance(
         platform=connection_def.platform,
         connection=host,
         configured_instance=connection_def.platform_instance,
+        label=f"Looker connection {looker_connection.name}",
     )
     if not resolution.resolved:
         return
