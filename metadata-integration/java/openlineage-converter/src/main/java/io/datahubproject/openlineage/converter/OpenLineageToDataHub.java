@@ -117,6 +117,8 @@ public class OpenLineageToDataHub {
   // identify the catalog — account alone isn't unique across regions.
   private static final Pattern GLUE_ARN_PATTERN =
       Pattern.compile("(?:arn:)?aws:glue:([^:]+):([^:]+)");
+  // A namespace with no authority: a bare platform name such as "hive".
+  private static final Pattern BARE_NAMESPACE = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*");
   public static final String WAREHOUSE_PATH_PATTERN = "/warehouse/";
   public static final String DB_SUFFIX = ".db/";
 
@@ -227,12 +229,17 @@ public class OpenLineageToDataHub {
             return Optional.of(urn);
           } catch (InstantiationException e) {
             log.warn(
-                "Unable to create urn from namespace: {} and dataset {}.", namespace, datasetName);
+                "Unable to create urn from namespace: {} and dataset {}.",
+                redactedNamespace(namespace),
+                datasetName);
             return Optional.empty();
           }
         }
       } catch (URISyntaxException e) {
-        log.warn("Unable to create URI from namespace: {} and dataset {}.", namespace, datasetName);
+        log.warn(
+            "Unable to create URI from namespace: {} and dataset {}.",
+            redactedNamespace(namespace),
+            datasetName);
         return Optional.empty();
       }
     } else {
@@ -269,16 +276,53 @@ public class OpenLineageToDataHub {
       // an emitted namespace (trailing slash, omitted port, sqlserver:// vs mssql, case when
       // lowerCaseUrns is off, or an authority-less namespace like hive/bigquery) is diagnosable —
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
+      // A matched key equals a configured one, so it is logged whole. An unmatched key may hold
+      // credentials, so the configured keys with its scheme are logged next to it instead.
       log.debug(
-          "Connection-instance lookup: namespace={} -> key={} -> matched={}",
-          namespace,
-          connectionKey,
-          connectionDetail != null);
+          "Connection-instance lookup: namespace={} -> key={} -> matched={}{}",
+          redactedNamespace(namespace),
+          connectionDetail != null ? connectionKey : redactedNamespace(connectionKey),
+          connectionDetail != null,
+          connectionDetail != null
+              ? ""
+              : ", configured keys with this scheme: "
+                  + configuredKeysWithScheme(
+                      mappingConfig.getConnectionInstanceMap().keySet(), connectionKey));
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
     String env = getEnv(mappingConfig, platform, connectionDetail);
     DatasetUrn urn = DatahubUtils.createDatasetUrn(platform, platformInstance, datasetName, env);
     return Optional.of(urn);
+  }
+
+  /**
+   * The namespace as it may be logged. OpenLineage producers do not always strip credentials: when
+   * a JDBC password holds "?", "#" or ";", their sanitizers leave e.g. "postgresql://user:pass",
+   * which cannot be told apart from host:port. So only the scheme of an authority is logged; bare
+   * platform names and Glue ARNs, which hold no credentials, are logged whole.
+   */
+  public static String redactedNamespace(String namespace) {
+    if (namespace == null
+        || BARE_NAMESPACE.matcher(namespace).matches()
+        || GLUE_ARN_PATTERN.matcher(namespace).matches()) {
+      return namespace;
+    }
+    int separator = namespace.indexOf(SCHEME_SEPARATOR);
+    return (separator > 0 ? namespace.substring(0, separator + SCHEME_SEPARATOR.length()) : "")
+        + "<redacted>";
+  }
+
+  /** The configured connection keys with the same scheme as {@code key}, sorted. */
+  public static List<String> configuredKeysWithScheme(Set<String> configured, String key) {
+    int separator = key == null ? -1 : key.indexOf(SCHEME_SEPARATOR);
+    if (separator <= 0) {
+      return Collections.emptyList();
+    }
+    String scheme = key.substring(0, separator + SCHEME_SEPARATOR.length());
+    return configured.stream()
+        .filter(k -> k.startsWith(scheme))
+        .sorted()
+        .collect(Collectors.toList());
   }
 
   /**
@@ -431,7 +475,13 @@ public class OpenLineageToDataHub {
       jobBuilder.eventTime(event.getEventTime().toInstant().toEpochMilli());
     }
 
-    log.info("Emitting lineage: {}", OpenLineageClientUtils.toJson(event));
+    // The event is logged at debug only: producers other than our Spark agent may leave a JDBC
+    // password in a dataset namespace, and every OpenLineage endpoint call reaches this line.
+    log.info(
+        "Converting OpenLineage event {} for run {}",
+        event.getEventType(),
+        event.getRun() == null ? null : event.getRun().getRunId());
+    log.debug("Emitting lineage: {}", OpenLineageClientUtils.toJson(event));
     DataFlowInfo dfi = convertRunEventToDataFlowInfo(event, datahubConf.getPipelineName());
 
     String processingEngine = null;
