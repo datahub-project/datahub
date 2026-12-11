@@ -6,7 +6,6 @@ from datahub.ingestion.connection_registry.namespace import (
     make_connection_key,
 )
 from datahub.ingestion.connection_registry.resolver import (
-    NOT_SHOWN,
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
 )
@@ -37,30 +36,32 @@ def test_tableau_host_resolves_to_snowflake_connector_claim() -> None:
     # only sees the URL host.
     resolver = _resolver([_entry("snowflake", "ACME_PROD", "prod_a")])
 
-    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com")
+    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com", label="c")
 
     assert res.resolved and res.instance == "prod_a"
     assert resolver.report.resolved_from_registry == 1
 
 
-def test_a_connection_not_shown_resolves_but_reports_a_placeholder() -> None:
+def test_reports_name_a_connection_by_its_label_alone() -> None:
     resolver = _resolver([_entry("postgres", "db.example.com", "pg_a")])
 
-    found = resolver.resolve("postgres", "db.example.com", shown=False)
-    resolver.resolve("postgres", "db.example.com", configured_instance="x", shown=False)
-    resolver.resolve("postgres", "other.example.com", shown=False)
+    found = resolver.resolve("postgres", "db.example.com", label="server a")
+    resolver.resolve(
+        "postgres", "db.example.com", configured_instance="x", label="server a"
+    )
+    resolver.resolve("postgres", "other.example.com", label="server b")
 
     assert found.resolved and found.instance == "pg_a"
-    reported = repr((resolver.report.drift, resolver.report.unresolved_namespaces))
+    reported = repr((resolver.report.drift, resolver.report.unresolved_connections))
     assert "example.com" not in reported
-    assert list(resolver.report.unresolved_namespaces) == [NOT_SHOWN]
-    assert len(resolver.report.drift) == 1
+    assert list(resolver.report.unresolved_connections) == ["server b"]
+    assert [m.split(":", 1)[0] for m in resolver.report.drift] == ["server a"]
 
 
 def test_claim_without_instance_is_a_hit() -> None:
     resolver = _resolver([_entry("snowflake", "acme-prod", None)])
 
-    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com")
+    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com", label="c")
 
     assert res.resolved and res.instance is None
 
@@ -68,7 +69,9 @@ def test_claim_without_instance_is_a_hit() -> None:
 def test_configured_instance_wins_and_disagreement_is_drift() -> None:
     resolver = _resolver([_entry("snowflake", "acme-prod", "prod_a")])
 
-    res = resolver.resolve("snowflake", "acme-prod", configured_instance="legacy")
+    res = resolver.resolve(
+        "snowflake", "acme-prod", configured_instance="legacy", label="c"
+    )
 
     assert res.instance == "legacy"
     assert len(resolver.report.drift) == 1
@@ -81,25 +84,23 @@ def test_registry_overrides_config_when_opted_in() -> None:
     )
 
     assert resolver.resolve(
-        "snowflake", "acme-prod", configured_instance="legacy"
+        "snowflake", "acme-prod", configured_instance="legacy", label="c"
     ).instance == ("prod_a")
 
 
 def test_miss_is_reported_and_unresolved() -> None:
     resolver = _resolver([])
 
-    res = resolver.resolve("postgres", "pg-replica.internal:5432")
+    res = resolver.resolve("postgres", "pg-replica.internal:5432", label="c")
 
     assert not res.resolved
     assert resolver.report.unresolved == 1
-    assert (
-        "postgres://pg-replica.internal:5432" in resolver.report.unresolved_namespaces
-    )
+    assert list(resolver.report.unresolved_connections) == ["c"]
 
 
 def test_env_from_claim_only_replaces_a_default_env() -> None:
     resolver = _resolver([_entry("snowflake", "acme-prod", "prod_a", env="DEV")])
-    res = resolver.resolve("snowflake", "acme-prod")
+    res = resolver.resolve("snowflake", "acme-prod", label="c")
 
     assert res.env_or("PROD", env_is_default=True) == "DEV"
     assert res.env_or("PROD", env_is_default=False) == "PROD"
@@ -112,7 +113,7 @@ def test_from_graph_fails_open() -> None:
 
     resolver = PlatformInstanceResolver.from_graph(graph, report=report)
 
-    assert not resolver.resolve("snowflake", "acme-prod").resolved
+    assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
     assert report.snapshot_error == "boom"
 
 
@@ -123,7 +124,7 @@ def test_from_graph_handles_server_without_registry() -> None:
     resolver = PlatformInstanceResolver.from_graph(graph)
 
     assert not resolver.report.snapshot_loaded
-    assert not resolver.resolve("snowflake", "acme-prod").resolved
+    assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
 
 
 def test_normalizer_version_mismatch_is_reported() -> None:
@@ -142,3 +143,13 @@ def test_snapshot_with_hidden_claims_is_reported() -> None:
     )
 
     assert not resolver.report.snapshot_complete
+
+def test_drift_on_one_server_is_reported_once_whatever_the_label() -> None:
+    resolver = _resolver([_entry("postgres", "db.example.com", "pg_a")])
+
+    for label in ("table lineage", "initial sql"):
+        resolver.resolve(
+            "postgres", "db.example.com", configured_instance="x", label=label
+        )
+
+    assert [m.split(":", 1)[0] for m in resolver.report.drift] == ["table lineage"]

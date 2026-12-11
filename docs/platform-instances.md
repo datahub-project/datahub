@@ -182,6 +182,11 @@ the run report shows the difference as drift and the configured instance is kept
 sets `registry_overrides_config: true`. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
 before.
 
+The run report names a connection that did not resolve, or that drifted, by the consumer's own
+name for it, such as a Tableau database id or a Looker connection name, never by its address: a
+server address can carry a user name or password, and no reading tells them from a host in every
+address.
+
 ### When claims disagree, change or go away
 
 - **Two recipes, same server, same instance.** The second recipe joins the claim. Splitting one
