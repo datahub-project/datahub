@@ -1,6 +1,6 @@
 import { downloadImage } from '@app/lineageV3/utils/lineageUtils';
 
-describe('DownloadLineageScreenshotButton', () => {
+describe('useDownloadLineageScreenshot', () => {
     describe('Entity name cleaning', () => {
         it('should clean special characters', () => {
             const cleanName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_');

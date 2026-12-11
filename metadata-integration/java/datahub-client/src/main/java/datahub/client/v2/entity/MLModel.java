@@ -344,11 +344,12 @@ public class MLModel extends Entity
     try {
       Urn job = Urn.createFromString(jobUrn);
       MLModelProperties props = getOrCreateAspect(MLModelProperties.class);
-      if (props.getTrainingJobs() == null) {
-        props.setTrainingJobs(new UrnArray());
-      }
-      if (!props.getTrainingJobs().contains(job)) {
+      if (!MLModelJobs.contains(props.getTrainingJobs(), props.getTrainingJobEdges(), job)) {
+        if (props.getTrainingJobs() == null) {
+          props.setTrainingJobs(new UrnArray());
+        }
         props.getTrainingJobs().add(job);
+        markAspectDirty(MLModelProperties.class);
         log.debug("Added training job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
@@ -358,7 +359,7 @@ public class MLModel extends Entity
   }
 
   /**
-   * Removes a training job from this ML model.
+   * Removes a training job from this ML model, including a link made in the UI.
    *
    * @param jobUrn the training job URN to remove
    * @return this ML model
@@ -370,8 +371,9 @@ public class MLModel extends Entity
     try {
       Urn job = Urn.createFromString(jobUrn);
       MLModelProperties props = getAspectLazy(MLModelProperties.class);
-      if (props != null && props.getTrainingJobs() != null) {
-        props.getTrainingJobs().remove(job);
+      if (props != null
+          && MLModelJobs.remove(props.getTrainingJobs(), props.getTrainingJobEdges(), job)) {
+        markAspectDirty(MLModelProperties.class);
         log.debug("Removed training job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
@@ -381,19 +383,16 @@ public class MLModel extends Entity
   }
 
   /**
-   * Gets the training jobs for this ML model (lazy-loaded).
+   * Gets the training jobs for this ML model (lazy-loaded), including jobs linked in the UI.
    *
    * @return list of training job URNs, or null if not set
    */
   @Nullable
   public List<String> getTrainingJobs() {
     MLModelProperties props = getAspectLazy(MLModelProperties.class);
-    if (props != null && props.getTrainingJobs() != null) {
-      return props.getTrainingJobs().stream()
-          .map(Urn::toString)
-          .collect(java.util.stream.Collectors.toList());
-    }
-    return null;
+    return props == null
+        ? null
+        : MLModelJobs.merge(props.getTrainingJobs(), props.getTrainingJobEdges());
   }
 
   /**
@@ -409,11 +408,12 @@ public class MLModel extends Entity
     try {
       Urn job = Urn.createFromString(jobUrn);
       MLModelProperties props = getOrCreateAspect(MLModelProperties.class);
-      if (props.getDownstreamJobs() == null) {
-        props.setDownstreamJobs(new UrnArray());
-      }
-      if (!props.getDownstreamJobs().contains(job)) {
+      if (!MLModelJobs.contains(props.getDownstreamJobs(), props.getDownstreamJobEdges(), job)) {
+        if (props.getDownstreamJobs() == null) {
+          props.setDownstreamJobs(new UrnArray());
+        }
         props.getDownstreamJobs().add(job);
+        markAspectDirty(MLModelProperties.class);
         log.debug("Added downstream job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
@@ -423,7 +423,7 @@ public class MLModel extends Entity
   }
 
   /**
-   * Removes a downstream job from this ML model.
+   * Removes a downstream job from this ML model, including a link made in the UI.
    *
    * @param jobUrn the downstream job URN to remove
    * @return this ML model
@@ -435,8 +435,9 @@ public class MLModel extends Entity
     try {
       Urn job = Urn.createFromString(jobUrn);
       MLModelProperties props = getAspectLazy(MLModelProperties.class);
-      if (props != null && props.getDownstreamJobs() != null) {
-        props.getDownstreamJobs().remove(job);
+      if (props != null
+          && MLModelJobs.remove(props.getDownstreamJobs(), props.getDownstreamJobEdges(), job)) {
+        markAspectDirty(MLModelProperties.class);
         log.debug("Removed downstream job: {}", jobUrn);
       }
     } catch (URISyntaxException e) {
@@ -446,19 +447,16 @@ public class MLModel extends Entity
   }
 
   /**
-   * Gets the downstream jobs for this ML model (lazy-loaded).
+   * Gets the downstream jobs for this ML model (lazy-loaded), including jobs linked in the UI.
    *
    * @return list of downstream job URNs, or null if not set
    */
   @Nullable
   public List<String> getDownstreamJobs() {
     MLModelProperties props = getAspectLazy(MLModelProperties.class);
-    if (props != null && props.getDownstreamJobs() != null) {
-      return props.getDownstreamJobs().stream()
-          .map(Urn::toString)
-          .collect(java.util.stream.Collectors.toList());
-    }
-    return null;
+    return props == null
+        ? null
+        : MLModelJobs.merge(props.getDownstreamJobs(), props.getDownstreamJobEdges());
   }
 
   /**

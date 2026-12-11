@@ -6,7 +6,7 @@ import { Panel, useReactFlow } from 'reactflow';
 import styled from 'styled-components';
 
 import { TRANSITION_DURATION_MS } from '@app/lineageV3/common';
-import LineageControlIcon from '@app/lineageV3/controls/LineageControlIcon';
+import LineageControlIcon from '@app/lineageV3/controls/legacy/LineageControlIcon';
 
 const StyledZoomButton = styled(Button).attrs({
     variant: 'outline',
