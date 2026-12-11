@@ -27,6 +27,8 @@ public final class PlatformInstanceResolution {
 
   // Bounded so a long-running GMS does not grow it without limit; past the bound drift is only
   // logged at debug.
+  // Keyed by connection id, configured and claimed instance, so one drifting server is reported
+  // once however many datasets reach it.
   private static final Set<String> REPORTED_DRIFT = ConcurrentHashMap.newKeySet();
   private static final int MAX_REPORTED_DRIFT = 1000;
 
@@ -40,22 +42,24 @@ public final class PlatformInstanceResolution {
       @Nullable String configuredInstance,
       @Nonnull ResolvedEnv env,
       @Nonnull String label) {
-    Optional<PlatformInstanceRegistry.Claim> claim =
-        lookup(registry, connectionKey, platform, label);
-    if (claim.isEmpty()) {
+    Optional<Found> found = lookup(registry, connectionKey, platform, label);
+    if (found.isEmpty()) {
       return new Result(configuredInstance, env.value());
     }
+    PlatformInstanceRegistry.Claim claim = found.get().claim();
     if (configuredInstance != null) {
-      if (!configuredInstance.equals(claim.get().instance())) {
-        reportDrift(label, configuredInstance, claim.get().instance());
+      if (!configuredInstance.equals(claim.instance())) {
+        reportDrift(found.get().keyId(), label, configuredInstance, claim.instance());
       }
       return new Result(configuredInstance, env.value());
     }
-    String resolvedEnv = env.explicit() ? env.value() : claimEnv(claim.get(), env.value());
-    return new Result(claim.get().instance(), resolvedEnv);
+    String resolvedEnv = env.explicit() ? env.value() : claimEnv(claim, env.value());
+    return new Result(claim.instance(), resolvedEnv);
   }
 
-  private static Optional<PlatformInstanceRegistry.Claim> lookup(
+  private record Found(String keyId, PlatformInstanceRegistry.Claim claim) {}
+
+  private static Optional<Found> lookup(
       PlatformInstanceRegistry registry, String namespace, String platform, String label) {
     try {
       ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, platform);
@@ -65,7 +69,8 @@ public final class PlatformInstanceResolution {
       if (key == null || (platform != null && !key.platform().equalsIgnoreCase(platform))) {
         return Optional.empty();
       }
-      return Optional.ofNullable(registry.get(key.platform(), key.id()));
+      return Optional.ofNullable(registry.get(key.platform(), key.id()))
+          .map(claim -> new Found(key.id(), claim));
     } catch (RuntimeException | LinkageError e) {
       // The registry only ever adds an instance; failing to read it must not fail the dataset. A
       // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.
@@ -84,12 +89,13 @@ public final class PlatformInstanceResolution {
 
   // Logs name the dataset, never the connection: a namespace parsed the wrong way could put
   // user info in the key, so nothing read from it is shown.
-  private static void reportDrift(String label, String configured, String claimed) {
+  private static void reportDrift(String keyId, String label, String configured, String claimed) {
     String message =
         String.format(
             "%s: configured platform instance '%s', registry claim '%s'",
             label, configured, claimed);
-    if (REPORTED_DRIFT.size() < MAX_REPORTED_DRIFT && REPORTED_DRIFT.add(message)) {
+    String reported = keyId + "|" + configured + "|" + claimed;
+    if (REPORTED_DRIFT.size() < MAX_REPORTED_DRIFT && REPORTED_DRIFT.add(reported)) {
       log.warn("Platform instance drift (config wins) {}", message);
     } else {
       log.debug("Platform instance drift (config wins) {}", message);
