@@ -7,7 +7,6 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Protocol, Tuple, Type, Union
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 from pydantic.fields import Field
@@ -16,11 +15,9 @@ from tableauserverclient import Server
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
 from datahub.ingestion.connection_registry.namespace import (
-    AUTHORITY_END,
     ORACLE_THIN_PREFIX,
-    oracle_thin_authority,
-    unexplained_at,
-    userinfo_end,
+    UnreadableAddress,
+    read_authority,
 )
 from datahub.ingestion.connection_registry.resolver import (
     UNRESOLVED,
@@ -888,166 +885,41 @@ class TableauUpstreamReference:
 
 
 def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
-    """The host and port of a database server as Tableau reports it: a URL, a host,
-    ``host:port``, ``[ipv6]:port``, a bare IPv6 literal or an Oracle thin URL, with or
-    without ``user:password@`` and trailing path, query or ``;`` properties.
+    """The host and port of a database server as Tableau reports it: a URL, a JDBC
+    URL, a host, ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal, with or without
+    user info and trailing path, query or ``;`` properties. The server is read by the
+    registry's own reader, so a lookup builds the key the producer claimed.
 
-    A URL's host is lowercased, as on the Metadata API path; any other host keeps its
-    case, so both paths match the recipe's ``database_hostname_to_platform_instance_map``
-    keys the same way. Raises ``ValueError`` for an address that cannot be read, such
-    as an unclosed ``[``, an ``@`` left after the userinfo, where the part taken for
-    the host could be a piece of a password, or a URL whose ``@`` comes after a ``/``,
-    where urlparse and the userinfo rule name different hosts.
-    """
+    A URL's or Oracle thin URL's host is lowercased, as on the Metadata API path; any
+    other host keeps its case, so both paths match the recipe's
+    ``database_hostname_to_platform_instance_map`` keys the same way. Raises
+    ``ValueError`` (``UnreadableAddress``) for an address that cannot be read."""
     server = (server or "").strip()
     if not server:
         return None, None
+    authority = read_authority(server)
     body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
-    if body.lower().startswith(ORACLE_THIN_PREFIX):
-        # An Oracle thin URL has no :// before its address, and an @ always
-        # precedes the host, so it is read as the registry reads it.
-        authority = oracle_thin_authority(body[len(ORACLE_THIN_PREFIX) :])
-        if not authority:
-            raise ValueError("no single host in an Oracle thin server address")
-        thin_host, _, thin_port = authority.partition(":")
-        return thin_host.lower(), _positive_port(thin_port)
-    is_url = "://" in server
-    sql_server = is_url and body.lower().startswith(_SEMICOLON_PROPERTY_SCHEMES)
-    if sql_server:
-        authority = _sql_server_authority(body)
-    else:
-        rest = server.split("://", 1)[1] if is_url else server
-        # The userinfo ends at the last @ before any query or properties, as for a
-        # registry key: an unencoded password often contains /.
-        cut = userinfo_end(rest)
-        rest = rest[cut:]
-        boundary = AUTHORITY_END.search(rest)
-        authority, tail = (
-            (rest[: boundary.start()], rest[boundary.start() :])
-            if boundary
-            else (rest, "")
-        )
-        if unexplained_at(tail, stripped=cut > 0):
-            # The messages leave the address out: it can carry credentials.
-            raise ValueError("ambiguous userinfo in a server address")
+    lowercase = "://" in server or body.lower().startswith(ORACLE_THIN_PREFIX)
     port_text: Optional[str] = None
     if authority.startswith("["):
         end = authority.find("]")
         if end == -1:
-            raise ValueError("unclosed IPv6 bracket in a server address")
+            raise UnreadableAddress("unclosed IPv6 bracket in a server address")
         host, after = authority[1:end], authority[end + 1 :]
         port_text = after[1:] if after.startswith(":") else None
     elif authority.count(":") > 1:
         # A bare IPv6 literal: its colons are not a port separator. Anything else
         # with several colons (host:port:SID) has no host this can name.
         if not _is_ipv6(authority):
-            raise ValueError("several colons in a server address that is not IPv6")
+            raise UnreadableAddress("several colons in an address that is not IPv6")
         host = authority
     elif ":" in authority:
         host, port_text = authority.rsplit(":", 1)
     else:
         host = authority
-    if not sql_server and "@" in body:
-        # urlparse and the user-info rule must name the same host. An @ after a / is
-        # part of an unencoded password (admin:pa/ss@host) or of the path
-        # (host/tenant@archive); one after a ; is part of a password or of a
-        # property. Nothing tells them apart, so neither reading is used. An address
-        # without a scheme is read as a URL's authority; its ; properties
-        # (host:port;user=me@corp.com) are left out, as nothing else reads them.
-        second = (
-            _urlsplit_hostname(body)
-            if is_url
-            else _urlsplit_hostname("//" + server.split(";", 1)[0])
-        )
-        if second not in (None, host.lower()):
-            raise ValueError("user info and host cannot be told apart")
-    if is_url:
+    if lowercase:
         host = host.lower()
     return host or None, _positive_port(port_text)
-
-
-# JDBC URLs whose properties follow the host after a ;, where user=me@corp.com is
-# ordinary and urlparse misreads the host.
-_SEMICOLON_PROPERTY_SCHEMES = ("sqlserver:", "jtds:")
-# A property value may be braced to hold a ;, as in password={a;b}; a } inside the
-# braces is written }}.
-_PROPERTY = r";[^;={}]+=(?:\{(?:[^}]|\}\})*\}|[^;{}]*)"
-_SQL_SERVER_TAIL = re.compile(rf"(?:{_PROPERTY})*;?")
-_PROPERTY_PAIR = re.compile(r";([^;={}]+)=(\{(?:[^}]|\}\})*\}|[^;{}]*)")
-
-
-def _sql_server_authority(body: str) -> str:
-    """The server of a SQL Server JDBC URL, as Microsoft's grammar writes it:
-    ``sqlserver://[serverName[\\instanceName][:portNumber]][;property=value]...``,
-    and jTDS's ``jtds:sqlserver://server[:port][/database][;property=value]...``.
-    Neither has user info, so an @ before the properties is malformed, and anything
-    after the server must be ;key=value properties (an @ in a value, as in
-    user=me@corp.com or serverSpn=MSSQLSvc/host@REALM, is ordinary). An empty server
-    is read from the serverName and portNumber properties."""
-    rest = body.split("://", 1)[1]
-    jtds = body.lower().startswith("jtds:")
-    end = re.search("[;/]" if jtds else ";", rest)
-    authority, tail = (rest[: end.start()], rest[end.start() :]) if end else (rest, "")
-    if re.search(r"[@?#/\s]", authority):
-        # The grammar has no user info, query or fragment, and a server name holds
-        # none of these.
-        raise ValueError("malformed server in a SQL Server address")
-    if not (_JTDS_TAIL if jtds else _SQL_SERVER_TAIL).fullmatch(tail):
-        # Such as user:1234;password: the part taken for host and port can be
-        # credentials.
-        raise ValueError("malformed properties in a SQL Server address")
-    properties = {
-        key.strip().lower(): _unbrace(value)
-        for key, value in _PROPERTY_PAIR.findall(tail)
-    }
-    if not authority:
-        authority = properties.get("servername") or properties.get("server") or ""
-        if not authority:
-            raise ValueError("no server in a SQL Server address")
-    # The driver connects to the instance and port the properties name when the server
-    # leaves them out, so they are folded into the form the registry keys a named
-    # instance by: host\instance:port.
-    if _is_ipv6(authority):
-        if properties.get("instancename") or properties.get("instance"):
-            raise ValueError("named instance on an IPv6 server")
-        authority = f"[{authority}]"
-    match = _SQL_SERVER_NAME.fullmatch(authority)
-    if not match:
-        raise ValueError("malformed server in a SQL Server address")
-    # Microsoft's driver names the instance instanceName, jTDS names it instance.
-    instance = (
-        match["instance"]
-        or properties.get("instancename")
-        or properties.get("instance")
-    )
-    port = match["port"] or properties.get("portnumber") or properties.get("port")
-    if instance and match["host"].startswith("["):
-        # An IPv6 server with a named instance has no key; dropping the instance would
-        # name another server.
-        raise ValueError("named instance on an IPv6 server")
-    authority = (
-        match["host"]
-        + (f"\\{instance}" if instance else "")
-        + (f":{port}" if port else "")
-    )
-    if re.search(r"[@?#/\s;{}]", authority):
-        raise ValueError("malformed server in a SQL Server address")
-    return authority
-
-
-_SQL_SERVER_NAME = re.compile(
-    r"(?P<host>\[[^\]]*\]|[^:\\\[\]]+)(?:\\(?P<instance>[^:\\]+))?(?::(?P<port>\d+))?"
-)
-
-
-def _unbrace(value: str) -> str:
-    """A property value as the driver reads it: braces taken off, }} read as }."""
-    if value.startswith("{") and value.endswith("}"):
-        return value[1:-1].replace("}}", "}")
-    return value
-
-
-_JTDS_TAIL = re.compile(rf"(?:/[^;/?#@]*)?(?:{_PROPERTY})*;?")
 
 
 def _is_ipv6(text: str) -> bool:
@@ -1075,59 +947,21 @@ def _host_of(server: str) -> Optional[str]:
         return None
 
 
-def _urlsplit_hostname(body: str) -> Optional[str]:
-    """urlsplit's host, or None when urlsplit cannot read the URL at all (an unbalanced
-    "[" in a password): there is then no second reading to disagree with."""
-    try:
-        return urlsplit(body).hostname
-    except ValueError:
-        return None
-
-
-class UnshownAddress(str):
-    """A server address that is looked up in the registry but never logged or
-    reported. ``svc_user:1234;user=x@db.example.com`` and
-    ``dbhost:1433;user=me@corp.com`` have one shape: a user name and password before a
-    property, or a server with a user property. No reading tells them apart, so the
-    second still resolves and neither is shown."""
-
-
-def _every_at_ends_the_user_info(server: str) -> bool:
-    """Whether the only @ in ``server``, if any, is the one that ends its user info.
-    Without an @ the text holds no user info by any grammar: a driver would connect to
-    what it names."""
-    server = server.strip()
-    ats = server.count("@")
-    if ats != 1:
-        return ats == 0
-    body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
-    if body.lower().startswith(ORACLE_THIN_PREFIX):
-        # The @ always precedes an Oracle thin URL's host.
-        return True
-    rest = server.split("://", 1)[1] if "://" in server else server
-    cut = userinfo_end(rest)
-    # Whitespace or = before the @ is no URL user info: a keyword string such as
-    # host=db.example.com user=svc password=pa@ss puts the @ in a value.
-    return cut > 0 and not re.search(r"[\s=]", rest[: cut - 1])
-
-
 def database_server_address(
     server: Optional[str], port: Optional[Union[int, str]] = None
 ) -> Optional[str]:
     """``host:port`` for a registry lookup. ``port`` is used only when ``server``
     carries none. An IPv6 host is always bracketed: the registry key reads a bare one
-    as host and port. An ``UnshownAddress`` when ``server`` has an @ that may belong
-    to user info."""
+    as host and port. Never log or report it: some addresses cannot be told from
+    credentials (``svc_user:1234;user=x@db.example.com`` has the shape of a server
+    with a user property)."""
     host, own_port = split_server_address(server)
     if host is None:
         return None
     if ":" in host:
         host = f"[{host}]"
     final_port = own_port if own_port is not None else _positive_port(port)
-    address = host if final_port is None else f"{host}:{final_port}"
-    if server and not _every_at_ends_the_user_info(server):
-        return UnshownAddress(address)
-    return address
+    return host if final_port is None else f"{host}:{final_port}"
 
 
 @dataclass(frozen=True)
@@ -1161,6 +995,8 @@ class OverriddenInfoFn(Protocol):
         platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
         database_server_address_map: Optional[Dict[str, str]] = None,
         connection_address: Optional[str] = None,
+        connection_hostname: Optional[str] = None,
+        connection_label: Optional[str] = None,
     ) -> OverriddenInfo: ...
 
 
@@ -1214,6 +1050,7 @@ def get_overridden_info(
     database_server_address_map: Optional[Dict[str, str]] = None,
     connection_address: Optional[str] = None,
     connection_hostname: Optional[str] = None,
+    connection_label: Optional[str] = None,
 ) -> OverriddenInfo:
     """``database_server_hostname_map`` holds host names, the keys of the recipe's
     ``database_hostname_to_platform_instance_map``. Without ``upstream_db_id`` the
@@ -1222,7 +1059,10 @@ def get_overridden_info(
 
     The registry is keyed on the server's address, port included, so it is looked up
     with ``connection_address`` when the caller has one, else the server's entry in
-    ``database_server_address_map``."""
+    ``database_server_address_map``.
+
+    ``connection_label`` names the connection in the registry report, which never
+    shows its address; by default it is the Tableau database id."""
     claim = UNRESOLVED
     original_platform = platform = get_platform(connection_type)
     if (
@@ -1285,7 +1125,12 @@ def get_overridden_info(
             platform=platform,
             connection=address,
             configured_instance=platform_instance,
-            shown=not isinstance(address, UnshownAddress),
+            label=connection_label
+            or (
+                f"Tableau database {upstream_db_id}"
+                if upstream_db_id is not None
+                else f"a {platform} connection"
+            ),
         )
         if resolution.resolved:
             platform_instance = resolution.instance

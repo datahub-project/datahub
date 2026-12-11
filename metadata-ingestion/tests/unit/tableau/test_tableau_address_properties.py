@@ -2,11 +2,11 @@
 address: the registry lookup, the server log line, the server query as a whole and
 Initial SQL. See ``address_strategies`` for the properties each must hold.
 
-What may hold user info is the lookup key alone, which is hashed and never shown:
-``svc_user:1234;user=x@db.example.com`` and ``dbhost:1433;user=me@corp.com`` have one
-shape, so the second must still resolve. What is shown (the log, the run's warnings,
-the registry report) holds none, for any address with an @ in it. An address without
-an @ has no user info by any grammar; a driver connects to what it names."""
+Only the lookup key may hold user info: it is hashed and never shown, and
+``svc_user:1234;user=x@db.example.com`` has the shape of ``dbhost:1433;user=me@corp.com``,
+which must still resolve. Nothing the source shows (the log, the run's warnings, the
+registry report) is read from an address, so none of it holds user info, whatever the
+address."""
 
 import logging
 from typing import Any, Dict, Iterator, Optional
@@ -15,10 +15,7 @@ from unittest import mock
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from datahub.ingestion.connection_registry.resolver import NOT_SHOWN
-from datahub.ingestion.source.tableau.tableau import _loggable_server_address
 from datahub.ingestion.source.tableau.tableau_common import (
-    UnshownAddress,
     database_server_address,
 )
 from datahub.ingestion.source.tableau.tableau_initial_sql import (
@@ -126,22 +123,6 @@ def _registry_address(server: str) -> Optional[str]:
 
 
 @_SETTINGS
-@given(_servers)
-def test_only_an_unshown_lookup_key_holds_user_info(server: str) -> None:
-    address = _registry_address(server)
-
-    if leaked_markers(address):
-        assert isinstance(address, UnshownAddress), server
-
-
-@_SETTINGS
-@given(_servers)
-def test_the_server_log_never_holds_user_info(server: str) -> None:
-    if "@" in server:
-        assert not leaked_markers(_loggable_server_address(server)), server
-
-
-@_SETTINGS
 @given(_misplaced(_SEPARATORS_WITHOUT, ("jdbc:sqlserver://", "jdbc:jtds:sqlserver://")))
 def test_sql_server_credentials_without_an_at_are_never_read(server: str) -> None:
     with pytest.raises(ValueError):
@@ -218,65 +199,13 @@ def test_a_sql_server_name_property_reads_as_its_host(
     assert str(database_server_address(server + extra)).lower() == expected
 
 
-@_SETTINGS
-@given(
-    st.sampled_from(HOSTS),
-    st.sampled_from((None, "inst", "SQL2019")),
-    st.sampled_from((None, 1433, 1500)),
-    st.sampled_from(("server", "instance", "port", "all")),
-    st.booleans(),
-    st.sampled_from(("jdbc:sqlserver://", "jdbc:jtds:sqlserver://")),
-)
-def test_a_sql_server_instance_and_port_read_alike_wherever_written(
-    host: str,
-    instance: Optional[str],
-    port: Optional[int],
-    in_properties: str,
-    braced: bool,
-    scheme: str,
-) -> None:
-    # The driver connects to the same server whether the instance and port follow
-    # the server name or come as properties, so both read as host\instance:port.
-    def value(text: str) -> str:
-        return "{" + text.replace("}", "}}") + "}" if braced else text
-
-    instance_key = "instance" if "jtds" in scheme else "instanceName"
-    server, properties = host, ""
-    if instance:
-        if in_properties in ("instance", "all"):
-            properties += f";{instance_key}={value(instance)}"
-        else:
-            server += f"\\{instance}"
-    if port:
-        if in_properties in ("port", "all"):
-            properties += f";portNumber={value(str(port))}"
-        else:
-            server += f":{port}"
-    if in_properties == "all" and "jtds" not in scheme:
-        properties = f";serverName={value(server)}" + properties
-        server = ""
-    text = f"{scheme}{server}{properties};databaseName=app"
-
-    if host.startswith("[") and instance:
-        # An IPv6 server with a named instance has no key.
-        with pytest.raises(ValueError):
-            database_server_address(text)
-        return
-    expected = (
-        host.lower()
-        + (f"\\{instance.lower()}" if instance else "")
-        + (f":{port}" if port else "")
-    )
-    assert str(database_server_address(text)).lower() == expected, text
-
-
 def _shown(source: Any, caplog: pytest.LogCaptureFixture) -> tuple:
     resolver_report = source.platform_instance_resolver.report
     return (
         caplog.text,
         list(source.report.warnings),
         list(resolver_report.drift),
-        list(resolver_report.unresolved_namespaces),
+        list(resolver_report.unresolved_connections),
     )
 
 
@@ -302,8 +231,7 @@ def test_the_server_query_and_its_lookups_never_show_user_info(
         source._populate_database_server_hostname_map_for_registry()
         source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
 
-    if "@" in server:
-        assert not leaked_markers(*_shown(source, caplog)), server
+    assert not leaked_markers(*_shown(source, caplog)), server
 
 
 @_SOURCE_SETTINGS
@@ -328,11 +256,10 @@ def test_initial_sql_never_fails_or_shows_user_info(
             "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
         )
 
-    if "@" in server:
-        assert not leaked_markers(*_shown(source, caplog)), server
+    assert not leaked_markers(*_shown(source, caplog)), server
 
 
-def test_an_address_not_shown_still_resolves_and_reports_a_placeholder(
+def test_a_server_that_may_hold_user_info_resolves_and_is_reported_by_its_id(
     site_source: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A server with a user property: the shape credentials before a property have.
@@ -351,107 +278,84 @@ def test_an_address_not_shown_still_resolves_and_reports_a_placeholder(
         source.get_upstream_tables([_POSTGRES_TABLE], "ds", None, False)
 
     resolver_report = source.platform_instance_resolver.report
-    # The claim was found: the recipe's instance disagrees with it, which is drift.
-    assert [m.split(":", 1)[0] for m in resolver_report.drift] == [NOT_SHOWN]
+    # The claim was found: the recipe's instance disagrees with it, which is drift,
+    # named by the Tableau database id.
+    assert [m.split(":", 1)[0] for m in resolver_report.drift] == [
+        "Tableau database pg-reporting"
+    ]
     assert "corp.com" not in repr(_shown(source, caplog))
 
 
 # Every Tableau server address a review raised: the address the registry looks up,
-# whether it may be shown, or None for unreadable. Built in parts where the secret
-# scanner would take a fixture for a credential.
+# or None for unreadable. Built in parts where the secret scanner would take a
+# fixture for a credential.
 @pytest.mark.parametrize(
-    "server, expected, shown",
+    "server, expected",
     [
-        ("postgresql://db.example.com/tenant@archive", None, False),
-        ("db.example.com/tenant@archive", None, False),
-        ("jdbc:sqlserver://svc_user:12" + "34;db.example.com", None, False),
-        ("jdbc:sqlserver://svc_user:12" + "34;x@db.example.com", None, False),
+        ("postgresql://db.example.com/tenant@archive", None),
+        ("db.example.com/tenant@archive", None),
+        ("jdbc:sqlserver://svc_user:12" + "34;db.example.com", None),
+        ("jdbc:sqlserver://svc_user:12" + "34;x@db.example.com", None),
         # Looked up as written (a server with a user property has this shape), never
         # shown.
         (
             "jdbc:sqlserver://svc_user:12" + "34;user=x@db.example.com",
             "svc_user:12" + "34",
-            False,
         ),
-        ("postgres://u:p]x@db.example.com:5432/db", "db.example.com:5432", True),
-        ("postgresql://admin:12" + "@frag34/x@db.example.com", None, False),
-        ("postgresql://svc_user:1234?k=v@db.example.com", None, False),
+        ("postgres://u:p]x@db.example.com:5432/db", "db.example.com:5432"),
+        ("postgresql://admin:12" + "@frag34/x@db.example.com", None),
+        ("postgresql://svc_user:1234?k=v@db.example.com", None),
         (
             "jdbc:sqlserver://DB.example.com:1433;user=me@corp.com",
             "db.example.com:1433",
-            False,
         ),
-        ("jdbc:sqlserver://db.example.com;password={a;b}", "db.example.com", True),
-        ("jdbc:sqlserver://db.example.com;password={a}}b}", "db.example.com", True),
+        ("jdbc:sqlserver://db.example.com;password={a;b}", "db.example.com"),
+        ("jdbc:sqlserver://db.example.com;password={a}}b}", "db.example.com"),
         (
             "jdbc:jtds:sqlserver://db.example.com:1433/app;user=me",
             "db.example.com:1433",
-            True,
         ),
-        ("db.example.com:5432;user=me@corp.com", "db.example.com:5432", False),
-        (
-            "postgresql://svc:pw" + "@db.example.com:5432/app",
-            "db.example.com:5432",
-            True,
-        ),
+        ("db.example.com:5432;user=me@corp.com", "db.example.com:5432"),
+        ("postgresql://svc:pw" + "@db.example.com:5432/app", "db.example.com:5432"),
         # Keyword strings, SQL Server's grammar, a trailing space.
-        ("host=db.example.com user=usrx password=pwa" + "@pwz", "pwz", False),
-        ("Server=db.example.com Uid=usrx Pwd=pwa" + "@pwz", "pwz", False),
+        ("host=db.example.com user=usrx password=pwa" + "@pwz", "pwz"),
+        ("Server=db.example.com Uid=usrx Pwd=pwa" + "@pwz", "pwz"),
         (
             "jdbc:sqlserver://;serverName=db.example.com;databaseName=x",
             "db.example.com",
-            True,
         ),
         (
             "jdbc:sqlserver://;serverName=[2001:db8::1];portNumber=1433",
             "[2001:db8::1]:1433",
-            True,
         ),
         (
             "jdbc:sqlserver://db.example.com:1433;integratedSecurity=true;"
             "serverSpn=MSSQLSvc/db.example.com:1433@CORP.COM",
             "db.example.com:1433",
-            False,
         ),
-        ("jdbc:sqlserver://svc" + "@db.example.com", None, False),
-        ("jdbc:jtds:sqlserver://svc_user:12" + "34?db.example.com", None, False),
-        ("postgresql://db.example.com ", "db.example.com", True),
+        ("jdbc:sqlserver://svc" + "@db.example.com", None),
+        ("jdbc:jtds:sqlserver://svc_user:12" + "34?db.example.com", None),
+        ("postgresql://db.example.com ", "db.example.com"),
         # SQL Server's instance and port properties, and braced values.
-        (
-            "jdbc:sqlserver://db.example.com;instanceName=inst",
-            "db.example.com\\inst",
-            True,
-        ),
-        (
-            "jdbc:sqlserver://db.example.com;portNumber=1500",
-            "db.example.com:1500",
-            True,
-        ),
+        ("jdbc:sqlserver://db.example.com;instanceName=inst", "db.example.com\\inst"),
+        ("jdbc:sqlserver://db.example.com;portNumber=1500", "db.example.com:1500"),
         (
             "jdbc:sqlserver://;serverName={db.example.com};portNumber=1500",
             "db.example.com:1500",
-            True,
         ),
         (
             "jdbc:jtds:sqlserver://db.example.com/app;instance=inst",
             "db.example.com\\inst",
-            True,
         ),
-        ("jdbc:sqlserver://[2001:db8::1]\\inst", None, False),
-        ("jdbc:sqlserver://[2001:db8::1];instanceName=inst", None, False),
-        ("jdbc:sqlserver://;serverName={db;x}", None, False),
-        ("jdbc:sqlserver://;serverName={svc" + "@db.example.com}", None, False),
+        ("jdbc:sqlserver://[2001:db8::1]\\inst", None),
+        ("jdbc:sqlserver://[2001:db8::1];instanceName=inst", None),
+        ("jdbc:sqlserver://;serverName={db;x}", None),
+        ("jdbc:sqlserver://;serverName={svc" + "@db.example.com}", None),
     ],
 )
-def test_tableau_addresses_from_reviews(
-    server: str, expected: Optional[str], shown: bool
-) -> None:
+def test_tableau_addresses_from_reviews(server: str, expected: Optional[str]) -> None:
     if expected is None:
         with pytest.raises(ValueError):
             database_server_address(server)
         return
-    address = database_server_address(server)
-    assert isinstance(address, UnshownAddress) is not shown
-    assert address == expected
-    if not shown:
-        assert "<" in str(_loggable_server_address(server))
+    assert database_server_address(server) == expected

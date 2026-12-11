@@ -594,13 +594,13 @@ def test_server_credentials_stay_out_of_the_server_log(
     ):
         source._populate_database_server_hostname_map()
 
-    assert "id=pg-1 name='Reporting DB' hostName=db.example.com:5432" in caplog.text
+    assert "id=pg-1 name='Reporting DB' connectionType=" in caplog.text
     assert "id=pg-2" in caplog.text
     assert "hunter2" not in caplog.text
     assert "svc_user" not in caplog.text
 
 
-def test_the_server_log_shows_the_address_the_registry_reads(
+def test_the_server_log_never_shows_the_address(
     site_source: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     source = site_source(platform_instance_map={})
@@ -617,7 +617,9 @@ def test_the_server_log_shows_the_address_the_registry_reads(
     ):
         source._populate_database_server_hostname_map()
 
-    assert "id=pg-1 name='' hostName=db.example.com:5432" in caplog.text
+    assert "id=pg-1 name='' connectionType=" in caplog.text
+    # Not even the host: some addresses cannot be told from credentials.
+    assert "example.com" not in caplog.text
     assert "svc_user" not in caplog.text
 
 
@@ -758,7 +760,7 @@ def test_user_info_stays_out_of_the_registry_and_the_log(
     assert fragment not in repr(list(source.report.warnings))
     assert source.platform_instance_resolver is not None
     assert fragment not in repr(list(source.platform_instance_resolver.report.drift))
-    assert not list(source.platform_instance_resolver.report.unresolved_namespaces)
+    assert not list(source.platform_instance_resolver.report.unresolved_connections)
 
 
 def test_an_at_in_the_path_keeps_the_hostname_mapping(site_source: Any) -> None:
@@ -779,7 +781,7 @@ def test_an_at_in_the_path_keeps_the_hostname_mapping(site_source: Any) -> None:
         "pg_recipe.catalog.public.orders,PROD)"
     ]
     assert source.platform_instance_resolver is not None
-    assert not list(source.platform_instance_resolver.report.unresolved_namespaces)
+    assert not list(source.platform_instance_resolver.report.unresolved_connections)
 
 
 def test_an_at_in_the_path_keeps_the_hostname_mapping_in_initial_sql(
