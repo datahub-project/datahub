@@ -1,6 +1,7 @@
 """get_entities: what it reads, through which backend, and what it returns."""
 
 import copy
+import json
 from typing import Any, Optional, Sequence, cast
 from unittest.mock import MagicMock, Mock, patch
 
@@ -185,6 +186,36 @@ def test_a_json_stringified_list_is_a_batch() -> None:
 
     assert isinstance(result, list)
     assert [item["urn"] for item in result] == [ORDERS, USERS]
+
+
+def test_an_okf_document_returns_its_card() -> None:
+    document = {
+        "urn": DOCUMENT,
+        "info": {"title": "MAU"},
+        "okfProperties": {
+            "type": "Metric",
+            "conceptId": "metrics/mau",
+            "bundle": {"location": "https://github.com/example-org/analytics"},
+            "frontmatter": json.dumps({"id": "metric:mau", "timezone": "UTC"}),
+        },
+    }
+
+    result = _run(FakeBackend(document), urns=DOCUMENT)
+
+    assert "okfProperties" not in result
+    assert result["card"]["concept_id"] == "metrics/mau"
+    assert result["card"]["facts"] == {"timezone": "UTC"}
+    assert "card" not in str(result.get("omittedFields", []))
+    named = _run(FakeBackend(document), urns=DOCUMENT, fields=["card"])
+    assert named["card"]["type"] == "Metric"
+
+
+def test_a_document_without_okf_frontmatter_has_no_card() -> None:
+    document = {"urn": DOCUMENT, "info": {"title": "Runbook"}, "okfProperties": None}
+
+    result = _run(FakeBackend(document), urns=DOCUMENT)
+
+    assert "card" not in result
 
 
 def test_the_contract_is_read_only_when_named() -> None:

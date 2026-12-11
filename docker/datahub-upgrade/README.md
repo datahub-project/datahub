@@ -66,8 +66,8 @@ To run the `datahub-upgrade` container, some environment variables must be provi
 where the running DataHub containers reside.
 
 Below details the required configurations. By default, these configs are provided for local docker-compose deployments of
-DataHub within `docker/datahub-upgrade/env/docker.env`. They assume that there is a Docker network called datahub_network
-where the DataHub containers can be found.
+DataHub within `env/docker/system-update.env` and the `env/docker/shared/` files loaded before it (`datastore`, `search`, `neo4j`, `indexing`). They assume that there is a Docker network called datahub_network
+where the DataHub containers can be found. Some lines in those files use `${KEY:-default}` or `${KEY}`, which `docker run --env-file` does not resolve. `datahub-upgrade.sh` loads the files into a one-service compose project, which resolves them as the stack's compose files do (the shell value; an unset or empty key takes the default). The `docker run` examples below drop those lines (`grep -v '${'`), so those keys are not set; to set them, run the script or pass a copy with the values filled in.
 
 These are also the variables used when the provided `datahub-upgrade.sh` script is executed. To run the upgrade CLI for non-local deployments,
 follow these steps:
@@ -139,10 +139,10 @@ For example, to run the migration named "NoCodeDataMigration", you would do exec
 ./datahub-upgrade.sh -u NoCodeDataMigration
 ```
 
-OR
+OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file env/docker.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -hv '${' ../../env/docker/shared/{datastore,search,neo4j,indexing}.env ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
 ```
 
 ### Provided Arguments for a Given Upgrade Job
@@ -157,8 +157,8 @@ To specify these, you can use a combination of `-a` arguments and of the form _a
 ./datahub-upgrade.sh -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000 // Small batches with 1 second delay.
 ```
 
-OR
+OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file env/docker.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -hv '${' ../../env/docker/shared/{datastore,search,neo4j,indexing}.env ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
 ```

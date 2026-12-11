@@ -182,6 +182,7 @@ Either way, the link dataset is named with your own catalog's platform instance 
 
 - Add the owning account to `catalog_to_platform_instance` when its Glue ingestion uses a different `platform_instance` or `env` than this source. Otherwise the edge falls back to your own values and does not reach the owner's dataset.
 - If the owner uses the same values, no mapping is needed, unless your link's database and table names match the owner's. The link and the owner then resolve to the same URN, so no edge is emitted.
+- For a link to a view, the edge to the owner view replaces lineage parsed from the view's SQL; the owner's own ingestion parses that SQL. When the link and the owner resolve to the same URN (the case above), no edge is emitted and the link instead keeps lineage parsed from its SQL under this source's own `platform_instance`, which can name upstream datasets that do not exist and show as greyed-out nodes. Mapping the owning account, or renaming the link, fixes this too.
 
 To tell a shared copy from its origin, every resource link dataset gets the subtype `Resource Link` (listed before `Table` or `View`, so it is the type shown in search and on the entity page) and these custom properties:
 

@@ -6,6 +6,29 @@ import { MFESchema } from '@app/mfeframework/mfeConfigLoader';
 import { getMfeMenuDropdownItems, getMfeMenuItems } from '@app/mfeframework/mfeNavBarMenuUtils';
 
 describe('getMfeMenuItems and getMfeMenuDropdownItems', () => {
+    it('lists enabled settings entries only in the settings area', () => {
+        const config: MFESchema = {
+            topLevelMenuTitle: '',
+            subNavigationMode: false,
+            microFrontends: [
+                {
+                    id: 'example',
+                    label: 'Example',
+                    slot: 'settings',
+                    path: '/settings/example',
+                    module: 'example/mount',
+                    remoteEntry: '/entry.js',
+                    navIcon: 'Package',
+                    flags: { enabled: true, showInNav: true },
+                },
+            ],
+        };
+        expect(getMfeMenuItems(config)).toEqual([]);
+        expect(getMfeMenuDropdownItems(config)).toEqual([]);
+        expect(getMfeMenuItems(config, 'settings')[0].link).toBe('/settings/example');
+        config.microFrontends[0].flags.enabled = false;
+        expect(getMfeMenuItems(config, 'settings')).toEqual([]);
+    });
     it('returns only showInNav=true items with valid icon elements', () => {
         const mfeConfig: MFESchema = {
             topLevelMenuTitle: 'My Apps',
