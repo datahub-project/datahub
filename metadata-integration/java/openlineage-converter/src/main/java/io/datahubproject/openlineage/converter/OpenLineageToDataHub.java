@@ -1810,16 +1810,25 @@ public class OpenLineageToDataHub {
   // field name, matching docs/advanced/field-path-spec-v2.md (e.g. array-of-struct ->
   // [type=array].[type=struct].<name>). Callers downgrade these to simple dotted paths unless the
   // schema actually needs v2 (see schemaRequiresV2).
+  //
+  // The simple dotted path is built alongside the v2 one (simplePaths is index-aligned with
+  // schemaFieldArray) rather than parsed back out of it afterwards: field names and producer type
+  // strings may themselves contain '.', '[' or ']' (e.g. col[usd], com.example.color), so no
+  // tokenizer can reliably separate them from the [type=...] tokens.
   private static void addSchemaFieldRecursively(
       OpenLineage.SchemaDatasetFacetFields field,
       String parentPath,
-      SchemaFieldArray schemaFieldArray) {
+      String parentSimplePath,
+      SchemaFieldArray schemaFieldArray,
+      List<String> simplePaths) {
     StringBuilder path = new StringBuilder(parentPath);
     for (String token : v2TypeTokens(field)) {
       path.append(".").append(token);
     }
     path.append(".").append(field.getName());
     String fieldPath = path.toString();
+    String simplePath =
+        parentSimplePath.isEmpty() ? field.getName() : parentSimplePath + "." + field.getName();
 
     SchemaField schemaField = new SchemaField();
     schemaField.setFieldPath(fieldPath);
@@ -1827,10 +1836,11 @@ public class OpenLineageToDataHub {
     schemaField.setType(
         new SchemaFieldDataType().setType(convertOlFieldTypeToDHFieldType(field.getType())));
     schemaFieldArray.add(schemaField);
+    simplePaths.add(simplePath);
 
     if (field.getFields() != null) {
       for (OpenLineage.SchemaDatasetFacetFields child : field.getFields()) {
-        addSchemaFieldRecursively(child, fieldPath, schemaFieldArray);
+        addSchemaFieldRecursively(child, fieldPath, simplePath, schemaFieldArray, simplePaths);
       }
     }
   }
@@ -1930,26 +1940,10 @@ public class OpenLineageToDataHub {
     return false;
   }
 
-  // Downgrade a v2 fieldPath to the simple dotted form by dropping the bracketed tokens and joining
-  // the field names (mirrors get_simple_field_path_from_v2_field_path in metadata-ingestion).
-  private static String simpleFieldPathFromV2(String v2FieldPath) {
-    StringBuilder sb = new StringBuilder();
-    for (String token : v2FieldPath.split("\\.")) {
-      // Drop bracketed tokens; the version token [version=2.0] also splits into a trailing "0]".
-      if (token.startsWith("[") || token.endsWith("]")) {
-        continue;
-      }
-      if (sb.length() > 0) {
-        sb.append(".");
-      }
-      sb.append(token);
-    }
-    return sb.toString();
-  }
-
   public static SchemaMetadata getSchemaMetadata(
       OpenLineage.Dataset dataset, DatahubOpenlineageConfig mappingConfig) {
     SchemaFieldArray schemaFieldArray = new SchemaFieldArray();
+    List<String> simplePaths = new ArrayList<>();
     // Per OpenLineage spec (https://openlineage.io/spec/facets/1-2-0/SchemaDatasetFacet.json),
     // "fields" is NOT a required property - it can be omitted entirely.
     // Producers like Trino may send SchemaDatasetFacet without fields.
@@ -1966,13 +1960,16 @@ public class OpenLineageToDataHub {
         .getFacets()
         .getSchema()
         .getFields()
-        .forEach(field -> addSchemaFieldRecursively(field, V2_SCHEMA_ROOT, schemaFieldArray));
+        .forEach(
+            field ->
+                addSchemaFieldRecursively(
+                    field, V2_SCHEMA_ROOT, "", schemaFieldArray, simplePaths));
     // Keep v2 fieldPaths only when the schema needs them (array/union present); otherwise downgrade
     // to simple dotted paths so flat and struct-only schemas stay v1, matching DataHub's
     // convention.
     if (!schemaRequiresV2(schemaFieldArray)) {
-      for (SchemaField field : schemaFieldArray) {
-        field.setFieldPath(simpleFieldPathFromV2(field.getFieldPath()));
+      for (int i = 0; i < schemaFieldArray.size(); i++) {
+        schemaFieldArray.get(i).setFieldPath(simplePaths.get(i));
       }
     }
     SchemaMetadata schemaMetadata = new SchemaMetadata();

@@ -269,6 +269,43 @@ public class OpenLineageConverterBugfixTest {
         "map<string,array<long>> should keep the inner element type: " + paths);
   }
 
+  private static java.util.Set<String> fieldPaths(
+      OpenLineage ol, OpenLineage.SchemaDatasetFacetFields... fields) {
+    OpenLineage.SchemaDatasetFacet schema =
+        ol.newSchemaDatasetFacetBuilder().fields(java.util.Arrays.asList(fields)).build();
+    OpenLineage.InputDataset ds =
+        ol.newInputDatasetBuilder()
+            .namespace("s3://bucket")
+            .name("db.table")
+            .facets(ol.newDatasetFacetsBuilder().schema(schema).build())
+            .build();
+    return OpenLineageToDataHub.getSchemaMetadata(ds, config()).getFields().stream()
+        .map(f -> f.getFieldPath())
+        .collect(java.util.stream.Collectors.toSet());
+  }
+
+  @Test
+  public void simpleFieldPathsKeepBracketsInFieldNames() {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    java.util.Set<String> paths =
+        fieldPaths(
+            ol, ol.newSchemaDatasetFacetFieldsBuilder().name("col[usd]").type("string").build());
+    assertEquals(paths, Collections.singleton("col[usd]"));
+  }
+
+  @Test
+  public void simpleFieldPathsIgnoreDotsInTypeNames() {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    java.util.Set<String> paths =
+        fieldPaths(
+            ol,
+            ol.newSchemaDatasetFacetFieldsBuilder()
+                .name("shade")
+                .type("com.example.color")
+                .build());
+    assertEquals(paths, Collections.singleton("shade"));
+  }
+
   // ---- eventType handling ----
 
   private static OpenLineage.RunEventBuilder baseEvent(OpenLineage ol) {
