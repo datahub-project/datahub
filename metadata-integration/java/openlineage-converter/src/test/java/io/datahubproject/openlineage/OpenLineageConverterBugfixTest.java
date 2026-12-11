@@ -520,6 +520,47 @@ public class OpenLineageConverterBugfixTest {
   }
 
   @Test
+  public void parentRunFacetLinksTheRunToItsParentRun() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    UUID parentRunId = UUID.randomUUID();
+    OpenLineage.ParentRunFacet parent =
+        ol.newParentRunFacetBuilder()
+            .job(ol.newParentRunFacetJobBuilder().namespace("ns").name("my_flow").build())
+            .run(ol.newParentRunFacetRunBuilder().runId(parentRunId).build())
+            .build();
+    OpenLineage.RunEvent event =
+        baseEvent(ol)
+            .eventType(OpenLineage.RunEvent.EventType.COMPLETE)
+            .run(
+                ol.newRunBuilder()
+                    .runId(UUID.randomUUID())
+                    .facets(ol.newRunFacetsBuilder().parent(parent).build())
+                    .build())
+            .build();
+
+    DatahubJob job = OpenLineageToDataHub.convertRunEventToJob(event, config());
+
+    assertEquals(
+        job.getDataProcessInstanceRelationships().getParentInstance().toString(),
+        "urn:li:dataProcessInstance:" + parentRunId);
+    assertEquals(
+        job.getDataProcessInstanceRelationships().getParentTemplate(),
+        job.getJobUrn(),
+        "the run's template must stay its own DataJob");
+  }
+
+  @Test
+  public void runWithoutParentRunFacetHasNoParentInstance() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    OpenLineage.RunEvent event =
+        baseEvent(ol).eventType(OpenLineage.RunEvent.EventType.COMPLETE).build();
+
+    DatahubJob job = OpenLineageToDataHub.convertRunEventToJob(event, config());
+
+    assertFalse(job.getDataProcessInstanceRelationships().hasParentInstance());
+  }
+
+  @Test
   public void completeEventStillEmitsSuccessRunEvent() throws Exception {
     OpenLineage ol = new OpenLineage(PRODUCER);
     OpenLineage.RunEvent event =

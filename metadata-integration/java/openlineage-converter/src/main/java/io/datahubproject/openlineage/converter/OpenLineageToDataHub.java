@@ -3,7 +3,6 @@ package io.datahubproject.openlineage.converter;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.Edge;
-import com.linkedin.common.EdgeArray;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
@@ -27,7 +26,6 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datajob.DataFlowInfo;
 import com.linkedin.datajob.DataJobInfo;
-import com.linkedin.datajob.DataJobInputOutput;
 import com.linkedin.dataprocess.DataProcessInstanceProperties;
 import com.linkedin.dataprocess.DataProcessInstanceRelationships;
 import com.linkedin.dataprocess.DataProcessInstanceRunEvent;
@@ -84,6 +82,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -1154,23 +1153,41 @@ public class OpenLineageToDataHub {
     DataProcessInstanceProperties dpiProperties = getJobDataProcessInstanceProperties(event);
     datahubJob.setDataProcessInstanceProperties(dpiProperties);
 
-    // Create input/output edges and relationships
-    DataJobInputOutput inputOutput = new DataJobInputOutput();
-    processParentJob(event, job, jobNames.urnName, inputOutput, datahubConf);
-
     DataProcessInstanceRelationships dataProcessInstanceRelationships =
         new DataProcessInstanceRelationships();
     dataProcessInstanceRelationships.setParentTemplate(dataJobUrn);
     dataProcessInstanceRelationships.setUpstreamInstances(new UrnArray());
     datahubJob.setDataProcessInstanceRelationships(dataProcessInstanceRelationships);
 
+    Urn dpiUrn = dataProcessInstanceUrn(event.getRun().getRunId());
+    datahubJob.setDataProcessInstanceUrn(dpiUrn);
+
+    Urn parentRunUrn = parentRunInstanceUrn(event);
+    if (parentRunUrn != null && !parentRunUrn.equals(dpiUrn)) {
+      dataProcessInstanceRelationships.setParentInstance(parentRunUrn);
+    }
+  }
+
+  private static Urn dataProcessInstanceUrn(UUID runId) {
     try {
-      Urn dpiUrn =
-          Urn.createFromString(URN_LI_DATA_PROCESS_INSTANCE + event.getRun().getRunId().toString());
-      datahubJob.setDataProcessInstanceUrn(dpiUrn);
+      return Urn.createFromString(URN_LI_DATA_PROCESS_INSTANCE + runId.toString());
     } catch (URISyntaxException e) {
       throw new RuntimeException("Unable to create dataprocess instance urn:" + e);
     }
+  }
+
+  // A ParentRunFacet names the run (e.g. the orchestrator's DAG or Spark application run) this run
+  // belongs to. Every run is keyed by its OpenLineage runId, so the parent's instance URN is the
+  // one
+  // its own events produce here.
+  private static Urn parentRunInstanceUrn(OpenLineage.RunEvent event) {
+    if (event.getRun().getFacets() == null
+        || event.getRun().getFacets().getParent() == null
+        || event.getRun().getFacets().getParent().getRun() == null
+        || event.getRun().getFacets().getParent().getRun().getRunId() == null) {
+      return null;
+    }
+    return dataProcessInstanceUrn(event.getRun().getFacets().getParent().getRun().getRunId());
   }
 
   private static class JobNameResult {
@@ -1460,32 +1477,6 @@ public class OpenLineageToDataHub {
       throw new RuntimeException("Unable to create actor urn:" + e);
     }
     return auditStamp;
-  }
-
-  private static void processParentJob(
-      OpenLineage.RunEvent event,
-      OpenLineage.Job job,
-      String jobNameForUrn,
-      DataJobInputOutput inputOutput,
-      DatahubOpenlineageConfig datahubConf) {
-    if ((event.getRun().getFacets() != null) && (event.getRun().getFacets().getParent() != null)) {
-      OpenLineage.ParentRunFacetJob parentRunFacetJob =
-          event.getRun().getFacets().getParent().getJob();
-      DataJobUrn parentDataJobUrn =
-          new DataJobUrn(
-              getFlowUrn(
-                  parentRunFacetJob.getNamespace(),
-                  parentRunFacetJob.getName(),
-                  null,
-                  event.getRun().getFacets().getParent().get_producer(),
-                  datahubConf),
-              jobNameForUrn);
-
-      Edge edge = createEdge(parentDataJobUrn, event.getEventTime());
-      EdgeArray array = new EdgeArray();
-      array.add(edge);
-      inputOutput.setInputDatajobEdges(array);
-    }
   }
 
   private static void processJobInputs(
