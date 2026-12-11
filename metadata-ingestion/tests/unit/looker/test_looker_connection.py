@@ -309,3 +309,27 @@ def test_ipv6_connection_resolves_and_an_unnamed_one_is_reported_by_its_key(
     assert list(resolver.report.unresolved_connections) == [
         "Looker connection pg_other"
     ]
+
+
+def test_a_host_that_carries_its_port_resolves(tmp_path: pathlib.Path) -> None:
+    key = make_connection_key("db.example.com:5433", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"entries": [{"platform": "postgres", "key": key.id, "instance": "pg_a"}]}
+    )
+    found = get_connection_def_based_on_connection_string(
+        connection="pg",
+        source_config=_config(tmp_path, with_map=False),
+        looker_client=_client(
+            DBConnection(
+                dialect_name="postgres",
+                host="db.example.com:5433",
+                port="5433",
+                database="app",
+            )
+        ),
+        reporter=LookMLSourceReport(),
+        platform_instance_resolver=resolver,
+        checked_connections=set(),
+    )
+    assert found is not None and found.platform_instance == "pg_a"
