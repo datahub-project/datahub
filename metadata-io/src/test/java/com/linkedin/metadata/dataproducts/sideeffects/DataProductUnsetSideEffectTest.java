@@ -288,6 +288,44 @@ public class DataProductUnsetSideEffectTest {
   }
 
   @Test
+  public void testRemovePatchPathEscapesSlashAndTildeInAssetUrn() {
+    Urn awkwardAsset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:s3,bucket/dir~1/table,PROD)");
+    registerAssetInProduct(awkwardAsset, TEST_PRODUCT_URN_2);
+    DataProductUnsetSideEffect test = new DataProductUnsetSideEffect();
+    test.setConfig(TEST_PLUGIN_CONFIG);
+
+    ChangeItemImpl changeItem =
+        ChangeItemImpl.builder()
+            .urn(TEST_PRODUCT_URN)
+            .aspectName(DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+            .changeType(ChangeType.UPSERT)
+            .entitySpec(TEST_REGISTRY.getEntitySpec(DATA_PRODUCT_ENTITY_NAME))
+            .aspectSpec(
+                TEST_REGISTRY
+                    .getEntitySpec(DATA_PRODUCT_ENTITY_NAME)
+                    .getAspectSpec(DATA_PRODUCT_PROPERTIES_ASPECT_NAME))
+            .recordTemplate(getTestDataProductProperties(awkwardAsset))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(mockAspectRetriever);
+
+    List<MCPItem> output =
+        test.postMCPSideEffect(
+                OperationFingerprint.EMPTY,
+                List.of(
+                    MCLItemImpl.builder()
+                        .build(changeItem, null, null, retrieverContext.getAspectRetriever())),
+                retrieverContext)
+            .toList();
+
+    assertEquals(output.size(), 1);
+    JsonArray patch = ((PatchItemImpl) output.get(0)).getPatch().toJsonArray();
+    assertEquals(
+        patch.getJsonObject(0).getString("path"),
+        "/assets/urn:li:dataset:(urn:li:dataPlatform:s3,bucket~1dir~01~1table,PROD)");
+  }
+
+  @Test
   public void testBulkAssetMove() {
     DataProductUnsetSideEffect test = new DataProductUnsetSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);

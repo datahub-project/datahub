@@ -122,8 +122,7 @@ public abstract class AbstractMultiFieldPatchBuilder<T extends AbstractMultiFiel
   }
 
   protected static String encodeValue(@Nonnull String value) {
-    // Encode '~' before '/'. The '~' introduced by '~1' must not be encoded again.
-    return value.replace("~", "~0").replace("/", "~1");
+    return GenericJsonPatch.escapePointerSegment(value);
   }
 
   protected static String encodeValueUrn(@Nonnull Urn urn) {

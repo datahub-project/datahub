@@ -526,7 +526,7 @@ public class SpringStandardPluginConfiguration {
             AspectPluginConfig.builder()
                 .className(VersionPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
@@ -581,12 +581,19 @@ public class SpringStandardPluginConfiguration {
             AspectPluginConfig.builder()
                 .className(VersionSetPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+                            .build(),
+                        // Pending versionProperties in the same batch, unlinks (DELETE) included,
+                        // decide whether a new latest is a member of the set (linkLatestVersion
+                        // writes both together).
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
                             .build()))
                 .build());
   }

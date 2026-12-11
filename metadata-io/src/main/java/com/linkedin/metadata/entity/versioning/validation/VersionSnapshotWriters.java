@@ -95,4 +95,15 @@ public final class VersionSnapshotWriters {
         && sm.hasProperties()
         && SYSTEM_UPDATE_SOURCE.equals(sm.getProperties().get(APP_SOURCE));
   }
+
+  /**
+   * True when this delete may unlink a snapshot set: remove HEAD's versionProperties or the set's
+   * versionSetProperties on their own. Only an exempt writer (the snapshot service, the version-set
+   * delete) or a system-update rewrite may. Ingestion rollback and remediation deletes may not, as
+   * either would leave a key-only set with orphaned snapshots; such a set is deleted as a whole.
+   */
+  public static boolean mayUnlinkSnapshotSet(
+      @Nullable OperationFingerprint ctx, @Nonnull BatchItem item) {
+    return isExempt(ctx) || isSystemUpdate(ctx, item);
+  }
 }

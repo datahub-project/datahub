@@ -486,7 +486,10 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
     final GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
     patchOp.setOp(operation.getValue());
     patchOp.setPath(
-        String.format("/%s/%s", DataProductsTemplate.DATA_PRODUCTS_FIELD_NAME, dataProductUrn));
+        String.format(
+            "/%s/%s",
+            DataProductsTemplate.DATA_PRODUCTS_FIELD_NAME,
+            GenericJsonPatch.escapePointerSegment(dataProductUrn.toString())));
     if (operation == PatchOperationType.ADD) {
       Map<String, Object> value = new HashMap<>();
       value.put(DataProductsTemplate.KEY_FIELD_NAME, dataProductUrn.toString());

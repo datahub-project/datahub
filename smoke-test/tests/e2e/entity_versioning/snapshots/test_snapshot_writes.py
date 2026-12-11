@@ -81,3 +81,26 @@ def test_snapshot_status_is_writable(
         {"status": {"removed": True}},
     )
     assert response.status_code == 200, response.text
+
+
+def test_caller_cannot_move_latest_of_a_snapshot_set(
+    auth_session: TestSessionWrapper, orders: str, snapshotted: dict
+) -> None:
+    version_set = snapshotted["versionSet"]
+    before = sh.aspect_value(
+        sh.get_entity(auth_session, "versionSet", version_set),
+        "versionSetProperties",
+    )
+
+    forged = dict(before)
+    forged["latest"] = orders
+    response = sh.upsert(
+        auth_session, "versionSet", version_set, {"versionSetProperties": forged}
+    )
+    assert response.status_code >= 400, response.text
+
+    after = sh.aspect_value(
+        sh.get_entity(auth_session, "versionSet", version_set),
+        "versionSetProperties",
+    )
+    assert after["latest"] == before["latest"]

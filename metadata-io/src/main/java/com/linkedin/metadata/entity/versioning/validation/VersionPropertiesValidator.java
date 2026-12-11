@@ -9,6 +9,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
@@ -67,12 +68,73 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
-    return validatePropertiesProposals(
-        operationContext,
+    final List<? extends BatchItem> versionPropertiesItems =
         mcpItems.stream()
             .filter(mcpItem -> VERSION_PROPERTIES_ASPECT_NAME.equals(mcpItem.getAspectName()))
-            .filter(mcpItem -> SHOULD_VALIDATE_PROPOSED.contains(mcpItem.getChangeType()))
-            .collect(Collectors.toList()));
+            .collect(Collectors.toList());
+    return Stream.concat(
+        validatePropertiesProposals(
+            operationContext,
+            versionPropertiesItems.stream()
+                .filter(mcpItem -> SHOULD_VALIDATE_PROPOSED.contains(mcpItem.getChangeType()))
+                .collect(Collectors.toList())),
+        validateHeadDeletes(
+            operationContext,
+            versionPropertiesItems.stream()
+                .filter(mcpItem -> mcpItem.getChangeType() == ChangeType.DELETE)
+                .collect(Collectors.toList()),
+            retrieverContext));
+  }
+
+  /**
+   * Rejects deleting HEAD's versionProperties through any API: it would leave HEAD's set pointing
+   * at an entity that is no longer versioned. Only the snapshot service and the version set delete
+   * (both exempt) and system-update may do it ({@link
+   * VersionSnapshotWriters#mayUnlinkSnapshotSet}); an ingestion rollback or remediation delete is
+   * refused like any other. HEAD is the entity its stored set names as {@code head}; the HEAD label
+   * only pre-filters, so deleting an ordinary version's properties reads no set.
+   *
+   * @param operationFingerprint the write's context
+   * @param deletes versionProperties deletes
+   * @param retrieverContext reads the stored versionProperties
+   * @return one exception per rejected delete
+   */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateHeadDeletes(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Collection<? extends BatchItem> deletes,
+      @Nonnull RetrieverContext retrieverContext) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    for (BatchItem item : deletes) {
+      final boolean mayUnlink =
+          VersionSnapshotWriters.mayUnlinkSnapshotSet(operationFingerprint, item);
+      if (!mayUnlink && isHead(operationFingerprint, item.getUrn(), retrieverContext)) {
+        exceptions.addException(
+            item,
+            "HEAD's versionProperties can't be deleted; delete the whole version set instead.");
+      }
+    }
+    return exceptions.streamAllExceptions();
+  }
+
+  private static boolean isHead(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn urn,
+      @Nonnull RetrieverContext retrieverContext) {
+    final Aspect stored =
+        retrieverContext
+            .getAspectRetriever()
+            .getLatestAspectObject(operationFingerprint, urn, VERSION_PROPERTIES_ASPECT_NAME);
+    final VersionProperties properties =
+        stored == null
+            ? null
+            : RecordUtils.toRecordTemplate(VersionProperties.class, stored.data());
+    // The label pre-filters, so deleting an ordinary version's properties reads no set.
+    if (!VersionSnapshotMarker.hasHeadLabel(properties)) {
+      return false;
+    }
+    return VersionSnapshotMarker.isHead(
+        urn, storedSet(operationFingerprint, properties.getVersionSet(), retrieverContext));
   }
 
   @Override
@@ -83,6 +145,7 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
     final List<ChangeMCP> versionPropertiesChanges =
         changeMCPs.stream()
             .filter(changeMCP -> VERSION_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName()))
+            .filter(changeMCP -> changeMCP.getChangeType() != ChangeType.DELETE)
             .collect(Collectors.toList());
     return Stream.concat(
         validateReservedFields(operationContext, versionPropertiesChanges, retrieverContext),
@@ -203,6 +266,12 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
                 + versionSetKey.getEntityType());
       }
 
+      if (aspects != null
+          && !VersionSnapshotWriters.isExempt(operationFingerprint)
+          && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, mcpItem)) {
+        checkSnapshotSetIntegrity(mcpItem, versionProperties, aspects, exceptions);
+      }
+
       if (aspects != null && !aspects.isEmpty()) {
         // Validate sort ID scheme
         String sortId = versionProperties.getSortId();
@@ -283,6 +352,51 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * In a set that has a HEAD (a snapshot set) only HEAD and snapshots belong, and HEAD's own
+   * versionProperties is changed by the snapshot service only (an identical re-write passes). Sets
+   * without a HEAD are untouched. Snapshot rows never reach this check: plugins skip them and the
+   * snapshot write validator guards them, so any other URN here is an outsider joining the set.
+   *
+   * @param item the versionProperties write
+   * @param proposed its value
+   * @param setAspects the stored aspects of its version set
+   * @param exceptions collects the rejection
+   */
+  private static void checkSnapshotSetIntegrity(
+      @Nonnull BatchItem item,
+      @Nonnull VersionProperties proposed,
+      @Nonnull Map<String, Aspect> setAspects,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final Aspect setAspect = setAspects.get(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    if (setAspect == null) {
+      return;
+    }
+    final VersionSetProperties set =
+        RecordUtils.toRecordTemplate(VersionSetProperties.class, setAspect.data());
+    if (!set.hasHead()) {
+      return;
+    }
+    if (!item.getUrn().equals(set.getHead())) {
+      exceptions.addException(
+          item,
+          String.format(
+              "%s is a snapshot version set: only its HEAD %s and its snapshots can be members.",
+              proposed.getVersionSet(), set.getHead()));
+      return;
+    }
+    final RecordTemplate previous =
+        item instanceof ChangeMCP ? ((ChangeMCP) item).getPreviousRecordTemplate() : null;
+    if (previous == null || !previous.data().equals(proposed.data())) {
+      exceptions.addException(
+          item,
+          String.format(
+              "versionProperties of %s is the HEAD of a snapshot version set and is managed by the"
+                  + " server.",
+              item.getUrn()));
+    }
   }
 
   private static void validateDataHubGeneratedScheme(

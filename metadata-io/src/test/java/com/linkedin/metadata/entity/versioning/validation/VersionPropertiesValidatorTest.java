@@ -2,6 +2,7 @@ package com.linkedin.metadata.entity.versioning.validation;
 
 import static com.linkedin.metadata.Constants.*;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -14,9 +15,12 @@ import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
@@ -313,6 +317,63 @@ public class VersionPropertiesValidatorTest {
             .isEmpty());
   }
 
+  @Test
+  public void testHeadsVersionPropertiesCanOnlyBeDeletedByAnExemptWriter() {
+    final RetrieverContext retrieverContext = Mockito.mock(RetrieverContext.class);
+    final AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
+    Mockito.when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(), Mockito.eq(TEST_ENTITY_URN), Mockito.eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(labelled(VersionSnapshotMarker.HEAD_LABEL).data()));
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(),
+                Mockito.eq(SNAPSHOT_VERSION_SET_URN),
+                Mockito.eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(new VersionSetProperties().setHead(TEST_ENTITY_URN).data()));
+    final BatchItem delete = Mockito.mock(BatchItem.class);
+    Mockito.when(delete.getUrn()).thenReturn(TEST_ENTITY_URN);
+    Mockito.when(delete.getChangeType()).thenReturn(ChangeType.DELETE);
+    final OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+
+    Assert.assertEquals(
+        VersionPropertiesValidator.validateHeadDeletes(
+                OperationFingerprint.EMPTY, List.of(delete), retrieverContext)
+            .count(),
+        1);
+    Assert.assertTrue(
+        VersionPropertiesValidator.validateHeadDeletes(exempt, List.of(delete), retrieverContext)
+            .findAny()
+            .isEmpty());
+
+    // A version labelled HEAD in a set without snapshots is ordinary and can be unlinked.
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(), Mockito.eq(TEST_ENTITY_URN), Mockito.eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(
+            new Aspect(
+                labelledIn(MANAGED_VERSION_SET_URN, VersionSnapshotMarker.HEAD_LABEL).data()));
+    Assert.assertTrue(
+        VersionPropertiesValidator.validateHeadDeletes(
+                OperationFingerprint.EMPTY, List.of(delete), retrieverContext)
+            .findAny()
+            .isEmpty());
+
+    // Any other version can still be unlinked.
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(), Mockito.eq(TEST_ENTITY_URN), Mockito.eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(labelled("v1").data()));
+    Assert.assertTrue(
+        VersionPropertiesValidator.validateHeadDeletes(
+                OperationFingerprint.EMPTY, List.of(delete), retrieverContext)
+            .findAny()
+            .isEmpty());
+  }
+
   private static VersionProperties labelled(String label) {
     return labelledIn(SNAPSHOT_VERSION_SET_URN, label);
   }
@@ -397,5 +458,96 @@ public class VersionPropertiesValidatorTest {
 
     Assert.assertFalse(
         rejected(exempt, null, labelled(VersionSnapshotMarker.HEAD_LABEL).setIsSnapshot(false)));
+  }
+
+  private static final Urn SNAPSHOT_SET_URN =
+      UrnUtils.getUrn("urn:li:versionSet:(snapshots,dataset)");
+  private static final Urn HEAD_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,head,PROD)");
+
+  private void storeSnapshotSet() {
+    Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(
+        SNAPSHOT_SET_URN,
+        Arrays.asList(
+            new VersionSetKey().setEntityType(DATASET_ENTITY_NAME),
+            new VersionSetProperties()
+                .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+                .setHead(HEAD_URN)
+                .setLatest(HEAD_URN)));
+    mockAspectRetriever = new MockAspectRetriever(data);
+    mockAspectRetriever.setEntityRegistry(new TestEntityRegistry());
+    retrieverContext =
+        io.datahubproject.metadata.context.RetrieverContext.builder()
+            .aspectRetriever(mockAspectRetriever)
+            .searchRetriever(mockSearchRetriever)
+            .graphRetriever(mockGraphRetriever)
+            .build();
+  }
+
+  private static VersionProperties snapshotSetMember(String label) {
+    return new VersionProperties()
+        .setVersionSet(SNAPSHOT_SET_URN)
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setSortId("AAAAAAAA")
+        .setVersion(new VersionTag().setVersionTag(label));
+  }
+
+  private static OperationFingerprint snapshotService() {
+    return VersionSnapshotWriters.markExempt(
+        TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+  }
+
+  @Test
+  public void testUserCannotJoinASetThatHasAHead() {
+    storeSnapshotSet();
+    VersionProperties member = snapshotSetMember("manual");
+
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(TEST_ENTITY_URN, member, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        1);
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                snapshotService(),
+                TestMCP.ofOneMCP(TEST_ENTITY_URN, member, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        0);
+  }
+
+  @Test
+  public void testHeadVersionPropertiesChangeOnlyThroughTheServer() {
+    storeSnapshotSet();
+    VersionProperties head = snapshotSetMember("HEAD");
+    VersionProperties changedHead = snapshotSetMember("HEAD").setSortId("AAAAAAAB");
+
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(HEAD_URN, head, changedHead, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        1,
+        "a user cannot change HEAD's versionProperties");
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    HEAD_URN, head, snapshotSetMember("HEAD"), new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        0,
+        "an identical re-write passes");
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                snapshotService(),
+                TestMCP.ofOneMCP(HEAD_URN, head, changedHead, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        0);
   }
 }
