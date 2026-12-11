@@ -898,6 +898,9 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     if not server:
         return None, None
     authority = read_authority(server)
+    if "," in authority:
+        # A host list names a cluster, not one server this can split into host and port.
+        raise UnreadableAddress("a host list in a server address")
     body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
     lowercase = "://" in server or body.lower().startswith(ORACLE_THIN_PREFIX)
     port_text: Optional[str] = None
@@ -917,6 +920,9 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
         host, port_text = authority.rsplit(":", 1)
     else:
         host = authority
+    if port_text and not re.fullmatch("-?[0-9]+", port_text):
+        # Not a port (svc_user:hunter2): the part before it need not be a host either.
+        raise UnreadableAddress("a port that is not a number in a server address")
     if lowercase:
         host = host.lower()
     return host or None, _positive_port(port_text)
