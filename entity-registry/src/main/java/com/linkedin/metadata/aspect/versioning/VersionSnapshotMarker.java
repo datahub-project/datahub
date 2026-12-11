@@ -15,6 +15,7 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import java.net.URISyntaxException;
+import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -71,6 +72,12 @@ public final class VersionSnapshotMarker {
    * write transaction. Never copied to other rows.
    */
   public static final String EXPECTED_LATEST_KEY = "versionSnapshotExpectedLatest";
+
+  /**
+   * Every system metadata property a snapshot row carries: marker, HEAD pointer and naming hint.
+   */
+  public static final List<String> MARKER_KEYS =
+      List.of(SYSTEM_METADATA_KEY, HEAD_KEY, NAMING_HINT_KEY);
 
   private VersionSnapshotMarker() {}
 
