@@ -17,6 +17,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.models.graph.Edge;
+import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.graph.RelatedEntitiesResult;
 import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
@@ -205,6 +206,43 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   @Test
+  public void testHardDeletingASoftDeletedPropertyRemovesItsEdges() throws Exception {
+    ElasticSearchGraphService statusGraphService = buildGraphService(graphStatusConfiguration());
+    UpdateGraphIndicesService statusUpdateService =
+        UpdateGraphIndicesService.withService(statusGraphService);
+    OperationContext includeSoftDeleted =
+        opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true));
+    assign(statusUpdateService, SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
+    syncAfterWrite();
+    statusGraphService.setEdgeStatus(opContext, REL_PROPERTY_URN, true, EdgeUrnType.values());
+    syncAfterWrite();
+    assertEquals(
+        findRelated(statusGraphService, opContext, SOURCE_DATASET, RelationshipDirection.OUTGOING)
+            .getTotal(),
+        0);
+    assertEquals(
+        findRelated(
+                statusGraphService,
+                includeSoftDeleted,
+                SOURCE_DATASET,
+                RelationshipDirection.OUTGOING)
+            .getTotal(),
+        1);
+
+    deleteProperty(statusUpdateService, REL_PROPERTY_URN);
+    syncAfterWrite();
+
+    assertEquals(
+        findRelated(
+                statusGraphService,
+                includeSoftDeleted,
+                SOURCE_DATASET,
+                RelationshipDirection.OUTGOING)
+            .getTotal(),
+        0);
+  }
+
+  @Test
   public void testNonRelationshipAndNonUrnPropertiesProduceNoEdge() throws Exception {
     // URN-valued but isRelationship == false -> no edge
     assign(SOURCE_DATASET, NON_REL_PROPERTY_URN, DEST_DATASET.toString());
@@ -216,8 +254,13 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   private void assign(Urn entityUrn, Urn propertyUrn, String value) {
+    assign(updateService, entityUrn, propertyUrn, value);
+  }
+
+  private void assign(
+      UpdateGraphIndicesService service, Urn entityUrn, Urn propertyUrn, String value) {
     StructuredProperties newValue = singleAssignment(propertyUrn, value);
-    updateService.handleChangeEvent(
+    service.handleChangeEvent(
         opContext,
         new MetadataChangeLog()
             .setChangeType(ChangeType.UPSERT)
@@ -228,7 +271,11 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   private void deleteProperty(Urn propertyUrn) {
-    updateService.handleChangeEvent(
+    deleteProperty(updateService, propertyUrn);
+  }
+
+  private void deleteProperty(UpdateGraphIndicesService service, Urn propertyUrn) {
+    service.handleChangeEvent(
         opContext,
         new MetadataChangeLog()
             .setChangeType(ChangeType.DELETE)
@@ -263,10 +310,18 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   private RelatedEntitiesResult findRelated(Urn urn, RelationshipDirection direction) {
+    return findRelated(graphService, opContext, urn, direction);
+  }
+
+  private RelatedEntitiesResult findRelated(
+      ElasticSearchGraphService service,
+      OperationContext context,
+      Urn urn,
+      RelationshipDirection direction) {
     // Match both the relationshipType URN (stamped on materialized structured-property edges) and
     // the structured-property URN (used by the native-edge collision test below).
-    return graphService.findRelatedEntities(
-        opContext,
+    return service.findRelatedEntities(
+        context,
         null,
         newFilter(Collections.singletonMap("urn", urn.toString())),
         null,
@@ -283,15 +338,29 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
 
   @Nonnull
   private ElasticSearchGraphService buildGraphService() {
+    return buildGraphService(getElasticSearchConfiguration());
+  }
+
+  /** The test configuration with soft-delete tracking on graph edges turned on. */
+  @Nonnull
+  private ElasticSearchConfiguration graphStatusConfiguration() {
+    ElasticSearchConfiguration base = getElasticSearchConfiguration();
+    return base.toBuilder()
+        .search(
+            base.getSearch().toBuilder()
+                .graph(base.getSearch().getGraph().toBuilder().graphStatusEnabled(true).build())
+                .build())
+        .build();
+  }
+
+  @Nonnull
+  private ElasticSearchGraphService buildGraphService(
+      @Nonnull ElasticSearchConfiguration configuration) {
     ESGraphQueryDAO readDAO =
-        new ESGraphQueryDAO(
-            getSearchClient(), TEST_GRAPH_SERVICE_CONFIG, getElasticSearchConfiguration(), null);
+        new ESGraphQueryDAO(getSearchClient(), TEST_GRAPH_SERVICE_CONFIG, configuration, null);
     ESGraphWriteDAO writeDAO =
         new ESGraphWriteDAO(
-            indexConvention,
-            getBulkProcessor(),
-            1,
-            getElasticSearchConfiguration().getSearch().getGraph());
+            indexConvention, getBulkProcessor(), 1, configuration.getSearch().getGraph());
     return new ElasticSearchGraphService(
         new LineageRegistry(opContext.getEntityRegistry()),
         getBulkProcessor(),

@@ -98,8 +98,13 @@ public class ESGraphWriteDAO {
       log.warn(READ_ONLY_LOG);
       return null;
     }
+    // Soft-deleting an owner marks its edges removed; they must still go when it is hard-deleted.
+    final OperationContext queryContext =
+        lifecycleOwner == null
+            ? opContext
+            : opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true));
     BoolQueryBuilder finalQuery =
-        buildQuery(opContext, graphQueryConfiguration, graphFilters, lifecycleOwner);
+        buildQuery(queryContext, graphQueryConfiguration, graphFilters, lifecycleOwner);
 
     return bulkProcessor
         .deleteByQuery(
