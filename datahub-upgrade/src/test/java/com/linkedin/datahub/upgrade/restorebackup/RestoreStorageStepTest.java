@@ -1,5 +1,7 @@
 package com.linkedin.datahub.upgrade.restorebackup;
 
+import static com.linkedin.metadata.Constants.APP_SOURCE;
+import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -10,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -20,13 +23,17 @@ import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.datahub.upgrade.restorebackup.backupreader.ReaderWrapper;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.sql.Timestamp;
@@ -282,6 +289,26 @@ public class RestoreStorageStepTest {
   }
 
   @Test
+  public void testARestoredSnapshotRowKeepsItsMarkerButNotAStaleNoOpFlag() {
+    // System-update rewrites leave isNoOp=true on unchanged rows. Carried into the restore, it
+    // would suppress the row's change event, so the row would miss search and the graph.
+    final String storedSystemMetadata =
+        "{\"runId\":\"old-run\",\"properties\":{\""
+            + VersionSnapshotMarker.SYSTEM_METADATA_KEY
+            + "\":\""
+            + DATASET
+            + "\",\"isNoOp\":\"true\"}}";
+
+    step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP, storedSystemMetadata)), context);
+
+    final SystemMetadata written = writtenItem(DATASET).getSystemMetadata();
+    assertTrue(VersionSnapshotMarker.isSnapshotWrite(DATASET, written));
+    assertEquals(written.getProperties().get(APP_SOURCE), SYSTEM_UPDATE_SOURCE);
+    assertFalse(SystemMetadataUtils.isNoOp(written));
+    assertNotEquals(written.getRunId(), "old-run");
+  }
+
+  @Test
   public void testReportsNothingForARowThisVersionKnows() {
     step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP)), context);
 
@@ -408,11 +435,15 @@ public class RestoreStorageStepTest {
   }
 
   private Ownership writtenOwnership(final Urn urn) {
+    return new Ownership(writtenItem(urn).getRecordTemplate().data());
+  }
+
+  private BatchItem writtenItem(final Urn urn) {
     final ArgumentCaptor<AspectsBatch> batch = ArgumentCaptor.forClass(AspectsBatch.class);
     verify(entityService)
         .ingestAspects(any(OperationContext.class), batch.capture(), anyBoolean(), anyBoolean());
     assertEquals(urnOf(batch.getValue()), urn);
-    return new Ownership(batch.getValue().getMCPItems().get(0).getRecordTemplate().data());
+    return batch.getValue().getMCPItems().get(0);
   }
 
   private static Urn urnOf(final AspectsBatch batch) {
@@ -428,6 +459,11 @@ public class RestoreStorageStepTest {
   }
 
   private static EbeanAspectV2 row(final Urn urn, final String ownership) {
+    return row(urn, ownership, null);
+  }
+
+  private static EbeanAspectV2 row(
+      final Urn urn, final String ownership, final String systemMetadata) {
     return new EbeanAspectV2(
         urn.toString(),
         "ownership",
@@ -436,7 +472,7 @@ public class RestoreStorageStepTest {
         new Timestamp(0),
         "urn:li:corpuser:datahub",
         null,
-        null);
+        systemMetadata);
   }
 
   private static ReaderWrapper<?> readerOf(final EbeanAspectV2 first, final EbeanAspectV2... rest) {
