@@ -246,6 +246,10 @@ def normalized_file_path(path: str) -> str:
     return "/".join(part for part in path.replace("\\", "/").split("/") if part)
 
 
+def file_name(path: str) -> str:
+    return normalized_file_path(path).rpartition("/")[2].lower()
+
+
 class FileSourceResolver:
     """Resolves the files in an app's lineage graph to datasets, from the
     `lib://` files its load script reads. A file is resolved only when the

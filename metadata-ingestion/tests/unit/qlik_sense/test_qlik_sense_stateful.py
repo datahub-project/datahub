@@ -1,4 +1,5 @@
 import functools
+import json
 from typing import Dict, List, Optional, Tuple, Union
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +15,7 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
     LineageTable,
     LineageUpstreams,
     ListedDataset,
+    QlikDataset,
     ReloadStatement,
     Sheet,
     Space,
@@ -26,7 +28,11 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
-from datahub.metadata.schema_classes import UpstreamLineageClass
+from datahub.metadata.schema_classes import (
+    MetadataChangeProposalClass,
+    UpstreamClass,
+    UpstreamLineageClass,
+)
 from tests.test_helpers.state_helpers import mock_datahub_graph  # noqa: F401
 from tests.unit.qlik_sense.qlik_fakes import (
     LOAD_SCRIPT,
@@ -239,6 +245,7 @@ def _cloud_run(
     second_app_reload_files: Optional[List[str]] = None,
     datasets: Optional[List[ListedDataset]] = None,
     datasets_unread: bool = False,
+    items: Optional[List[Union[App, QlikDataset]]] = None,
 ) -> Tuple[QlikSenseSource, List[MetadataWorkUnit]]:
     with patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI") as api_cls:
         api = api_cls.return_value
@@ -265,6 +272,8 @@ def _cloud_run(
                 else []
             ),
         ]
+        if items is not None:
+            api.get_items.return_value = items
         api.list_datasets.return_value = None if datasets_unread else datasets or []
         api.dataset_listing_error = "timed out" if datasets_unread else None
 
@@ -290,7 +299,7 @@ def _cloud_run(
         files_by_app = {"app-1": reload_files, "app-2": second_app_reload_files}
 
         def get_reload_statements(app_id: str) -> List[ReloadStatement]:
-            files = files_by_app[app_id]
+            files = files_by_app.get(app_id)
             if isinstance(files, Exception):
                 raise files
             return [ReloadStatement(discriminator=f"{path};") for path in files or []]
@@ -569,3 +578,112 @@ def test_cloud_file_moves_to_its_storage_once_mapped(
     assert qlik_csv in {
         wu.get_urn() for wu in second_wus if wu.id.startswith("soft-delete-")
     }
+
+
+ETL_APP_QRI = "qri:app:sense://etl-app"
+STORED_QVD = "qri:qdf:space://Finance#StoredQvd"
+STORING_SCRIPT = (
+    "Curve:\nLOAD 1 AS day AUTOGENERATE 1;\n"
+    "STORE Curve INTO [lib://DataFiles/stored.qvd] (qvd);\n"
+)
+CURVE = make_dataset_urn("qlik-sense", "etl-app.curve")
+STORED = make_dataset_urn("qlik-sense", "space-1.stored.qvd")
+
+
+def _etl_app(script: Optional[str]) -> App:
+    app = _cloud_app(
+        [],
+        script or "",
+        [LineageTable(qri=f"{ETL_APP_QRI}#Curve", label="Curve")],
+        app_id="etl-app",
+    )
+    if script is None:
+        app.script = None
+        app.script_read_failed = True
+    return app
+
+
+def _stored_qvd(stored_from: List[str]) -> QlikDataset:
+    return QlikDataset.model_validate(
+        {
+            "id": "stored",
+            "name": "stored.qvd",
+            "itemId": "stored",
+            "spaceId": "space-1",
+            "secureQri": STORED_QVD,
+            "type": "qvd",
+            "createdTime": "2024-01-09T18:05:36.000Z",
+            "lastModifiedTime": "2024-01-09T18:05:36.000Z",
+            "operational": {"size": 1, "rowCount": 1},
+            "schema": {"dataFields": []},
+            "stored_from_qris": stored_from,
+        }
+    )
+
+
+def _upstream_ops(workunits: List[MetadataWorkUnit], urn: str) -> List[Tuple[str, str]]:
+    return [
+        (op["op"], op["path"].replace("~1", "/"))
+        for wu in workunits
+        if wu.get_urn() == urn
+        and isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == UpstreamLineageClass.ASPECT_NAME
+        and wu.metadata.aspect is not None
+        for op in json.loads(wu.metadata.aspect.value)
+        if op["path"].startswith("/upstreams/")
+    ]
+
+
+@pytest.mark.parametrize(
+    "writer, kept",
+    [
+        pytest.param(_etl_app(STORING_SCRIPT), True, id="last reload skipped store"),
+        pytest.param(_etl_app(None), True, id="script unreadable"),
+        pytest.param(
+            _etl_app("Curve:\nLOAD 1 AS day AUTOGENERATE 1;\n"),
+            False,
+            id="script no longer stores",
+        ),
+        pytest.param(None, False, id="app deleted"),
+    ],
+)
+def test_dataset_keeps_the_app_table_that_stored_into_it_before(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    writer: Optional[App],
+    kept: bool,
+) -> None:
+    mock_datahub_graph.get_aspect.side_effect = lambda urn, aspect_type: (
+        UpstreamLineageClass(upstreams=[UpstreamClass(dataset=CURVE, type="COPY")])
+        if aspect_type is UpstreamLineageClass and urn == STORED
+        else None
+    )
+    datasets = [
+        ListedDataset(space_id="space-1", name="stored.qvd", secure_qri=STORED_QVD)
+    ]
+    _, first_wus = _cloud_run(
+        mock_datahub_graph,
+        "run-1",
+        [],
+        datasets=datasets,
+        items=[_etl_app(STORING_SCRIPT), _stored_qvd([f"{ETL_APP_QRI}#Curve"])],
+    )
+    second, second_wus = _cloud_run(
+        mock_datahub_graph,
+        "run-2",
+        [],
+        datasets=datasets,
+        items=[*([writer] if writer else []), _stored_qvd([])],
+    )
+
+    assert ("add", f"/upstreams/{CURVE}") in _upstream_ops(first_wus, STORED)
+    ops = _upstream_ops(second_wus, STORED)
+    assert (("add", f"/upstreams/{CURVE}") in ops) is kept
+    assert (("remove", f"/upstreams/{CURVE}") in ops) is not kept
+    checkpoint = second.app_state.state_provider.get_current_checkpoint(
+        second.app_state.job_id
+    )
+    assert checkpoint is not None
+    etl = checkpoint.state.apps.get("etl-app")
+    assert (etl.dataset_store_tables if etl else {}) == (
+        {STORED: [CURVE]} if kept else {}
+    )
