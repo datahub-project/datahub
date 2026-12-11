@@ -172,10 +172,13 @@ Once you've added assets to a Domain, you can filter search results to limit to 
 within a particular Domain using the left-side search filters. With the **within** operator, the
 filter also matches assets in the Domain's nested Domains.
 
-:::note DataHub Cloud
-On DataHub Cloud, a **within** Domain filter can also match the assets of the
-[Data Products](./dataproducts.md) that belong to the Domain or its nested Domains, even when those
-assets have no Domain of their own. Contact your DataHub representative to turn this on.
+:::note
+A **within** Domain filter can also match the assets of the [Data Products](./dataproducts.md)
+that belong to the Domain or its nested Domains, even when those assets have no Domain of their own.
+This is off by default. On self-hosted DataHub, set
+`SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS=true` on GMS (see
+[Environment Variables](./deploy/environment-vars.md)). On DataHub Cloud, contact your DataHub
+representative to turn it on.
 :::
 
 <p align="center">
