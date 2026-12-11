@@ -14,6 +14,7 @@ from datahub.ingestion.connection_registry.claims import (
 )
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
+    could_name_a_server,
     make_connection_key,
     redshift_openlineage_namespace,
 )
@@ -59,20 +60,50 @@ def _url_address(url: URL) -> Optional[str]:
 def _user_info_may_hold_the_host(uri: str, url: URL) -> bool:
     """Whether the host SQLAlchemy read from ``uri`` may be a piece of the user info.
 
-    SQLAlchemy ends a password at its first @ and a user name at the last @ before
-    the first : or /. Another @ after that point may belong to the password
-    (svc:secr@et/rest@db.example.com connects to "et"), and nothing tells which, so a
-    connection that succeeded does not settle it. Without user info, an @ is a database
-    name's or a query value's (db.example.com/tenant@archive), and the host is the
-    server the source connected to."""
+    SQLAlchemy's grammar ends a password at its first @, and a user name with no
+    password at the first : or /. A password written with an unencoded @ was meant to
+    end at a later one instead (svc:secr@et/rest@db.example.com means host
+    db.example.com, but connects to "et"), and a successful connection does not tell
+    which was meant. So each later @ is read as the end of the user info, with
+    SQLAlchemy's own grammar, and the host is used only when every such reading is
+    shown to name no server: nothing follows the @ (application_name=etl@), or what
+    SQLAlchemy reads as the host there is no address any grammar accepts. A reading
+    SQLAlchemy cannot parse is not shown to name no server, so it competes. Without user info, an @ is a
+    database name's or a query value's (db.example.com/tenant@archive), and the host is
+    the server the source connected to."""
     if url.username is None and url.password is None:
         return False
-    rest = uri.split("://", 1)[-1]
+    scheme, rest = uri.split("://", 1)
     if url.password is not None:
-        # A user name cannot hold a ":", so the first one starts the password.
-        return rest[rest.index(":") + 1 :].count("@") > 1
-    end = re.search("[:/]", rest)
-    return end is not None and "@" in rest[end.start() :]
+        # A user name cannot hold a ":", so the first one starts the password, and
+        # SQLAlchemy ends the password at the first @ after it.
+        start = rest.index(":") + 1
+        first_at = rest.index("@", start)
+        later = rest[first_at + 1 :]
+        offset = first_at + 1
+    else:
+        end = re.search("[:/]", rest)
+        if end is None:
+            return False
+        later = rest[end.start() :]
+        offset = end.start()
+    return any(
+        _may_name_a_server(scheme, rest[offset + i + 1 :])
+        for i, char in enumerate(later)
+        if char == "@"
+    )
+
+
+def _may_name_a_server(scheme: str, after_at: str) -> bool:
+    """Whether ``after_at``, taken as what follows the user info, may name a server.
+    Fails closed: only a reading SQLAlchemy parses to no host, or to a host no address
+    grammar accepts, names none. The port is not considered: a password fragment is
+    published by the claim whatever port the other reading has."""
+    try:
+        reading = make_url(f"{scheme}://{after_at}")
+    except Exception:
+        return True
+    return reading.host is not None and could_name_a_server(reading.host)
 
 
 # Query parameters that send the driver somewhere other than the URL's host and port:

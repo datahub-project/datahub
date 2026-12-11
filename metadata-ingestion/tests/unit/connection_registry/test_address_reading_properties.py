@@ -150,12 +150,29 @@ def test_a_sql_claim_never_holds_user_info(address: Address) -> None:
         assert report.claims_incomplete, address.text
 
 
+def _a_later_at_names_a_server(text: str) -> bool:
+    """Whether ending the password at a later @ gives a URL SQLAlchemy reads a server
+    from: the reading in which the host SQLAlchemy chose is a piece of the password."""
+    scheme, rest = text.split("://", 1)
+    after_password = rest.split(":", 1)[1]
+    later = after_password.split("@", 1)[1] if "@" in after_password else ""
+    for piece in later.split("@")[1:]:
+        try:
+            reading = make_url(f"{scheme}://{piece}")
+        except Exception:
+            continue
+        if reading.host and re.fullmatch(
+            r"[A-Za-z0-9.\-_]+|[0-9a-fA-F:]+", reading.host
+        ):
+            return True
+    return False
+
+
 @_SETTINGS
 @given(addresses(schemes=_SQLALCHEMY_SCHEMES))
 def test_an_at_after_a_password_claims_nothing(address: Address) -> None:
     _, has_password = _sqlalchemy_user_info(address.text)
-    after_password = address.text.split("://", 1)[1].split(":", 1)[-1]
-    if not has_password or after_password.count("@") < 2:
+    if not has_password or not _a_later_at_names_a_server(address.text):
         return
     namespaces, report = _claim(address.text)
 
@@ -216,6 +233,25 @@ def test_a_plain_sql_uri_claims_its_host(address: Address) -> None:
             "postgres://db.example.com:5432",
         ),
         ("postgresql://svc:secr" + "@et/rest@db.example.com/db", None),
+        # Ending the password at a later @ names no server: nothing follows it, or
+        # what follows is no host name.
+        (
+            "postgresql://svc:p" + "w@db.example.com/db?application_name=etl@",
+            "postgres://db.example.com:5432",
+        ),
+        (
+            "postgresql://svc:p" + "w@db.example.com/db?options=a@b=c",
+            "postgres://db.example.com:5432",
+        ),
+        # Another reading names a server, so db.example.com may be a piece of the
+        # password: a host name, a SQL Server named instance, or a host with a port
+        # SQLAlchemy cannot read.
+        (
+            "postgresql://svc:p" + "w@db.example.com/db?application_name=etl@corp.com",
+            None,
+        ),
+        ("postgresql://svc:p" + "w@db.example.com/x@srv\\inst", None),
+        ("postgresql://svc:p" + "w@db.example.com/x@other.example.com:12ab", None),
         ("postgresql://admin:12" + "@frag34/x@db.example.com", None),
         ("postgresql://svc@db.example.com/tenant@archive", None),
         (
