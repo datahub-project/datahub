@@ -89,7 +89,7 @@ public class VersionSnapshotWriteValidatorTest {
   private static VersionSnapshotRules rulesWith(Set<String> writableAspects) {
     VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
     when(rules.rule("dataset"))
-        .thenReturn(Optional.of(new SnapshotRule("name", Set.of(), null, writableAspects)));
+        .thenReturn(Optional.of(new SnapshotRule("name", Set.of(), null, writableAspects, Set.of())));
     return rules;
   }
 
