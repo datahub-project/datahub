@@ -1,0 +1,25 @@
+package com.linkedin.metadata.entity.versioning;
+
+import javax.annotation.Nullable;
+import lombok.Builder;
+
+/**
+ * Optional inputs of createVersionSnapshot.
+ *
+ * @param label caller-supplied label, or null for a server-assigned integer label
+ * @param sortId caller-supplied sortId, required with {@code label}
+ * @param expectedLatest the set's latest label the caller based this call on ({@code HEAD} before
+ *     the first snapshot); fails with STALE_LATEST if latest has moved. Required for
+ *     server-assigned labels, which are not idempotent: a retry after a lost success gets
+ *     STALE_LATEST and must reconcile by reading latest. Caller-supplied labels are the idempotency
+ *     key instead.
+ * @param ifUnmodifiedSince epoch ms; fails with HEAD_MODIFIED if any copied aspect of HEAD or its
+ *     columns was written after it. Pass the created time of your own last write (server time).
+ *     Best effort: a write is stamped when it starts, so one in flight at this time can slip in.
+ */
+@Builder
+public record VersionSnapshotRequest(
+    @Nullable String label,
+    @Nullable String sortId,
+    @Nullable String expectedLatest,
+    @Nullable Long ifUnmodifiedSince) {}

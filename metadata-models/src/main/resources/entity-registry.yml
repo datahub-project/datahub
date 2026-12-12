@@ -411,6 +411,7 @@ entities:
       - globalTags
       - ownership
       - structuredProperties
+      - versionProperties
   - name: dataHubRetention
     viewUnrestricted: true
     category: internal
@@ -620,6 +621,7 @@ entities:
       - aiContext
       - ownership
       - domains
+      - snapshotProperties
   - name: globalSettings
     viewUnrestricted: true
     doc: Global settings for an the platform
@@ -704,6 +706,7 @@ entities:
       - testResults
       - subTypes
       - assetSettings
+      - versionProperties
   - name: application
     category: core
     keyAspect: applicationKey

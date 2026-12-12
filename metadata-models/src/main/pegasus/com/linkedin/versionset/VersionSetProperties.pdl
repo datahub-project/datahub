@@ -22,4 +22,24 @@ record VersionSetProperties includes CustomProperties {
    * What versioning scheme is being utilized for the versioned entities sort criterion. Static once set
    */
   versioningScheme: VersioningScheme
+
+  /**
+   * The live entity (HEAD) of a snapshot-style set: the member labelled HEAD. Unset for append-only
+   * sets. Lets code go from the set to its HEAD, e.g. to authorize a snapshot with HEAD's policies.
+   * Server-managed: set when the first snapshot creates the set.
+   */
+  head: optional Urn
+
+  /**
+   * Name of the key-aspect field that gets "~" and the label appended to name a snapshot, copied
+   * from the snapshot policy when the first snapshot is created so a later policy change cannot
+   * orphan old snapshots.
+   */
+  urnKeyField: optional string
+
+  /**
+   * High-water mark of server-assigned integer labels in this set; the next server label is this
+   * plus one. Never decreases, so labels are not reused after a snapshot is deleted.
+   */
+  lastServerLabel: optional long
 }
