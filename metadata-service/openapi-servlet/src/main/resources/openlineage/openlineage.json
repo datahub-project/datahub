@@ -32,10 +32,10 @@
             "description": "Created - the event was accepted for ingestion"
           },
           "400": {
-            "description": "Bad Request - the payload is not a well-formed OpenLineage event; body is {\"error\": \"<reason>\"}"
+            "description": "Bad Request - the payload is not a well-formed OpenLineage event; body is {\"error\": \"<reason>\"}. An aspect that fails validation also gets 400, with the standard OpenAPI body {\"error\": \"Validation Error\", \"message\": \"<details>\"}"
           },
           "403": {
-            "description": "Forbidden - the actor lacks privileges on one or more affected entities; body is {\"error\": \"<reason>\"}"
+            "description": "Forbidden - the actor lacks privileges on one or more affected entities; body is {\"error\": \"<reason>\"}, or {\"error\": \"Authorization Error\", \"message\": \"<details>\"} when an aspect validator refuses the write"
           },
           "422": {
             "description": "Unprocessable Entity - the event is well-formed but cannot be converted; body is {\"error\": \"<reason>\"}"

@@ -40,9 +40,12 @@ The endpoint responds with:
 | `422`  | The event is well-formed but carries nothing DataHub can store (for example, no job name) |
 | `500`  | A server-side failure                                                                     |
 
-`400`, `403` and `422` responses carry a JSON body of the form `{"error": "<reason>"}`. Producers
-should not retry them; a `500` is safe to retry. A caller without write access to these entity
-types gets `403` for an event that cannot be converted, not the conversion error.
+`400`, `403` and `422` responses carry a JSON body of the form `{"error": "<reason>"}`. An aspect
+that fails DataHub's aspect validation is reported with the standard OpenAPI body instead:
+`{"error": "Validation Error", "message": "<details>"}` with `400`, or `"Authorization Error"` with
+`403` when a validator refuses the write. Producers should not retry them; a `500` is safe to retry.
+A caller without write access to these entity types gets `403` for an event that cannot be
+converted, not the conversion error.
 
 The caller needs `Edit Entity` and `Edit Lineage` privileges on the entity types the event
 touches — DataFlow, DataJob, DataProcessInstance and Dataset.
