@@ -7,6 +7,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstan
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver.Intent;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateException;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateWordLists;
 import com.linkedin.search.template.RankingBooleanMatch;
 import com.linkedin.search.template.RankingBooleanOperator;
 import com.linkedin.search.template.RankingBooleanValue;
@@ -23,7 +24,10 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
-/** Write-time rules for an inline ranking signal list. */
+/**
+ * Rules for an inline ranking signal list, checked at write time, and the rules on a {@code
+ * keywordMatch} once its word lists resolve, checked at load.
+ */
 public final class RankingSignalRules {
   private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
   private static final Set<String> RESERVED_NAMES =
@@ -222,13 +226,58 @@ public final class RankingSignalRules {
         namedTokens(
             match.hasExcludedValues() ? match.getExcludedValues() : null,
             "keywordMatch excludedValues");
+    boolean valuesList = listReference(match.hasValues(), match.getValuesList(), "valuesList");
+    boolean excludedList =
+        listReference(
+            match.hasExcludedValues(), match.getExcludedValuesList(), "excludedValuesList");
     boolean hasPresence =
         match.hasPresence()
             && match.getPresence() != null
             && match.getPresence() != RankingKeywordPresence.$UNKNOWN;
-    if (included == null && excluded == null && !hasPresence) {
+    if (included == null && excluded == null && !valuesList && !excludedList && !hasPresence) {
       throw new SearchTemplateException("Search template ranking keywordMatch requires a value");
     }
+    // A list side is checked against the other side when the template loads, once it resolves.
+    requireDisjoint(included, excluded);
+    boolean tokens = included != null || excluded != null || valuesList || excludedList;
+    if (match.hasOperator()
+        && match.getOperator() == RankingBooleanOperator.AND
+        && match.getPresence() == RankingKeywordPresence.NOT_EXISTS
+        && tokens) {
+      throw new SearchTemplateException(
+          "Search template ranking keywordMatch cannot combine NOT_EXISTS with a token list using AND");
+    }
+  }
+
+  /**
+   * The rules on a {@code keywordMatch} whose list references were replaced by the lists' words:
+   * each side set has a word, and no word is on both sides.
+   */
+  public static void checkResolvedKeywordMatch(RankingKeywordMatch match) {
+    requireDisjoint(
+        namedTokens(match.hasValues() ? match.getValues() : null, "keywordMatch values"),
+        namedTokens(
+            match.hasExcludedValues() ? match.getExcludedValues() : null,
+            "keywordMatch excludedValues"));
+  }
+
+  /** A side is inline or a list, not both, and a list reference is a valid list name. */
+  private static boolean listReference(boolean inline, @Nullable String list, String field) {
+    if (list == null) {
+      return false;
+    }
+    if (inline) {
+      throw new SearchTemplateException(
+          "Search template ranking keywordMatch "
+              + field
+              + " cannot be combined with inline words");
+    }
+    SearchTemplateWordLists.requireName(list, "ranking keywordMatch " + field);
+    return true;
+  }
+
+  private static void requireDisjoint(
+      @Nullable Set<String> included, @Nullable Set<String> excluded) {
     if (included != null && excluded != null) {
       for (String token : included) {
         if (excluded.contains(token)) {
@@ -236,13 +285,6 @@ public final class RankingSignalRules {
               "Search template ranking keywordMatch names " + token + " in both lists");
         }
       }
-    }
-    if (match.hasOperator()
-        && match.getOperator() == RankingBooleanOperator.AND
-        && match.getPresence() == RankingKeywordPresence.NOT_EXISTS
-        && (included != null || excluded != null)) {
-      throw new SearchTemplateException(
-          "Search template ranking keywordMatch cannot combine NOT_EXISTS with a token list using AND");
     }
   }
 

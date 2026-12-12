@@ -43,7 +43,9 @@ public final class SearchTemplateChecks {
           SearchTemplateViewer.GROUPS,
           SearchTemplateViewer.DOMAINS,
           SearchTemplateViewer.DOMAIN_LIST,
-          SearchTemplateContextVariables.FLAGS);
+          SearchTemplateContextVariables.FLAGS,
+          SearchTemplateWordLists.LISTS,
+          SearchTemplateWordLists.LISTS_JSON);
 
   // A body that reads one of these renders differently for a one-word query
   private static final Pattern ONE_WORD_KEYS =
@@ -324,6 +326,9 @@ public final class SearchTemplateChecks {
     if (!merged.getParameters().isEmpty()) {
       composed.setParameters(new StringMap(merged.getParameters()));
     }
+    if (!merged.getLists().isEmpty()) {
+      composed.setLists(SearchTemplateWordLists.records(merged.getLists()));
+    }
     return composed;
   }
 
@@ -533,16 +538,20 @@ public final class SearchTemplateChecks {
     rejectUnescaped(query, clauses, functionScore, rescore, knn, aggregations, sort, fragments);
     Map<String, String> parameters =
         properties.hasParameters() ? properties.getParameters() : Map.of();
+    // One aspect may read a list its parent sets, so its render reads the sample words. The merged
+    // template renders the words it has.
+    Map<String, List<String>> lists =
+        merged ? SearchTemplateWordLists.values(properties) : Map.of();
     Sections sections =
         new Sections(query, clauses, functionScore, rescore, knn, aggregations, sort);
-    Sections searched = renderSections(sections, fragments, sample(source, parameters));
+    Sections searched = renderSections(sections, fragments, sample(source, parameters, lists));
     if (properties.getDialect() != SearchTemplateDialect.ELASTICSEARCH) {
       return;
     }
     checkRendered(searched, knnInherited, merged, properties, maxLeafClauses, "");
     // A search reads the knn settings and blend from knn rendered with the bare sample, so only
     // that render checks them; the forbidden-clause check renders knn as the other sections.
-    String bareKnn = render(knn, sample(source, Map.of()));
+    String bareKnn = render(knn, sample(source, Map.of(), lists));
     if (bareKnn != null) {
       checkKnn(
           bareKnn,
@@ -555,7 +564,7 @@ public final class SearchTemplateChecks {
                   properties.hasNormalization() ? properties.getNormalization() : null)
               .wildcardMinimumLength();
       for (Map<String, Object> oneWord :
-          oneWordContexts(source, parameters, wildcardMinimumLength)) {
+          oneWordContexts(source, parameters, lists, wildcardMinimumLength)) {
         checkRendered(
             renderSections(sections, fragments, oneWord),
             knnInherited,
@@ -608,8 +617,8 @@ public final class SearchTemplateChecks {
    * {@code fqnParts}, {@code deepPath} and {@code spacelessDotted} by its dots; {@code
    * longExactName}, {@code operatorEscaped}, {@code spacelessIdentifier} and {@code
    * wholeIdentifier} by its delimiters, operators and digits; {@code wildcardTerm} by its length;
-   * and {@code synonyms} and {@code exactSynonyms}, which come from the synonym files, so any word
-   * can have them or not.
+   * and {@code synonyms} and {@code exactSynonyms}, which come from the synonym files and the
+   * template's {@code synonymLists}, so any word can have them or not.
    *
    * <p>The split flags take five combinations: no split, a split into two or three parts or into
    * four or more, each an exact name or not, as {@code a}, {@code a1}, {@code a1!}, {@code a1b2}
@@ -625,18 +634,28 @@ public final class SearchTemplateChecks {
    */
   @Nonnull
   private static List<Map<String, Object>> oneWordContexts(
-      @Nonnull String source, @Nonnull Map<String, String> parameters, int wildcardMinimumLength) {
-    Map<String, Object> sample = sample(source, Map.of());
+      @Nonnull String source,
+      @Nonnull Map<String, String> parameters,
+      @Nonnull Map<String, List<String>> lists,
+      int wildcardMinimumLength) {
+    Map<String, Object> sample = sample(source, Map.of(), lists);
     List<Map<String, Object>> contexts = new ArrayList<>();
     for (String word : FEWEST_FLAGS) {
       contexts.add(
-          oneWordContext(sample, SearchTemplateQueryShape.of(word, wildcardMinimumLength), false));
+          oneWordContext(
+              sample,
+              SearchTemplateQueryShape.of(
+                  word, wildcardMinimumLength, SearchTemplateSynonyms.Groups.NONE),
+              false));
     }
     for (String word : MOST_FLAGS) {
       String lengthened = word + "z".repeat(Math.max(0, wildcardMinimumLength - word.length()));
       contexts.add(
           oneWordContext(
-              sample, SearchTemplateQueryShape.of(lengthened, wildcardMinimumLength), true));
+              sample,
+              SearchTemplateQueryShape.of(
+                  lengthened, wildcardMinimumLength, SearchTemplateSynonyms.Groups.NONE),
+              true));
     }
     // A search puts the template's parameters over the values it computes from the query's shape.
     contexts.forEach(context -> putParameters(context, parameters));
@@ -800,7 +819,8 @@ public final class SearchTemplateChecks {
       String source =
           String.join(
               "\n", nullToEmpty(query), resolvedClauses, String.join("\n", fragments.values()));
-      Map<String, Object> searched = spliced(sample(source, merged.getParameters()), fragments);
+      Map<String, Object> searched =
+          spliced(sample(source, merged.getParameters(), merged.getLists()), fragments);
       String renderedQuery = render(query, searched);
       String renderedClauses = render(resolvedClauses, searched);
       if (renderedClauses == null) {
@@ -988,21 +1008,36 @@ public final class SearchTemplateChecks {
     SearchTemplateHoles.rejectUnescaped("sort", sort, holes);
     fragments.forEach(
         (name, value) -> SearchTemplateHoles.rejectUnescaped("queryFragments", value, holes));
+    SearchTemplateWordLists.rejectRawWords("query", query);
+    SearchTemplateWordLists.rejectRawWords("clauses", clauses);
+    SearchTemplateWordLists.rejectRawWords("functionScore", functionScore);
+    SearchTemplateWordLists.rejectRawWords("rescore", rescore);
+    SearchTemplateWordLists.rejectRawWords("knn", knn);
+    SearchTemplateWordLists.rejectRawWords("aggregations", aggregations);
+    SearchTemplateWordLists.rejectRawWords("sort", sort);
+    fragments.forEach(
+        (name, value) -> SearchTemplateWordLists.rejectRawWords("queryFragments", value));
   }
 
   /**
    * The write-time values a template renders with. Both write paths read it, so a section a search
-   * renders is checked the same way in each.
+   * renders is checked the same way in each. A list in {@code lists} renders its words; any other
+   * list the source reads renders the sample words.
    */
   @Nonnull
   private static Map<String, Object> sample(
-      @Nonnull final String source, @Nonnull final Map<String, String> parameters) {
+      @Nonnull final String source,
+      @Nonnull final Map<String, String> parameters,
+      @Nonnull final Map<String, List<String>> lists) {
     Map<String, Object> mustache =
         new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
     // Sample values so a stored native mixed query renders to valid JSON at write time.
     mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
     mustache.put("embeddingField", "embeddings.vector");
     putParameters(mustache, parameters);
+    if (!lists.isEmpty()) {
+      SearchTemplateMustache.putLists(mustache, lists);
+    }
     return mustache;
   }
 

@@ -34,6 +34,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateE
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateHoles;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLoader;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRoutes;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateWordLists;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateProperties;
@@ -258,15 +259,7 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
             urn.toString(),
             properties,
             batch);
-    SearchTemplateChecks.checkMerged(
-        merged,
-        maxLeafClauses,
-        maxRoutes,
-        maxRoutePatternLength,
-        operationContext,
-        retrieverContext.getAspectRetriever(),
-        entitySpecs.isEmpty() ? null : entitySpecs,
-        registry);
+    checkMerged(operationContext, merged, retrieverContext);
     validateRoutes(operationContext, urn, merged, retrieverContext, batch, deleted);
     validateLadder(operationContext, urn, merged, retrieverContext, batch, deleted);
     validateFilledHoles(operationContext, urn, properties, retrieverContext, batch, deleted);
@@ -311,14 +304,14 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       if (childProperties == null) {
         continue;
       }
-      MergedSearchTemplate merged =
-          loader.preview(
-              operationContext,
-              retrieverContext.getAspectRetriever(),
-              child.toString(),
-              childProperties,
-              overrides);
       try {
+        MergedSearchTemplate merged =
+            loader.preview(
+                operationContext,
+                retrieverContext.getAspectRetriever(),
+                child.toString(),
+                childProperties,
+                overrides);
         SearchTemplateChecks.checkInheritedSections(merged);
         // A child's clauses minimum counts the should clauses of the body it composes, which a
         // parent can change through its query, its clauses, a query fragment or the
@@ -331,6 +324,18 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         if (problem != null
             && !problem.equals(minimumProblemBefore(operationContext, child, retrieverContext))) {
           throw new SearchTemplateException(problem);
+        }
+        // A body that loops a list renders a clause per word, so a parent that grows the list can
+        // push the child past the clause cap. The merged render checks run again for a child that
+        // reads a list, and block only a break this write causes.
+        if (SearchTemplateWordLists.readsLists(merged)) {
+          try {
+            checkMerged(operationContext, merged, retrieverContext);
+          } catch (SearchTemplateException e) {
+            if (mergedChecksPassedBefore(operationContext, child, retrieverContext)) {
+              throw e;
+            }
+          }
         }
       } catch (SearchTemplateException e) {
         throw new SearchTemplateException(
@@ -361,6 +366,43 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     } catch (RuntimeException e) {
       return null;
     }
+  }
+
+  /**
+   * Whether the stored child, under its stored parents, passed the merged render checks. A write is
+   * blocked only when it causes a new break.
+   */
+  private boolean mergedChecksPassedBefore(
+      OperationFingerprint operationContext, Urn child, RetrieverContext retrieverContext) {
+    SearchTemplateProperties stored = read(operationContext, child, retrieverContext);
+    if (stored == null) {
+      return true;
+    }
+    try {
+      checkMerged(
+          operationContext,
+          loader.preview(
+              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored),
+          retrieverContext);
+      return true;
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  private void checkMerged(
+      OperationFingerprint operationContext,
+      MergedSearchTemplate merged,
+      RetrieverContext retrieverContext) {
+    SearchTemplateChecks.checkMerged(
+        merged,
+        maxLeafClauses,
+        maxRoutes,
+        maxRoutePatternLength,
+        operationContext,
+        retrieverContext.getAspectRetriever(),
+        entitySpecs.isEmpty() ? null : entitySpecs,
+        registry);
   }
 
   /**

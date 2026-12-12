@@ -77,6 +77,9 @@ public final class SearchTemplatePolicyChecks {
     if (properties.hasNormalization() && properties.getNormalization() != null) {
       checkNormalization(properties.getNormalization());
     }
+    if (properties.hasLists()) {
+      SearchTemplateWordLists.check(properties.getLists());
+    }
     if (properties.hasRanking() && properties.getRanking() != null) {
       checkRanking(merged, properties, maxRankingSignals, maxRankingWindow, entitySpecs);
     }
@@ -244,6 +247,16 @@ public final class SearchTemplatePolicyChecks {
           floor,
           SearchTemplateNormalizationPolicy.MAX_FUZZY_TOKEN_THRESHOLD
               + SearchTemplateNormalizationPolicy.MEDIUM_THRESHOLD_GAP);
+    }
+    if (section.hasSynonymLists() && section.getSynonymLists() != null) {
+      Set<String> names = new LinkedHashSet<>();
+      for (String name : section.getSynonymLists()) {
+        SearchTemplateWordLists.requireName(name, "normalization.synonymLists");
+        if (!names.add(name)) {
+          throw new SearchTemplateException(
+              "Search template normalization.synonymLists names " + name + " more than once");
+        }
+      }
     }
   }
 
