@@ -22,7 +22,6 @@ import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.TupleKey;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datajob.DataFlowInfo;
 import com.linkedin.datajob.DataJobInfo;
@@ -696,10 +695,7 @@ public class OpenLineageToDataHub {
       UrnArray downstreamsFields = new UrnArray();
       Optional<DatasetUrn> datasetUrn =
           convertOpenlineageDatasetToDatasetUrn(dataset, mappingConfig);
-      datasetUrn.ifPresent(
-          urn ->
-              downstreamsFields.add(
-                  UrnUtils.getUrn("urn:li:schemaField:" + "(" + urn + "," + field.getKey() + ")")));
+      datasetUrn.ifPresent(urn -> downstreamsFields.add(schemaFieldUrn(urn, field.getKey())));
 
       LinkedHashSet<String> transformationTexts = new LinkedHashSet<>();
       OpenLineage.StaticDatasetBuilder staticDatasetBuilder =
@@ -735,14 +731,7 @@ public class OpenLineageToDataHub {
                 Optional<DatasetUrn> urn =
                     convertOpenlineageDatasetToDatasetUrn(staticDataset, mappingConfig);
                 if (urn.isPresent()) {
-                  Urn datasetFieldUrn =
-                      UrnUtils.getUrn(
-                          "urn:li:schemaField:"
-                              + "("
-                              + urn.get()
-                              + ","
-                              + inputField.getField()
-                              + ")");
+                  Urn datasetFieldUrn = schemaFieldUrn(urn.get(), inputField.getField());
                   upstreamFields.add(datasetFieldUrn);
                   if (upstreams.stream()
                       .noneMatch(
@@ -1455,6 +1444,20 @@ public class OpenLineageToDataHub {
       return value;
     }
     return value.substring(0, maxChars) + "...[truncated]";
+  }
+
+  /**
+   * Field names come from the event, so a name that cannot form a URN is the producer's fault.
+   * UrnUtils.getUrn would report it as an unchecked RuntimeException instead.
+   */
+  private static Urn schemaFieldUrn(Urn datasetUrn, String fieldName) {
+    String urn = "urn:li:schemaField:(" + datasetUrn + "," + fieldName + ")";
+    try {
+      return Urn.createFromString(urn);
+    } catch (URISyntaxException e) {
+      throw new IllegalArgumentException(
+          "Invalid column name in OpenLineage event: " + fieldName, e);
+    }
   }
 
   public static Edge createEdge(Urn urn, ZonedDateTime eventTime) {
