@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
+import { useDocumentPermissions } from '@app/document/hooks/useDocumentPermissions';
 import { Editor } from '@app/sharedV2/editor/Editor';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 
@@ -65,6 +66,8 @@ export const PreviousVersionModal: React.FC<PreviousVersionModalProps> = ({
     const { t: tc } = useTranslation('common.actions');
     const [updateDocumentContents, { loading: restoring }] = useUpdateDocumentContentsMutation();
     const [showConfirmRestore, setShowConfirmRestore] = useState(false);
+    // Imported documents are read-only and users without edit rights can't change contents: no restore.
+    const { canEditContents } = useDocumentPermissions(documentUrn);
 
     const handleRestore = async () => {
         try {
@@ -109,12 +112,16 @@ export const PreviousVersionModal: React.FC<PreviousVersionModalProps> = ({
                         onClick: onClose,
                         disabled: restoring,
                     },
-                    {
-                        text: tc('restore'),
-                        variant: 'filled',
-                        onClick: () => setShowConfirmRestore(true),
-                        disabled: restoring,
-                    },
+                    ...(canEditContents
+                        ? [
+                              {
+                                  text: tc('restore'),
+                                  variant: 'filled' as const,
+                                  onClick: () => setShowConfirmRestore(true),
+                                  disabled: restoring,
+                              },
+                          ]
+                        : []),
                 ]}
             >
                 <ModalContent>

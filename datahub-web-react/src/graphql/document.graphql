@@ -105,6 +105,17 @@ query getDocument($urn: String!, $includeParentDocuments: Boolean = false) {
         }
         lastIngested
         exists
+        # Provenance of documents a repository import keeps in sync (see importedDocument.utils.ts)
+        okfProperties {
+            raw
+            bundle {
+                location
+            }
+            revision {
+                ref
+                commit
+            }
+        }
         parentDocuments @include(if: $includeParentDocuments) {
             count
             documents {

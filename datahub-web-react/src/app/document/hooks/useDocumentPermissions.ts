@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 
 import { useUserContext } from '@app/context/useUserContext';
+import { isImportedDocument } from '@app/entityV2/document/importedDocument.utils';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 
 import { Document, DocumentSourceType } from '@types';
@@ -27,6 +28,11 @@ interface DocumentPermissions {
  *
  * External documents (ingested from Confluence, Notion, etc.) treat state and type as
  * read-only because ingestion owns those fields and would overwrite any UI edits.
+ *
+ * Imported documents (NATIVE documents a repository import keeps in sync) are read-only in the
+ * same way for title, contents, state and type: there is no write-back, so the next import would
+ * overwrite a DataHub-side edit. Owners, tags, terms and domain stay editable (the import keeps
+ * DataHub-added values for those).
  */
 export function useDocumentPermissions(_documentUrn?: string): DocumentPermissions {
     const { entityData } = useEntityData();
@@ -34,6 +40,7 @@ export function useDocumentPermissions(_documentUrn?: string): DocumentPermissio
 
     return useMemo(() => {
         const isExternal = (entityData as Document)?.info?.source?.sourceType === DocumentSourceType.External;
+        const isImported = isImportedDocument(entityData as Document);
 
         // Platform-level privilege check
         const hasManageDocuments = platformPrivileges?.manageDocuments || false;
@@ -50,17 +57,19 @@ export function useDocumentPermissions(_documentUrn?: string): DocumentPermissio
 
         // Edit rights require entity data to be loaded. Once loaded, either the entity-level
         // canEditDescription privilege OR the platform-level manageDocuments privilege grants access.
-        const canEditContents = !!entityData && (canEditDescription || hasManageDocuments);
-        const canEditTitle = !!entityData && (canEditDescription || hasManageDocuments);
-        // Ingestion owns state and type for external documents — UI edits would be overwritten.
-        const canEditState = isExternal ? false : !!entityData && (canEditDescription || hasManageDocuments);
+        const canEdit = !!entityData && (canEditDescription || hasManageDocuments);
+        const canEditContents = !isImported && canEdit;
+        const canEditTitle = !isImported && canEdit;
+        // Ingestion owns state and type for external and imported documents — UI edits would be overwritten.
+        const ingestionOwned = isExternal || isImported;
+        const canEditState = !ingestionOwned && canEdit;
 
         return {
             canCreate: canCreateDocuments,
             canEditContents,
             canEditTitle,
             canEditState,
-            canEditType: isExternal ? false : !!entityData && (canEditDescription || hasManageDocuments),
+            canEditType: !ingestionOwned && canEdit,
             canDelete,
             canMove,
         };

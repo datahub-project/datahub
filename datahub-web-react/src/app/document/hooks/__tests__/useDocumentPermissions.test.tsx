@@ -323,6 +323,32 @@ describe('useDocumentPermissions', () => {
         expect(result.current.canEditTitle).toBe(true);
     });
 
+    it('should make title, contents, state and type read-only for imported native documents', () => {
+        mockUseUserContext.mockReturnValue({ platformPrivileges: { manageDocuments: true } } as any);
+        mockUseEntityData.mockReturnValue({
+            entityData: {
+                privileges: { canEditDescription: true, canManageEntity: true, canDeleteEntity: true },
+                info: {
+                    source: {
+                        sourceType: DocumentSourceType.Native,
+                        externalUrl: 'https://github.com/acme/handbook/blob/main/a.md',
+                        externalId: 'a.md',
+                    },
+                },
+            },
+        } as any);
+
+        const { result } = renderHook(() => useDocumentPermissions());
+
+        expect(result.current.canEditContents).toBe(false);
+        expect(result.current.canEditTitle).toBe(false);
+        expect(result.current.canEditState).toBe(false);
+        expect(result.current.canEditType).toBe(false);
+        // Organising the document in DataHub stays allowed
+        expect(result.current.canMove).toBe(true);
+        expect(result.current.canDelete).toBe(true);
+    });
+
     it('should allow canEditState and canEditType for native documents with canEditDescription', () => {
         mockUseUserContext.mockReturnValue({ platformPrivileges: { manageDocuments: false } } as any);
         mockUseEntityData.mockReturnValue({

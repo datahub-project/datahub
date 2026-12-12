@@ -14,6 +14,7 @@ import { DocumentChangeHistoryDrawer } from '@app/entityV2/document/changeHistor
 import LazyOkfFrontmatterCard from '@app/entityV2/document/okf/LazyOkfFrontmatterCard';
 import { EditableContent } from '@app/entityV2/document/summary/EditableContent';
 import { EditableTitle } from '@app/entityV2/document/summary/EditableTitle';
+import { ImportedDocumentBanner } from '@app/entityV2/document/summary/ImportedDocumentBanner';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import PropertiesHeader from '@app/entityV2/summary/properties/PropertiesHeader';
 import { DocumentActionsMenu } from '@app/homeV2/layout/sidebar/documents/DocumentActionsMenu';
@@ -146,6 +147,9 @@ export const DocumentSummaryTab: React.FC<DocumentSummaryTabProps> = ({ onDelete
     return (
         <>
             <SummaryWrapper key={urn}>
+                {/* Imported documents are read-only here: name the source and link to it */}
+                <ImportedDocumentBanner document={document} />
+
                 {/* Header row with title and buttons - uses flexbox for natural wrapping */}
                 <HeaderRow>
                     <TitleSection>
