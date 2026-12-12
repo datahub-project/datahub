@@ -75,19 +75,33 @@ describe('useDataProductChildren', () => {
         expect(result.current.childCountPending).toBe(true);
     });
 
-    it('does not fetch when the count is already known or the entity is not a data product', () => {
+    it('refetches the count on the profile page and keeps the known count until it arrives', () => {
         const profileData = { ...CARD_DATA, children: { relationships: [], total: 1 } };
-        const profile = renderHook(() => useDataProductChildren(URN, EntityType.DataProduct, profileData));
-        const domain = renderHook(() => useDataProductChildren('urn:li:domain:d', EntityType.Domain, CARD_DATA));
+        const { result } = renderHook(() => useDataProductChildren(URN, EntityType.DataProduct, profileData));
 
-        act(() => {
-            profile.result.current.onMenuOpenChange(true);
-            domain.result.current.onMenuOpenChange(true);
-        });
+        act(() => result.current.onMenuOpenChange(true));
+
+        expect(fetchChildrenMock).toHaveBeenCalledWith({ variables: { urn: URN } });
+        expect(result.current.entityData).toBe(profileData);
+        expect(result.current.childCountPending).toBe(false);
+    });
+
+    it('replaces a cached profile count with the fetched one', () => {
+        // The profile was cached while the product still had a child that has since been deleted.
+        lazyQueryData = { dataProduct: { urn: URN, childDataProducts: { total: 0 } } };
+        const profileData = { ...CARD_DATA, children: { relationships: [], total: 1 } };
+
+        const { result } = renderHook(() => useDataProductChildren(URN, EntityType.DataProduct, profileData));
+
+        expect(result.current.entityData?.children?.total).toBe(0);
+    });
+
+    it('does not fetch for other entity types', () => {
+        const { result } = renderHook(() => useDataProductChildren('urn:li:domain:d', EntityType.Domain, CARD_DATA));
+
+        act(() => result.current.onMenuOpenChange(true));
 
         expect(fetchChildrenMock).not.toHaveBeenCalled();
-        expect(profile.result.current.entityData).toBe(profileData);
-        expect(profile.result.current.childCountPending).toBe(false);
-        expect(domain.result.current.childCountPending).toBe(false);
+        expect(result.current.childCountPending).toBe(false);
     });
 });

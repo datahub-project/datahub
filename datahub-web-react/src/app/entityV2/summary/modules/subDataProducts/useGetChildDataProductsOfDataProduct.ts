@@ -13,7 +13,7 @@ const MAX_ASSETS_TO_FETCH = 50;
 const PARENT_DATA_PRODUCT_FILTER_NAME = 'parentDataProduct';
 
 export const useGetChildDataProductsOfDataProduct = (initialCount = MAX_ASSETS_TO_FETCH) => {
-    const { isReloading, onReloadingFinished } = useModuleContext();
+    const { onReloadingFinished } = useModuleContext();
     const { urn } = useEntityData();
 
     const getInputVariables = useCallback(
@@ -43,7 +43,8 @@ export const useGetChildDataProductsOfDataProduct = (initialCount = MAX_ASSETS_T
     } = useGetSearchResultsForMultipleQuery({
         variables: getInputVariables(0, initialCount),
         skip: !urn,
-        fetchPolicy: isReloading ? 'cache-and-network' : 'cache-first',
+        // Children can change from another page (child deleted or moved), so always check the server.
+        fetchPolicy: 'cache-and-network',
         onCompleted: () => onReloadingFinished?.(),
     });
 
