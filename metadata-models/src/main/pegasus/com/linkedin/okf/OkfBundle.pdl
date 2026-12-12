@@ -24,4 +24,13 @@ record OkfBundle {
 
   /** Format version declared by okf_version in the bundle-root index.md frontmatter. */
   okfVersion: optional string
+
+  /** Display name of the bundle: `title` in the bundle-root index.md frontmatter. */
+  title: optional string
+
+  /** One sentence about the bundle's scope and when to use it: `description` in the bundle-root index.md frontmatter. */
+  description: optional string
+
+  /** License of the bundle content as written, an SPDX expression or a bundle path to a license file: `license` in the bundle-root index.md frontmatter. */
+  license: optional string
 }

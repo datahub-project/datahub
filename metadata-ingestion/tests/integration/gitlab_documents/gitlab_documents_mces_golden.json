@@ -179,7 +179,7 @@
                 "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "gitlab.example-group.data.analytics.guides.broken",
                 "content_hash": "db536c4b7cc9f8c57987f6b3462e7304ab8d03ebac9d373f3f4f54376adb1d82",
-                "source_content_hash": "821efc44f3fe0a5abe04ef8f7d23a474ea8cddba856f5b8296e407253588a955",
+                "source_content_hash": "f714c2e1162992012b4eec73a338d3c251a6eae919e4fd5f042fd364d976221a",
                 "extraction_algo_version": "2",
                 "gitlab_blob_sha": "2379207268f21baec301446363a89396d7e96d4c"
             },
@@ -291,7 +291,7 @@
                 "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "gitlab.example-group.data.analytics.guides.mau",
                 "content_hash": "618b6ce523a5ca19616f00ba07bffe5916fc222e1cfb1266f95b63c66fffeb01",
-                "source_content_hash": "1d6fcdaa8c7161a2431ae1167a35e7dcbd9eb02c2d3992c971c3205d787cd0e5",
+                "source_content_hash": "5dcc3090b91472376ba2f91550bc84597a44ebd6c7c7212268318885873a0fbd",
                 "extraction_algo_version": "2",
                 "gitlab_blob_sha": "ab354c614d205f21b831c77612fa615b2920f689"
             },
@@ -457,7 +457,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "owners",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -479,7 +479,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "owners",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -524,7 +524,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "tags",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -569,7 +569,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "glossary_terms",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -625,7 +625,7 @@
                 "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "gitlab.example-group.data.analytics.guides.no-type",
                 "content_hash": "f6fc372a2f0454bccaa5d889a01835f59de10ee0b9fd6f289c56f73abe305dc0",
-                "source_content_hash": "b3aa06c133eb68077c8f7c8ac7a1eeaa7d3c326b30e2e047ca1a2d29f875ffd2",
+                "source_content_hash": "09031a28e8383a4ffbe0f8f91314307cbe1686e54131fd70b054c9877fceeab1",
                 "extraction_algo_version": "2",
                 "gitlab_blob_sha": "a489440ef2f01af8bd3993b3e488f184542f48d7"
             },
@@ -737,7 +737,7 @@
                 "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "gitlab.example-group.data.analytics.guides.plain",
                 "content_hash": "15d93d955bfa541350a4fd53e30fe3e5da7b6918ef1c985ad5697e030f0063ed",
-                "source_content_hash": "6a32b5ebdb9d2ec8cf71055c5f595645e4d5a72617889394547afd286cc9310f",
+                "source_content_hash": "b3a9325336274a871733511438f99993f70d3099f4f260183d64f3cffa52c6cb",
                 "extraction_algo_version": "2",
                 "gitlab_blob_sha": "ce2c2b7a82b88acee2e9fdc65370d783af35a260"
             },
@@ -849,7 +849,7 @@
                 "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "gitlab.example-group.data.analytics.index",
                 "content_hash": "f508de285142d8aff109d44cd1c90b1520235e1c254f30a74561f1c1dd89ba4b",
-                "source_content_hash": "a088609cfb9a76190de426a31d2aa2d25b4ada2f36dc725611002db5b63c1188",
+                "source_content_hash": "2ab0f5d3647d42037ebb7cf1a88f88e9b153f9786effaf810cff53d5abf97a18",
                 "extraction_algo_version": "2",
                 "gitlab_blob_sha": "f45872f0101a221b869987f6b2e63f9c3b89207b"
             },
@@ -957,7 +957,7 @@
                 "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "gitlab.example-group.data.analytics.log",
                 "content_hash": "560b9e4ebfa0f3c17386a5cb3a2b3cacf0a239a185e92aeb2e7d5827ed8b4d50",
-                "source_content_hash": "577e51986f0bced22218f80ab29e9485d0ca3a93dfa5d1bb476b055cf5f350ed",
+                "source_content_hash": "3cc68b71a7a2f073d22b32f3cbb24a448deb2397a6a715fe13833e9d9bb699e1",
                 "extraction_algo_version": "2",
                 "gitlab_blob_sha": "d273b32ed24d7d0b67937f688ac5b32e2b826197"
             },

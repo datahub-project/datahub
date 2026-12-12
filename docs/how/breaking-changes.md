@@ -250,6 +250,31 @@ pre-commit validation failures, rather than being rejected when it is submitted.
 
 **Action:** none for the CLI. For SDK patches, upgrade the server first.
 
+### GitHub and GitLab documents: OKF 0.3 import rules ([#21885](https://github.com/datahub-project/datahub/pull/21885))
+
+With `enable_okf: true`, the GitHub and GitLab documents sources now follow
+[OKF 0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md).
+OKF 0.2 bundles still import, and the stricter rules below apply to them too. The next run
+re-imports every OKF concept once.
+
+- **A `stale_after` the source cannot read now counts as stale.** It used to be stored as
+  empty, which reads as "never stale". The concept now carries `staleAfterInvalid: true`
+  (GraphQL `okfProperties.staleAfterInvalid`, search field `okfStaleAfterInvalid`). Date-only
+  values such as `2026-06-30` are now valid for `stale_after`, `generated.at` and
+  `verified.at`, and mean the start of that day in UTC.
+- **A `verified` event needs both `by` and `at`.** An event without a readable `at` used to be
+  kept and is now ignored with a warning. A concept may therefore show fewer verifications.
+- **Any root `index.md` with frontmatter now defines a bundle**, with or without `okf_version`.
+  Files with a `type` under such a directory are imported as OKF concepts. If a directory
+  should not be a bundle, remove the frontmatter from its `index.md`.
+- **Files and folders whose names start with `.`, such as `.github/`, inside a bundle are no
+  longer imported.** With stateful ingestion, documents imported from them earlier are removed.
+- Empty values (null, `""`, `[]`) count as absent and no longer produce warnings. An unquoted
+  `okf_version: 0.3` is kept as `"0.3"`. `x-datahub-owners`, `x-datahub-glossary_terms` and
+  `x-datahub-id` are accepted as aliases; the unprefixed keys still work and win if both are set.
+
+No recipe change is needed.
+
 ### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
 
 Ingestion sources can now be sorted and filtered by their last run. A new MAE consumer hook
