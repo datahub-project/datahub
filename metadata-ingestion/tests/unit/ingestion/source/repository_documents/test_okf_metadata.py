@@ -8,6 +8,11 @@ from datahub.ingestion.source.repository_documents.okf_frontmatter import (
     parse_okf_frontmatter,
 )
 from datahub.ingestion.source.repository_documents.okf_mapping import map_okf
+from datahub.ingestion.source.repository_documents.okf_metadata import (
+    MAX_EXTENSION_KEY_LENGTH,
+    MAX_EXTENSION_KEYS,
+    MAX_EXTENSION_VALUE_LENGTH,
+)
 from datahub.ingestion.source.repository_documents.report import (
     RepositoryDocumentsSourceReport,
 )
@@ -172,3 +177,94 @@ def test_non_string_status_is_preserved_and_reported() -> None:
     assert _raw_frontmatter_values(properties)["status"] == 42
     assert report.okf_invalid_values == 1
     assert report.warnings
+
+
+def test_unmapped_scalar_keys_become_extensions() -> None:
+    report = RepositoryDocumentsSourceReport()
+    properties = _properties(
+        "id: guide:mau\n"
+        "title: Monthly active users\n"
+        "description: How MAU is defined.\n"
+        "status: stable\n"
+        "domain: finance\n"
+        "audience: [analysts, engineers]\n"
+        "reviewed: 2026-01-01\n"
+        "public: true\n"
+        "priority: 2\n"
+        "score: 0.5\n"
+        "mixed: [a, 1, false]\n"
+        "x-domain: sales\n"
+        "x-datahub-id: guide:mau\n"
+        "x-datahub-owners: [alice@example.com]\n"
+        "x-datahub-glossary_terms: [Active User]\n"
+        "x-team: {name: core, lead: {name: alice, contact: {email: a@example.com}}}\n"
+        "empty_object: {}\n"
+        "deep_empty: {a: {b: {c: null}}}\n"
+        "padded_list: [' ', a]\n"
+        "list_of_objects: [{a: 1}]\n"
+        "nested_list: [[a]]\n"
+        "with_null: [a, null]\n"
+        "empty: ''\n"
+        "blank: '  '\n"
+        "none: null\n"
+        "empty_list: []\n",
+        report,
+    )
+
+    assert properties.extensions == {
+        "domain": "finance",
+        "audience": "analysts, engineers",
+        "reviewed": "2026-01-01",
+        "public": "true",
+        "priority": "2",
+        "score": "0.5",
+        "mixed": "a, 1, false",
+        "x-domain": "sales",
+        "x-team.name": "core",
+        "x-team.lead.name": "alice",
+        "padded_list": "a",
+    }
+    # Only the level beyond the depth cap is reported; values that are not
+    # indexable by design are skipped silently. All stay in raw.
+    assert report.okf_extensions_dropped == 1
+    assert len(report.warnings) == 1
+    assert _raw_frontmatter_values(properties)["x-team"] == {
+        "name": "core",
+        "lead": {"name": "alice", "contact": {"email": "a@example.com"}},
+    }
+
+
+def test_no_unmapped_keys_leaves_extensions_unset() -> None:
+    report = RepositoryDocumentsSourceReport()
+    assert _properties("status: draft\n", report).extensions is None
+
+
+def test_extensions_over_the_caps_are_dropped_with_one_warning() -> None:
+    report = RepositoryDocumentsSourceReport()
+    keys = "".join(f"key{i}: value{i}\n" for i in range(MAX_EXTENSION_KEYS + 2))
+    long_value = "x" * (MAX_EXTENSION_VALUE_LENGTH + 1)
+    long_key = "k" * (MAX_EXTENSION_KEY_LENGTH + 1)
+    properties = _properties(
+        f"long: {long_value}\n{long_key}: v\n'a=b': c\n{keys}", report
+    )
+
+    assert properties.extensions is not None
+    assert len(properties.extensions) == MAX_EXTENSION_KEYS
+    assert properties.extensions["key0"] == "value0"
+    assert f"key{MAX_EXTENSION_KEYS - 1}" in properties.extensions
+    assert f"key{MAX_EXTENSION_KEYS}" not in properties.extensions
+    assert "long" not in properties.extensions
+    assert "a=b" not in properties.extensions
+    assert report.okf_extensions_dropped == 5
+    assert len(report.warnings) == 1
+    # Dropped keys are still in the stored frontmatter.
+    assert _raw_frontmatter_values(properties)["long"] == long_value
+
+
+def test_colliding_dotted_keys_keep_the_first_and_warn() -> None:
+    report = RepositoryDocumentsSourceReport()
+    properties = _properties("x-team: {lead: alice}\nx-team.lead: bob\n", report)
+
+    assert properties.extensions == {"x-team.lead": "alice"}
+    assert report.okf_extensions_dropped == 1
+    assert len(report.warnings) == 1
