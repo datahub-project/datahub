@@ -8,6 +8,7 @@ This plugin extracts the following:
 
 - Topics from the Kafka broker
 - Schemas associated with each topic from the schema registry (Avro, Protobuf and JSON schemas are supported)
+- Descriptions, tags, owners, glossary terms and structured properties from schema annotations: Avro properties, JSON Schema keywords and Protobuf comments and custom options. See [Enriching DataHub metadata with automated meta mapping](#enriching-datahub-metadata-with-automated-meta-mapping).
 - On Confluent Cloud, optionally the tags and business metadata curated for each topic in the Stream Catalog
 - On Confluent Cloud, optionally topic-to-topic lineage from Flink SQL statements
 
