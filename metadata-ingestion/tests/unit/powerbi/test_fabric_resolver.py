@@ -1,5 +1,5 @@
 import base64
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 import requests
@@ -13,6 +13,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FabricDefinitionError,
     FabricDefinitionResolver,
     FabricLroTimeoutError,
+    endpoint_host_from_connection_string,
 )
 
 WORKSPACE = "64ED5CAD-7C10-4684-8180-826122881108"
@@ -259,13 +260,111 @@ def test_list_items_follows_continuation_token(
     ]
 
 
-def test_lakehouse_sql_endpoint_id(resolver: FabricDefinitionResolver) -> None:
+def test_lakehouse_sql_endpoint(resolver: FabricDefinitionResolver) -> None:
     url = f"{FABRIC_BASE_URL}/workspaces/{WORKSPACE}/lakehouses/lh"
     with requests_mock.Mocker() as m:
-        m.get(url, json={"properties": {"sqlEndpointProperties": {"id": "ep"}}})
-        assert resolver.get_lakehouse_sql_endpoint_id(WORKSPACE, "lh") == "ep"
+        m.get(
+            url,
+            json={
+                "properties": {
+                    "sqlEndpointProperties": {
+                        "id": "ep",
+                        "connectionString": "abc.datawarehouse.fabric.microsoft.com",
+                    }
+                }
+            },
+        )
+        endpoint = resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh")
+        assert endpoint is not None
+        assert endpoint.id == "ep"
+        assert endpoint.connection_string == "abc.datawarehouse.fabric.microsoft.com"
+        m.get(
+            url,
+            json={
+                "properties": {
+                    "sqlEndpointProperties": {
+                        "id": "ep",
+                        "connectionString": (
+                            "Server=tcp:abc.datawarehouse.fabric.microsoft.com,1433;"
+                            "Database=lh;Encrypt=yes"
+                        ),
+                    }
+                }
+            },
+        )
+        endpoint = resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh")
+        assert endpoint is not None
+        assert endpoint.connection_string == "abc.datawarehouse.fabric.microsoft.com"
         m.get(url, json={"properties": {}})
-        assert resolver.get_lakehouse_sql_endpoint_id(WORKSPACE, "lh") is None
+        assert resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh") is None
+
+
+@pytest.mark.parametrize(
+    "raw,host",
+    [
+        pytest.param(
+            "abc.datawarehouse.fabric.microsoft.com",
+            "abc.datawarehouse.fabric.microsoft.com",
+            id="bare_host",
+        ),
+        pytest.param(
+            "Server=tcp:abc.datawarehouse.fabric.microsoft.com,1433;Database=wh;Encrypt=yes",
+            "abc.datawarehouse.fabric.microsoft.com",
+            id="ado_net_with_tcp_and_port",
+        ),
+        pytest.param(
+            "Driver={ODBC Driver 18};Data Source=abc.env-datawarehouse.fabric.microsoft.com;",
+            "abc.env-datawarehouse.fabric.microsoft.com",
+            id="odbc_data_source",
+        ),
+        pytest.param("Database=wh;Encrypt=yes", None, id="no_server_key"),
+        pytest.param("  ", None, id="blank"),
+    ],
+)
+def test_endpoint_host_from_connection_string(raw: str, host: Optional[str]) -> None:
+    assert endpoint_host_from_connection_string(raw) == host
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        pytest.param(
+            {
+                "connectionString": "Server=abc.datawarehouse.fabric.microsoft.com;Database=wh"
+            },
+            id="properties_key_value_string",
+        ),
+        pytest.param(
+            {
+                "connectionInfo": {
+                    "connectionString": "abc.datawarehouse.fabric.microsoft.com"
+                }
+            },
+            id="connection_info",
+        ),
+        pytest.param(
+            {
+                "connectionString": "Server=not-a-fabric-host;Database=wh",
+                "sqlEndpointProperties": {
+                    "connectionString": "abc.datawarehouse.fabric.microsoft.com"
+                },
+            },
+            id="prefers_fabric_host",
+        ),
+    ],
+)
+def test_warehouse_connection_string_returns_the_host(
+    resolver: FabricDefinitionResolver, properties: Dict[str, Any]
+) -> None:
+    url = f"{FABRIC_BASE_URL}/workspaces/{WORKSPACE}/warehouses/wh"
+    with requests_mock.Mocker() as m:
+        m.get(url, json={"properties": properties})
+        assert (
+            resolver.get_warehouse_connection_string(WORKSPACE, "wh")
+            == "abc.datawarehouse.fabric.microsoft.com"
+        )
+        m.get(url, json={"properties": {}})
+        assert resolver.get_warehouse_connection_string(WORKSPACE, "wh") is None
 
 
 def test_binary_parts_are_skipped_without_being_reported(

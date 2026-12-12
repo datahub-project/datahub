@@ -12,6 +12,7 @@ from datahub.ingestion.source.powerbi.m_query import parser as mquery_parser
 from datahub.ingestion.source.powerbi.m_query.data_classes import (
     ColumnRename,
     ColumnRenameStep,
+    FabricSqlEndpointReference,
     Lineage,
 )
 from datahub.ingestion.source.powerbi.m_query.pattern_handler import (
@@ -262,6 +263,36 @@ def test_sql_lineage_is_not_renamed_again_after_urn_transform() -> None:
     )
     assert result.column_lineage[0].downstream.column == "Town"
     assert result.column_lineage[0].upstreams[0].column == "City"
+
+
+def test_rename_keeps_fabric_endpoint_references() -> None:
+    reference = FabricSqlEndpointReference(
+        server="abc.datawarehouse.fabric.microsoft.com",
+        database="sales_lakehouse",
+        schema_name="dbo",
+        table_name="dim_customers",
+        mssql_urn=_UPSTREAM,
+    )
+    lineage = Lineage(
+        upstreams=[],
+        column_lineage=[
+            ColumnLineageInfo(
+                downstream=DownstreamColumnRef(column="Town"),
+                upstreams=[ColumnRef(table=_UPSTREAM, column="Town")],
+            )
+        ],
+        fabric_endpoint_references=[reference],
+    )
+    result = apply_table_rename_columns(
+        lineage,
+        [
+            ColumnRenameStep(
+                renames=[ColumnRename(source_name="City", renamed_name="Town")]
+            )
+        ],
+    )
+    assert result.column_lineage[0].upstreams[0].column == "City"
+    assert result.fabric_endpoint_references == [reference]
 
 
 def test_apply_renames_is_noop_without_steps() -> None:

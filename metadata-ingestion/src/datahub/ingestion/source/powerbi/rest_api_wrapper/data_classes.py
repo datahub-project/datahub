@@ -3,7 +3,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Union
 
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
@@ -99,6 +99,9 @@ class Workspace:
     fabric_artifacts: Dict[str, "FabricArtifact"] = field(
         default_factory=dict
     )  # key = artifact id
+    # Lowercased SQL analytics endpoint hosts of this workspace, read from
+    # lakehouse properties in workspace_apis mode; empty when unknown.
+    fabric_sql_endpoint_hosts: Set[str] = field(default_factory=set)
     # Dataflow Gen2 items; populated only with extract_dataflows in
     # workspace_apis mode.
     dataflows: Dict[str, "Dataflow"] = field(default_factory=dict)  # key = dataflow id

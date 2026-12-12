@@ -1,6 +1,7 @@
 import base64
 import binascii
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -68,6 +69,8 @@ KEY_PAYLOAD = "payload"
 KEY_FORMAT = "format"
 KEY_PROPERTIES = "properties"
 KEY_SQL_ENDPOINT_PROPERTIES = "sqlEndpointProperties"
+KEY_CONNECTION_STRING = "connectionString"
+KEY_CONNECTION_INFO = "connectionInfo"
 KEY_WORKSPACE_ID = "workspaceId"
 KEY_ERROR = "error"
 KEY_ERROR_CODE = "errorCode"
@@ -77,6 +80,49 @@ ERROR_OPERATION_NOT_SUPPORTED = "OperationNotSupportedForItem"
 KEY_MESSAGE = "message"
 MSAL_ERROR = "error"
 MSAL_ERROR_DESCRIPTION = "error_description"
+
+# Standard host suffix of Fabric SQL analytics endpoints (lakehouse, warehouse).
+FABRIC_SQL_ENDPOINT_HOST_SUFFIX = ".datawarehouse.fabric.microsoft.com"
+# Regional and environment-prefixed endpoints put the environment in front of
+# the label: ``<host>.<env>-datawarehouse.fabric.microsoft.com``.
+_FABRIC_SQL_ENDPOINT_HOST_RE = re.compile(
+    r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:[a-z0-9-]+-)?datawarehouse\.fabric\.microsoft\.com"
+)
+# ADO.NET / ODBC keys that name the server in a key=value connection string.
+_CONNECTION_STRING_SERVER_KEYS = frozenset(
+    {"server", "data source", "addr", "address", "network address"}
+)
+_TCP_PREFIX = "tcp:"
+
+
+def is_fabric_sql_endpoint_host(server: Optional[str]) -> bool:
+    """False for an unresolved server parameter (None / empty), so such a
+    query falls through to the generic MSSQL handling unannounced."""
+    if not server:
+        return False
+    return bool(_FABRIC_SQL_ENDPOINT_HOST_RE.fullmatch(server.strip().lower()))
+
+
+def endpoint_host_from_connection_string(raw: Any) -> Optional[str]:
+    """The host of a Fabric ``connectionString`` property, which is either a
+    bare host or an ADO.NET / ODBC ``Server=tcp:<host>,1433;...`` string."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    host = raw.strip()
+    if "=" in host:
+        server: Optional[str] = None
+        for part in host.split(";"):
+            key, sep, value = part.partition("=")
+            if sep and key.strip().lower() in _CONNECTION_STRING_SERVER_KEYS:
+                server = value.strip()
+                break
+        if not server:
+            return None
+        host = server
+    if host.lower().startswith(_TCP_PREFIX):
+        host = host[len(_TCP_PREFIX) :]
+    host = host.split(",", 1)[0].split(":", 1)[0].strip()
+    return host or None
 
 
 class FabricDefinitionError(Exception):
@@ -105,6 +151,15 @@ def is_unsupported_item_error(e: Exception) -> bool:
             and body.get(KEY_ERROR_CODE) == ERROR_OPERATION_NOT_SUPPORTED
         )
     return False
+
+
+@dataclass
+class LakehouseSqlEndpoint:
+    """A lakehouse's SQL analytics endpoint: its id and the host clients
+    connect to (shared by every endpoint of the workspace)."""
+
+    id: str
+    connection_string: Optional[str] = None
 
 
 @dataclass
@@ -273,18 +328,52 @@ class FabricDefinitionResolver:
             )
         return items
 
-    def get_lakehouse_sql_endpoint_id(
+    def get_lakehouse_sql_endpoint(
         self, workspace_id: str, lakehouse_id: str
-    ) -> Optional[str]:
-        """The SQL analytics endpoint id a DirectLake model's shared expression
-        points at (``Sql.Database(server, <endpoint id>)``)."""
+    ) -> Optional[LakehouseSqlEndpoint]:
+        """The SQL analytics endpoint a DirectLake model's shared expression
+        points at (``Sql.Database(server, <endpoint id>)``); None when the
+        lakehouse reports none yet."""
         body = self._get(
             f"{self._base_url}/workspaces/{workspace_id}/lakehouses/{lakehouse_id}"
         )
         properties = body.get(KEY_PROPERTIES) or {}
         endpoint = properties.get(KEY_SQL_ENDPOINT_PROPERTIES) or {}
         endpoint_id = endpoint.get(Constant.ID)
-        return endpoint_id if isinstance(endpoint_id, str) and endpoint_id else None
+        if not isinstance(endpoint_id, str) or not endpoint_id:
+            return None
+        return LakehouseSqlEndpoint(
+            id=endpoint_id,
+            connection_string=endpoint_host_from_connection_string(
+                endpoint.get(KEY_CONNECTION_STRING)
+            ),
+        )
+
+    def get_warehouse_connection_string(
+        self, workspace_id: str, warehouse_id: str
+    ) -> Optional[str]:
+        """The SQL endpoint host of a warehouse's workspace (every endpoint of
+        a workspace shares it); None when the properties name none."""
+        body = self._get(
+            f"{self._base_url}/workspaces/{workspace_id}/warehouses/{warehouse_id}"
+        )
+        properties = body.get(KEY_PROPERTIES) or {}
+        # The host sits in one of these depending on the warehouse's API
+        # version; prefer one that is a Fabric endpoint host.
+        candidates = [properties.get(KEY_CONNECTION_STRING)]
+        for key in (KEY_SQL_ENDPOINT_PROPERTIES, KEY_CONNECTION_INFO):
+            nested = properties.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested.get(KEY_CONNECTION_STRING))
+        hosts = [
+            host
+            for host in map(endpoint_host_from_connection_string, candidates)
+            if host is not None
+        ]
+        return next(
+            (host for host in hosts if is_fabric_sql_endpoint_host(host)),
+            hosts[0] if hosts else None,
+        )
 
     def get_item_definition(
         self,
