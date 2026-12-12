@@ -293,10 +293,16 @@ public class ElasticSearchGraphService implements GraphService, MigratableIndexe
   }
 
   public void removeNode(@Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    graphWriteDAO.deleteByQuery(opContext, GraphFilters.incomingFilter(createUrnFilter(urn)));
+    removeNodeKeepingIncomingEdges(opContext, urn);
+  }
+
+  @Override
+  public void removeNodeKeepingIncomingEdges(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
     Filter urnFilter = createUrnFilter(urn);
 
     graphWriteDAO.deleteByQuery(opContext, GraphFilters.outgoingFilter(urnFilter));
-    graphWriteDAO.deleteByQuery(opContext, GraphFilters.incomingFilter(urnFilter));
 
     // Delete all edges where this entity is a lifecycle owner
     graphWriteDAO.deleteByQuery(opContext, GraphFilters.ALL, urn.toString());

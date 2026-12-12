@@ -523,6 +523,16 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     return aspect != null && handling().aspectReferencesUnknownEntityType(aspect, registry);
   }
 
+  /**
+   * Whether the entity exists in primary storage (soft-deleted counts). For a key-aspect delete
+   * this means the entity was created again after the delete, before its change event was indexed.
+   */
+  private static boolean entityExistsAgain(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    return Boolean.TRUE.equals(
+        opContext.getAspectRetriever().entityExists(opContext, Set.of(urn)).get(urn));
+  }
+
   private void deleteGraphData(
       @Nonnull final OperationContext opContext,
       @Nonnull final Urn urn,
@@ -531,7 +541,17 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       @Nonnull final Boolean isKeyAspect,
       @Nonnull final MetadataChangeLog event) {
     if (isKeyAspect) {
-      graphService.removeNode(opContext, urn);
+      if (entityExistsAgain(opContext, urn)) {
+        // This delete is being applied after the entity was created again. Edges pointing at it
+        // come from other entities' aspects, whose change events are on other partitions and may
+        // already have been applied; removing them now would drop current lineage for good.
+        log.info(
+            "Entity {} was re-created before its delete was indexed; keeping its incoming edges",
+            urn);
+        graphService.removeNodeKeepingIncomingEdges(opContext, urn);
+      } else {
+        graphService.removeNode(opContext, urn);
+      }
       return;
     }
 
