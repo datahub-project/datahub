@@ -30,6 +30,23 @@ The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`,
 
 **Action:** if you turn one of these settings off with a value other than `false` or `0`, including an empty value, change it to `false`.
 
+### Looker: dashboards and charts are associated with the recipe's platform instance ([#22094](https://github.com/datahub-project/datahub/pull/22094))
+
+**Affected:** `looker` recipes that set `platform_instance` and leave `include_platform_instance_in_urns`
+at its default, `false`.
+
+**Before:** the `dataPlatformInstance` aspect of dashboards and charts had no platform instance, while the
+explores, folders and models of the same run had it. The Platform Instance filter in search found none of
+the recipe's dashboards and charts.
+
+**Now:** dashboards and charts are associated with the recipe's `platform_instance`, like every other
+entity the recipe emits. Their URNs don't change: they include the platform instance only with
+`include_platform_instance_in_urns: true`.
+
+**What to do:** nothing. If you ingest more than one Looker instance with the same DataHub, their
+dashboards and charts share URNs unless `include_platform_instance_in_urns` is on; see the Looker source
+docs before enabling it, because it changes the URNs of dashboards and charts already ingested.
+
 ### SQLMesh: external models with variables in their names get new URNs ([#22049](https://github.com/datahub-project/datahub/pull/22049))
 
 **Affected:** SQLMesh ingestion of external models whose names use SQLMesh variables, such as

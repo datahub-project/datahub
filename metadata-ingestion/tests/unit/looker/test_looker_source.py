@@ -60,6 +60,7 @@ from datahub.metadata.schema_classes import (
     ContainerPropertiesClass,
     DashboardInfoClass,
     DashboardUsageStatisticsClass,
+    DataPlatformInstanceClass,
     DatasetUsageStatisticsClass,
     EmbedClass,
     InputFieldsClass,
@@ -956,4 +957,94 @@ class TestExploreLookup:
         looker_explore = LookerExplore(name="orders", model_name="sales")
         assert looker_explore.get_explore_browse_path(source.source_config) == (
             "/Explore/sales"
+        )
+
+
+class TestPlatformInstance:
+    @staticmethod
+    def _instances(emitted: EmittedWorkUnits) -> Dict[str, List[Optional[str]]]:
+        return {
+            urn: [a.instance for a in aspects]
+            for urn, aspects in emitted.aspects(DataPlatformInstanceClass).items()
+        }
+
+    @pytest.mark.parametrize("include_platform_instance_in_urns", [False, True])
+    def test_every_entity_is_associated_with_the_platform_instance(
+        self,
+        looker_source_factory: SourceFactory,
+        include_platform_instance_in_urns: bool,
+    ) -> None:
+        source = looker_source_factory(
+            fake_client(),
+            platform_instance="my_instance",
+            include_platform_instance_in_urns=include_platform_instance_in_urns,
+            emit_used_explores_only=False,
+        )
+        emitted = run(source)
+        instances = self._instances(emitted)
+
+        charts = emitted.urns(ChartInfoClass)
+        dashboards = emitted.urns(DashboardInfoClass)
+        containers = emitted.urns(ContainerPropertiesClass)
+        explores = emitted.urns(UpstreamLineageClass)
+        assert charts and dashboards and containers and explores
+        for urn in charts + dashboards + containers + explores:
+            assert instances[urn] == [
+                "urn:li:dataPlatformInstance:(urn:li:dataPlatform:looker,my_instance)"
+            ], urn
+
+    @pytest.mark.parametrize(
+        "include_platform_instance_in_urns, expected_dashboard, expected_chart",
+        [
+            (
+                False,
+                "urn:li:dashboard:(looker,dashboards.d-1)",
+                "urn:li:chart:(looker,dashboard_elements.e-query)",
+            ),
+            (
+                True,
+                "urn:li:dashboard:(looker,my_instance.dashboards.d-1)",
+                "urn:li:chart:(looker,my_instance.dashboard_elements.e-query)",
+            ),
+        ],
+    )
+    def test_dashboard_and_chart_urns_carry_the_instance_only_when_opted_in(
+        self,
+        looker_source_factory: SourceFactory,
+        include_platform_instance_in_urns: bool,
+        expected_dashboard: str,
+        expected_chart: str,
+    ) -> None:
+        source = looker_source_factory(
+            fake_client(),
+            platform_instance="my_instance",
+            include_platform_instance_in_urns=include_platform_instance_in_urns,
+        )
+        emitted = run(source)
+
+        assert expected_dashboard in emitted.urns(DashboardInfoClass)
+        assert expected_chart in emitted.urns(ChartInfoClass)
+        dashboard_info = emitted.aspects(DashboardInfoClass)[expected_dashboard][0]
+        assert expected_chart in [e.destinationUrn for e in dashboard_info.chartEdges]
+
+    def test_without_platform_instance_charts_and_dashboards_have_none(
+        self, looker_source_factory: SourceFactory
+    ) -> None:
+        emitted = run(looker_source_factory(fake_client()))
+        instances = self._instances(emitted)
+
+        urns = emitted.urns(ChartInfoClass) + emitted.urns(DashboardInfoClass)
+        assert urns
+        for urn in urns:
+            assert instances[urn] == [None], urn
+
+    def test_platform_instance_capability_names_the_urn_option(self) -> None:
+        # get_capabilities is attached by the @capability decorator.
+        capabilities = {
+            c.capability: c.description
+            for c in LookerDashboardSource.get_capabilities()  # type: ignore[attr-defined]
+        }
+        assert (
+            "include_platform_instance_in_urns"
+            in capabilities[SourceCapability.PLATFORM_INSTANCE]
         )
