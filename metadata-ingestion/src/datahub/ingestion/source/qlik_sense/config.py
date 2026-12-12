@@ -192,6 +192,9 @@ class QlikSourceReport(StaleEntityRemovalSourceReport):
     # QVD paths a load script names that resolve to no single file, such as a
     # wildcard, a variable, a relative path or an unknown data connection.
     unresolved_qvd_paths: LossyList[str] = field(default_factory=LossyList)
+    # On-prem QVD paths with variables set at reload or wildcards, each linked
+    # as one dataset named by its pattern.
+    qvd_path_patterns: LossyList[str] = field(default_factory=LossyList)
     # QVDs loaded without a table label, which Qlik names itself.
     unlabelled_qvd_loads: LossyList[str] = field(default_factory=LossyList)
     binary_loads_found: int = 0
