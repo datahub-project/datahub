@@ -41,7 +41,6 @@ from datahub.metadata.urns import (
 )
 from datahub.sdk._semantic_shared import (
     AiContextInput,
-    DialectExpressionInput,
     MetricExpressionInputType,
     as_input_list,
     build_metric_expression,
@@ -73,8 +72,6 @@ from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.urns.error import InvalidUrnError
 
 __all__ = [
-    "AiContextInput",
-    "DialectExpressionInput",
     "DerivedFromInputType",
     "Metric",
     "MetricInputType",
