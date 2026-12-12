@@ -16,6 +16,7 @@ from datahub_agent_context.mcp_tools.base import (
     execute_graphql,
     resolve_default_view,
 )
+from datahub_agent_context.mcp_tools.helpers import cap_okf_frontmatter
 from datahub_agent_context.mcp_tools.search_filter_parser import (
     FILTER_DOCS,
     parse_filter_string,
@@ -260,6 +261,7 @@ def _hybrid_search_documents(
             filter=filter,
             num_results=fetch_count,
             offset=0,  # Always fetch from beginning for consistent merge
+            shape_okf=False,
         )
 
     def run_semantic_search() -> Optional[Dict[str, Any]]:
@@ -271,6 +273,7 @@ def _hybrid_search_documents(
                 filter=filter,
                 num_results=fetch_count,
                 offset=0,
+                shape_okf=False,
             )
         except Exception as e:
             # Semantic search may not be available on older DataHub deployments
@@ -314,7 +317,9 @@ def _hybrid_search_documents(
         )
 
     # Clean the merged response
-    return clean_gql_response(merged)
+    # Shape frontmatter after the final cleanup: parsing it any earlier would
+    # let this cleanup strip nulls and empty values inside it.
+    return cap_okf_frontmatter(clean_gql_response(merged))
 
 
 def search_documents(
@@ -331,6 +336,32 @@ def search_documents(
 
     Returns document metadata WITHOUT content to keep responses concise.
     Use get_entities() with a document URN to retrieve full content when needed.
+
+    OKF DOCUMENTS:
+    Documents ingested with OKF (Open Knowledge Format) frontmatter carry an
+    okfProperties object: type, status, conceptId, declaredId, description,
+    staleAfter (epoch ms), bundle {{location, rootPath, okfVersion}} and the parsed
+    frontmatter (left out, with frontmatterOmitted saying so, when it is large).
+    Other documents have no okfProperties.
+    - Filter on them with okf_type, okf_status, okf_bundle, okf_bundle_root and
+      okf_id (all case-insensitive), e.g.
+      filter="okf_type = guide AND okf_status = stable".
+    - okf_id matches the concept id (bundle-relative path without .md, e.g.
+      guides/mau) or the frontmatter id (e.g. guide:mau). Ids are scoped to a
+      bundle, and one repository can hold several bundles: pin one with both
+      okf_bundle (repository URL) and okf_bundle_root (root path in it, `.` for
+      the repository root), e.g. filter="okf_id = guides/mau AND
+      okf_bundle = 'https://github.com/org/repo' AND okf_bundle_root = context".
+    - A document with no status is stable (the OKF default), so
+      okf_status = stable also matches OKF documents that declare no status;
+      their okfProperties have no status field.
+    - okf_stale_after takes epoch-ms comparisons: okf_stale_after < 1767225600000.
+      okf_stale_after IS NULL does not mean "never stale": it also matches
+      documents whose stale_after value could not be read.
+    - The query also finds documents by OKF id: query="guide:mau" (on servers
+      with Search V3, which indexes OKF ids).
+    - `type` filters on the ENTITY type, which is always document here, so
+      `type = guide` matches nothing: use subtype or okf_type.
 
     HYBRID SEARCH (recommended for natural language queries):
     When both query and semantic_query are provided, runs keyword and semantic
@@ -390,6 +421,9 @@ def search_documents(
 
     5. Find all runbooks from Notion or Confluence:
        search_documents(filter="subtype = Runbook AND platform IN (notion, confluence)")
+
+    6. Find stable OKF guides:
+       search_documents(filter="okf_type = guide AND okf_status = stable")
 
     Args:
         query: Search query string
@@ -460,8 +494,13 @@ def _search_documents_impl(
     filter: Optional[str] = None,
     num_results: int = 10,
     offset: int = 0,
+    shape_okf: bool = True,
 ) -> dict:
-    """Internal implementation for document search with keyword or semantic strategy."""
+    """Internal implementation for document search with keyword or semantic strategy.
+
+    ``shape_okf=False`` leaves OKF frontmatter as the raw JSON string, for callers
+    that clean the response again (see :func:`cap_okf_frontmatter`).
+    """
     # Cap num_results at 50
     num_results = min(num_results, 50)
 
@@ -509,7 +548,8 @@ def _search_documents_impl(
         response.pop("searchResults", None)
         response.pop("count", None)
 
-    return clean_gql_response(response)
+    cleaned = clean_gql_response(response)
+    return cap_okf_frontmatter(cleaned) if shape_okf else cleaned
 
 
 def grep_documents(
