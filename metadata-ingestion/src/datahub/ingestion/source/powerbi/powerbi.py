@@ -6,7 +6,7 @@
 import functools
 import logging
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 import more_itertools
 from dateutil import parser as date_parser
@@ -68,6 +68,10 @@ from datahub.ingestion.source.powerbi.powerbi_selection import (
     WORKSPACE_TYPE_FILTER,
     WorkspaceFacts,
     workspace_verdict,
+)
+from datahub.ingestion.source.powerbi.powerbi_semantic_model import (
+    DatasetMcp,
+    PowerBiSemanticModelMapper,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     FABRIC_ARTIFACT_SQL_ANALYTICS_ENDPOINT,
@@ -138,6 +142,12 @@ from datahub.utilities.urns.urn_iter import lowercase_dataset_urn
 logger = logging.getLogger(__name__)
 
 
+def _dataset_mcp_workunit(mcp: DatasetMcp) -> MetadataWorkUnit:
+    if isinstance(mcp, MetadataChangeProposalWrapper):
+        return mcp.as_workunit()
+    return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
+
+
 class Mapper:
     """
     Transform PowerBi concepts Dashboard, Dataset and Tile to DataHub concepts Dashboard, Dataset and Chart
@@ -155,6 +165,19 @@ class Mapper:
         self.__reporter = reporter
         self.__dataplatform_instance_resolver = dataplatform_instance_resolver
         self.workspace_key: Optional[ContainerKey] = None
+        self._semantic_mapper = PowerBiSemanticModelMapper(
+            config=config,
+            reporter=reporter,
+            table_dataset_urn=self.make_dataset_urn_for_table,
+            extract_lineage=self.extract_lineage,
+            extract_dataset_schema=self.extract_dataset_schema,
+            extract_profile=self.extract_profile,
+            data_platform_instance_aspect=self._get_data_platform_instance_aspect,
+            workspace_container_urn=self.make_container_urn_for_workspace,
+            append_tag_mcp=self.append_tag_mcp,
+            owner_urn=self.create_datahub_owner_urn,
+            refresh_operation=self._refresh_operation_mcp,
+        )
 
     @staticmethod
     def urn_to_lowercase(value: str, flag: bool) -> str:
@@ -794,7 +817,7 @@ class Mapper:
         self,
         dataset: Optional[powerbi_data_classes.PowerBIDataset],
         workspace: powerbi_data_classes.Workspace,
-    ) -> List[MetadataChangeProposalWrapper]:
+    ) -> List[DatasetMcp]:
         """
         Map PowerBi dataset to datahub dataset. Here we are mapping each table of PowerBi Dataset to Datahub dataset.
         In PowerBi Tile would be having single dataset, However corresponding Datahub's chart might have many input sources.
@@ -803,7 +826,7 @@ class Mapper:
         dataset_mcps: List[MetadataChangeProposalWrapper] = []
 
         if dataset is None:
-            return dataset_mcps
+            return []
 
         logger.debug(f"Processing dataset {dataset.name}")
 
@@ -816,11 +839,14 @@ class Mapper:
             logger.debug(
                 "Returning empty dataset_mcps as no dataset tag matched with filter_dataset_endorsements"
             )
-            return dataset_mcps
+            return []
 
         logger.debug(
             f"Mapping dataset={dataset.name}(id={dataset.id}) to datahub dataset"
         )
+
+        if self.__config.emit_semantic_model_entities:
+            return self._semantic_mapper.emit(dataset, workspace)
 
         if self.__config.extract_datasets_to_containers:
             dataset_mcps.extend(self.generate_container_for_dataset(dataset))
@@ -953,7 +979,8 @@ class Mapper:
             )
             self.extract_profile(dataset_mcps, workspace, dataset, table, ds_urn)
 
-        return dataset_mcps
+        result: List[DatasetMcp] = list(dataset_mcps)
+        return result
 
     def paginated_report_datasource_urns(
         self,
@@ -1089,7 +1116,7 @@ class Mapper:
     def to_datahub_chart_mcp(
         self,
         tile: powerbi_data_classes.Tile,
-        ds_mcps: List[MetadataChangeProposalWrapper],
+        ds_mcps: Sequence[DatasetMcp],
         workspace: powerbi_data_classes.Workspace,
         dashboard: powerbi_data_classes.Dashboard,
     ) -> List[MetadataChangeProposalWrapper]:
@@ -1211,7 +1238,7 @@ class Mapper:
         return result_mcps
 
     # written in this style to fix linter error
-    def to_urn_set(self, mcps: List[MetadataChangeProposalWrapper]) -> List[str]:
+    def to_urn_set(self, mcps: Sequence[DatasetMcp]) -> List[str]:
         return deduplicate_list(
             [
                 mcp.entityUrn
@@ -1552,10 +1579,8 @@ class Mapper:
         tiles: List[powerbi_data_classes.Tile],
         workspace: powerbi_data_classes.Workspace,
         dashboard: powerbi_data_classes.Dashboard,
-    ) -> Tuple[
-        List[MetadataChangeProposalWrapper], List[MetadataChangeProposalWrapper]
-    ]:
-        ds_mcps = []
+    ) -> Tuple[List[DatasetMcp], List[MetadataChangeProposalWrapper]]:
+        ds_mcps: List[DatasetMcp] = []
         chart_mcps = []
 
         # Return empty list if input list is empty
@@ -1586,7 +1611,7 @@ class Mapper:
         dashboard: powerbi_data_classes.Dashboard,
         workspace: powerbi_data_classes.Workspace,
     ) -> List[MetadataWorkUnit]:
-        mcps: List[MetadataChangeProposalWrapper] = []
+        mcps: List[DatasetMcp] = []
 
         logger.info(
             f"Converting dashboard={dashboard.displayName} to datahub dashboard"
@@ -1629,7 +1654,7 @@ class Mapper:
 
         # Convert MCP to work_units
         work_units: List[MetadataWorkUnit] = [
-            wu.as_workunit() for wu in mcps if wu is not None
+            _dataset_mcp_workunit(wu) for wu in mcps if wu is not None
         ]
 
         # Handle user MCPs separately with is_primary_source=False
@@ -1710,7 +1735,7 @@ class Mapper:
         self,
         pages: List[powerbi_data_classes.Page],
         workspace: powerbi_data_classes.Workspace,
-        ds_mcps: List[MetadataChangeProposalWrapper],
+        ds_mcps: Sequence[DatasetMcp],
         report: powerbi_data_classes.Report,
     ) -> List[MetadataChangeProposalWrapper]:
         chart_mcps = []
@@ -1723,7 +1748,7 @@ class Mapper:
 
         def to_chart_mcps(
             page: powerbi_data_classes.Page,
-            ds_mcps: List[MetadataChangeProposalWrapper],
+            ds_mcps: Sequence[DatasetMcp],
         ) -> List[MetadataChangeProposalWrapper]:
             logger.debug(f"Converting page {page.displayName} to chart")
             # Create a URN for chart
@@ -1947,7 +1972,7 @@ class Mapper:
         report: powerbi_data_classes.Report,
         workspace: powerbi_data_classes.Workspace,
     ) -> Iterable[MetadataWorkUnit]:
-        mcps: List[MetadataChangeProposalWrapper] = []
+        mcps: List[DatasetMcp] = []
 
         logger.debug(f"Converting report={report.name} to datahub dashboard")
         # Convert user to CorpUser
@@ -1987,7 +2012,7 @@ class Mapper:
 
         # Convert primary MCPs to work units
         for mcp in mcps:
-            yield mcp.as_workunit()
+            yield _dataset_mcp_workunit(mcp)
 
         # Handle user MCPs separately with is_primary_source=False
         # This prevents stateful ingestion from tracking/soft-deleting users
@@ -2238,12 +2263,10 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             return
 
         for dataset in workspace.independent_datasets.values():
-            yield from auto_workunit(
-                stream=self.mapper.to_datahub_dataset(
-                    dataset=dataset,
-                    workspace=workspace,
-                )
-            )
+            for mcp in self.mapper.to_datahub_dataset(
+                dataset=dataset, workspace=workspace
+            ):
+                yield _dataset_mcp_workunit(mcp)
 
     def emit_app(
         self, workspace: powerbi_data_classes.Workspace
