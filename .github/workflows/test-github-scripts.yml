@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - ".github/scripts/**"
+      # The Frontend Preview step conditions are tested in .github/scripts/test.
+      - ".github/workflows/react-cloudflare-pages.yml"
       - ".github/smart-testing/**"
       - "scripts/dev/**"
       - "metadata-service/gms-lite/bin/**"
@@ -14,6 +16,8 @@ on:
   pull_request:
     paths:
       - ".github/scripts/**"
+      # The Frontend Preview step conditions are tested in .github/scripts/test.
+      - ".github/workflows/react-cloudflare-pages.yml"
       - ".github/smart-testing/**"
       - "scripts/dev/**"
       - "metadata-service/gms-lite/bin/**"
