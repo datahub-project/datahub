@@ -957,6 +957,7 @@ redshift = [
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
+    "tenacity>=8.0.1,<9.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -969,6 +970,7 @@ redshift-slim = [
     "sqlalchemy-redshift>=1.0.0,<2.0.0",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
+    "tenacity>=8.0.1,<9.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 

@@ -1437,6 +1437,7 @@ redshift = [
     { name = "sqlalchemy-redshift" },
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
+    { name = "tenacity" },
     { name = "wcmatch" },
 ]
 redshift-slim = [
@@ -1448,6 +1449,7 @@ redshift-slim = [
     { name = "sqlalchemy-redshift" },
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
+    { name = "tenacity" },
     { name = "wcmatch" },
 ]
 s3 = [
@@ -2918,6 +2920,8 @@ requires-dist = [
     { name = "tenacity", marker = "extra == 'montecarlo'", specifier = ">=8.0.1,!=8.4.0,<9.0.0" },
     { name = "tenacity", marker = "extra == 'omni'", specifier = ">=8.0.1,<9.0.0" },
     { name = "tenacity", marker = "extra == 'presto-on-hive'", specifier = ">=8.0.1,<9.0.0" },
+    { name = "tenacity", marker = "extra == 'redshift'", specifier = ">=8.0.1,<9.0.0" },
+    { name = "tenacity", marker = "extra == 'redshift-slim'", specifier = ">=8.0.1,<9.0.0" },
     { name = "tenacity", marker = "extra == 'slack'", specifier = ">=8.0.1,<9.0.0" },
     { name = "tenacity", marker = "extra == 'snowflake'", specifier = ">=8.0.1,<9.0.0" },
     { name = "tenacity", marker = "extra == 'snowflake-queries'", specifier = ">=8.0.1,<9.0.0" },

@@ -296,6 +296,7 @@ redshift_common = {
     "sqlalchemy-redshift>=1.0.0,<2.0.0",
     "GeoAlchemy2<0.19.0",
     "redshift-connector>=2.1.14,<3.0.0",
+    "tenacity>=8.0.1,<9.0.0",
     *path_spec_common,
 }
 

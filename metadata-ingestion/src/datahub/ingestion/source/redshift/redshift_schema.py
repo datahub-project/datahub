@@ -2,7 +2,19 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 import redshift_connector
 
@@ -12,9 +24,11 @@ from datahub.ingestion.source.redshift.query import (
     RedshiftProvisionedQuery,
     RedshiftServerlessQuery,
 )
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.sql.sql_generic import BaseColumn, BaseTable
 from datahub.metadata.com.linkedin.pegasus2avro.schema import SchemaField
 from datahub.sql_parsing.sqlglot_lineage import SqlParsingResult
+from datahub.utilities.file_backed_collections import FileBackedList
 from datahub.utilities.hive_schema_to_avro import get_schema_fields_for_hive_column
 from datahub.utilities.perf_timer import PerfTimer
 
@@ -279,6 +293,95 @@ def is_shared_database(db: Optional[RedshiftDatabase]) -> bool:
     return db is not None and db.is_shared_database()
 
 
+T = TypeVar("T")
+R = TypeVar("R")
+
+Row = Sequence[Any]
+
+
+def _fetch_all(cursor: redshift_connector.Cursor) -> Tuple[List[str], List[Row]]:
+    field_names = [i[0] for i in cursor.description]
+    return field_names, list(cursor.fetchall())
+
+
+def drain_rows(
+    cursor: redshift_connector.Cursor,
+    convert: Callable[[List[str], Row], Optional[R]],
+) -> FileBackedList[R]:
+    """Read every row of a query result into a disk-backed list, skipping rows that
+    `convert` maps to None.
+
+    Reading the whole result before anything processes it releases the cursor
+    quickly (callers parse SQL per row, which is slow, and Redshift can time out a
+    cursor held open that long), keeps memory bounded for large query histories,
+    and lets a failed query be retried without handing callers duplicate rows.
+    The caller must close the returned list.
+    """
+    field_names = [i[0] for i in cursor.description]
+    rows = FileBackedList[R]()
+    try:
+        batch = cursor.fetchmany()
+        while batch:
+            for row in batch:
+                item = convert(field_names, row)
+                if item is not None:
+                    rows.append(item)
+            batch = cursor.fetchmany()
+    except BaseException:
+        rows.close()
+        raise
+    return rows
+
+
+def _to_lineage_row(field_names: List[str], row: Row) -> LineageRow:
+    def get(name: str) -> Any:
+        return row[field_names.index(name)] if name in field_names else None
+
+    ddl = get("ddl")
+    session_id = get("session_id")
+    return LineageRow(
+        source_schema=get("source_schema"),
+        source_table=get("source_table"),
+        target_schema=get("target_schema"),
+        target_table=get("target_table"),
+        ddl=unescape_stl_query_text(ddl) if "ddl" in field_names else None,
+        filename=get("filename"),
+        timestamp=get("timestamp"),
+        session_id=_stringy(session_id) if "session_id" in field_names else None,
+    )
+
+
+def _to_temp_table_row(field_names: List[str], row: Row) -> Optional[TempTableRow]:
+    # Skipping rows with no session_id
+    session_id = _stringy(row[field_names.index("session_id")])
+    if session_id is None:
+        return None
+    return TempTableRow(
+        transaction_id=row[field_names.index("transaction_id")],
+        session_id=session_id,
+        # See https://docs.aws.amazon.com/redshift/latest/dg/r_STL_QUERYTEXT.html
+        # for why we need to replace the \n with a newline.
+        query_text=row[field_names.index("query_text")].replace(r"\n", "\n"),
+        create_command=row[field_names.index("create_command")],
+        start_time=row[field_names.index("start_time")],
+        urn=None,
+    )
+
+
+def _to_alter_table_row(field_names: List[str], row: Row) -> Optional[AlterTableRow]:
+    session_id = _stringy(row[field_names.index("session_id")])
+    if session_id is None:
+        return None
+    return AlterTableRow(
+        transaction_id=row[field_names.index("transaction_id")],
+        session_id=session_id,
+        # See https://docs.aws.amazon.com/redshift/latest/dg/r_STL_QUERYTEXT.html
+        # for why we need to replace the \n with a newline.
+        query_text=row[field_names.index("query_text")].replace(r"\n", "\n"),
+        start_time=row[field_names.index("start_time")],
+    )
+
+
 # this is a class to be a proxy to query Redshift
 class RedshiftDataDictionary:
     def __init__(self, is_serverless):
@@ -311,26 +414,53 @@ class RedshiftDataDictionary:
         return cursor
 
     @staticmethod
-    def get_databases(conn: redshift_connector.Connection) -> List[str]:
-        cursor = RedshiftDataDictionary.get_query_result(
-            conn,
-            RedshiftCommonQuery.list_databases,
-        )
+    def run_query(
+        conn: redshift_connector.Connection,
+        query: str,
+        read: Callable[[redshift_connector.Cursor], T],
+        parameters: Optional[Tuple[str, ...]] = None,
+        retry: Optional[RedshiftQueryRetry] = None,
+    ) -> T:
+        """Run `query` and `read` its result. With `retry`, both run again when
+        the query fails with a retryable error, so `read` must consume the cursor
+        fully and build its result from scratch on each call."""
 
-        dbs = cursor.fetchall()
+        def attempt() -> T:
+            if parameters is None:
+                cursor = RedshiftDataDictionary.get_query_result(conn, query)
+            else:
+                cursor = RedshiftDataDictionary.get_query_result(
+                    conn, query, parameters
+                )
+            return read(cursor)
+
+        if retry is None:
+            return attempt()
+        return retry.call(attempt)
+
+    @staticmethod
+    def get_databases(
+        conn: redshift_connector.Connection,
+        retry: Optional[RedshiftQueryRetry] = None,
+    ) -> List[str]:
+        _, dbs = RedshiftDataDictionary.run_query(
+            conn, RedshiftCommonQuery.list_databases, read=_fetch_all, retry=retry
+        )
 
         return [db[0] for db in dbs]
 
     @staticmethod
     def get_database_details(
-        conn: redshift_connector.Connection, database: str
+        conn: redshift_connector.Connection,
+        database: str,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Optional[RedshiftDatabase]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        row = RedshiftDataDictionary.run_query(
             conn,
             RedshiftCommonQuery.get_database_details(database),
+            read=lambda cursor: cursor.fetchone(),
+            retry=retry,
         )
-
-        row = cursor.fetchone()
         if row is None:
             return None
         return RedshiftDatabase(
@@ -344,16 +474,16 @@ class RedshiftDataDictionary:
         conn: redshift_connector.Connection,
         database: str,
         extract_ownership: bool = False,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> List[RedshiftSchema]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        field_names, schemas = RedshiftDataDictionary.run_query(
             conn,
             RedshiftCommonQuery.list_schemas(
                 database, extract_ownership=extract_ownership
             ),
+            read=_fetch_all,
+            retry=retry,
         )
-
-        schemas = cursor.fetchall()
-        field_names = [i[0] for i in cursor.description]
 
         return [
             RedshiftSchema(
@@ -371,14 +501,16 @@ class RedshiftDataDictionary:
     def enrich_tables(
         self,
         conn: redshift_connector.Connection,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Dict[str, Dict[str, RedshiftExtraTableMeta]]:
         # Warning: This table enrichment will not return anything for
         # external tables (spectrum) and for tables that have never been queried / written to.
-        cur = RedshiftDataDictionary.get_query_result(
-            conn, self.queries.additional_table_metadata_query()
+        field_names, db_table_metadata = RedshiftDataDictionary.run_query(
+            conn,
+            self.queries.additional_table_metadata_query(),
+            read=_fetch_all,
+            retry=retry,
         )
-        field_names = [i[0] for i in cur.description]
-        db_table_metadata = cur.fetchall()
 
         table_enrich: Dict[str, Dict[str, RedshiftExtraTableMeta]] = {}
         for meta in db_table_metadata:
@@ -410,6 +542,7 @@ class RedshiftDataDictionary:
         is_shared_database: bool = False,
         extract_ownership: bool = False,
         enrich: bool = True,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Tuple[Dict[str, List[RedshiftTable]], Dict[str, List[RedshiftView]]]:
         """`enrich=False` skips enrich_tables (svv_table_info joined to
         stl_insert), leaving size, row count and last-altered unset."""
@@ -418,9 +551,9 @@ class RedshiftDataDictionary:
 
         # This query needs to run separately as we can't join with the main query because it works with
         # driver only functions.
-        enriched_tables = self.enrich_tables(conn) if enrich else None
+        enriched_tables = self.enrich_tables(conn, retry=retry) if enrich else None
 
-        cur = RedshiftDataDictionary.get_query_result(
+        field_names, db_tables = RedshiftDataDictionary.run_query(
             conn,
             RedshiftCommonQuery.list_tables(
                 database=database,
@@ -428,9 +561,9 @@ class RedshiftDataDictionary:
                 is_shared_database=is_shared_database,
                 extract_ownership=extract_ownership,
             ),
+            read=_fetch_all,
+            retry=retry,
         )
-        field_names = [i[0] for i in cur.description]
-        db_tables = cur.fetchall()
         logger.info(f"Fetched {len(db_tables)} tables/views from Redshift")
 
         for table in db_tables:
@@ -586,163 +719,99 @@ class RedshiftDataDictionary:
         database: str,
         schema: RedshiftSchema,
         is_shared_database: bool = False,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Dict[str, List[RedshiftColumn]]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        def read(cursor: redshift_connector.Cursor) -> Dict[str, List[RedshiftColumn]]:
+            table_columns: Dict[str, List[RedshiftColumn]] = {}
+
+            field_names = [i[0] for i in cursor.description]
+            columns = cursor.fetchmany()
+            while columns:
+                for column in columns:
+                    table = column[field_names.index("table_name")]
+                    if table not in table_columns:
+                        table_columns.setdefault(table, [])
+
+                    table_columns[table].append(
+                        RedshiftColumn(
+                            name=column[field_names.index("name")],
+                            ordinal_position=column[field_names.index("attnum")],
+                            data_type=str(column[field_names.index("type")]).upper(),
+                            comment=column[field_names.index("comment")],
+                            is_nullable=not column[field_names.index("notnull")],
+                            default=column[field_names.index("default")],
+                            dist_key=column[field_names.index("distkey")],
+                            sort_key=column[field_names.index("sortkey")],
+                            encode=column[field_names.index("encode")],
+                        )
+                    )
+                columns = cursor.fetchmany()
+            return table_columns
+
+        return RedshiftDataDictionary.run_query(
             conn,
             RedshiftCommonQuery.list_columns(
                 database_name=database,
                 schema_name=schema.name,
                 is_shared_database=is_shared_database,
             ),
+            read=read,
+            retry=retry,
         )
 
-        table_columns: Dict[str, List[RedshiftColumn]] = {}
-
-        field_names = [i[0] for i in cursor.description]
-        columns = cursor.fetchmany()
-        while columns:
-            for column in columns:
-                table = column[field_names.index("table_name")]
-                if table not in table_columns:
-                    table_columns.setdefault(table, [])
-
-                column = RedshiftColumn(
-                    name=column[field_names.index("name")],
-                    ordinal_position=column[field_names.index("attnum")],
-                    data_type=str(column[field_names.index("type")]).upper(),
-                    comment=column[field_names.index("comment")],
-                    is_nullable=not column[field_names.index("notnull")],
-                    default=column[field_names.index("default")],
-                    dist_key=column[field_names.index("distkey")],
-                    sort_key=column[field_names.index("sortkey")],
-                    encode=column[field_names.index("encode")],
-                )
-                table_columns[table].append(column)
-            columns = cursor.fetchmany()
-
-        return table_columns
+    @staticmethod
+    def _iter_drained(
+        conn: redshift_connector.Connection,
+        query: str,
+        convert: Callable[[List[str], Row], Optional[R]],
+        retry: Optional[RedshiftQueryRetry],
+    ) -> Iterator[R]:
+        rows = RedshiftDataDictionary.run_query(
+            conn, query, read=lambda cursor: drain_rows(cursor, convert), retry=retry
+        )
+        with rows:
+            yield from rows
 
     @staticmethod
     def get_lineage_rows(
         conn: redshift_connector.Connection,
         query: str,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Iterable[LineageRow]:
-        cursor = RedshiftDataDictionary.get_query_result(conn=conn, query=query)
-        field_names = [i[0] for i in cursor.description]
-
-        rows = cursor.fetchmany()
-        while rows:
-            for row in rows:
-                yield LineageRow(
-                    source_schema=(
-                        row[field_names.index("source_schema")]
-                        if "source_schema" in field_names
-                        else None
-                    ),
-                    source_table=(
-                        row[field_names.index("source_table")]
-                        if "source_table" in field_names
-                        else None
-                    ),
-                    target_schema=(
-                        row[field_names.index("target_schema")]
-                        if "target_schema" in field_names
-                        else None
-                    ),
-                    target_table=(
-                        row[field_names.index("target_table")]
-                        if "target_table" in field_names
-                        else None
-                    ),
-                    ddl=(
-                        unescape_stl_query_text(row[field_names.index("ddl")])
-                        if "ddl" in field_names
-                        else None
-                    ),
-                    filename=(
-                        row[field_names.index("filename")]
-                        if "filename" in field_names
-                        else None
-                    ),
-                    timestamp=(
-                        row[field_names.index("timestamp")]
-                        if "timestamp" in field_names
-                        else None
-                    ),
-                    session_id=(
-                        _stringy(row[field_names.index("session_id")])
-                        if "session_id" in field_names
-                        else None
-                    ),
-                )
-            rows = cursor.fetchmany()
+        return RedshiftDataDictionary._iter_drained(conn, query, _to_lineage_row, retry)
 
     @staticmethod
     def get_temporary_rows(
         conn: redshift_connector.Connection,
         query: str,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Iterable[TempTableRow]:
-        cursor = RedshiftDataDictionary.get_query_result(conn=conn, query=query)
-
-        field_names = [i[0] for i in cursor.description]
-
-        rows = cursor.fetchmany()
-        while rows:
-            for row in rows:
-                # Skipping roews with no session_id
-                session_id = _stringy(row[field_names.index("session_id")])
-                if session_id is None:
-                    continue
-                yield TempTableRow(
-                    transaction_id=row[field_names.index("transaction_id")],
-                    session_id=session_id,
-                    # See https://docs.aws.amazon.com/redshift/latest/dg/r_STL_QUERYTEXT.html
-                    # for why we need to replace the \n with a newline.
-                    query_text=row[field_names.index("query_text")].replace(
-                        r"\n", "\n"
-                    ),
-                    create_command=row[field_names.index("create_command")],
-                    start_time=row[field_names.index("start_time")],
-                    urn=None,
-                )
-            rows = cursor.fetchmany()
+        return RedshiftDataDictionary._iter_drained(
+            conn, query, _to_temp_table_row, retry
+        )
 
     @staticmethod
     def get_alter_table_commands(
         conn: redshift_connector.Connection,
         query: str,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Iterable[AlterTableRow]:
-        # TODO: unify this with get_temporary_rows
-        cursor = RedshiftDataDictionary.get_query_result(conn, query)
-
-        field_names = [i[0] for i in cursor.description]
-
-        rows = cursor.fetchmany()
-        while rows:
-            for row in rows:
-                session_id = _stringy(row[field_names.index("session_id")])
-                if session_id is None:
-                    continue
-                yield AlterTableRow(
-                    transaction_id=row[field_names.index("transaction_id")],
-                    session_id=session_id,
-                    # See https://docs.aws.amazon.com/redshift/latest/dg/r_STL_QUERYTEXT.html
-                    # for why we need to replace the \n with a newline.
-                    query_text=row[field_names.index("query_text")].replace(
-                        r"\n", "\n"
-                    ),
-                    start_time=row[field_names.index("start_time")],
-                )
-            rows = cursor.fetchmany()
+        return RedshiftDataDictionary._iter_drained(
+            conn, query, _to_alter_table_row, retry
+        )
 
     @staticmethod
     def get_outbound_datashares(
         conn: redshift_connector.Connection,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Iterable[OutboundDatashare]:
-        cursor = RedshiftDataDictionary.get_query_result(
-            conn=conn, query=RedshiftCommonQuery.list_outbound_datashares()
+        _, items = RedshiftDataDictionary.run_query(
+            conn,
+            RedshiftCommonQuery.list_outbound_datashares(),
+            read=_fetch_all,
+            retry=retry,
         )
-        for item in cursor.fetchall():
+        for item in items:
             yield OutboundDatashare(
                 share_name=item[1],
                 producer_namespace=item[2],
@@ -755,12 +824,14 @@ class RedshiftDataDictionary:
     def get_inbound_datashare(
         conn: redshift_connector.Connection,
         database: str,
+        retry: Optional[RedshiftQueryRetry] = None,
     ) -> Optional[InboundDatashare]:
-        cursor = RedshiftDataDictionary.get_query_result(
-            conn=conn,
-            query=RedshiftCommonQuery.get_inbound_datashare(database),
+        item = RedshiftDataDictionary.run_query(
+            conn,
+            RedshiftCommonQuery.get_inbound_datashare(database),
+            read=lambda cursor: cursor.fetchone(),
+            retry=retry,
         )
-        item = cursor.fetchone()
         if item:
             return InboundDatashare(
                 share_name=item[1],
