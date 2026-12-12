@@ -318,7 +318,12 @@ public class OpenLineageToDataHub {
     }
     // Resolve the per-connection detail once; both platform_instance and env key off it.
     ConnectionInstanceDetail connectionDetail =
-        connectionKey == null ? null : mappingConfig.getConnectionInstanceMap().get(connectionKey);
+        connectionKey == null
+            ? null
+            : findConnection(
+                mappingConfig.getConnectionInstanceMap(),
+                connectionKey,
+                mappingConfig.isLowerCaseDatasetUrns());
     if (!mappingConfig.getConnectionInstanceMap().isEmpty()) {
       // Surface every connection-key lookup so a configured `connections` entry that never matches
       // an emitted namespace (trailing slash, omitted port, sqlserver:// vs mssql, case when
@@ -1214,6 +1219,25 @@ public class OpenLineageToDataHub {
     if (parentRunUrn != null && !parentRunUrn.equals(dpiUrn)) {
       dataProcessInstanceRelationships.setParentInstance(parentRunUrn);
     }
+  }
+
+  /**
+   * The lookup key is lowercased with the URNs, but configured keys are taken as written, so a
+   * mixed-case entry such as a Snowflake account would never match. Fall back to comparing the
+   * configured keys lowercased too.
+   */
+  @Nullable
+  private static ConnectionInstanceDetail findConnection(
+      Map<String, ConnectionInstanceDetail> connections, String key, boolean lowerCase) {
+    ConnectionInstanceDetail exact = connections.get(key);
+    if (exact != null || !lowerCase) {
+      return exact;
+    }
+    return connections.entrySet().stream()
+        .filter(entry -> entry.getKey().toLowerCase().equals(key))
+        .map(Map.Entry::getValue)
+        .findFirst()
+        .orElse(null);
   }
 
   private static Urn dataProcessInstanceUrn(UUID runId) {
