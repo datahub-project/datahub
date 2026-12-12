@@ -91,7 +91,9 @@ SEED_DATA = re.compile(rf"^{TESTS_DIR}/([^/]+)/fixtures/data\.json$")
 # featureName -> specs (relative to the tests dir) outside tests/<featureName>/ that
 # seed from it. check_playwright_p0.py fails on any spec seeding from another
 # directory without an entry here.
-SEED_BORROWERS: dict[str, tuple[str, ...]] = {}
+SEED_BORROWERS: dict[str, tuple[str, ...]] = {
+    "catalog-matrix": ("search/type-filter-subtype-search.spec.ts",),
+}
 
 P0_TAG = "p0"  # Playwright's JSON reporter lists tags without their leading '@'
 
