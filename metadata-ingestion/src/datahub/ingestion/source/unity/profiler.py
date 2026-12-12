@@ -1,11 +1,12 @@
 import concurrent.futures
 import logging
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional
 
 from databricks.sdk.service.catalog import DataSourceFormat
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -24,6 +25,11 @@ from datahub.ingestion.source.unity.connection import (
 )
 from datahub.ingestion.source.unity.proxy_types import Table, TableReference
 from datahub.ingestion.source.unity.report import UnityCatalogReport
+
+if TYPE_CHECKING:
+    from datahub.ingestion.source.sqlalchemy_profiler.sqlalchemy_profiler import (
+        SQLAlchemyProfiler,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +56,7 @@ class UnityCatalogSQLGenericTable(BaseTable):
 
 
 class UnityCatalogProfiler(GenericProfiler):
+    config: UnityCatalogSourceConfig
     profiling_config: UnityCatalogSQLAlchemyProfilerConfig
     report: UnityCatalogReport
 
@@ -109,11 +116,51 @@ class UnityCatalogProfiler(GenericProfiler):
         if len(profile_requests) == 0:
             return
 
-        yield from self.generate_profile_workunits(
-            profile_requests,
-            max_workers=self.config.profiling.max_workers,
+        requests_by_catalog: Dict[str, List[TableProfilerRequest]] = defaultdict(list)
+        for request in profile_requests:
+            assert isinstance(request.table, UnityCatalogSQLGenericTable)
+            requests_by_catalog[request.table.ref.catalog].append(request)
+
+        for catalog, catalog_requests in requests_by_catalog.items():
+            yield from self.generate_profile_workunits(
+                catalog_requests,
+                max_workers=self.config.profiling.max_workers,
+                db_name=catalog,
+                platform=self.platform,
+                profiler_args=self.get_profile_args(),
+            )
+
+    def get_profiler_instance(
+        self, db_name: Optional[str] = None
+    ) -> "SQLAlchemyProfiler":
+        from datahub.ingestion.source.sqlalchemy_profiler.sqlalchemy_profiler import (
+            SQLAlchemyProfiler,
+        )
+
+        logger.debug(
+            f"Getting profiler instance from {self.platform} for catalog {db_name}"
+        )
+        # Pass db_name so ?catalog=<db_name> is set on the SQLAlchemy URL and
+        # DatabricksDialect.catalog is populated; otherwise get_columns() calls
+        # cursor.columns(catalog_name=None, ...) which scans every catalog in
+        # the metastore, including unreachable foreign catalogs.
+        url = self.config.get_sql_alchemy_url(database=db_name)
+
+        logger.debug(f"sql_alchemy_url={url}")
+
+        engine = create_engine(url, **self.config.options)
+        with engine.connect() as conn:
+            inspector = inspect(conn)
+
+        logger.info(
+            f"Using SQLAlchemyProfiler for profiling (platform: {self.platform})"
+        )
+        return SQLAlchemyProfiler(
+            conn=inspector.bind,
+            report=self.report,
+            config=self.profiling_config,
             platform=self.platform,
-            profiler_args=self.get_profile_args(),
+            env=self.config.env,
         )
 
     def get_dataset_name(self, table_name: str, schema_name: str, db_name: str) -> str:
