@@ -109,7 +109,7 @@ def test_extract_emits_one_chart_per_visual_with_type_and_lineage():
     assert kpi is not None
     assert kpi.type == ChartTypeClass.TABLE  # KPIVisual falls back to TABLE
     assert kpi.title == "Total Revenue"
-    assert kpi.inputs == [DS_URN]
+    assert [e.destinationUrn for e in kpi.inputEdges or []] == [DS_URN]
     assert kpi.customProperties["quicksightVisualType"] == "KPIVisual"
 
     line = _chart_info(workunits, "dash-1_v2")
@@ -166,6 +166,7 @@ def test_visual_without_dataset_identifier_has_no_inputs():
     info = _chart_info(workunits, "dash-1_v1")
     assert info is not None
     assert not info.inputs
+    assert not info.inputEdges
 
 
 def test_subtype_carries_raw_visual_type():

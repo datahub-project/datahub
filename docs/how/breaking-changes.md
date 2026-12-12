@@ -15,6 +15,18 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Python SDK: `Chart` writes input datasets as `inputEdges`; `Dashboard` reads its deprecated fields ([#21896](https://github.com/datahub-project/datahub/pull/21896))
+
+**Affected:** code and ingestion sources that build a chart with the Python SDK v2 `Chart` and set its input datasets (`input_datasets=`, `set_input_datasets`, `add_input_dataset`, `remove_input_dataset`), and anything that reads the emitted `chartInfo` aspect directly.
+
+**Now:** these write `chartInfo.inputEdges` and clear the deprecated `chartInfo.inputs`. `Chart.input_datasets` reads both fields, `inputEdges` first. Lineage in DataHub is the same: the server records both fields as the same `Consumes` relationship. Connectors built on the SDK `Chart` (Looker, QuickSight, Cube, ThoughtSpot, Omni) now emit `inputEdges` too.
+
+The deprecated GraphQL field `ChartInfo.inputs` is built only from `chartInfo.inputs`, so it is now empty for these charts; the UI does not use it.
+
+`Dashboard` already wrote `datasetEdges` and `chartEdges`. Now `Dashboard.input_datasets` and `Dashboard.charts` also read the deprecated `dashboardInfo.datasets` and `dashboardInfo.charts`, and the setters (`set_`, `add_`, `remove_`) move those entries into the edges and empty the deprecated fields. Before, a dashboard loaded from DataHub with only the deprecated fields read back empty, and removing an entry stored there did not remove its lineage.
+
+**Action:** none, unless you read `chartInfo.inputs` (or the GraphQL `ChartInfo.inputs` field) yourself; read `inputEdges`, or the chart's `Consumes` relationships, instead.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

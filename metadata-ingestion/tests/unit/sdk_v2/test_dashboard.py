@@ -1,13 +1,19 @@
 import pathlib
 import re
 from datetime import datetime
+from typing import Callable, List
 from unittest import mock
 
 import pytest
 
 from datahub.emitter import mce_builder
 from datahub.errors import ItemNotFoundError
-from datahub.metadata.schema_classes import AuditStampClass
+from datahub.metadata.schema_classes import (
+    AuditStampClass,
+    ChangeAuditStampsClass,
+    DashboardInfoClass,
+    EdgeClass,
+)
 from datahub.metadata.urns import (
     ChartUrn,
     CorpUserUrn,
@@ -520,3 +526,112 @@ def test_dashboard_upstream_metrics_golden() -> None:
     )
 
     assert_entity_golden(d, _GOLDEN_DIR / "test_dashboard_upstream_metrics_golden.json")
+
+
+_D_A = DatasetUrn(platform="snowflake", name="a")
+_D_B = DatasetUrn(platform="snowflake", name="b")
+_C_A = ChartUrn("looker", "a")
+_C_B = ChartUrn("looker", "b")
+
+# (property, edges field, deprecated field, remove method, urn a, urn b)
+_EDGE_LISTS = [
+    pytest.param(
+        "input_datasets",
+        "datasetEdges",
+        "datasets",
+        Dashboard.remove_input_dataset,
+        _D_A,
+        _D_B,
+        id="datasets",
+    ),
+    pytest.param(
+        "charts",
+        "chartEdges",
+        "charts",
+        Dashboard.remove_chart,
+        _C_A,
+        _C_B,
+        id="charts",
+    ),
+]
+
+
+def _dashboard_from_info(
+    edges_field: str, legacy_field: str, edges: List[Urn], legacy: List[Urn]
+) -> Dashboard:
+    info = DashboardInfoClass(
+        title="t", description="", lastModified=ChangeAuditStampsClass()
+    )
+    setattr(info, edges_field, [EdgeClass(destinationUrn=str(u)) for u in edges])
+    setattr(info, legacy_field, [str(u) for u in legacy])
+    return Dashboard._new_from_graph(
+        DashboardUrn("looker", "graph_dashboard"), {"dashboardInfo": info}
+    )
+
+
+def _edge_urns(dashboard: Dashboard, edges_field: str) -> List[str]:
+    edges = getattr(dashboard._ensure_dashboard_props(), edges_field) or []
+    return [e.destinationUrn for e in edges]
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_read_merges_legacy_field_and_edges(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[b], legacy=[a, b])
+    assert getattr(d, prop) == [b, a]
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_remove_item_stored_only_in_legacy_field(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[], legacy=[a, b])
+    remove(d, a)
+    assert getattr(d._ensure_dashboard_props(), legacy_field) == []
+    assert _edge_urns(d, edges_field) == [str(b)]
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_set_empty_clears_both_fields(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[b], legacy=[a])
+    getattr(d, f"set_{prop}")([])
+    assert getattr(d._ensure_dashboard_props(), legacy_field) == []
+    assert _edge_urns(d, edges_field) == []
+    assert getattr(d, prop) == []
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_add_migrates_legacy_field_and_keeps_stamps(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[b], legacy=[a])
+    stamp = AuditStampClass(time=1_700_000_000_000, actor="urn:li:corpuser:alice")
+    getattr(d._ensure_dashboard_props(), edges_field)[0].created = stamp
+    add = d.add_input_dataset if prop == "input_datasets" else d.add_chart
+    add(str(a))
+    assert getattr(d._ensure_dashboard_props(), legacy_field) == []
+    assert _edge_urns(d, edges_field) == [str(b), str(a)]
+    assert getattr(d._ensure_dashboard_props(), edges_field)[0].created == stamp

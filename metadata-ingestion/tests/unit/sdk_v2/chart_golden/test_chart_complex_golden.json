@@ -36,9 +36,9 @@
                 }
             },
             "chartUrl": "https://looker.example.com/charts/123",
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_table2,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_table2,PROD)"
                 }
             ],
             "type": "BAR",

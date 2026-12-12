@@ -802,7 +802,7 @@ class TestIndependentLooks:
             "urn:li:chart:(looker,dashboard_elements.looks_l-2)"
         ][0]
         assert chart.chartUrl == f"{BASE_URL}/looks/l-2"
-        assert chart.inputs == [
+        assert [e.destinationUrn for e in chart.inputEdges or []] == [
             "urn:li:dataset:(urn:li:dataPlatform:looker,sales.explore.orders,PROD)"
         ]
         assert "l-4" in list(source.reporter.filtered_looks)

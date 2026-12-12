@@ -412,9 +412,8 @@ def test_dashboard_tiles_reference_topics() -> None:
     assert chart_info_events, "No chartInfo aspects emitted"
 
     def _extract_input_urns(aspect: dict) -> set:
-        """ChartInfoClass.inputs serializes as [{"string": "urn:..."}, ...] via avro."""
-        raw = aspect.get("inputs") or []
-        return {item["string"] if isinstance(item, dict) else item for item in raw}
+        """ChartInfoClass.inputEdges serializes as [{"destinationUrn": "urn:..."}]."""
+        return {edge["destinationUrn"] for edge in aspect.get("inputEdges") or []}
 
     tile_revenue = next(
         (e for e in chart_info_events if "tile-revenue" in e["entityUrn"]), None

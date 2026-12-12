@@ -925,9 +925,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
                 }
             ],
             "type": "BAR"
@@ -1138,9 +1138,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
                 }
             ],
             "type": "TABLE"
@@ -1562,9 +1562,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-revenue,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-revenue,PROD)"
                 }
             ],
             "type": "BAR"
@@ -1765,9 +1765,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
                 }
             ],
             "type": "TABLE"
@@ -1859,9 +1859,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:quicksight,123456789012.dataset-orders,PROD)"
                 }
             ],
             "type": "BAR"
