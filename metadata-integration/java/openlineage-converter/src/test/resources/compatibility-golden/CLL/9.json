@@ -57,22 +57,6 @@
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127de-fd25-7707-bfa4-3ec02693a531",
-  "aspectName" : "dataProcessInstanceInput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "inputs" : [ ]
-  }
-}, {
-  "entityType" : "dataProcessInstance",
-  "entityUrn" : "urn:li:dataProcessInstance:019127de-fd25-7707-bfa4-3ec02693a531",
-  "aspectName" : "dataProcessInstanceOutput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "outputs" : [ ]
-  }
-}, {
-  "entityType" : "dataProcessInstance",
-  "entityUrn" : "urn:li:dataProcessInstance:019127de-fd25-7707-bfa4-3ec02693a531",
   "aspectName" : "dataProcessInstanceProperties",
   "changeType" : "PATCH",
   "aspect" : [ {
@@ -104,9 +88,10 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127de-fd25-7707-bfa4-3ec02693a531",
   "aspectName" : "dataProcessInstanceRelationships",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(spark,open_lineage_integration_create_table,testColumnLevelLineage),open_lineage_integration_create_table)",
-    "upstreamInstances" : [ ]
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/parentTemplate",
+    "value" : "urn:li:dataJob:(urn:li:dataFlow:(spark,open_lineage_integration_create_table,testColumnLevelLineage),open_lineage_integration_create_table)"
+  } ]
 } ]

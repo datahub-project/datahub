@@ -145,18 +145,12 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:0192963f-c099-7dff-8d04-a90a16c16859",
   "aspectName" : "dataProcessInstanceInput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "inputs" : [ "urn:li:dataset:(urn:li:dataPlatform:bigquery,bigquery-public-data.samples.shakespeare,PROD)" ]
-  }
-}, {
-  "entityType" : "dataProcessInstance",
-  "entityUrn" : "urn:li:dataProcessInstance:0192963f-c099-7dff-8d04-a90a16c16859",
-  "aspectName" : "dataProcessInstanceOutput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "outputs" : [ ]
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/inputs/urn:li:dataset:(urn:li:dataPlatform:bigquery,bigquery-public-data.samples.shakespeare,PROD)",
+    "value" : "urn:li:dataset:(urn:li:dataPlatform:bigquery,bigquery-public-data.samples.shakespeare,PROD)"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:0192963f-c099-7dff-8d04-a90a16c16859",
@@ -187,10 +181,14 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:0192963f-c099-7dff-8d04-a90a16c16859",
   "aspectName" : "dataProcessInstanceRelationships",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(spark,shakespeare_on_spark,default),shakespeare_on_spark.adaptive_spark_plan)",
-    "upstreamInstances" : [ ],
-    "parentInstance" : "urn:li:dataProcessInstance:0192963f-929e-731b-a075-9bb14bf41d38"
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/parentTemplate",
+    "value" : "urn:li:dataJob:(urn:li:dataFlow:(spark,shakespeare_on_spark,default),shakespeare_on_spark.adaptive_spark_plan)"
+  }, {
+    "op" : "add",
+    "path" : "/parentInstance",
+    "value" : "urn:li:dataProcessInstance:0192963f-929e-731b-a075-9bb14bf41d38"
+  } ]
 } ]

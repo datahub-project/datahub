@@ -110,22 +110,6 @@
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7361-b2db-2d87f2713657",
-  "aspectName" : "dataProcessInstanceInput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "inputs" : [ ]
-  }
-}, {
-  "entityType" : "dataProcessInstance",
-  "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7361-b2db-2d87f2713657",
-  "aspectName" : "dataProcessInstanceOutput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "outputs" : [ ]
-  }
-}, {
-  "entityType" : "dataProcessInstance",
-  "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7361-b2db-2d87f2713657",
   "aspectName" : "dataProcessInstanceProperties",
   "changeType" : "PATCH",
   "aspect" : [ {
@@ -161,10 +145,14 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936898-5bd1-7361-b2db-2d87f2713657",
   "aspectName" : "dataProcessInstanceRelationships",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,gcs_hook,airflow),gcs_hook.download_to_file)",
-    "upstreamInstances" : [ ],
-    "parentInstance" : "urn:li:dataProcessInstance:01936898-5bd1-70bf-9ca2-4953116e45e1"
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/parentTemplate",
+    "value" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,gcs_hook,airflow),gcs_hook.download_to_file)"
+  }, {
+    "op" : "add",
+    "path" : "/parentInstance",
+    "value" : "urn:li:dataProcessInstance:01936898-5bd1-70bf-9ca2-4953116e45e1"
+  } ]
 } ]
