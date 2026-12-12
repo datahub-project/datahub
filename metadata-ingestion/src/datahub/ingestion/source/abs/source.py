@@ -33,11 +33,13 @@ from datahub.ingestion.api.decorators import (
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.abs.config import DataLakeSourceConfig, PathSpec
 from datahub.ingestion.source.abs.report import DataLakeSourceReport
+from datahub.ingestion.source.azure.abs_blob_location import decoded_blob_https_uri
 from datahub.ingestion.source.azure.abs_folder_utils import (
     get_abs_properties,
     get_abs_tags,
     list_folders,
 )
+from datahub.ingestion.source.azure.abs_object_lister import AbsObjectLister
 from datahub.ingestion.source.azure.abs_utils import (
     get_container_name,
     get_container_relative_path,
@@ -48,6 +50,15 @@ from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
+    FileObjectEmitter,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    unstructured_workunits,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.state import (
+    CatalogedFileKeeper,
 )
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
@@ -507,6 +518,26 @@ class ABSSource(StatefulIngestionSourceBase):
                 abs_uri.rstrip("/")
             )
 
+    def _process_unstructured(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
+        if self.source_config.azure_config is None:
+            raise ValueError("azure_config not set. Cannot browse Azure Blob Storage")
+        lister = AbsObjectLister(
+            self.source_config.azure_config.get_blob_service_client()
+        )
+        emitter = FileObjectEmitter(self.container_WU_creator, strip_abs_prefix)
+        # Table datasets are named from blob https:// URIs, so abfss:// paths
+        # are rewritten to keep one URN per file, and excludes with them so they
+        # match the listed URIs.
+        yield from unstructured_workunits(
+            path_spec,
+            lister,
+            emitter,
+            self.report,
+            CatalogedFileKeeper(self.state_provider, self.source_config.platform),
+            self.source_config.max_workers,
+            to_uri=decoded_blob_https_uri,
+        )
+
     def get_dir_to_process(
         self,
         container_name: str,
@@ -679,6 +710,10 @@ class ABSSource(StatefulIngestionSourceBase):
         with PerfTimer():
             assert self.source_config.path_specs
             for path_spec in self.source_config.path_specs:
+                if path_spec.unstructured.enabled:
+                    yield from self._process_unstructured(path_spec)
+                    if not path_spec.ingests_tables:
+                        continue
                 if path_spec.emit_folders_only:
                     yield from self._process_folders(path_spec)
                     continue

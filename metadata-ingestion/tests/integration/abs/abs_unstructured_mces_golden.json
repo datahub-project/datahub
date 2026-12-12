@@ -1,0 +1,2709 @@
+[
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "abs",
+                "env": "PROD",
+                "bucket_name": "docs-container"
+            },
+            "name": "docs-container",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:abs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "ABS container"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "abs",
+                "env": "PROD",
+                "folder_abs_path": "docs-container/filings"
+            },
+            "name": "filings",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:abs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "abs",
+                "env": "PROD",
+                "folder_abs_path": "docs-container/filings",
+                "number_of_files": "10",
+                "number_of_subfolders": "3",
+                "total_size_in_bytes": "54",
+                "files_beyond_max_depth": "1",
+                "files_matching[*10-*]": "2"
+            },
+            "name": "filings",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-K_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-K_acme_2025.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "3ebbb708-d460-431e-8d70-96f6972bd91d",
+                "etag": "3ebbb708-d460-431e-8d70-96f6972bd91d",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "10-K_acme_2025.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-K_acme_2025.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-K_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "abs",
+                "env": "PROD",
+                "folder_abs_path": "docs-container/filings/2025"
+            },
+            "name": "2025",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:abs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-K_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-K_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                },
+                {
+                    "id": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+                    "urn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-Q_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-Q_acme_2025.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "1f18fd80-c2e6-4afc-9e97-da32428c9f54",
+                "etag": "1f18fd80-c2e6-4afc-9e97-da32428c9f54",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "10-Q_acme_2025.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/2025/10-Q_acme_2025.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-Q_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-Q_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-Q_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                },
+                {
+                    "id": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f",
+                    "urn": "urn:li:container:d8bc59caa7e2da97f3ec1fa2dae80c9f"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/empty.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/empty.txt",
+                "size_in_bytes": "0",
+                "mime_type": "text/plain",
+                "version": "7706e819-c6ce-4229-a8d4-52aee79b590b",
+                "etag": "7706e819-c6ce-4229-a8d4-52aee79b590b",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "empty.txt",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/empty.txt",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/empty.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/empty.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/empty.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/file1.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/file1.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "aa58cf2b-9099-4421-b3dd-e3a723fee521",
+                "etag": "aa58cf2b-9099-4421-b3dd-e3a723fee521",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "file1.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/file1.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/file1.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/file1.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/file1.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/mail.eml,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Email",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/mail.eml",
+                "size_in_bytes": "6",
+                "mime_type": "message/rfc822",
+                "version": "0689fc91-96e5-447e-bf5b-bc8b68033ab8",
+                "etag": "0689fc91-96e5-447e-bf5b-bc8b68033ab8",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "mail.eml",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/mail.eml",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/mail.eml,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/mail.eml,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/mail.eml,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/memo.docx,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/memo.docx",
+                "size_in_bytes": "6",
+                "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "version": "147d11b1-d362-4f3d-83be-e372d3c76de1",
+                "etag": "147d11b1-d362-4f3d-83be-e372d3c76de1",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "memo.docx",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/memo.docx",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/memo.docx,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/memo.docx,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/memo.docx,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/notes#1?.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "0031cc4e-293a-4cf6-902a-1db0c9a97b0a",
+                "etag": "0031cc4e-293a-4cf6-902a-1db0c9a97b0a",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "notes#1?.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/notes#1?.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/report.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "42736b8f-f77c-44ff-8f04-6ee10d834157",
+                "etag": "42736b8f-f77c-44ff-8f04-6ee10d834157",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "report.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/report.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/scan.unknownext,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Other",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/scan.unknownext",
+                "size_in_bytes": "6",
+                "version": "d5834afc-d9cc-4267-b3f4-432f5a7eb517",
+                "etag": "d5834afc-d9cc-4267-b3f4-432f5a7eb517",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "scan.unknownext",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/scan.unknownext",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/scan.unknownext,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/scan.unknownext,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/scan.unknownext,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/\u00c9t\u00e9 2025.PDF,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/\u00c9t\u00e9 2025.PDF",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "964a9fb8-3f67-4406-8c50-0328d6e50389",
+                "etag": "964a9fb8-3f67-4406-8c50-0328d6e50389",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/"
+            },
+            "name": "\u00c9t\u00e9 2025.PDF",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/filings/\u00c9t\u00e9 2025.PDF",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/\u00c9t\u00e9 2025.PDF,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/\u00c9t\u00e9 2025.PDF,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/\u00c9t\u00e9 2025.PDF,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84",
+                    "urn": "urn:li:container:9143fad9c95dcb597a42fc70d53b1a84"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "abs",
+                "env": "PROD",
+                "folder_abs_path": "docs-container/research"
+            },
+            "name": "research",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:abs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "abs",
+                "env": "PROD",
+                "folder_abs_path": "docs-container/research",
+                "number_of_files": "11",
+                "number_of_subfolders": "0",
+                "total_size_in_bytes": "66",
+                "files_beyond_max_depth": "0",
+                "files_matching[*10-*]": "0"
+            },
+            "name": "research",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_00.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_00.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "0608e60c-14e8-4f20-8bae-8750089c3950",
+                "etag": "0608e60c-14e8-4f20-8bae-8750089c3950",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_00.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_00.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_00.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_00.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_00.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_01.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_01.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "7a1e908e-9e4d-48d1-b01d-cb02bbc35f9c",
+                "etag": "7a1e908e-9e4d-48d1-b01d-cb02bbc35f9c",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_01.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_01.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_01.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_01.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_01.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_02.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_02.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "6c663977-0313-4de8-8e86-2760e0bf1752",
+                "etag": "6c663977-0313-4de8-8e86-2760e0bf1752",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_02.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_02.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_02.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_02.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_02.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_03.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_03.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "ae2f4c8f-9439-4e9d-8860-f04968f771ff",
+                "etag": "ae2f4c8f-9439-4e9d-8860-f04968f771ff",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_03.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_03.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_03.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_03.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_03.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_04.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_04.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "5573ba57-bf4a-4a4f-9f67-b3ec443cbafc",
+                "etag": "5573ba57-bf4a-4a4f-9f67-b3ec443cbafc",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_04.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_04.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_04.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_04.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_04.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_05.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_05.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "695b6842-3784-4acb-8eea-5ba3798088fe",
+                "etag": "695b6842-3784-4acb-8eea-5ba3798088fe",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_05.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_05.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_05.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_05.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_05.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_06.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_06.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "65f0b57e-bac0-406b-9183-3eef629f04c1",
+                "etag": "65f0b57e-bac0-406b-9183-3eef629f04c1",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_06.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_06.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_06.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_06.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_06.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_08.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_08.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "e56d374f-a850-41a5-aa82-d53216d67e2d",
+                "etag": "e56d374f-a850-41a5-aa82-d53216d67e2d",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_08.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_08.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_08.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_08.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_08.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_09.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_09.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "bdb9e1e6-e4d5-4492-a39a-7b44edfb0318",
+                "etag": "bdb9e1e6-e4d5-4492-a39a-7b44edfb0318",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_09.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_09.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_09.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_09.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_09.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_10.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_10.pdf",
+                "size_in_bytes": "6",
+                "mime_type": "application/pdf",
+                "version": "d8f81bb3-f115-40eb-a764-27b237ac4ada",
+                "etag": "d8f81bb3-f115-40eb-a764-27b237ac4ada",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/"
+            },
+            "name": "note_10.pdf",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/research/note_10.pdf",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_10.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_10.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_10.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                },
+                {
+                    "id": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5",
+                    "urn": "urn:li:container:3cfb5b6a4ecae70ac5056bfa816b15e5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "abs",
+                "env": "PROD",
+                "bucket_name": "docs-container",
+                "number_of_files": "1",
+                "number_of_subfolders": "0",
+                "total_size_in_bytes": "6",
+                "files_beyond_max_depth": "25"
+            },
+            "name": "docs-container",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/readme.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type": "Document",
+                "source_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/readme.txt",
+                "size_in_bytes": "6",
+                "mime_type": "text/plain",
+                "version": "765bc928-659e-4998-ba92-17602f6d123a",
+                "etag": "765bc928-659e-4998-ba92-17602f6d123a",
+                "corpus_uri": "https://devstoreaccount1.blob.core.windows.net/docs-container/"
+            },
+            "name": "readme.txt",
+            "qualifiedName": "https://devstoreaccount1.blob.core.windows.net/docs-container/readme.txt",
+            "lastModified": {
+                "time": 1796827024000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/readme.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "File"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/readme.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/readme.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:69790a5bd8b53b3943b5a893829e0641",
+                    "urn": "urn:li:container:69790a5bd8b53b3943b5a893829e0641"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-K_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/2025/10-Q_acme_2025.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/empty.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/file1.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/mail.eml,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/memo.docx,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/notes#1?.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/report.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/scan.unknownext,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/filings/\u00c9t\u00e9 2025.PDF,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/readme.txt,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_00.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_01.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_02.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_03.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_04.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_05.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_06.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_08.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_09.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:abs,docs-container/research/note_10.pdf,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1615443388097,
+        "runId": "abs-test",
+        "lastRunId": "no-run-id-provided"
+    }
+}
+]

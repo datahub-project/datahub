@@ -9,10 +9,15 @@ from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.ingestion.source.abs.datalake_profiler_config import DataLakeProfilerConfig
+from datahub.ingestion.source.azure.abs_blob_location import is_blob_location
 from datahub.ingestion.source.azure.abs_utils import is_abs_uri
 from datahub.ingestion.source.azure.azure_common import AzureConnectionConfig
 from datahub.ingestion.source.data_lake_common.config import PathSpecsConfigMixin
+from datahub.ingestion.source.data_lake_common.object_store import ABSObjectStore
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.data_lake_common.unstructured.config import (
+    UnstructuredWorkersConfigMixin,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
 )
@@ -27,7 +32,10 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 
 class DataLakeSourceConfig(
-    StatefulIngestionConfigBase, DatasetSourceConfigMixin, PathSpecsConfigMixin
+    StatefulIngestionConfigBase,
+    DatasetSourceConfigMixin,
+    PathSpecsConfigMixin,
+    UnstructuredWorkersConfigMixin,
 ):
     platform: str = Field(
         default="",
@@ -125,17 +133,6 @@ class DataLakeSourceConfig(
             raise ValueError("path_specs must not be empty")
         return path_specs
 
-    @field_validator("path_specs", mode="after")
-    @classmethod
-    def _unstructured_not_supported_yet(
-        cls, path_specs: List[PathSpec]
-    ) -> List[PathSpec]:
-        if any(path_spec.unstructured.enabled for path_spec in path_specs):
-            raise ValueError(
-                "path_spec.unstructured is not supported by this source yet"
-            )
-        return path_specs
-
     @staticmethod
     def _infer_platform_from_path_spec(
         path_spec: Optional[Union[Dict, PathSpec]],
@@ -148,16 +145,23 @@ class DataLakeSourceConfig(
         objects.
         """
         if isinstance(path_spec, PathSpec):
-            return "abs" if path_spec.is_abs else "file"
-
-        include = None
-        if isinstance(path_spec, dict):
-            include = path_spec.get("include")
+            include: Optional[str] = path_spec.include
+            unstructured = path_spec.unstructured.enabled
+        else:
+            include = path_spec.get("include") if isinstance(path_spec, dict) else None
+            unstructured = bool(
+                isinstance(path_spec, dict)
+                and (path_spec.get("unstructured") or {}).get("enabled")
+            )
 
         if not include:
             raise ValueError("Each path_spec must specify a non-empty include path.")
 
-        return "abs" if is_abs_uri(include) else "file"
+        # Unstructured path specs also take abfss:// paths; table path specs
+        # read only blob https:// URIs.
+        if is_abs_uri(include) or (unstructured and ABSObjectStore.is_uri(include)):
+            return "abs"
+        return "file"
 
     @model_validator(mode="after")
     def ensure_profiling_pattern_is_passed_to_profiling(self) -> "DataLakeSourceConfig":
@@ -220,6 +224,22 @@ class DataLakeSourceConfig(
                 raise ValueError(
                     "Cannot grab abs blob/container tags when platform is not abs. Remove the flag or use abs."
                 )
+
+        for path_spec in self.path_specs:
+            if path_spec.unstructured.enabled and not is_blob_location(
+                path_spec.include
+            ):
+                raise ValueError(
+                    "An unstructured path_spec reads Azure Blob Storage only: its "
+                    "include must be an https://<account>.blob.core.windows.net/ "
+                    f"or abfss:// path, not {path_spec.include}"
+                )
+            if path_spec.unstructured.enabled and path_spec.ingests_tables:
+                if not is_abs_uri(path_spec.include):
+                    raise ValueError(
+                        "Tables are read from blob https:// URIs; write this "
+                        f"include in that form: {path_spec.include}"
+                    )
 
         if self.add_partition_columns_to_schema and not self.enable_schema_inference:
             raise ValueError(

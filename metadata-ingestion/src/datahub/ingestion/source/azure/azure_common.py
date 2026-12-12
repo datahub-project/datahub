@@ -1,13 +1,24 @@
 import threading
 from typing import ClassVar, Optional, Union
 
-from azure.identity import ClientSecretCredential
+from azure.core.credentials import TokenCredential
+from azure.identity import (
+    ClientSecretCredential,
+    DefaultAzureCredential,
+    ManagedIdentityCredential,
+)
 from azure.storage.blob import BlobServiceClient
 from azure.storage.filedatalake import DataLakeServiceClient, FileSystemClient
 from pydantic import Field, model_validator
 
 from datahub.configuration import ConfigModel
 from datahub.configuration.common import ConfigurationError, TransparentSecretStr
+from datahub.utilities.str_enum import StrEnum
+
+
+class AzureTokenAuthentication(StrEnum):
+    DEFAULT = "default"
+    MANAGED_IDENTITY = "managed_identity"
 
 
 class AzureConnectionConfig(ConfigModel):
@@ -58,6 +69,19 @@ class AzureConnectionConfig(ConfigModel):
     tenant_id: Optional[str] = Field(
         description="Azure tenant (Directory) ID required when a `client_secret` is used as a credential.",
         default=None,
+    )
+    token_authentication: Optional[AzureTokenAuthentication] = Field(
+        default=None,
+        description="Authenticate with Microsoft Entra ID instead of a key, SAS token or "
+        "client secret. `default` uses DefaultAzureCredential (environment variables, "
+        "workload identity, managed identity, then developer sign-ins). `managed_identity` "
+        "uses the managed identity of the host. The identity needs a Storage Blob Data role "
+        "on the account. Cannot be combined with the other credential fields.",
+    )
+    managed_identity_client_id: Optional[str] = Field(
+        default=None,
+        description="Client ID of a user-assigned managed identity. Leave unset for the "
+        "system-assigned identity. Only used with `token_authentication`.",
     )
     connection_string: Optional[TransparentSecretStr] = Field(
         description="Azure storage account connection string. When set, it takes precedence over "
@@ -110,7 +134,13 @@ class AzureConnectionConfig(ConfigModel):
 
     def get_credentials(
         self,
-    ) -> Union[Optional[str], ClientSecretCredential]:
+    ) -> Union[Optional[str], TokenCredential]:
+        if self.token_authentication == AzureTokenAuthentication.DEFAULT:
+            return DefaultAzureCredential(
+                managed_identity_client_id=self.managed_identity_client_id
+            )
+        if self.token_authentication == AzureTokenAuthentication.MANAGED_IDENTITY:
+            return ManagedIdentityCredential(client_id=self.managed_identity_client_id)
         if self.client_id and self.client_secret and self.tenant_id:
             return ClientSecretCredential(
                 tenant_id=self.tenant_id,
@@ -125,6 +155,23 @@ class AzureConnectionConfig(ConfigModel):
 
     @model_validator(mode="after")
     def _check_credential_values(self) -> "AzureConnectionConfig":
+        has_other_credential = bool(
+            self.connection_string
+            or self.account_key
+            or self.sas_token
+            or self.client_secret
+        )
+        if self.token_authentication is not None:
+            if has_other_credential:
+                raise ConfigurationError(
+                    "token_authentication cannot be combined with connection_string, "
+                    "account_key, sas_token or client_secret; set one credential"
+                )
+            return self
+        if self.managed_identity_client_id:
+            raise ConfigurationError(
+                "managed_identity_client_id is only used with token_authentication"
+            )
         if (
             self.connection_string
             or self.account_key
@@ -133,7 +180,7 @@ class AzureConnectionConfig(ConfigModel):
         ):
             return self
         raise ConfigurationError(
-            "credentials missing, requires one combination of connection_string or account_key or sas_token or (client_id and client_secret and tenant_id)"
+            "credentials missing, requires one combination of connection_string or account_key or sas_token or (client_id and client_secret and tenant_id) or token_authentication"
         )
 
     @model_validator(mode="after")
