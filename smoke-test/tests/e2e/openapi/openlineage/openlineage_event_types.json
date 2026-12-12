@@ -200,21 +200,31 @@
       "url": "/openapi/v3/entity/dataset/urn%3Ali%3Adataset%3A%28urn%3Ali%3AdataPlatform%3Apostgres%2Cmy_db.my_schema.smoke_ol_catalogued%2CPROD%29",
       "method": "get",
       "params": {
-        "aspects": "datasetProperties"
+        "aspects": "documentation"
       },
-      "description": "The DatasetEvent produced dataset metadata. The endpoint defaults to usePatch, so DatasetPropertiesTemplate materializes its empty customProperties/tags defaults."
+      "description": "The DatasetEvent's documentation facet is an entry of the dataset's documentation aspect, attributed to OpenLineage, not the dataset description a connector owns."
     },
     "response": {
       "status_codes": [
         200
       ],
+      "exclude_regex_paths": [
+        "root\\['documentation'\\]\\['value'\\]\\['documentations'\\]\\[0\\]\\['attribution'\\]\\['sourceDetail'\\]"
+      ],
       "json": {
         "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.smoke_ol_catalogued,PROD)",
-        "datasetProperties": {
+        "documentation": {
           "value": {
-            "description": "Catalogued with no run",
-            "customProperties": {},
-            "tags": []
+            "documentations": [
+              {
+                "documentation": "Catalogued with no run",
+                "attribution": {
+                  "time": 1717236000000,
+                  "actor": "urn:li:corpuser:datahub",
+                  "source": "urn:li:dataPlatform:openlineage"
+                }
+              }
+            ]
           }
         }
       }

@@ -227,7 +227,7 @@ public class OpenLineageStaticEventTest {
         OpenLineageToDataHub.convertDatasetEventToMcps(event, config());
 
     assertTrue(hasAspect(mcps, "schemaMetadata"), "schema should be emitted");
-    assertTrue(hasAspect(mcps, "datasetProperties"), "documentation should become properties");
+    assertTrue(hasAspect(mcps, "documentation"), "documentation should be emitted");
     assertTrue(contains(mcps, "col_a"), "schema field should survive");
     assertTrue(contains(mcps, "Catalogued without a run"));
 
@@ -276,7 +276,7 @@ public class OpenLineageStaticEventTest {
     List<MetadataChangeProposal> mcps =
         OpenLineageToDataHub.convertDatasetEventToMcps(event, notMaterializing);
 
-    assertTrue(hasAspect(mcps, "datasetProperties"), "documentation should become properties");
+    assertTrue(hasAspect(mcps, "documentation"), "documentation should be emitted");
     assertFalse(hasAspect(mcps, "datasetKey"), "the dataset is not materialized");
     assertFalse(hasAspect(mcps, "status"), "the dataset is not materialized");
   }

@@ -78,7 +78,7 @@ public class OpenLineageStaticEventJsonTest {
     List<MetadataChangeProposal> mcps =
         OpenLineageToDataHub.convertDatasetEventToMcps(event, config());
 
-    assertTrue(hasAspect(mcps, "datasetProperties"), "documentation should become properties");
+    assertTrue(hasAspect(mcps, "documentation"), "documentation should be emitted");
     assertTrue(
         mcps.stream().allMatch(m -> "dataset".equals(m.getEntityType())),
         "a DatasetEvent touches only the dataset entity");
