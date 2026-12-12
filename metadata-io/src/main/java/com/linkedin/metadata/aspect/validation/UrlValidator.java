@@ -22,7 +22,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
-import jakarta.json.JsonObject;
+import jakarta.json.JsonArray;
 import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
 import java.net.InetAddress;
@@ -272,35 +272,37 @@ public class UrlValidator extends AspectPayloadValidator {
   }
 
   /**
-   * Add/replace values are either a link object ({@code url} field), a full aspect ({@code
-   * elements} array), or a string written to a {@code /url} path.
+   * Add/replace values are a link object, a full aspect ({@code elements} array), the links of one
+   * URL keyed by description, or a string written to a {@code /url} path. Rather than guess which
+   * shape a value has from its keys, which a description named {@code url} or {@code elements}
+   * would fool, every string stored under a {@code url} key is checked wherever it sits.
    */
   private void validateInstitutionalMemoryJson(
       BatchItem item, JsonValue value, String path, ValidationExceptionCollection exceptions) {
     if (value == null || value.getValueType() == JsonValue.ValueType.NULL) {
       return;
     }
-    if (value.getValueType() == JsonValue.ValueType.STRING) {
-      if (path.endsWith("/url") || "/url".equals(path)) {
-        validateInstitutionalMemoryUrl(item, ((JsonString) value).getString(), exceptions);
-      }
-      return;
-    }
-    if (value.getValueType() == JsonValue.ValueType.OBJECT) {
-      JsonObject object = value.asJsonObject();
-      if (object.containsKey("url")
-          && object.get("url").getValueType() == JsonValue.ValueType.STRING) {
-        validateInstitutionalMemoryUrl(item, object.getString("url"), exceptions);
-      }
-      if (object.containsKey("elements")) {
-        validateInstitutionalMemoryJson(item, object.get("elements"), path, exceptions);
-      }
-      return;
-    }
-    if (value.getValueType() == JsonValue.ValueType.ARRAY) {
-      for (JsonValue element : value.asJsonArray()) {
-        validateInstitutionalMemoryJson(item, element, path, exceptions);
-      }
+    switch (value.getValueType()) {
+      case STRING:
+        if (path.endsWith("/url") || "/url".equals(path)) {
+          validateInstitutionalMemoryUrl(item, ((JsonString) value).getString(), exceptions);
+        }
+        return;
+      case OBJECT:
+        value
+            .asJsonObject()
+            .forEach(
+                (key, child) ->
+                    validateInstitutionalMemoryJson(item, child, path + "/" + key, exceptions));
+        return;
+      case ARRAY:
+        JsonArray array = value.asJsonArray();
+        for (int i = 0; i < array.size(); i++) {
+          validateInstitutionalMemoryJson(item, array.get(i), path + "/" + i, exceptions);
+        }
+        return;
+      default:
+        return;
     }
   }
 
