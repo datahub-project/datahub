@@ -48,7 +48,7 @@ The Home Page consists of **modules** that you can arrange in rows of up to 3 mo
 
 ### Organization Announcements
 
-Important announcements from your organization appear above all modules, with the ability for users to individually dismiss them.
+Important announcements from your organization appear above all modules, with the ability for users to individually dismiss them. In DataHub Cloud, links in an announcement are underlined so they stand out from the surrounding text. Users with the **Manage Home Page Posts** privilege create them under **Settings > Home Page**. When the home page redesign is enabled (the default), that page manages announcements only. To pin links, add a **Quick Link** module to the [organization default](#editing-the-organization-default).
 
 <p align="center">
   <img

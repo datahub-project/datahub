@@ -143,6 +143,17 @@ Glossary Terms and Term Groups abide by metadata policies like other entities. H
 - **Manage Direct Glossary Children**: If a user has this privilege on a Glossary Term Group, they will be able to create, edit, and delete Terms and Term Groups directly underneath the Term Group they have this privilege on.
 - **Manage All Glossary Children**: If a user has this privilege on a Glossary Term Group, they will be able to create, edit, and delete any Term or Term Group anywhere underneath the Term Group they have this privilege on. This applies to the children of a child Term Group as well (and so on).
 
+The platform privilege **Manage Glossaries** allows creating Terms and Term Groups anywhere in the Glossary, including at its root.
+
+In DataHub Cloud, users who cannot create a Term or Term Group can propose one instead:
+
+- **Propose Create Glossary Term** allows proposing a new Term.
+- **Propose Create Glossary Node** allows proposing a new Term Group.
+
+Both are platform privileges, and all default roles, Readers included, have them. A custom role or policy needs them for its users to propose.
+
+**Add Term** and **Add Term Group** are enabled for users who can create there, or in DataHub Cloud have the matching Propose Create privilege. Otherwise they are disabled, or hidden on an empty Glossary or Term Group. In the create form, **Create** is enabled when the user can create where the form was opened (the Term Group, or the Glossary root). In DataHub Cloud, **Propose** is enabled when the user has the matching Propose Create privilege. When the user clicks **Create**, the server checks permission against the parent chosen in the form. The **Create Glossary** button on the Glossary page follows the same rule as **Add Term Group** at the Glossary root, and is disabled without it.
+
 Changing a Term's lifecycle stage requires the **Edit Lifecycle Stage** privilege (or **Edit Entity**) on that Term.
 
 ## Shift left and bring your glossary into Git
@@ -176,6 +187,8 @@ For example, you can define a very specific, concrete Glossary Term like `Email 
 data type, and then associate this with a higher-level `PII` Glossary Term via an `Inheritance` relationship.
 This allows you to easily maintain a set of all Data Assets that contain or process `PII`, while keeping it easy to add
 and remove new Terms from the `PII` Classification, e.g. without requiring re-annotation of individual Data Assets or Columns.
+
+In DataHub Cloud, a relationship can be removed from the **Related Terms** tab only when it is stored on the term currently open. Removing it requires permission to edit that term.
 
 ## Demo
 

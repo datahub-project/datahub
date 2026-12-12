@@ -29,20 +29,21 @@ Data Products can be easily published to the DataHub catalog, allowing other tea
 
 Data Product operations use **two different privileges** depending on whether you are acting from the **asset** or from the **Data Product** itself.
 
-| What you're doing                                       | Where in the UI / API                                                                      | Required privilege           | Policy resource                                  |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------- | ------------------------------------------------ |
-| Create from the Data Products page                      | Data Products page → Create (sidebar "+", header button, empty state)                      | **Manage All Data Products** | The platform                                     |
-| Browse from Data Product sidebar, open product profiles | Govern → Data Product; `dataproduct`                                                       | **View Entity** (default)    | Data Products the actor can see                  |
-| Move / nest / detach a product                          | Profile menu → Move; `moveDataProduct`                                                     | **Manage Data Products**     | The data product's own Domain (not the parent's) |
-| Add or remove assets from a Data Product page           | Data Product → Add Assets; `batchSetDataProduct`                                           | **Manage Data Products**     | **At least one** Domain on the product           |
-| Link or unlink a Data Product from an asset profile     | Asset sidebar → Set Data Product; `batchAddToDataProducts` / `batchRemoveFromDataProducts` | **Edit Data Product**        | The **asset** being updated                      |
-| Create, update, or delete a Data Product from Domain    | Domain → Data Products tab; `createDataProduct`, `updateDataProduct`, `deleteDataProduct`  | **Manage Data Products**     | Each **Domain** associated with the product      |
+| What you're doing                                       | Where in the UI / API                                                                      | Required privilege              | Policy resource                                  |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------- | ------------------------------------------------ |
+| Create from the Data Products page                      | Data Products page → Create (sidebar "+", header button, empty state)                      | **Manage All Data Products**    | The platform                                     |
+| Propose a new Data Product (DataHub Cloud)              | Create form → Propose; `proposeCreateDataProduct`                                          | **Propose Create Data Product** | The platform                                     |
+| Browse from Data Product sidebar, open product profiles | Govern → Data Product; `dataproduct`                                                       | **View Entity** (default)       | Data Products the actor can see                  |
+| Move / nest / detach a product                          | Profile menu → Move; `moveDataProduct`                                                     | **Manage Data Products**        | The data product's own Domain (not the parent's) |
+| Add or remove assets from a Data Product page           | Data Product → Add Assets; `batchSetDataProduct`                                           | **Manage Data Products**        | **At least one** Domain on the product           |
+| Link or unlink a Data Product from an asset profile     | Asset sidebar → Set Data Product; `batchAddToDataProducts` / `batchRemoveFromDataProducts` | **Edit Data Product**           | The **asset** being updated                      |
+| Create, update, or delete a Data Product from Domain    | Domain → Data Products tab; `createDataProduct`, `updateDataProduct`, `deleteDataProduct`  | **Manage Data Products**        | Each **Domain** associated with the product      |
 
 Grant these via [Metadata Policies](./authorization/policies.md).
 
 :::note Domain-scoped manage privilege
 
-**Manage Data Products** is a **Domain** privilege, not a Data Product entity privilege. To change membership from the product side, the actor must hold **Manage Data Products** on at least one Domain associated with the Data Product. The product and assets do **not** need to share a Domain — product-side manage access is evaluated independently from asset-side **Edit Data Product** checks. **Manage All Data Products** is a platform privilege that allows these operations in any Domain, and is required to create a Data Product with no Domain. The create buttons on the Data Products page are enabled only with **Manage All Data Products**; without it they are disabled, with a tooltip pointing to a Domain's Data Products tab. The `createDataProduct` API itself also accepts **Manage Data Products** on the chosen Domain when a Domain is given, and only **Manage All Data Products** when no Domain is given. If the product has no Domain associations, product-side manage operations are denied (fail-closed) unless the actor holds **Manage All Data Products**, **Edit Entity** on the product, or **Manage Domains**; asset-side authorization may still allow the change when the actor has **Edit Data Product** on every changed asset. Since the Domain of a Data Product is optional, **Manage All Data Products** also allows setting, changing and removing it; otherwise this requires **Edit Domain** or **Edit Entity** on the product.
+**Manage Data Products** is a **Domain** privilege, not a Data Product entity privilege. To change membership from the product side, the actor must hold **Manage Data Products** on at least one Domain associated with the Data Product. The product and assets do **not** need to share a Domain — product-side manage access is evaluated independently from asset-side **Edit Data Product** checks. **Manage All Data Products** is a platform privilege that allows these operations in any Domain, and is required to create a Data Product with no Domain. The create buttons on the Data Products page are enabled only with **Manage All Data Products**; without it they are disabled, with a tooltip pointing to a Domain's Data Products tab. In DataHub Cloud, users with **Propose Create Data Product** can still open the form and propose, but its **Create** button stays disabled. The `createDataProduct` API itself also accepts **Manage Data Products** on the chosen Domain when a Domain is given, and only **Manage All Data Products** when no Domain is given. If the product has no Domain associations, product-side manage operations are denied (fail-closed) unless the actor holds **Manage All Data Products**, **Edit Entity** on the product, or **Manage Domains**; asset-side authorization may still allow the change when the actor has **Edit Data Product** on every changed asset. Since the Domain of a Data Product is optional, **Manage All Data Products** also allows setting, changing and removing it; otherwise this requires **Edit Domain** or **Edit Entity** on the product.
 
 A Data Product belongs to at most one Domain; the Domain is optional when creating a product. Authorization still evaluates the full set of unique Domains on the product's `domains` aspect (preferring `domainAssociations`, falling back to the legacy `domains` array) so misconfigured metadata cannot bypass checks.
 
@@ -52,6 +53,23 @@ Renaming a Data Product via `updateName` additionally allows **Edit Entity** on 
 **Edit Data Product** on an asset controls whether someone can change which Data Product(s) that asset belongs to (including add and remove via `batchAddToDataProducts`, `batchRemoveFromDataProducts`, and unsetting via `batchSetDataProduct`). It does **not** authorize rewriting a Data Product's membership list from the product page — that requires **Manage Data Products** on at least one of the product's Domains.
 
 Direct metadata writes (MCP, ingestion) allow membership changes when **either** product-side manage **or** asset-side edit authorization succeeds.
+
+#### What users see without a privilege
+
+The UI disables an action the user is not allowed to take. Two are hidden instead: the product's name in the header is not editable, and the empty Assets module does not show its add-assets link.
+
+| Action                                            | Enabled when the user has                                                                                                                           |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Create buttons on the Data Products page          | **Manage All Data Products**; in DataHub Cloud, also **Propose Create Data Product**, to open the form and propose                                  |
+| **+ New Data Product** on a Domain's tab          | **Manage Data Products** or **Edit Entity** on that Domain, or **Manage All Data Products**; in DataHub Cloud, also **Propose Create Data Product** |
+| **Create** in the Data Products page's form       | **Manage All Data Products**, even when a Domain is chosen                                                                                          |
+| **Create** in a Domain tab's form                 | **Manage Data Products** or **Edit Entity** on that Domain, or **Manage All Data Products**                                                         |
+| **Propose** in the create form (DataHub Cloud)    | **Propose Create Data Product**                                                                                                                     |
+| Edit, Move, and renaming a Data Product           | Manage access to the product (see the note above)                                                                                                   |
+| Delete a Data Product                             | Manage access to the product, or **Delete** on the product, and the product has no children                                                         |
+| **Add Assets** and the empty Assets module's link | Manage access to the product                                                                                                                        |
+
+Default roles: Admins and Editors have **Manage All Data Products**. In DataHub Cloud, all three default roles, Readers included, have **Propose Create Data Product**. See [Roles](./authorization/roles.md).
 
 :::caution Known issue: domain drift
 
@@ -169,7 +187,7 @@ Click a product in the sidebar or on the home page to open /dataProduct/:urn. Th
 The Data Product profile includes:
 
 - **Summary → Assets** — assets associated with the Data Product
-- **Summary → Sub-products** — direct children in the hierarchy
+- **Summary → Sub-products** — direct children in the hierarchy; hidden when the product has no children
 - **Output Ports tab** — full list of output-port assets
 - **Move** (profile menu) — set or clear the parent without editing name/description/assets
 
@@ -194,7 +212,7 @@ Key behaviors:
 - A child may belong to a different Domain than its parent; Domain membership is independent of the parent-child relationship.
 - Permissions remain scoped to each Data Product's own Domain; **Manage Data Products** privilege is not inherited from the parent.
 - A product cannot be moved under one of its own descendants.
-- A product with child Data Products cannot be deleted, hard or soft. Delete the children or move them to another parent first. Rolling back an ingestion run is not blocked.
+- A product with child Data Products cannot be deleted, hard or soft. Delete the children or move them to another parent first. Only direct children are checked, and soft-deleted children do not block the delete. In the UI, **Delete** is disabled while the product has children the user can see; if a child is hidden from the user, the server still rejects the delete. Rolling back an ingestion run is not blocked.
 
 <p align="center">
   <img width="70%" alt="Move dialog for re-parenting a Data Product in the hierarchy" src="https://raw.githubusercontent.com/datahub-project/static-assets/3ca67aad505de1157a5c5a14ef527dd2d88a1cd1/imgs/data_products/dataproducts-hierarchy-move.png"/>
@@ -241,7 +259,76 @@ mutation {
 
 The parent is saved in the same write as the product, so a failed request never leaves a product without its parent.
 
-The request is rejected, and nothing is written, if `parentDataProduct` is not a Data Product URN or the parent does not exist. The same checks, and a check that the parent is not one of the product's own descendants, apply when the parent is set through OpenAPI, Rest.li, YAML, or the Python SDK.
+When a Data Product is created, or its parent changes, through any API (GraphQL, OpenAPI, Rest.li, YAML, or the Python SDK), the write is rejected, and nothing is written, if the new parent:
+
+- is not a Data Product URN,
+- does not exist (a parent created in the same request counts as existing),
+- is the product itself, or
+- is one of the product's own descendants.
+
+If a parent in the same request is rejected, its children in that request are rejected too. Only a new or changed parent is checked, so a product whose parent was later deleted can still be edited.
+
+#### Query the hierarchy via API
+
+A single `dataProduct` GraphQL query returns a product's parent, its ancestors and its direct children:
+
+```graphql
+query {
+  dataProduct(urn: "urn:li:dataProduct:vendor_equities") {
+    urn
+    properties {
+      name
+      # The direct parent. Null for a top-level product.
+      parentDataProduct {
+        urn
+        properties {
+          name
+        }
+      }
+    }
+    # Ancestors, nearest first, up to the top-level product.
+    parentDataProducts {
+      urn
+    }
+    # The direct children.
+    childDataProducts(input: { query: "*", count: 50 }) {
+      total
+      nextScrollId
+      searchResults {
+        entity {
+          urn
+          ... on DataProduct {
+            properties {
+              name
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`childDataProducts` returns up to `count` children per call. When `nextScrollId` is not null, pass it as `scrollId` in the next call's `input` to get the next page. Use `count: 0` to get only `total`. Grandchildren are returned by querying `childDataProducts` on each child. `parentDataProducts` returns up to 20 ancestors, nearest first. It does not filter by view permission, so it includes ancestors the caller cannot view. The page header shows only the direct parent (`properties.parentDataProduct`) and the domain. To list top-level products, use `getRootDataProducts(input: { start: 0, count: 25 })`.
+
+A product's role in the hierarchy follows from the same response:
+
+| Role                      | `properties.parentDataProduct` | `childDataProducts.total` |
+| ------------------------- | ------------------------------ | ------------------------- |
+| Child                     | set                            | 0                         |
+| Parent                    | null                           | greater than 0            |
+| Both a child and a parent | set                            | greater than 0            |
+| Not part of a hierarchy   | null                           | 0                         |
+
+Roles change when the parent pointer changes, whether through the UI, the `moveDataProduct` mutation, OpenAPI, Rest.li or YAML:
+
+- **Assigning a parent:** the product becomes a child, and the new parent becomes a parent.
+- **Removing a parent** (`moveDataProduct` with `parentDataProduct` set to null): the product is no longer a child. The old parent stops being a parent if this was its last child.
+- **Moving to another parent:** both of the above apply, to the old parent and the new one.
+- **Deleting a child:** the parent stops being a parent once its last child is deleted. Soft-deleted children are not counted.
+- **Deleting a parent:** blocked while the parent has children.
+
+A product's own `parentDataProduct` changes as soon as the write succeeds. The parent's `childDataProducts` comes from the search index, so it reflects the change after indexing completes.
 
 ### Creating a Data Product (YAML + git)
 
