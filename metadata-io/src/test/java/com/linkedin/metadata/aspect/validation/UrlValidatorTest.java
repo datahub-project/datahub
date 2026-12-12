@@ -12,6 +12,7 @@ import com.linkedin.common.InstitutionalMemoryMetadataArray;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpGroupEditableInfo;
 import com.linkedin.identity.CorpUserEditableInfo;
@@ -27,6 +28,7 @@ import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import com.linkedin.test.metadata.aspect.batch.TestPatchMCP;
 import java.util.List;
 import java.util.Set;
+import javax.annotation.Nullable;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.BeforeMethod;
@@ -682,6 +684,23 @@ public class UrlValidatorTest {
         "HTTPS links set via PATCH should be accepted");
   }
 
+  @Test
+  public void testInstitutionalMemoryPatchAcceptsAppendWithAValidUrl() {
+    // The URL comes from the value here; the path key is not a URL and must not be checked as one.
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/elements/-\","
+            + "\"value\":{\"url\":\"https://example.com/docs\",\"description\":\"docs\"}}]";
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(TestPatchMCP.of(TEST_DATASET_URN, INSTITUTIONAL_MEMORY_ASPECT_NAME, ops)),
+                mockRetrieverContext,
+                null)
+            .count(),
+        0);
+  }
+
   private long validateInstitutionalMemory(String url) {
     InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
     element.setUrl(new Url(url));
@@ -745,6 +764,70 @@ public class UrlValidatorTest {
                 OperationFingerprint.EMPTY, List.<ChangeMCP>of(upsert), mockRetrieverContext)
             .count(),
         0);
+  }
+
+  /**
+   * Patch ops can set a link's URL through a map key or a move or copy op, which the proposal-time
+   * check does not see, so the patched result is checked too. Links the patch left alone are not.
+   */
+  @Test
+  public void testInstitutionalMemoryLinkRejectedOnPatchedResult() {
+    InstitutionalMemory stored = institutionalMemory("javascript:alert(1)");
+    InstitutionalMemory patched = institutionalMemory("javascript:alert(1)", "javascript:alert(2)");
+
+    assertEquals(preCommitCount(patchedInstitutionalMemory(stored, null)), 1);
+    assertEquals(
+        preCommitCount(patchedInstitutionalMemory(patched, stored)),
+        1,
+        "the link the patch added must be checked");
+    assertEquals(
+        preCommitCount(patchedInstitutionalMemory(stored, stored)),
+        0,
+        "a stored link the patch left alone must not block it");
+  }
+
+  private long preCommitCount(TestMCP item) {
+    return validator
+        .validatePreCommit(
+            OperationFingerprint.EMPTY, List.<ChangeMCP>of(item), mockRetrieverContext)
+        .count();
+  }
+
+  private TestMCP patchedInstitutionalMemory(
+      InstitutionalMemory memory, @Nullable InstitutionalMemory previous) {
+    return TestMCP.builder()
+        .changeType(ChangeType.UPSERT)
+        .urn(TEST_DATASET_URN)
+        .entitySpec(entityRegistry.getEntitySpec(TEST_DATASET_URN.getEntityType()))
+        .aspectSpec(
+            entityRegistry
+                .getEntitySpec(TEST_DATASET_URN.getEntityType())
+                .getAspectSpec(INSTITUTIONAL_MEMORY_ASPECT_NAME))
+        .recordTemplate(memory)
+        .previousSystemAspect(previousAspect(previous))
+        .metadataChangeProposal(new MetadataChangeProposal().setChangeType(ChangeType.PATCH))
+        .build();
+  }
+
+  @Nullable
+  private static SystemAspect previousAspect(@Nullable RecordTemplate aspect) {
+    if (aspect == null) {
+      return null;
+    }
+    SystemAspect previous = mock(SystemAspect.class);
+    when(previous.getRecordTemplate()).thenReturn(aspect);
+    return previous;
+  }
+
+  private static InstitutionalMemory institutionalMemory(String... urls) {
+    InstitutionalMemoryMetadataArray elements = new InstitutionalMemoryMetadataArray();
+    for (String url : urls) {
+      InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
+      element.setUrl(new Url(url));
+      element.setDescription("docs");
+      elements.add(element);
+    }
+    return new InstitutionalMemory().setElements(elements);
   }
 
   /** A patch to another field is not rejected for a stored picture link it left unchanged. */
