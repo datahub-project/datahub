@@ -24,6 +24,7 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import Source, SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import NoConnectionClaimsConfigMixin
 from datahub.ingestion.source.sql.trino import TrinoConfig
 from datahub.ingestion.source.usage.usage_common import (
     BaseUsageConfig,
@@ -87,7 +88,12 @@ class EnvBasedSourceBaseConfig:
     pass
 
 
-class TrinoUsageConfig(TrinoConfig, BaseUsageConfig, EnvBasedSourceBaseConfig):
+class TrinoUsageConfig(
+    NoConnectionClaimsConfigMixin,
+    TrinoConfig,
+    BaseUsageConfig,
+    EnvBasedSourceBaseConfig,
+):
     email_domain: str = Field(
         description="The email domain which will be appended to the users "
     )

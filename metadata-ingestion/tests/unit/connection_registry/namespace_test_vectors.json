@@ -1,0 +1,1015 @@
+{
+  "normalizerVersion": 1,
+  "claimPrecedence": {
+    "MANUAL": 3,
+    "CONNECTOR": 2,
+    "FINGERPRINT_MATCH": 2,
+    "LEGACY_MAP_IMPORT": 1
+  },
+  "namespaces": [
+    {
+      "input": "snowflake://acme-prod",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "acme-prod.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "https://ACME-PROD.snowflakecomputing.com:443",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "acme-prod.privatelink.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "ACME_PROD",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "xy12345.us-east-1.aws.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "xy12345.us-east-1.aws",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "xy12345.us-east-1.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "snowflake://xy12345.us-east-1",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "xy12345.us-east-1.privatelink.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.us-east-1.aws"
+    },
+    {
+      "input": "snowflake://xy12345.europe-west3.gcp.europe-west3.gcp",
+      "expected": "snowflake://xy12345.europe-west3.gcp"
+    },
+    {
+      "input": "xy12345.east-us-2.azure.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.east-us-2.azure"
+    },
+    {
+      "input": "xy12345.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345"
+    },
+    {
+      "input": "snowflake://xy12345.us-west-2.aws",
+      "expected": "snowflake://xy12345"
+    },
+    {
+      "input": "snowflake://xy12345.us-west-1.aws",
+      "expected": "snowflake://xy12345.us-west-1.aws"
+    },
+    {
+      "input": "postgres://PG.internal:5432/",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "postgresql://pg.internal/app",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:postgresql://etl_user@pg.internal:6432/app?ssl=true",
+      "expected": "postgres://pg.internal:6432"
+    },
+    {
+      "input": "pg.internal",
+      "platform": "postgres",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "sqlserver://db.corp:1433",
+      "expected": "mssql://db.corp:1433"
+    },
+    {
+      "input": "mysql-host",
+      "platform": "mysql",
+      "expected": "mysql://mysql-host:3306"
+    },
+    {
+      "input": "examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439",
+      "platform": "redshift",
+      "expected": "redshift://examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439"
+    },
+    {
+      "input": "redshift://examplecluster.us-west-2:5439",
+      "expected": "redshift://examplecluster.us-west-2:5439"
+    },
+    {
+      "input": "wg.123456789012.eu-west-1.redshift-serverless.amazonaws.com",
+      "platform": "redshift",
+      "expected": "redshift://wg.123456789012.eu-west-1.redshift-serverless.amazonaws.com:5439"
+    },
+    {
+      "input": "arn:aws:glue:us-east-1:123456789012",
+      "expected": "glue://us-east-1:123456789012"
+    },
+    {
+      "input": "arn:aws:glue:US-EAST-1:123456789012:table/db/t",
+      "expected": "glue://us-east-1:123456789012"
+    },
+    {
+      "input": "awsathena://athena.us-east-1.amazonaws.com",
+      "expected": "athena://athena.us-east-1.amazonaws.com"
+    },
+    {
+      "input": "https://adb-123.4.azuredatabricks.net",
+      "platform": "databricks",
+      "expected": "databricks://adb-123.4.azuredatabricks.net"
+    },
+    {
+      "input": "unitycatalog://adb-123.4.azuredatabricks.net",
+      "expected": "databricks://adb-123.4.azuredatabricks.net"
+    },
+    {
+      "input": "kafka://Broker-1.corp:9092",
+      "expected": "kafka://broker-1.corp:9092"
+    },
+    {
+      "input": "s3://My-Bucket/path/to/data",
+      "expected": "s3://my-bucket"
+    },
+    {
+      "input": "gs://bucket/x",
+      "expected": "gcs://bucket"
+    },
+    {
+      "input": "bigquery",
+      "expected": null
+    },
+    {
+      "input": "my-project",
+      "platform": "bigquery",
+      "expected": null
+    },
+    {
+      "input": "pg.internal",
+      "expected": null
+    },
+    {
+      "input": "",
+      "platform": "postgres",
+      "expected": null
+    },
+    {
+      "input": "arn:aws:glue:eu-west-1:123456789012",
+      "expected": "glue://eu-west-1:123456789012"
+    },
+    {
+      "input": "glue://us-east-1:123456789012",
+      "expected": "glue://us-east-1:123456789012"
+    },
+    {
+      "input": "123456789012",
+      "platform": "glue",
+      "expected": null
+    },
+    {
+      "input": "glue://123456789012",
+      "expected": null
+    },
+    {
+      "input": "azurecosmos://acme.documents.azure.com/dbs/sales",
+      "expected": "azurecosmos://acme.documents.azure.com"
+    },
+    {
+      "input": "azurekusto://acme.kusto.windows.net",
+      "expected": "azurekusto://acme.kusto.windows.net"
+    },
+    {
+      "input": "sqlserver://acme.sql.azuresynapse.net:1433",
+      "expected": "mssql://acme.sql.azuresynapse.net:1433"
+    },
+    {
+      "input": "cassandra://cass.internal:9042",
+      "expected": "cassandra://cass.internal:9042"
+    },
+    {
+      "input": "milvus://milvus.internal:19530",
+      "expected": "milvus://milvus.internal:19530"
+    },
+    {
+      "input": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com",
+      "expected": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com:1433"
+    },
+    {
+      "input": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com:1433",
+      "expected": "fabric-warehouse://acme.datawarehouse.fabric.microsoft.com:1433"
+    },
+    {
+      "input": "mysql://mysql.internal:3306",
+      "expected": "mysql://mysql.internal:3306"
+    },
+    {
+      "input": "crate://crate.internal:4200",
+      "expected": "crate://crate.internal:4200"
+    },
+    {
+      "input": "crate://crate.internal",
+      "expected": "crate://crate.internal:4200"
+    },
+    {
+      "input": "crdb.internal",
+      "platform": "cockroachdb",
+      "expected": "cockroachdb://crdb.internal:26257"
+    },
+    {
+      "input": "ts.internal",
+      "platform": "timescaledb",
+      "expected": "timescaledb://ts.internal:5432"
+    },
+    {
+      "input": "tidb.internal",
+      "platform": "tidb",
+      "expected": "tidb://tidb.internal:4000"
+    },
+    {
+      "input": "sr.internal",
+      "platform": "starrocks",
+      "expected": "starrocks://sr.internal:9030"
+    },
+    {
+      "input": "doris.internal",
+      "platform": "doris",
+      "expected": "doris://doris.internal:9030"
+    },
+    {
+      "input": "druid-broker.internal",
+      "platform": "druid",
+      "expected": "druid://druid-broker.internal:8082"
+    },
+    {
+      "input": "db2://db2.internal:50000",
+      "expected": "db2://db2.internal:50000"
+    },
+    {
+      "input": "hive://hive.internal:10000",
+      "expected": "hive://hive.internal:10000"
+    },
+    {
+      "input": "mssql://mssql.internal:1433",
+      "expected": "mssql://mssql.internal:1433"
+    },
+    {
+      "input": "oceanbase://ob.internal:2881",
+      "expected": "oceanbase://ob.internal:2881"
+    },
+    {
+      "input": "oracle://ora.internal:1521",
+      "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/etl_pass@ORA.internal:1522:ORCL",
+      "expected": "oracle://ora.internal:1522"
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/etl_pass@//ora.internal:1522/orclpdb",
+      "expected": "oracle://ora.internal:1522"
+    },
+    {
+      "input": "jdbc:oracle:thin:@//ora.internal/orclpdb",
+      "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=ora.internal)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=orclpdb)))",
+      "expected": null
+    },
+    {
+      "input": "postgres://etl_user:pa/ss@pg.internal:5433/app",
+      "expected": "postgres://pg.internal:5433"
+    },
+    {
+      "input": "jdbc:sqlserver://db.corp:1433;user=etl_user@corp;password=x",
+      "expected": "mssql://db.corp:1433"
+    },
+    {
+      "input": "postgres://pg.internal:5432",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "teradata://td.internal:1025",
+      "expected": "teradata://td.internal:1025"
+    },
+    {
+      "input": "redshift://examplecluster.eu-central-1:5439",
+      "expected": "redshift://examplecluster.eu-central-1:5439"
+    },
+    {
+      "input": "snowflake://xy12345.fhplus.us-gov-west-1.aws",
+      "expected": "snowflake://xy12345.fhplus.us-gov-west-1.aws"
+    },
+    {
+      "input": "xy12345.fhplus.us-gov-west-1.aws.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://xy12345.fhplus.us-gov-west-1.aws"
+    },
+    {
+      "input": "spanner://my-project:my-instance",
+      "expected": "spanner://my-project:my-instance"
+    },
+    {
+      "input": "presto://presto.internal:8080",
+      "expected": "presto://presto.internal:8080"
+    },
+    {
+      "input": "trino://trino.internal:8080",
+      "expected": "trino://trino.internal:8080"
+    },
+    {
+      "input": "unitycatalog://adb-123.4.azuredatabricks.net:443",
+      "expected": "databricks://adb-123.4.azuredatabricks.net"
+    },
+    {
+      "input": "abfss://raw@acmelake.dfs.core.windows.net",
+      "expected": "abs://acmelake"
+    },
+    {
+      "input": "abfss://curated@acmelake.dfs.core.windows.net",
+      "expected": "abs://acmelake"
+    },
+    {
+      "input": "wasbs://raw@acmelake.blob.core.windows.net",
+      "expected": "abs://acmelake"
+    },
+    {
+      "input": "dbfs://acme-workspace",
+      "expected": "dbfs://acme-workspace"
+    },
+    {
+      "input": "gs://acme-bucket",
+      "expected": "gcs://acme-bucket"
+    },
+    {
+      "input": "hdfs://namenode.internal:8020",
+      "expected": "hdfs://namenode.internal:8020"
+    },
+    {
+      "input": "hdfs://namenode.internal",
+      "expected": "hdfs://namenode.internal:8020"
+    },
+    {
+      "input": "kafka://broker-1.internal:9092",
+      "expected": "kafka://broker-1.internal:9092"
+    },
+    {
+      "input": "file",
+      "expected": null
+    },
+    {
+      "input": "file://fileserver.internal",
+      "expected": "file://fileserver.internal"
+    },
+    {
+      "input": "box://box.example.com:443/12345",
+      "expected": null
+    },
+    {
+      "input": "filenet://filenet.internal:9443/repo1",
+      "expected": null
+    },
+    {
+      "input": "s3://acme-bucket",
+      "expected": "s3://acme-bucket"
+    },
+    {
+      "input": "mssharepoint://acme.sharepoint.com:443/sites/finance",
+      "expected": null
+    },
+    {
+      "input": "pubsub",
+      "expected": null
+    },
+    {
+      "input": "inmemory://",
+      "expected": null
+    },
+    {
+      "input": "ACME_PROD.snowflakecomputing.com",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "snowflake://acme-emea",
+      "expected": "snowflake://acme-emea"
+    },
+    {
+      "input": "snowflake://acme.prod",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "ACME.PROD_EAST",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod-east"
+    },
+    {
+      "input": "postgres://PG.internal",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "postgres://pg-replica.internal:5432",
+      "expected": "postgres://pg-replica.internal:5432"
+    },
+    {
+      "input": "pg-old.internal",
+      "platform": "postgres",
+      "expected": "postgres://pg-old.internal:5432"
+    },
+    {
+      "input": "awsathena://athena.US-EAST-1.amazonaws.com",
+      "expected": "athena://athena.us-east-1.amazonaws.com"
+    },
+    {
+      "input": "redshift://main.us-east-1:5439",
+      "expected": "redshift://main.us-east-1:5439"
+    },
+    {
+      "input": "main.abc123xyz789.us-east-1.redshift.amazonaws.com",
+      "platform": "redshift",
+      "expected": "redshift://main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439"
+    },
+    {
+      "input": "databricks://w1.cloud.databricks.com",
+      "expected": "databricks://w1.cloud.databricks.com"
+    },
+    {
+      "input": "https://W2.cloud.databricks.com/",
+      "platform": "databricks",
+      "expected": "databricks://w2.cloud.databricks.com"
+    },
+    {
+      "input": "ora.internal",
+      "platform": "oracle",
+      "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "db.corp",
+      "platform": "mssql",
+      "expected": "mssql://db.corp:1433"
+    },
+    {
+      "input": "trino://trino.internal",
+      "expected": "trino://trino.internal:8080"
+    },
+    {
+      "input": "hive.internal",
+      "platform": "hive",
+      "expected": "hive://hive.internal:10000"
+    },
+    {
+      "input": "broker-2.corp",
+      "platform": "kafka",
+      "expected": "kafka://broker-2.corp:9092"
+    },
+    {
+      "input": "https://acmelake.blob.core.windows.net/raw/sales/orders.parquet",
+      "platform": "abs",
+      "expected": "abs://acmelake"
+    },
+    {
+      "input": "jdbc:mysql://address=(host=mysql.internal)(port=3306)(user=etl_user)(password=etl_pass)/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:mysql://(host=mysql.internal,port=3306,user=etl_user,password=etl_pass)/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/etl_pass",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/etl@pass@ora.internal:1522/orclpdb",
+      "expected": "oracle://ora.internal:1522"
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user@ora.internal/tenant@archive",
+      "expected": null
+    },
+    {
+      "input": "postgresql://pg.internal/x@other.internal/y@pg.internal",
+      "expected": null
+    },
+    {
+      "input": "postgresql://svc@pg.internal,x@other.internal/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://first,last@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal;user=svc;serverName=other.internal",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://;serverName=mssql.internal;server=other.internal",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal\\A;instanceName=B",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal:1433;portNumber=1500",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal/app;serverName=other.internal",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal:1433;serverName=MSSQL.internal;portNumber=1433",
+      "platform": "mssql",
+      "expected": "mssql://mssql.internal:1433"
+    },
+    {
+      "input": "postgresql://svc@pg.internal:5432,x@pg.internal:6432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://svc@,x@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://svc@:5433,x@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://svc@pg.internal:5432,other.internal/x@pg.internal",
+      "expected": null
+    },
+    {
+      "input": "jdbc:mysql://svc@mysql.internal:3306,x@mysql.internal:3307/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal;port=1500",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal;instanceName=B",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal\\A",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://mssql.internal/app;instance=A;portNumber=1500",
+      "platform": "mssql",
+      "expected": "mssql://mssql.internal\\a:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal;instance=B",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://;server=mssql.internal;port=1500",
+      "platform": "mssql",
+      "expected": "mssql://mssql.internal:1500"
+    },
+    {
+      "input": "postgresql://etl_user:test_password@x?etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:test_password@x#etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:test_password@x;y=etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:test_password?etl_pass@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:etl_pass/x?y@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:etl_pass",
+      "expected": null
+    },
+    {
+      "input": "https://etl_user:etl_pass/x@myaccount.blob.core.windows.net/container",
+      "platform": "abs",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:etl/pass@pg.internal:5432/app",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal:1433;user=etl_user@corp.example;password=etl_pass",
+      "expected": "mssql://mssql.internal:1433"
+    },
+    {
+      "input": "jdbc:postgresql://pg.internal:5432/app?user=etl_user@corp.example&password=etl_pass",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:sqlserver://mssql.internal\\reporting:1433;user=etl_user;password=etl_pass",
+      "expected": "mssql://mssql.internal\\reporting:1433"
+    },
+    {
+      "input": "jdbc:oracle:thin:@//ora.internal:1521/orclpdb?x=test_password@etl_pass",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/test_password@//ora.internal:1521/orclpdb?x=y@etl_pass",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:etl_user/test_password?x@ora.internal:1521/orclpdb",
+      "expected": null
+    },
+    {
+      "input": "spanner://etl_user:etl_pass",
+      "expected": null
+    },
+    {
+      "input": "postgresql://etl_user:5432?x=test_password@pg.internal/app",
+      "expected": null
+    },
+    {
+      "input": "pg.internal:99999",
+      "platform": "postgres",
+      "expected": null
+    },
+    {
+      "input": "jdbc:mysql://mysql.internal:3306/app?user=etl_user@corp.example&password=etl_pass",
+      "expected": "mysql://mysql.internal:3306"
+    },
+    {
+      "input": "jdbc:hive2://hive.internal:10000/default;principal=hive/_HOST@EXAMPLE.COM",
+      "platform": "hive",
+      "expected": "hive://hive.internal:10000"
+    },
+    {
+      "input": "postgresql://etl_user:1234;a=test_password@pg.internal:5432/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:oracle:thin:@//ora.internal:1521/orclpdb?user=etl_user@corp.example",
+      "expected": "oracle://ora.internal:1521"
+    },
+    {
+      "input": "pg.internal.:5432",
+      "platform": "postgres",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "jdbc:postgresql://PG.Internal.:5432/app",
+      "expected": "postgres://pg.internal:5432"
+    },
+    {
+      "input": "[2001:DB8:0::1]",
+      "platform": "postgres",
+      "expected": "postgres://[2001:db8::1]:5432"
+    },
+    {
+      "input": "postgresql://[2001:db8:0:0:0:0:0:1]:5432/app",
+      "expected": "postgres://[2001:db8::1]:5432"
+    },
+    {
+      "input": "[::ffff:10.0.0.1]:5432",
+      "platform": "postgres",
+      "expected": "postgres://[::ffff:10.0.0.1]:5432"
+    },
+    {
+      "input": "jdbc:postgresql://h2:5432,h1/app",
+      "expected": "postgres://h1:5432,h2:5432"
+    },
+    {
+      "input": "jdbc:postgresql://h1,h2:5432,h1:5432/app",
+      "expected": "postgres://h1:5432,h2:5432"
+    },
+    {
+      "input": "kafka://broker-b:9092,broker-a",
+      "expected": "kafka://broker-a:9092,broker-b:9092"
+    },
+    {
+      "input": "c1.abc123.us-east-1.redshift.amazonaws.com:5439",
+      "platform": "redshift",
+      "expected": "redshift://c1.abc123.us-east-1.redshift.amazonaws.com:5439"
+    },
+    {
+      "input": "c1.xyz789.us-east-1.redshift.amazonaws.com:5439",
+      "platform": "redshift",
+      "expected": "redshift://c1.xyz789.us-east-1.redshift.amazonaws.com:5439"
+    },
+    {
+      "input": "u:p@db.example.com:5432/db?next=http://x.example",
+      "expected": null
+    },
+    {
+      "input": "u:p@db.example.com:5432/db?next=http://x.example",
+      "platform": "mysql",
+      "expected": "mysql://db.example.com:5432"
+    },
+    {
+      "input": "db.example.com:3306?next=https://other.example/x",
+      "platform": "mysql",
+      "expected": "mysql://db.example.com:3306"
+    },
+    {
+      "input": "u:pa://ss@db.example.com",
+      "platform": "mysql",
+      "expected": "mysql://db.example.com:3306"
+    },
+    {
+      "input": "://db.example.com:3306",
+      "platform": "mysql",
+      "expected": null
+    },
+    {
+      "input": "mysql://db.example.com:99999999999/db",
+      "expected": null
+    },
+    {
+      "input": "mysql://db.example.com:\u0663\u0663\u0660\u0666/db",
+      "expected": null
+    },
+    {
+      "input": "\u00a0mysql://db.example.com:3306",
+      "expected": null
+    },
+    {
+      "input": "mysql://db.example.com:3306\u00a0",
+      "expected": null
+    },
+    {
+      "input": "mysql://db\u001cexample.com",
+      "expected": null
+    },
+    {
+      "input": "sqlserver://db.example.com;\u00a0instanceName=sales",
+      "expected": null
+    },
+    {
+      "input": "db.example.com:1234;u\u017fer=a@b",
+      "platform": "mysql",
+      "expected": null
+    }
+  ],
+  "keys": [
+    {
+      "platform": "snowflake",
+      "namespace": "snowflake://acme-prod",
+      "id": "5cfd5de7c77611133564e1fdab6f726110ea2ea49a1ef201fd9c5f1e039aeaf6"
+    },
+    {
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "id": "e2f4b072abbe71b1c5e48764ac7c1718ba6aa33ca295832bdda7ae8392469a6f"
+    },
+    {
+      "platform": "snowflake",
+      "namespace": "snowflake://xy12345.us-east-1.aws",
+      "id": "ab9c329fdaedd8c79b8df948ee9642f0989a114f6e8991a18ddedad60d6cdc84"
+    },
+    {
+      "platform": "redshift",
+      "namespace": "redshift://main.us-east-1:5439",
+      "id": "efd85da334dab64d94b003f90ecb3675455cc86610e2c9a7763ca2942c9a3888"
+    },
+    {
+      "platform": "abs",
+      "namespace": "abs://acmelake",
+      "id": "2473649b9f4b253e039f928d8d4c82191670ed4b99059b63f3be8bcd51cd6d84"
+    },
+    {
+      "platform": "kafka",
+      "namespace": "kafka://broker-1.internal:9092",
+      "id": "d3d6d58e76baf0b4ffa29a50840fe6c51fa6b1e2d632d9ad872207e43add8385"
+    },
+    {
+      "platform": "glue",
+      "namespace": "glue://us-east-1:123456789012",
+      "id": "8332a3787ed9d1f915c328dd9eb1475c5568d2982b0c7ff31437fbdfb8e33e9a"
+    },
+    {
+      "platform": "databricks",
+      "namespace": "databricks://w1.cloud.databricks.com",
+      "id": "22b947456826a97223a648a5959aa798244bf7d5c762af13a9674b553349250b"
+    },
+    {
+      "platform": "postgres",
+      "namespace": "postgres://datenbank-\u00fc.internal:5432",
+      "id": "ab68999c5c2fb7d384f9993afecf1574a9bf9c13189b5796b2c582752e811cc5"
+    }
+  ],
+  "accounts": [
+    {
+      "name": "aws-us-west-2-allowlist",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "xy12345",
+        "identity": {
+          "org": "ACME",
+          "accountName": "PROD",
+          "locator": "XY12345",
+          "region": "AWS_US_WEST_2"
+        },
+        "hosts": [
+          "xy12345.snowflakecomputing.com",
+          "acme-prod.snowflakecomputing.com"
+        ]
+      },
+      "claims": [
+        "snowflake://xy12345",
+        "snowflake://acme-prod"
+      ],
+      "seen": [
+        "xy12345.snowflakecomputing.com",
+        "acme-prod.snowflakecomputing.com",
+        "https://ACME-PROD.privatelink.snowflakecomputing.com/",
+        "snowflake://acme-prod",
+        "xy12345.us-west-2.aws",
+        "ACME_PROD",
+        "XY12345",
+        "acme.prod",
+        "snowflake://ACME.PROD"
+      ]
+    },
+    {
+      "name": "aws-us-east-1-region-fallback",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme-prod",
+        "identity": {
+          "org": "ACME",
+          "accountName": "PROD",
+          "locator": "XY12345",
+          "region": "PUBLIC.AWS_US_EAST_1"
+        },
+        "hosts": null
+      },
+      "claims": [
+        "snowflake://acme-prod",
+        "snowflake://xy12345.us-east-1.aws"
+      ],
+      "seen": [
+        "xy12345.us-east-1.snowflakecomputing.com",
+        "snowflake://xy12345.us-east-1.aws",
+        "xy12345.us-east-1",
+        "acme-prod.snowflakecomputing.com"
+      ]
+    },
+    {
+      "name": "azure-allowlist",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme-prod",
+        "identity": {
+          "org": "ACME",
+          "accountName": "PROD",
+          "locator": "XY12345",
+          "region": "AZURE_EASTUS2"
+        },
+        "hosts": [
+          "xy12345.east-us-2.azure.snowflakecomputing.com",
+          "acme-prod.snowflakecomputing.com"
+        ]
+      },
+      "claims": [
+        "snowflake://acme-prod",
+        "snowflake://xy12345.east-us-2.azure"
+      ],
+      "seen": [
+        "xy12345.east-us-2.azure.snowflakecomputing.com",
+        "snowflake://xy12345.east-us-2.azure",
+        "acme-prod.snowflakecomputing.com"
+      ]
+    },
+    {
+      "name": "org-account-with-cloud-name",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme-aws-prod",
+        "identity": null,
+        "hosts": null
+      },
+      "claims": [
+        "snowflake://acme-aws-prod",
+        "snowflake://acme.prod.aws"
+      ],
+      "seen": [
+        "acme-aws-prod.snowflakecomputing.com",
+        "snowflake://acme.prod.aws"
+      ]
+    },
+    {
+      "name": "identity-not-readable",
+      "platform": "snowflake",
+      "snowflake": {
+        "accountId": "acme_prod",
+        "identity": null,
+        "hosts": null
+      },
+      "claims": [
+        "snowflake://acme-prod"
+      ],
+      "seen": [
+        "ACME_PROD",
+        "acme-prod.snowflakecomputing.com"
+      ]
+    },
+    {
+      "name": "postgres-host-renamed",
+      "platform": "postgres",
+      "claims": [
+        "postgres://pg.internal:5432",
+        "postgres://pg-old.internal:5432"
+      ],
+      "seen": [
+        "postgres://PG.internal",
+        "pg.internal",
+        "postgresql://pg-old.internal/app",
+        "jdbc:postgresql://etl_user@pg-old.internal:5432/app?ssl=true"
+      ]
+    },
+    {
+      "name": "redshift-cluster-endpoint",
+      "platform": "redshift",
+      "claims": [
+        "redshift://main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439",
+        "redshift://main.us-east-1:5439"
+      ],
+      "seen": [
+        "main.abc123xyz789.us-east-1.redshift.amazonaws.com",
+        "main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439",
+        "redshift://main.us-east-1:5439",
+        "jdbc:redshift://main.abc123xyz789.us-east-1.redshift.amazonaws.com:5439/dev",
+        "redshift://MAIN.us-east-1:5439"
+      ]
+    },
+    {
+      "name": "unity-two-workspaces",
+      "platform": "databricks",
+      "claims": [
+        "databricks://w1.cloud.databricks.com",
+        "databricks://w2.cloud.databricks.com"
+      ],
+      "seen": [
+        "https://w1.cloud.databricks.com",
+        "unitycatalog://w2.cloud.databricks.com:443",
+        "databricks://W2.cloud.databricks.com"
+      ]
+    },
+    {
+      "name": "glue-catalog",
+      "platform": "glue",
+      "claims": [
+        "glue://us-east-1:123456789012"
+      ],
+      "seen": [
+        "arn:aws:glue:us-east-1:123456789012",
+        "arn:aws:glue:US-EAST-1:123456789012:table/db/t",
+        "aws:glue:us-east-1:123456789012",
+        "glue://us-east-1:123456789012"
+      ]
+    },
+    {
+      "name": "azure-storage-account",
+      "platform": "abs",
+      "claims": [
+        "abs://acmelake"
+      ],
+      "seen": [
+        "abfss://raw@acmelake.dfs.core.windows.net",
+        "abfss://curated@acmelake.dfs.core.windows.net",
+        "wasbs://raw@acmelake.blob.core.windows.net",
+        "https://acmelake.blob.core.windows.net/raw/x"
+      ]
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import operator
 import random
 import textwrap
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from json.decoder import JSONDecodeError
 from typing import (
@@ -26,6 +27,7 @@ from typing import (
     SupportsIndex,
     Tuple,
     Type,
+    TypedDict,
     Union,
 )
 
@@ -226,6 +228,35 @@ class _NumericResultField(NamedTuple):
     name: str
     gql_type: str
     value: Optional[Union[float, int]]
+
+
+@dataclass(frozen=True)
+class ClaimedConnectionUrns:
+    urns: List[str]
+    # False when this token may not read every claim, so claims can be missing.
+    complete: bool
+
+
+class PlatformInstanceSnapshotEntry(TypedDict, total=False):
+    """One claim in the platform instance registry snapshot."""
+
+    platform: str
+    # The connection id: SHA-256 of platform|namespace.
+    key: str
+    instance: Optional[str]
+    env: Optional[str]
+    # ACTIVE or RETIRED.
+    state: str
+    normalizerVersion: Optional[int]
+
+
+class PlatformInstanceSnapshot(TypedDict, total=False):
+    """The body of GET /openapi/v3/platform-instances/snapshot."""
+
+    normalizerVersion: int
+    # False when this token may not read every claim, so claims can be missing.
+    complete: bool
+    entries: List[PlatformInstanceSnapshotEntry]
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
@@ -2148,6 +2179,41 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             version = str(max(1, envelope.get("version") or 0))
         aspect = aspect_type.from_obj(post_json_transform(envelope["value"]))
         return aspect, version
+
+    def get_platform_instance_snapshot(
+        self, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[PlatformInstanceSnapshot]:
+        """The platform instance registry snapshot: every claimed connection as hashed key
+        to (instance, env). Returns None when the server predates the registry.
+        """
+        url = f"{self._gms_server}/openapi/v3/platform-instances/snapshot"
+        params = {"platforms": ",".join(platforms)} if platforms else None
+        response = self._session.get(url, params=params)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
+
+    def get_connections_claimed_by(
+        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
+    ) -> Optional["ClaimedConnectionUrns"]:
+        """URNs of the platform instance claims that list this pipeline in claimedBy.
+        Returns None when the server predates the lookup.
+        """
+        url = f"{self._gms_server}/openapi/v3/platform-instances/claims"
+        params = {"claimedBy": pipeline_name}
+        if platforms:
+            params["platforms"] = ",".join(platforms)
+        response = self._session.get(url, params=params)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        body = response.json()
+        return ClaimedConnectionUrns(
+            urns=[c["urn"] for c in body["connections"]],
+            # A server that predates the flag served every claim.
+            complete=body.get("complete", True),
+        )
 
     def _assertion_result_shared(self) -> str:
         fragment: str = """

@@ -73,6 +73,7 @@ from datahub.ingestion.source.sql.sql_config import (
     BasicSQLAlchemyConfig,
     ProbeEngineSettings,
 )
+from datahub.ingestion.source.sql.sql_connection_claims import FingerprintQuery
 from datahub.ingestion.source.sql.stored_procedures.models import (
     BaseProcedure,
 )
@@ -639,6 +640,16 @@ class PostgresSource(SQLAlchemySource):
 
     def get_platform(self) -> str:
         return "postgres"
+
+    def get_connection_fingerprint_query(self) -> Optional[FingerprintQuery]:
+        # Postgres-compatible servers such as CockroachDB have no pg_control_system().
+        if self.get_platform() not in ("postgres", "timescaledb"):
+            return None
+        return FingerprintQuery(
+            kind="postgres:sysid",
+            sql="SELECT system_identifier FROM pg_control_system()",
+            hint="Grant the pg_monitor role to record it.",
+        )
 
     @classmethod
     def create(cls, config_dict, ctx):
