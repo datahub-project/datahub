@@ -4,7 +4,7 @@ import json
 import logging
 from dataclasses import dataclass
 from hashlib import md5
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 import avro.schema
 import jsonref
@@ -33,6 +33,68 @@ from datahub.metadata.schema_classes import OwnershipSourceTypeClass
 from datahub.utilities.mapping import OperationProcessor
 
 logger = logging.getLogger(__name__)
+
+AvroSchemaNode = Union[
+    None,
+    bool,
+    int,
+    float,
+    str,
+    List["AvroSchemaNode"],
+    Dict[str, "AvroSchemaNode"],
+]
+
+
+def _inline_first_use_of_named_type(
+    node: AvroSchemaNode, type_names: Set[str], definition: AvroSchemaNode
+) -> Tuple[AvroSchemaNode, bool]:
+    """Replace the first use of a named type with its definition.
+
+    Avro rejects a named type that is defined more than once, so a type used in
+    several places can carry its definition only at the first use, in the order Avro
+    resolves names. Later uses stay as plain names and resolve against it.
+
+    Returns the (possibly replaced) node and whether a use was replaced.
+    """
+    if isinstance(node, str):
+        return (definition, True) if node in type_names else (node, False)
+
+    if isinstance(node, list):
+        # A union: the type may be any member.
+        for index, member in enumerate(node):
+            new_member, replaced = _inline_first_use_of_named_type(
+                member, type_names, definition
+            )
+            if replaced:
+                node[index] = new_member
+                return node, True
+        return node, False
+
+    if not isinstance(node, dict):
+        return node, False
+
+    kind = node.get("type")
+    if kind in ("record", "error"):
+        fields = node.get("fields")
+        for field in fields if isinstance(fields, list) else []:
+            if not isinstance(field, dict) or "type" not in field:
+                continue
+            field["type"], replaced = _inline_first_use_of_named_type(
+                field["type"], type_names, definition
+            )
+            if replaced:
+                return node, True
+        return node, False
+
+    # Arrays and maps nest their element type; anything else with a "type" is a
+    # wrapper such as {"type": "SomeName"} or {"type": [...]}.
+    child_key = {"array": "items", "map": "values"}.get(str(kind), "type")
+    if child_key in node:
+        node[child_key], replaced = _inline_first_use_of_named_type(
+            node[child_key], type_names, definition
+        )
+        return node, replaced
+    return node, False
 
 
 @dataclass
@@ -170,6 +232,7 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         if schema_seen is None:
             schema_seen = set()
         schema_str = self._compact_schema(schema_str_validated)
+        schema_node: AvroSchemaNode = json.loads(schema_str)
         for schema_ref in schema.references:
             ref_subject = schema_ref.subject
             if not ref_subject:
@@ -190,30 +253,29 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             logger.debug(
                 f"ref for {ref_subject} is {reference_schema.schema.schema_str}"
             )
-            # Replace only external type references with the reference schema recursively.
-            # NOTE: The type pattern is dependent on _compact_schema.
-            avro_type_kwd = '"type"'
             ref_name = schema_ref.name
-            # Try by name first
-            pattern_to_replace = f'{avro_type_kwd}:"{ref_name}"'
-            if pattern_to_replace not in schema_str:
-                # Try by subject
-                pattern_to_replace = f'{avro_type_kwd}:"{ref_subject}"'
-                if pattern_to_replace not in schema_str:
-                    logger.warning(
-                        f"Not match for external schema type: {{name:{ref_name}, subject:{ref_subject}}} in schema:{schema_str}"
-                    )
-                else:
-                    logger.debug(
-                        f"External schema matches by subject, {pattern_to_replace}"
-                    )
-            else:
-                logger.debug(f"External schema matches by name, {pattern_to_replace}")
-            schema_str = schema_str.replace(
-                pattern_to_replace,
-                f"{avro_type_kwd}:{self.get_schema_str_replace_confluent_ref_avro(reference_schema.schema, schema_seen)}",
+            definition: AvroSchemaNode = json.loads(
+                self.get_schema_str_replace_confluent_ref_avro(
+                    reference_schema.schema, schema_seen
+                )
             )
-        return schema_str
+            # Try by name first, then by subject.
+            schema_node, replaced = _inline_first_use_of_named_type(
+                schema_node, {ref_name} if ref_name else set(), definition
+            )
+            if replaced:
+                logger.debug(f"External schema matches by name, {ref_name}")
+                continue
+            schema_node, replaced = _inline_first_use_of_named_type(
+                schema_node, {ref_subject}, definition
+            )
+            if replaced:
+                logger.debug(f"External schema matches by subject, {ref_subject}")
+            else:
+                logger.warning(
+                    f"Not match for external schema type: {{name:{ref_name}, subject:{ref_subject}}} in schema:{schema_str}"
+                )
+        return json.dumps(schema_node, separators=(",", ":"))
 
     def get_schemas_from_confluent_ref_protobuf(
         self, schema: Schema, schema_seen: Optional[Set[str]] = None
@@ -350,6 +412,15 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                         "Consider enabling 'schema_resolution.enabled' to automatically infer schema from message data.",
                         context=f"entity={kafka_entity}, schema_type={schema_type_str or ''}, topic={topic}",
                     )
+
+        if schema is not None and schema.schema_type == "AVRO" and schema.references:
+            # The Kafka source re-parses documentSchema/keySchema for the description,
+            # tags and profiling decode, so they must be self-contained rather than
+            # naming types that live in other registry subjects.
+            schema = Schema(
+                schema_str=self.get_schema_str_replace_confluent_ref_avro(schema),
+                schema_type="AVRO",
+            )
 
         # Obtain the schema fields from schema for the topic.
         fields: List[SchemaField] = []
