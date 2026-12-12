@@ -98,6 +98,8 @@ dev_requirements = {
     *google_adk_requirements,
     "pytest>=8.3.4,<9.0.0",
     "pytest-cov>=2.8.0,<7.0.0",
+    # Validates the GraphQL documents against the OSS schema in tests.
+    "graphql-core>=3.2.0,<4.0.0",
     "tox>=4.0.0,<5.0.0",
 }
 
