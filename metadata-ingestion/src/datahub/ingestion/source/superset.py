@@ -105,6 +105,9 @@ logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 25
 
+# Flask-AppBuilder's user list. The trailing slash is part of the route.
+SECURITY_USERS_ENDPOINT = "security/users/"
+
 # Retry configuration constants
 RETRY_MAX_TIMES = 3
 RETRY_STATUS_CODES = [429, 500, 502, 503, 504]
@@ -344,6 +347,13 @@ class SupersetConfig(
     ingest_datasets: bool = Field(
         default=False, description="Enable to ingest datasets."
     )
+    owner_username_instead_of_email: bool = Field(
+        default=False,
+        description="Build the user URNs of owners and of the last editor from the Superset username "
+        "instead of the email. The usernames come from `/api/v1/security/users/`, which Superset "
+        "serves when `FAB_ADD_SECURITY_API` is on and which the ingestion user must be allowed to list. "
+        "A user that this endpoint does not return keeps the email.",
+    )
 
     provider: str = Field(default="db", description="Superset provider.")
     options: Dict = Field(default={}, description="")
@@ -547,6 +557,13 @@ class SupersetSource(StatefulIngestionSourceBase):
                 owner_id = owner.get("value")
                 if owner_id:
                     owners_info[owner_id] = owner.get("extra", {}).get("email", "")
+
+        if self.config.owner_username_instead_of_email:
+            for user in self.paginate_entity_api_results(SECURITY_USERS_ENDPOINT):
+                user_id = user.get("id")
+                username = user.get("username")
+                if user_id and username:
+                    owners_info[user_id] = username
 
         return owners_info
 
