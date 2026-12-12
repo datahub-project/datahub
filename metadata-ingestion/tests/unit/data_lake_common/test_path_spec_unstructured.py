@@ -1,0 +1,145 @@
+from typing import Any, Dict, Type
+
+import pytest
+
+from datahub.configuration.common import ConfigModel
+from datahub.ingestion.source.abs.config import DataLakeSourceConfig as AbsConfig
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.gcs.gcs_source import GCSSourceConfig
+from datahub.ingestion.source.s3.config import DataLakeSourceConfig as S3Config
+
+ABS_FOLDER = "https://acct.blob.core.windows.net/raw/filings/"
+
+
+def _spec(include: str, **fields: Any) -> PathSpec:
+    return PathSpec.model_validate(
+        {"include": include, "unstructured": {"enabled": True}, **fields}
+    )
+
+
+@pytest.mark.parametrize(
+    "include",
+    [
+        ABS_FOLDER,
+        "https://acct.blob.core.windows.net/raw/filings/report.pdf",
+        "s3://bucket/filings/*/",
+        "gs://bucket/",
+    ],
+)
+def test_folder_and_file_includes_are_accepted(include: str) -> None:
+    assert _spec(include).unstructured.max_objects == 500
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"emit_folders_only": True},
+        {"table_name": "x"},
+        {"file_types": ["csv"]},
+        {"default_extension": "csv"},
+        {"extension_map": {"js": "json"}},
+        {"tables_filter_pattern": {"deny": ["x"]}},
+    ],
+)
+def test_table_fields_are_rejected_without_tables(fields: Dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        _spec(ABS_FOLDER, **fields)
+
+
+@pytest.mark.parametrize(
+    "include, documents",
+    [
+        ("s3://bucket/finance/", "s3://bucket/finance/"),
+        ("s3://bucket/finance/report.pdf", "s3://bucket/finance/report.pdf"),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/"),
+        ("s3://bucket/finance/*/data/*.parquet", "s3://bucket/finance/*/data/"),
+        ("s3://bucket/finance/**/*.csv", "s3://bucket/finance/"),
+        ("s3://bucket/year={year}/{table}/*.*", "s3://bucket/"),
+    ],
+)
+def test_documents_are_listed_under_the_folder_before_the_tables(
+    include: str, documents: str
+) -> None:
+    spec = _spec(include, allow_double_stars=True)
+
+    assert spec.unstructured_include == documents
+    assert spec.ingests_tables is (documents != include)
+
+
+def test_a_table_include_keeps_its_table_fields() -> None:
+    spec = _spec(
+        "s3://bucket/finance/{table}/*.*",
+        file_types=["parquet"],
+        tables_filter_pattern={"deny": ["tmp"]},
+    )
+
+    assert spec.table_name == "{table}"
+    assert spec.file_types == ["parquet"]
+
+
+@pytest.mark.parametrize(
+    "include, path, is_table",
+    [
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/1.parquet", True),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/1.csv.gz", True),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/memo.pdf", False),
+        ("s3://bucket/finance/{table}/*.*", "s3://bucket/finance/t/notes", False),
+        ("s3://bucket/finance/", "s3://bucket/finance/t/1.parquet", False),
+    ],
+)
+def test_file_type_decides_between_table_and_document(
+    include: str, path: str, is_table: bool
+) -> None:
+    assert _spec(include, enable_compression=True).is_table_file(path) is is_table
+
+
+@pytest.mark.parametrize(
+    "include, fields",
+    [
+        ("s3://bucket/finance/{table}/*.*", {"emit_folders_only": True}),
+        ("s3://*/finance/{table}/*.*", {}),
+    ],
+)
+def test_invalid_table_and_document_specs(include: str, fields: Dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        _spec(include, **fields)
+
+
+def test_disabled_path_specs_validate_as_before() -> None:
+    spec = PathSpec.model_validate(
+        {"include": "s3://bucket/{table}/*.csv", "unstructured": {"enabled": False}}
+    )
+    assert spec.table_name == "{table}"
+
+
+@pytest.mark.parametrize(
+    "config_class, config",
+    [
+        (S3Config, {"path_specs": [{"include": "s3://bucket/filings/"}]}),
+        (
+            GCSSourceConfig,
+            {
+                "path_specs": [{"include": "gs://bucket/filings/"}],
+                "auth_type": "workload_identity",
+            },
+        ),
+        (
+            AbsConfig,
+            {
+                "path_specs": [{"include": ABS_FOLDER}],
+                "azure_config": {
+                    "account_name": "acct",
+                    "container_name": "raw",
+                    "account_key": "key",
+                },
+            },
+        ),
+    ],
+)
+def test_sources_reject_unstructured_until_wired(
+    config_class: Type[ConfigModel], config: Dict[str, Any]
+) -> None:
+    for path_spec in config["path_specs"]:
+        path_spec["unstructured"] = {"enabled": True}
+    with pytest.raises(ValueError, match="not supported by this source yet"):
+        config_class.model_validate(config)
