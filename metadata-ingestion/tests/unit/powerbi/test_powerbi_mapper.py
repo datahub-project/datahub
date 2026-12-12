@@ -46,6 +46,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
+from datahub.specific.dashboard import DashboardPatchBuilder
 from tests.unit.powerbi.conftest import (
     POWERBI_BASE_CONFIG,
     MsalStub,
@@ -392,6 +393,52 @@ def test_dashboard_info_is_patched_only_when_enabled(patch_metadata: bool) -> No
     )
     assert (patched.metadata.changeType == "PATCH") is patch_metadata
     assert source._get_dashboard_patch_work_unit(other_wu) is other_wu
+
+
+def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
+    """The patch only adds custom properties, so with report field usage on,
+    filter keys absent from this run are removed rather than left stale."""
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis", extract_report_field_usage=True
+        ),
+        workspace,
+    )
+    info_wu = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(powerbi,reports.r-1)",
+        aspect=DashboardInfoClass(
+            title="Report",
+            description="",
+            charts=[],
+            lastModified=ChangeAuditStampsClass(),
+            customProperties={"filters": "[]", "filterCount": "1"},
+        ),
+    ).as_workunit()
+
+    with mock.patch.object(
+        DashboardPatchBuilder,
+        "remove_custom_property",
+        autospec=True,
+        side_effect=DashboardPatchBuilder.remove_custom_property,
+    ) as remove:
+        patched = source._get_dashboard_patch_work_unit(
+            info_wu, clears_report_filters=True
+        )
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        # The keys this run sets are added; only the one it does not set is removed.
+        assert [c.args[1] for c in remove.call_args_list] == ["filtersTruncated"]
+
+        # A tile dashboard never gets filter properties from this connector,
+        # so its patch must not remove a value someone else set under them.
+        remove.reset_mock()
+        patched = source._get_dashboard_patch_work_unit(info_wu)
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        assert remove.call_args_list == []
 
 
 def test_unknown_dataset_type_mapping_platform_is_rejected() -> None:
