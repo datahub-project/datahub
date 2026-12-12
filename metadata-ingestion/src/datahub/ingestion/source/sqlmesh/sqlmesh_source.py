@@ -143,6 +143,7 @@ class SqlmeshSource(
         # Surface config flags in report (matches Snowflake/BigQuery pattern)
         self.report.include_lineage = config.include_lineage
         self.report.include_column_lineage = config.include_column_lineage
+        self.report.include_profiling = config.include_profiling
         self.compiled_owner_extraction_pattern: Optional[re.Pattern] = None
         if config.owner_extraction_pattern:
             self.compiled_owner_extraction_pattern = re.compile(
@@ -355,17 +356,22 @@ class SqlmeshSource(
                 # Probe capabilities once. The result drives which optional
                 # signals (operation aspects, row-count profiles) can be emitted.
                 self._capabilities = _probe_capabilities(
-                    sqlmesh_ctx, self.ctx.graph, self.report
+                    sqlmesh_ctx,
+                    self.ctx.graph,
+                    self.report,
+                    probe_warehouse=self.config.include_profiling,
                 )
                 self.report.has_state_store_access = self._capabilities.has_state
                 self.report.has_warehouse_query_access = (
                     self._capabilities.has_warehouse_query
+                    if self.config.include_profiling
+                    else None
                 )
                 self.report.has_graph_access = self._capabilities.has_graph
                 logger.info(
                     "SQLMesh capability probes: state=%s warehouse=%s graph=%s",
                     self._capabilities.has_state,
-                    self._capabilities.has_warehouse_query,
+                    self.report.has_warehouse_query_access,
                     self._capabilities.has_graph,
                 )
 
@@ -735,9 +741,10 @@ class SqlmeshSource(
         yield from self._emit_pipeline_operation(
             sqlmesh_urn=sqlmesh_urn, model=model, sqlmesh_ctx=sqlmesh_ctx
         )
-        yield from self._emit_row_count_profile(
-            model=model,
-            sqlmesh_urn=sqlmesh_urn,
-            physical_name=physical_name,
-            sqlmesh_ctx=sqlmesh_ctx,
-        )
+        if self.config.include_profiling:
+            yield from self._emit_row_count_profile(
+                model=model,
+                sqlmesh_urn=sqlmesh_urn,
+                physical_name=physical_name,
+                sqlmesh_ctx=sqlmesh_ctx,
+            )
