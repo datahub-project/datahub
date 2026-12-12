@@ -29,6 +29,10 @@ source:
     # references (calculated tables are always covered). workspace_apis only, and
     # requires extract_column_level_lineage: true, or the recipe is rejected.
     # extract_dax_reference_lineage: true
+    # Field properties (formatString, displayFolder, isHidden, ...), storage mode, partitions,
+    # incremental refresh, RLS role filters (never members) and masked dataset parameters.
+    # workspace_apis only, and requires extract_dataset_schema: true.
+    # extract_model_properties: true
     # Latest dataset refresh as an Operation aspect (works in both modes)
     # extract_refresh_history: true
 
