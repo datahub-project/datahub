@@ -209,6 +209,7 @@ export default function MarketplaceSidebar({ isCollapsed, onToggleCollapsed, onE
 
     const {
         data: rootProducts,
+        loading: rootProductsLoading,
         scrollRef: rootScrollRef,
         refetch: refetchProducts,
     } = useDataProductRoots(isSearchActive);
@@ -409,7 +410,7 @@ export default function MarketplaceSidebar({ isCollapsed, onToggleCollapsed, onE
                     />
                     {isProductsExpanded && (
                         <>
-                            {visibleProducts.length === 0 && (
+                            {visibleProducts.length === 0 && !rootProductsLoading && (
                                 <EmptyStateWrapper>
                                     <EmptyState
                                         icon={Storefront}
