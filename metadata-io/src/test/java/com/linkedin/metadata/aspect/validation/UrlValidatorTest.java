@@ -684,6 +684,23 @@ public class UrlValidatorTest {
         "HTTPS links set via PATCH should be accepted");
   }
 
+  @Test
+  public void testInstitutionalMemoryPatchAcceptsAppendWithAValidUrl() {
+    // The URL comes from the value here; the path key is not a URL and must not be checked as one.
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/elements/-\","
+            + "\"value\":{\"url\":\"https://example.com/docs\",\"description\":\"docs\"}}]";
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(TestPatchMCP.of(TEST_DATASET_URN, INSTITUTIONAL_MEMORY_ASPECT_NAME, ops)),
+                mockRetrieverContext,
+                null)
+            .count(),
+        0);
+  }
+
   private long validateInstitutionalMemory(String url) {
     InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
     element.setUrl(new Url(url));
