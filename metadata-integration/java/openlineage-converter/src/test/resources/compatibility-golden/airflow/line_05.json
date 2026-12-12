@@ -274,18 +274,22 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b10-a4a7-cd7454722d0f",
   "aspectName" : "dataProcessInstanceInput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "inputs" : [ "urn:li:dataset:(urn:li:dataPlatform:bigquery,mock-project.test.upload,PROD)" ]
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/inputs/urn:li:dataset:(urn:li:dataPlatform:bigquery,mock-project.test.upload,PROD)",
+    "value" : "urn:li:dataset:(urn:li:dataPlatform:bigquery,mock-project.test.upload,PROD)"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b10-a4a7-cd7454722d0f",
   "aspectName" : "dataProcessInstanceOutput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "outputs" : [ "urn:li:dataset:(urn:li:dataPlatform:bigquery,mock-project.test.upload_cp,PROD)" ]
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/outputs/urn:li:dataset:(urn:li:dataPlatform:bigquery,mock-project.test.upload_cp,PROD)",
+    "value" : "urn:li:dataset:(urn:li:dataPlatform:bigquery,mock-project.test.upload_cp,PROD)"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b10-a4a7-cd7454722d0f",
@@ -328,10 +332,14 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b10-a4a7-cd7454722d0f",
   "aspectName" : "dataProcessInstanceRelationships",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,BQ,airflow),BQ.copy)",
-    "upstreamInstances" : [ ],
-    "parentInstance" : "urn:li:dataProcessInstance:01936893-9751-7a91-a2a0-a51101a3970c"
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/parentTemplate",
+    "value" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,BQ,airflow),BQ.copy)"
+  }, {
+    "op" : "add",
+    "path" : "/parentInstance",
+    "value" : "urn:li:dataProcessInstance:01936893-9751-7a91-a2a0-a51101a3970c"
+  } ]
 } ]

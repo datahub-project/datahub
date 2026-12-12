@@ -342,18 +342,26 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127df-0850-72bc-b214-b255290588a6",
   "aspectName" : "dataProcessInstanceInput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "inputs" : [ "urn:li:dataset:(urn:li:dataPlatform:hive,default.cll_source1,PROD)", "urn:li:dataset:(urn:li:dataPlatform:hive,default.cll_source2,PROD)" ]
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/inputs/urn:li:dataset:(urn:li:dataPlatform:hive,default.cll_source1,PROD)",
+    "value" : "urn:li:dataset:(urn:li:dataPlatform:hive,default.cll_source1,PROD)"
+  }, {
+    "op" : "add",
+    "path" : "/inputs/urn:li:dataset:(urn:li:dataPlatform:hive,default.cll_source2,PROD)",
+    "value" : "urn:li:dataset:(urn:li:dataPlatform:hive,default.cll_source2,PROD)"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127df-0850-72bc-b214-b255290588a6",
   "aspectName" : "dataProcessInstanceOutput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "outputs" : [ "urn:li:dataset:(urn:li:dataPlatform:hive,default.tbl1,PROD)" ]
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/outputs/urn:li:dataset:(urn:li:dataPlatform:hive,default.tbl1,PROD)",
+    "value" : "urn:li:dataset:(urn:li:dataPlatform:hive,default.tbl1,PROD)"
+  } ]
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127df-0850-72bc-b214-b255290588a6",
@@ -388,10 +396,14 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:019127df-0850-72bc-b214-b255290588a6",
   "aspectName" : "dataProcessInstanceRelationships",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(spark,open_lineage_integration_create_table,testColumnLevelLineage),open_lineage_integration_create_table.execute_create_hive_table_as_select_command.default_tbl1)",
-    "upstreamInstances" : [ ],
-    "parentInstance" : "urn:li:dataProcessInstance:019127de-fd25-7707-bfa4-3ec02693a531"
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/parentTemplate",
+    "value" : "urn:li:dataJob:(urn:li:dataFlow:(spark,open_lineage_integration_create_table,testColumnLevelLineage),open_lineage_integration_create_table.execute_create_hive_table_as_select_command.default_tbl1)"
+  }, {
+    "op" : "add",
+    "path" : "/parentInstance",
+    "value" : "urn:li:dataProcessInstance:019127de-fd25-7707-bfa4-3ec02693a531"
+  } ]
 } ]

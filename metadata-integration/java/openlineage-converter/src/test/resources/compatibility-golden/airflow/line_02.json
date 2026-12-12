@@ -109,22 +109,6 @@
 }, {
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b3c-8f76-8ac6d0e5f8a3",
-  "aspectName" : "dataProcessInstanceInput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "inputs" : [ ]
-  }
-}, {
-  "entityType" : "dataProcessInstance",
-  "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b3c-8f76-8ac6d0e5f8a3",
-  "aspectName" : "dataProcessInstanceOutput",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "outputs" : [ ]
-  }
-}, {
-  "entityType" : "dataProcessInstance",
-  "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b3c-8f76-8ac6d0e5f8a3",
   "aspectName" : "dataProcessInstanceProperties",
   "changeType" : "PATCH",
   "aspect" : [ {
@@ -160,10 +144,14 @@
   "entityType" : "dataProcessInstance",
   "entityUrn" : "urn:li:dataProcessInstance:01936893-9751-7b3c-8f76-8ac6d0e5f8a3",
   "aspectName" : "dataProcessInstanceRelationships",
-  "changeType" : "UPSERT",
-  "aspect" : {
-    "parentTemplate" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,BQ,airflow),BQ.upload)",
-    "upstreamInstances" : [ ],
-    "parentInstance" : "urn:li:dataProcessInstance:01936893-9751-7a91-a2a0-a51101a3970c"
-  }
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/parentTemplate",
+    "value" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,BQ,airflow),BQ.upload)"
+  }, {
+    "op" : "add",
+    "path" : "/parentInstance",
+    "value" : "urn:li:dataProcessInstance:01936893-9751-7a91-a2a0-a51101a3970c"
+  } ]
 } ]
