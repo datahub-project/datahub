@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import auto
-from functools import cached_property
+from functools import cached_property, partial
 from typing import (
     Any,
     Dict,
@@ -68,6 +68,7 @@ from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
     convert_upstream_lineage_to_patch,
 )
+from datahub.ingestion.api.source import MetadataWorkUnitProcessor
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
@@ -102,13 +103,22 @@ from datahub.ingestion.source.dremio.dremio_naming import (
     is_dremio_platform,
 )
 from datahub.ingestion.source.sql.sql_types import resolve_sql_type
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalHandler,
     StaleEntityRemovalSourceReport,
     StatefulStaleMetadataRemovalConfig,
+    auto_stale_entity_removal,
 )
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
     StatefulIngestionSourceBase,
+)
+from datahub.ingestion.workunit_processors.auto_lowercase_urns import (
+    recipe_convert_urns_to_lowercase,
+)
+from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
+    AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     AuditStamp,
@@ -176,7 +186,13 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
     _Aspect,
 )
-from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn, TagUrn
+from datahub.metadata.urns import (
+    DashboardUrn,
+    DatasetUrn,
+    QueryUrn,
+    SchemaFieldUrn,
+    TagUrn,
+)
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
@@ -198,8 +214,10 @@ from datahub.utilities.server_config_util import ServiceFeature
 from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.time import datetime_to_ts_millis
 from datahub.utilities.topological_sort import topological_sort
+from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import Urn
+from datahub.utilities.urns.urn_iter import lowercase_dataset_urn
 
 logger = logging.getLogger(__name__)
 DBT_PLATFORM = "dbt"
@@ -539,8 +557,10 @@ class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionRepor
         title: str,
         message: str,
         kind: Literal["extraction", "cll", "emission"],
+        level: Literal["warning", "failure"] = "warning",
     ) -> None:
-        self.warning(title=title, message=message, context=context, exc=exc)
+        report = self.failure if level == "failure" else self.warning
+        report(title=title, message=message, context=context, exc=exc)
         if kind == "extraction":
             self.node_extraction_failures += 1
             self.node_extraction_failures_list.append(context)
@@ -2199,8 +2219,11 @@ class DBTNode:
             return self.dbt_name
 
         # Database might be None, but schema and name should always be present.
-        fqn = self._join_parts([self.database, self.schema, self.name])
-        return fqn.replace('"', "")
+        return self.relation_fqn(self.database, self.schema, self.name)
+
+    @staticmethod
+    def relation_fqn(database: Optional[str], schema: Optional[str], name: str) -> str:
+        return DBTNode._join_parts([database, schema, name]).replace('"', "")
 
     def _target_platform_schema(self, target_platform: str) -> Optional[str]:
         if is_dremio_platform(target_platform) and self.schema == DBT_DREMIO_NO_SCHEMA:
@@ -3065,12 +3088,23 @@ def get_column_type(
     "Enabled by default, configure using `include_column_lineage`",
 )
 class DBTSourceBase(StatefulIngestionSourceBase):
+    _report_class: Type[DBTSourceReport] = DBTSourceReport
+
     def __init__(self, config: DBTCommonConfig, ctx: PipelineContext):
         super().__init__(config, ctx)
         self.platform: str = "dbt"
 
         self.config = config
-        self.report: DBTSourceReport = DBTSourceReport()
+        self.report: DBTSourceReport = self._report_class()
+        self.stale_entity_removal_handler = StaleEntityRemovalHandler(
+            state_provider=self.state_provider,
+            report=self.report,
+            config=config,
+            state_type_class=GenericCheckpointState,
+            pipeline_name=ctx.pipeline_name,
+            run_id=ctx.run_id,
+            platform=self.platform,
+        )
 
         self.compiled_owner_extraction_pattern = compile_owner_extraction_pattern(
             self.config
@@ -3102,10 +3136,72 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         title: str,
         message: str,
         kind: Literal["cll", "emission"],
+        level: Literal["warning", "failure"] = "warning",
     ) -> None:
         self.report.record_node_failure(
-            self._node_context(node), exc, title=title, message=message, kind=kind
+            self._node_context(node),
+            exc,
+            title=title,
+            message=message,
+            kind=kind,
+            level=level,
         )
+
+    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
+        processors = super().get_workunit_processors()
+        processors.append(
+            partial(auto_stale_entity_removal, self.stale_entity_removal_handler)
+        )
+        return processors
+
+    @cached_property
+    def _previous_urns(self) -> Optional[Set[str]]:
+        handler = self.stale_entity_removal_handler
+        if handler.is_checkpointing_enabled():
+            previous = self.state_provider.get_last_checkpoint(
+                handler.job_id, handler.state_type_class
+            )
+            if previous is not None:
+                return set(previous.state.urns)
+        return None
+
+    @cached_property
+    def _previous_schema_fields(self) -> Dict[str, List[str]]:
+        fields: Dict[str, List[str]] = {}
+        for urn in self._previous_urns or ():
+            if not urn.startswith("urn:li:schemaField:"):
+                continue
+            try:
+                parent = SchemaFieldUrn.from_string(urn).parent
+            except InvalidUrnError:
+                # A malformed entry in an old checkpoint must not stop the run
+                # from recording the node failure it is handling.
+                logger.debug(f"Skipping malformed schema field urn {urn}")
+                continue
+            fields.setdefault(parent, []).append(urn)
+        return fields
+
+    def _keep_previous_node_urns(self, urns: Iterable[str]) -> bool:
+        previous_urns = self._previous_urns
+        stateful_config = self.config.stateful_ingestion
+        if not previous_urns or (stateful_config and stateful_config.ignore_new_state):
+            return False
+        kept_urns = previous_urns.intersection(urns)
+        for urn in sorted(kept_urns):
+            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        return bool(kept_urns)
+
+    def _keep_previous_dbt_dataset(self, urn: str) -> bool:
+        # Match AutoLowercaseUrnsProcessor: only an explicit recipe setting
+        # lowercases the entire dataset name, including the instance prefix.
+        if recipe_convert_urns_to_lowercase(self.ctx.pipeline_config):
+            urn = lowercase_dataset_urn(urn)
+        if self._previous_urns is None:
+            return True
+        if not self._keep_previous_node_urns([urn]):
+            return False
+        self._keep_previous_node_urns(self._previous_schema_fields.get(urn, ()))
+        return True
 
     def get_excluded_workunit_processors(self):
         from datahub.ingestion.workunit_processors.auto_incremental_lineage import (
@@ -3115,7 +3211,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         # dbt converts lineage to incremental patches internally (see dbt_common.py
         # around the convert_upstream_lineage_to_patch call). Applying the generic
         # AutoIncrementalLineageProcessor on top of that causes double-processing.
-        return [AutoIncrementalLineageProcessor]
+        return [AutoIncrementalLineageProcessor, AutoStaleEntityRemovalProcessor]
 
     def _get_query_timestamp(self) -> int:
         """Timestamp for Query entities, taken from the current project's manifest.
@@ -3325,33 +3421,63 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                                 f"Skipping test result {node.name} ({test_result.invocation_id}) emission since it is turned off."
                             )
             except Exception as e:
+                protected = self._keep_previous_test_assertions(
+                    node.dbt_name, node.upstream_nodes, self._dbt_platform_instance
+                )
                 self._record_node_failure(
                     node,
                     e,
                     title="Failed to emit test-assertion metadata",
                     message="Failed to emit test assertion metadata for this node; some or all of its workunits may be missing.",
                     kind="emission",
+                    level="warning" if protected else "failure",
                 )
+
+    def _keep_previous_test_assertions(
+        self, name: str, upstreams: object, platform_instance: Optional[str]
+    ) -> bool:
+        # A single resolved upstream uses the original test GUID. With multiple
+        # resolved upstreams, each assertion also includes its upstream's dbt ID.
+        if not isinstance(upstreams, list) or not all(
+            isinstance(upstream, str) and upstream for upstream in upstreams
+        ):
+            return False
+        return (
+            self._keep_previous_node_urns(
+                [
+                    self._make_dbt_assertion_urn(name, platform_instance),
+                    *(
+                        self._make_dbt_assertion_urn(name, platform_instance, upstream)
+                        for upstream in upstreams
+                    ),
+                ]
+            )
+            or self._previous_urns is None
+        )
 
     def _make_test_assertion_urn(
         self, node: DBTNode, upstream_node_name: str, num_upstreams: int
     ) -> str:
-        guid_upstream_part = {}
-        if num_upstreams > 1:
-            # If we depend on multiple upstreams, we need to generate a unique guid for each assertion.
-            # If there was only one upstream, we want to maintain the original assertion for backwards compatibility.
-            guid_upstream_part = {
-                "on_dbt_upstream": upstream_node_name,
-            }
+        return self._make_dbt_assertion_urn(
+            node.dbt_name,
+            self._dbt_platform_instance,
+            upstream_node_name if num_upstreams > 1 else None,
+        )
 
+    def _make_dbt_assertion_urn(
+        self,
+        name: str,
+        platform_instance: Optional[str],
+        upstream: Optional[str] = None,
+    ) -> str:
         return mce_builder.make_assertion_urn(
             mce_builder.datahub_guid(
                 {
                     k: v
                     for k, v in {
                         "platform": DBT_PLATFORM,
-                        "name": node.dbt_name,
-                        "instance": self._dbt_platform_instance,
+                        "name": name,
+                        "instance": platform_instance,
                         # Ideally we'd include the env unconditionally. However, we started out
                         # not including env in the guid, so we need to maintain backwards compatibility
                         # with existing PROD assertions.
@@ -3361,7 +3487,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                             and self.config.include_env_in_assertion_guid
                             else {}
                         ),
-                        **guid_upstream_part,
+                        "on_dbt_upstream": upstream,
                     }.items()
                     if v is not None
                 }
@@ -3538,31 +3664,12 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             if node.node_type != "source" or not node.freshness_info:
                 continue
 
+            assertion_urn = None
             try:
-                upstream_urn = self._target_platform_urn(node)
-
-                assertion_urn = mce_builder.make_assertion_urn(
-                    mce_builder.datahub_guid(
-                        {
-                            k: v
-                            for k, v in {
-                                "platform": DBT_PLATFORM,
-                                "name": f"{node.dbt_name}_freshness",
-                                "instance": self._dbt_platform_instance,
-                                # Ideally we'd include the env unconditionally. However, we started out
-                                # not including env in the guid, so we need to maintain backwards compatibility
-                                # with existing PROD assertions.
-                                **(
-                                    {"env": self.config.env}
-                                    if self.config.env != mce_builder.DEFAULT_ENV
-                                    and self.config.include_env_in_assertion_guid
-                                    else {}
-                                ),
-                            }.items()
-                            if v is not None
-                        }
-                    )
+                assertion_urn = self._make_dbt_assertion_urn(
+                    f"{node.dbt_name}_freshness", self._dbt_platform_instance
                 )
+                upstream_urn = self._target_platform_urn(node)
 
                 custom_props = {
                     "dbt_unique_id": node.dbt_name,
@@ -3595,12 +3702,17 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         f"Skipping freshness result for {node.name} emission since it is turned off."
                     )
             except Exception as e:
+                protected = assertion_urn is not None and (
+                    self._keep_previous_node_urns([assertion_urn])
+                    or self._previous_urns is None
+                )
                 self._record_node_failure(
                     node,
                     e,
                     title="Failed to emit freshness-assertion metadata",
                     message="Failed to emit freshness assertion metadata for this node; some or all of its workunits may be missing.",
                     kind="emission",
+                    level="warning" if protected else "failure",
                 )
 
     def _create_test_assertion_ownership_mcp(
@@ -3688,15 +3800,10 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     ) -> Iterable[MetadataChangeProposalWrapper]:
         """Generate MCPs for dbt exposures as Dashboard entities with upstream lineage."""
         for exposure in sorted(exposures, key=lambda e: e.unique_id):
+            exposure_urn = None
             try:
                 exposure_urn = exposure.get_urn(
                     platform_instance=self._dbt_platform_instance,
-                )
-
-                # Platform instance aspect
-                yield MetadataChangeProposalWrapper(
-                    entityUrn=exposure_urn,
-                    aspect=self._make_data_platform_instance_aspect(),
                 )
 
                 # Build custom properties
@@ -3725,6 +3832,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         logger.warning(
                             f"Exposure {exposure.unique_id} depends on {upstream_dbt_name} which was not found in nodes"
                         )
+
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=exposure_urn,
+                    aspect=self._make_data_platform_instance_aspect(),
+                )
 
                 # dbt exposures have no created or modified time. Leave the
                 # schema default (time 0 / unknown actor) so an unchanged
@@ -3808,6 +3920,10 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         aspect=GlobalTagsClass(tags=tag_associations),
                     )
             except Exception as e:
+                protected = exposure_urn is not None and (
+                    self._keep_previous_node_urns([exposure_urn])
+                    or self._previous_urns is None
+                )
                 context = f"{exposure.unique_id} ({exposure.dbt_file_path})"
                 self.report.record_node_failure(
                     context,
@@ -3815,6 +3931,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     title="Failed to emit exposure metadata",
                     message="Failed to emit metadata for this exposure; some or all of its workunits may be missing.",
                     kind="emission",
+                    level="warning" if protected else "failure",
                 )
 
     def _make_data_platform_instance_aspect(self) -> DataPlatformInstanceClass:
@@ -4072,6 +4189,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                 self._merge_with_server_aspects
                 if self.config.write_semantics == "PATCH"
                 else None
+            ),
+            keep_previous_urns=lambda urns: (
+                self._keep_previous_node_urns(urns) or self._previous_urns is None
             ),
         )
         yield from mapper.emit(
@@ -4665,6 +4785,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             self.config.strip_user_ids_from_email,
         )
         for node in sorted(dbt_nodes, key=lambda n: n.dbt_name):
+            node_datahub_urn = None
             try:
                 node_datahub_urn = self._dbt_platform_urn(node)
 
@@ -4807,12 +4928,16 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     else:
                         self.report.catalog_stats_skipped_no_data += 1
             except Exception as e:
+                protected = node_datahub_urn is not None and (
+                    self._keep_previous_dbt_dataset(node_datahub_urn)
+                )
                 self._record_node_failure(
                     node,
                     e,
                     title="Failed to emit dbt-platform metadata",
                     message="Failed to emit dbt-platform metadata for this node; some or all of its workunits may be missing.",
                     kind="emission",
+                    level="warning" if protected else "failure",
                 )
 
     def _create_dataprocess_instance_mcps(
@@ -6928,6 +7053,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     emit_definitions=emit_definitions,
                 )
             except Exception as e:
+                # The checkpoint has no node-to-URN map, and constraint assertion
+                # URNs depend on details that may have failed to build. Adding
+                # an ownership map is a separate checkpoint change.
                 self._record_node_failure(
                     node,
                     e,
@@ -6935,6 +7063,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     message="Failed to emit the Data Contract assertions for this "
                     "model; its contract may be missing or incomplete.",
                     kind="emission",
+                    level="failure",
                 )
                 continue
             yield from mcps

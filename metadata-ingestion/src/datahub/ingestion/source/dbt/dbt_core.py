@@ -4,6 +4,7 @@ import os
 from datetime import datetime
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -18,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from datahub.configuration.git import GitReference
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
+from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SourceCapability,
@@ -49,6 +51,7 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBT_EXPOSURE_MATURITY,
     DBT_EXPOSURE_TYPES,
     DBT_NODE_TYPE_SEMANTIC_MODEL,
+    DBT_PLATFORM,
     DBTColumn,
     DBTCommonConfig,
     DBTConstraint,
@@ -75,6 +78,7 @@ from datahub.ingestion.source.dremio.dremio_naming import is_dremio_platform
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
 from datahub.masking.secret_registry import SecretRegistry
 from datahub.utilities.lossy_collections import LossyList
+from datahub.utilities.urns.error import InvalidUrnError
 
 logger = logging.getLogger(__name__)
 
@@ -382,6 +386,19 @@ def _extract_catalog_stats(
     return row_count, size_in_bytes
 
 
+def _manifest_node_name(manifest_node: Dict[str, Any], use_identifiers: bool) -> str:
+    name = manifest_node["name"]
+    if use_identifiers and manifest_node.get("identifier"):
+        name = manifest_node["identifier"]
+    # Test aliases are not human-friendly.
+    if (
+        manifest_node.get("alias") is not None
+        and manifest_node.get("resource_type") != "test"
+    ):
+        name = manifest_node["alias"]
+    return name
+
+
 def extract_dbt_entities(
     all_manifest_entities: Dict[str, Dict[str, Any]],
     all_catalog_entities: Optional[Dict[str, Dict[str, Any]]],
@@ -393,23 +410,15 @@ def extract_dbt_entities(
     include_database_name: bool,
     report: DBTSourceReport,
     sources_invocation_id: Optional[str] = None,
+    *,
+    keep_previous_node: Optional[Callable[[str, Dict[str, Any]], bool]] = None,
 ) -> List[DBTNode]:
     sources_by_id = {x["unique_id"]: x for x in sources_results}
 
     dbt_entities = []
     for key, manifest_node in all_manifest_entities.items():
         try:
-            name = manifest_node["name"]
-
-            if use_identifiers and manifest_node.get("identifier"):
-                name = manifest_node["identifier"]
-
-            if (
-                manifest_node.get("alias") is not None
-                and manifest_node.get("resource_type")
-                != "test"  # tests have non-human-friendly aliases, so we don't want to use it for tests
-            ):
-                name = manifest_node["alias"]
+            name = _manifest_node_name(manifest_node, use_identifiers)
 
             materialization = None
             if "materialized" in manifest_node.get("config", {}):
@@ -610,13 +619,23 @@ def extract_dbt_entities(
 
             dbt_entities.append(dbtNode)
         except Exception as e:
-            file_path = manifest_node.get("original_file_path") or "unknown path"
+            file_path = (
+                manifest_node.get("original_file_path")
+                if isinstance(manifest_node, dict)
+                else None
+            ) or "unknown path"
+            protected = (
+                keep_previous_node is not None
+                and isinstance(manifest_node, dict)
+                and keep_previous_node(key, manifest_node)
+            )
             report.record_node_failure(
                 f"{key} ({file_path})",
                 e,
                 title="Failed to parse dbt node",
                 message="Failed to parse this node from the manifest; it will be dropped from ingestion.",
                 kind="extraction",
+                level="warning" if protected else "failure",
             )
             continue
 
@@ -1025,10 +1044,10 @@ class _ProjectArtifactPaths:
 class DBTCoreSource(DBTSourceBase, TestableSource):
     config: DBTCoreConfig
     report: DBTCoreReport
+    _report_class = DBTCoreReport
 
     def __init__(self, config: DBTCommonConfig, ctx: PipelineContext):
         super().__init__(config, ctx)
-        self.report = DBTCoreReport()
         # self.config is declared as DBTCoreConfig on the class, so the Core-only
         # fields type-check here even though the parameter is the base config.
         self._artifacts = ArtifactReader(
@@ -1266,6 +1285,9 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
         # Read separately from report.manifest_info, whose "unknown" default
         # must never reach a semanticModel or metric urn.
         project_name: Optional[str] = dbt_manifest_metadata.get("project_name")
+        platform_instance = (
+            project_name if multi_project else self.config.platform_instance
+        )
         if multi_project:
             # Checked before any other artifact is read, so a rejected project
             # leaves nothing behind in the report.
@@ -1310,6 +1332,12 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                         context=f"{redact_url_credentials(paths.manifest)}: {generated_at_str}",
                         exc=e,
                     )
+        elif paths.catalog is None and self.config.only_include_if_in_catalog:
+            self.report.failure(
+                title="No catalog file configured",
+                message="Set catalog_path when only_include_if_in_catalog is enabled. "
+                "Nodes that require a catalog entry will not be ingested.",
+            )
         elif paths.catalog is None:
             self.report.warning(
                 title="No catalog file configured",
@@ -1397,6 +1425,9 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
             include_database_name=self.config.include_database_name,
             report=self.report,
             sources_invocation_id=sources_invocation_id,
+            keep_previous_node=lambda key, node: self._keep_previous_manifest_node(
+                key, node, platform_instance
+            ),
         )
 
         project_exposures = extract_dbt_exposures(
@@ -1465,15 +1496,65 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
             nodes=nodes,
             exposures=project_exposures,
             metrics=metrics,
-            platform_instance=project_name
-            if multi_project
-            else self.config.platform_instance,
+            platform_instance=platform_instance,
             project_name=project_name,
             manifest_path=paths.manifest,
             artifact_props=artifact_props,
             catalog_generated_at=catalog_generated_at,
             manifest_generated_at=manifest_generated_at,
         )
+
+    def _keep_previous_manifest_node(
+        self, key: str, node: Dict[str, Any], platform_instance: Optional[str]
+    ) -> bool:
+        node_type = node.get("resource_type")
+        if node_type == "test":
+            depends_on = node.get("depends_on")
+            return isinstance(depends_on, dict) and self._keep_previous_test_assertions(
+                key, depends_on.get("nodes"), platform_instance
+            )
+        if node_type not in ("model", "source", "seed", "snapshot"):
+            return False
+        if self.config.ingest_contracts:
+            config = node.get("config", {})
+            # An unread contract can own assertions with hashed identities and
+            # a contract at a server-assigned URN. The dataset URN is not enough.
+            if not isinstance(config, dict):
+                return False
+            contract = config.get("contract") or {}
+            if not isinstance(contract, dict) or contract.get("enforced"):
+                return False
+        try:
+            name = _manifest_node_name(node, self.config.use_identifiers)
+            schema = node["schema"]
+            database = node["database"] if self.config.include_database_name else None
+            # An unknown relation identity cannot be matched safely against a
+            # flat checkpoint, so fail closed instead of guessing a dataset URN.
+            if (
+                not isinstance(name, str)
+                or not name.strip('"')
+                or not isinstance(schema, str)
+                or not schema.strip('"')
+                or (database is not None and not isinstance(database, str))
+            ):
+                return False
+            fqn = DBTNode.relation_fqn(database, schema, name)
+            dataset_urn = make_dataset_urn_with_platform_instance(
+                platform=DBT_PLATFORM,
+                name=fqn.lower() if self.config.convert_urns_to_lowercase else fqn,
+                platform_instance=platform_instance,
+                env=self.config.env,
+            )
+        except (KeyError, ValueError, InvalidUrnError):
+            return False
+        # Even a valid URN is unsafe if it doesn't identify the prior dataset.
+        if not self._keep_previous_dbt_dataset(dataset_urn):
+            return False
+        if node_type == "source":
+            self._keep_previous_node_urns(
+                [self._make_dbt_assertion_urn(f"{key}_freshness", platform_instance)]
+            )
+        return True
 
     def _load_run_results_files(
         self,
