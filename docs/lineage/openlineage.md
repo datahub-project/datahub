@@ -76,7 +76,9 @@ that is accepted answers `200` and reports what happened:
 }
 ```
 
-`index` is the event's position in the array you sent. Use it to identify which event to fix.
+`status` is `success` when every event was accepted, `failure` when none was, and
+`partial_success` otherwise. `index` is the event's position in the array you sent. Use it to
+identify which event to fix.
 
 An event counts as `successful` only when its metadata was accepted for ingestion. Each event is
 written whole or not at all. An event is reported in `failed_events`, and none of its metadata is
