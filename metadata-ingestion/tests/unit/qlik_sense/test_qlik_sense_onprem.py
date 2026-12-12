@@ -402,6 +402,8 @@ class _ScriptedEngine(WebsocketConnection):
     def __init__(self, replies: List[object]) -> None:
         self.replies = replies
         self._handles = [-1]
+        self._handle_requests = [None]
+        self.reconnect_reasons = []
         self.socket_connection = None
         self.sent_on: List[Tuple[str, int]] = []
 

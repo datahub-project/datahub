@@ -5,6 +5,7 @@ from datahub.ingestion.source.qlik_sense.constants import (
     COLUMN_LINEAGE_READ_FAILED_TITLE,
     DATASET_LINEAGE_READ_FAILED_TITLE,
     ENGINE_REFUSED_CONNECTIONS_TITLE,
+    ENGINE_SESSIONS_REOPENED_TITLE,
     INCLUDE_READ_FAILED_TITLE,
     OWNER_LOOKUP_FAILED_TITLE,
     QLIK_READ_FAILED_TITLE,
@@ -62,6 +63,14 @@ class EndOfRunMixin(ItemsMixin):
                 "as it does while its service restarts, which slows the run.",
                 context=f"Longest run of refusals: "
                 f"{refusals.longest_streak_seconds:.0f}s",
+            )
+        if self.qlik_api.engine_reconnects:
+            self.reporter.info(
+                title=ENGINE_SESSIONS_REOPENED_TITLE,
+                message="The Engine closed these apps' sessions while they were "
+                "read, so they were reopened and the reads resent.",
+                context=bounded_list(self.qlik_api.engine_reconnects),
+                log=False,
             )
         if self.qlik_api.field_lineage_failures:
             self.reporter.warning(
