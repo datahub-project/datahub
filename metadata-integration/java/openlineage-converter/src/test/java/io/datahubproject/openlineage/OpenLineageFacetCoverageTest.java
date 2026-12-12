@@ -11,12 +11,16 @@ import com.linkedin.common.InstitutionalMemoryMetadata;
 import com.linkedin.common.InstitutionalMemoryMetadataArray;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.dataprocess.DataProcessInstanceInput;
 import com.linkedin.dataprocess.DataProcessInstanceProperties;
+import com.linkedin.dataprocess.DataProcessInstanceRelationships;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
+import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstanceInputTemplate;
 import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstancePropertiesTemplate;
+import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstanceRelationshipsTemplate;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
@@ -161,6 +165,40 @@ public class OpenLineageFacetCoverageTest {
     String profile = aspectJson(mcps, "datasetProfile");
     assertTrue(profile.contains("\"rowCount\":100"), profile);
     assertTrue(profile.contains("\"sizeInBytes\":4096"), profile);
+    assertTrue(profile.contains("col_a"), profile);
+    assertTrue(profile.contains("\"nullCount\":3"), profile);
+  }
+
+  @Test
+  public void inputFacetDataQualityMetricsBecomeADatasetProfile() throws Exception {
+    // The spec's location for these metrics, and where Spark and Airflow send them.
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    OpenLineage.InputDataset input =
+        ol.newInputDatasetBuilder()
+            .namespace("postgres://my-host:5432")
+            .name("my_db.my_schema.events")
+            .inputFacets(
+                ol.newInputDatasetInputFacetsBuilder()
+                    .dataQualityMetrics(
+                        ol.newDataQualityMetricsInputDatasetFacetBuilder()
+                            .rowCount(100L)
+                            .columnMetrics(
+                                ol.newDataQualityMetricsInputDatasetFacetColumnMetricsBuilder()
+                                    .put(
+                                        "col_a",
+                                        ol.newDataQualityMetricsInputDatasetFacetColumnMetricsAdditionalBuilder()
+                                            .nullCount(3L)
+                                            .build())
+                                    .build())
+                            .build())
+                    .build())
+            .build();
+
+    List<MetadataChangeProposal> mcps =
+        mcps(ol, baseEvent(ol).inputs(Collections.singletonList(input)).build());
+
+    String profile = aspectJson(mcps, "datasetProfile");
+    assertTrue(profile.contains("\"rowCount\":100"), profile);
     assertTrue(profile.contains("col_a"), profile);
     assertTrue(profile.contains("\"nullCount\":3"), profile);
   }
@@ -322,6 +360,65 @@ public class OpenLineageFacetCoverageTest {
     assertTrue(
         stored.getCustomProperties().values().stream().anyMatch(v -> v.contains("2024-03-01")),
         "the nominal time from the START event was dropped: " + stored.getCustomProperties());
+  }
+
+  @Test
+  public void runInputsAndParentLinkSurviveALaterEventWithoutThemWhenPatching() throws Exception {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    UUID runId = UUID.randomUUID();
+    UUID parentRunId = UUID.randomUUID();
+    OpenLineage.ParentRunFacet parent =
+        ol.newParentRunFacetBuilder()
+            .job(ol.newParentRunFacetJobBuilder().namespace("ns").name("my_flow").build())
+            .run(ol.newParentRunFacetRunBuilder().runId(parentRunId).build())
+            .build();
+    OpenLineage.RunEvent start =
+        baseEvent(ol)
+            .eventType(OpenLineage.RunEvent.EventType.START)
+            .run(
+                ol.newRunBuilder()
+                    .runId(runId)
+                    .facets(ol.newRunFacetsBuilder().parent(parent).build())
+                    .build())
+            .inputs(
+                List.of(
+                    ol.newInputDatasetBuilder()
+                        .namespace("postgres://my-host:5432")
+                        .name("my_db.my_schema.events")
+                        .build()))
+            .build();
+    // Spark and others send the parent and the inputs on some events of a run only.
+    OpenLineage.RunEvent complete =
+        baseEvent(ol).run(ol.newRunBuilder().runId(runId).build()).build();
+
+    DatahubOpenlineageConfig config = config(true);
+    DataProcessInstanceInputTemplate inputTemplate = new DataProcessInstanceInputTemplate();
+    DataProcessInstanceRelationshipsTemplate relationshipsTemplate =
+        new DataProcessInstanceRelationshipsTemplate();
+    DataProcessInstanceInput inputs = inputTemplate.getDefault();
+    DataProcessInstanceRelationships relationships = relationshipsTemplate.getDefault();
+    for (OpenLineage.RunEvent event : new OpenLineage.RunEvent[] {start, complete}) {
+      for (MetadataChangeProposal mcp :
+          OpenLineageToDataHub.convertRunEventToJob(event, config).toMcps(config)) {
+        if ("dataProcessInstanceInput".equals(mcp.getAspectName())) {
+          assertEquals(mcp.getChangeType(), ChangeType.PATCH);
+          inputs =
+              inputTemplate.applyPatch(
+                  inputs, PatchOperationUtils.convertToJsonPatch(mcp).getFirst());
+        } else if ("dataProcessInstanceRelationships".equals(mcp.getAspectName())) {
+          assertEquals(mcp.getChangeType(), ChangeType.PATCH);
+          relationships =
+              relationshipsTemplate.applyPatch(
+                  relationships, PatchOperationUtils.convertToJsonPatch(mcp).getFirst());
+        }
+      }
+    }
+
+    assertEquals(inputs.getInputs().size(), 1, "the START event's input was dropped");
+    assertTrue(inputs.getInputs().get(0).toString().contains("my_db.my_schema.events"));
+    assertNotNull(relationships.getParentTemplate());
+    assertNotNull(relationships.getParentInstance(), "the parent run link from START was dropped");
+    assertTrue(relationships.getParentInstance().toString().contains(parentRunId.toString()));
   }
 
   @Test

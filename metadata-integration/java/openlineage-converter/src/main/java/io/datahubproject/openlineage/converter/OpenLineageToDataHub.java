@@ -98,6 +98,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -2112,64 +2113,110 @@ public class OpenLineageToDataHub {
   }
 
   /**
-   * Builds a {@link DatasetProfile} from the {@code dataQualityMetrics} facet. Only the metrics
-   * DataHub models are carried across; producer-specific ones in {@code additionalProperties} are
-   * left alone rather than being flattened into a shape they do not fit.
+   * Builds a {@link DatasetProfile} from the {@code dataQualityMetrics} facet. The spec defines it
+   * as an input facet ({@code inputs[].inputFacets}), where producers such as Spark and Airflow
+   * send it; the older dataset-facet location is still read when the input facet is absent. Only
+   * the metrics DataHub models are carried across; producer-specific ones in {@code
+   * additionalProperties} are left alone rather than being flattened into a shape they do not fit.
    */
   private static DatasetProfile getDatasetProfile(
       OpenLineage.Dataset dataset, ZonedDateTime eventTime) {
-    if (dataset.getFacets() == null || dataset.getFacets().getDataQualityMetrics() == null) {
+    DatasetFieldProfileArray fieldProfiles = new DatasetFieldProfileArray();
+    Long rowCount;
+    Long bytes;
+    OpenLineage.DataQualityMetricsInputDatasetFacet inputMetrics =
+        dataset instanceof OpenLineage.InputDataset input && input.getInputFacets() != null
+            ? input.getInputFacets().getDataQualityMetrics()
+            : null;
+    if (inputMetrics != null) {
+      rowCount = inputMetrics.getRowCount();
+      bytes = inputMetrics.getBytes();
+      if (inputMetrics.getColumnMetrics() != null
+          && inputMetrics.getColumnMetrics().getAdditionalProperties() != null) {
+        inputMetrics
+            .getColumnMetrics()
+            .getAdditionalProperties()
+            .forEach(
+                (fieldName, column) -> {
+                  if (column != null) {
+                    addFieldProfile(
+                        fieldProfiles,
+                        fieldName,
+                        column.getNullCount(),
+                        column.getDistinctCount(),
+                        column.getMin(),
+                        column.getMax());
+                  }
+                });
+      }
+    } else if (dataset.getFacets() != null && dataset.getFacets().getDataQualityMetrics() != null) {
+      OpenLineage.DataQualityMetricsDatasetFacet metrics =
+          dataset.getFacets().getDataQualityMetrics();
+      rowCount = metrics.getRowCount();
+      bytes = metrics.getBytes();
+      if (metrics.getColumnMetrics() != null
+          && metrics.getColumnMetrics().getAdditionalProperties() != null) {
+        metrics
+            .getColumnMetrics()
+            .getAdditionalProperties()
+            .forEach(
+                (fieldName, column) -> {
+                  if (column != null) {
+                    addFieldProfile(
+                        fieldProfiles,
+                        fieldName,
+                        column.getNullCount(),
+                        column.getDistinctCount(),
+                        column.getMin(),
+                        column.getMax());
+                  }
+                });
+      }
+    } else {
       return null;
     }
-    OpenLineage.DataQualityMetricsDatasetFacet metrics =
-        dataset.getFacets().getDataQualityMetrics();
 
     DatasetProfile profile = new DatasetProfile();
     profile.setTimestampMillis(
         eventTime == null ? System.currentTimeMillis() : eventTime.toInstant().toEpochMilli());
-    if (metrics.getRowCount() != null) {
-      profile.setRowCount(metrics.getRowCount());
+    if (rowCount != null) {
+      profile.setRowCount(rowCount);
     }
-    if (metrics.getBytes() != null) {
-      profile.setSizeInBytes(metrics.getBytes());
+    if (bytes != null) {
+      profile.setSizeInBytes(bytes);
     }
-
-    if (metrics.getColumnMetrics() != null
-        && metrics.getColumnMetrics().getAdditionalProperties() != null) {
-      DatasetFieldProfileArray fieldProfiles = new DatasetFieldProfileArray();
-      metrics
-          .getColumnMetrics()
-          .getAdditionalProperties()
-          .forEach(
-              (fieldName, columnMetrics) -> {
-                if (columnMetrics == null) {
-                  return;
-                }
-                DatasetFieldProfile fieldProfile = new DatasetFieldProfile();
-                fieldProfile.setFieldPath(fieldName);
-                if (columnMetrics.getNullCount() != null) {
-                  fieldProfile.setNullCount(columnMetrics.getNullCount());
-                }
-                if (columnMetrics.getDistinctCount() != null) {
-                  fieldProfile.setUniqueCount(columnMetrics.getDistinctCount());
-                }
-                // DataHub stores min/max as strings so they can hold any column type.
-                if (columnMetrics.getMin() != null) {
-                  fieldProfile.setMin(String.valueOf(columnMetrics.getMin()));
-                }
-                if (columnMetrics.getMax() != null) {
-                  fieldProfile.setMax(String.valueOf(columnMetrics.getMax()));
-                }
-                fieldProfiles.add(fieldProfile);
-              });
-      if (!fieldProfiles.isEmpty()) {
-        profile.setFieldProfiles(fieldProfiles);
-      }
+    if (!fieldProfiles.isEmpty()) {
+      profile.setFieldProfiles(fieldProfiles);
     }
     if (!profile.hasRowCount() && !profile.hasSizeInBytes() && !profile.hasFieldProfiles()) {
       return null;
     }
     return profile;
+  }
+
+  private static void addFieldProfile(
+      DatasetFieldProfileArray fieldProfiles,
+      String fieldName,
+      @Nullable Long nullCount,
+      @Nullable Long distinctCount,
+      @Nullable Double min,
+      @Nullable Double max) {
+    DatasetFieldProfile fieldProfile = new DatasetFieldProfile();
+    fieldProfile.setFieldPath(fieldName);
+    if (nullCount != null) {
+      fieldProfile.setNullCount(nullCount);
+    }
+    if (distinctCount != null) {
+      fieldProfile.setUniqueCount(distinctCount);
+    }
+    // DataHub stores min/max as strings so they can hold any column type.
+    if (min != null) {
+      fieldProfile.setMin(String.valueOf(min));
+    }
+    if (max != null) {
+      fieldProfile.setMax(String.valueOf(max));
+    }
+    fieldProfiles.add(fieldProfile);
   }
 
   /** Maps the dataset-level {@code tags} facet onto DataHub {@code GlobalTags}. */
