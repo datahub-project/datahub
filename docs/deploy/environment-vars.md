@@ -1327,12 +1327,12 @@ The following environment variables are used in the codebase but may not be expl
 
 ### OpenTelemetry Configuration
 
-| Environment Variable    | Default | Description                    | Components                                   |
-| ----------------------- | ------- | ------------------------------ | -------------------------------------------- |
-| `OTEL_METRICS_EXPORTER` | `none`  | OpenTelemetry metrics exporter | GMS, MAE Consumer, MCE Consumer, PE Consumer |
-| `OTEL_TRACES_EXPORTER`  | `none`  | OpenTelemetry traces exporter  | GMS, MAE Consumer, MCE Consumer, PE Consumer |
-| `OTEL_LOGS_EXPORTER`    | `none`  | OpenTelemetry logs exporter    | GMS, MAE Consumer, MCE Consumer, PE Consumer |
-| `OTEL_PROPAGATORS`      | `null`  | OpenTelemetry propagators      | GMS, MAE Consumer, MCE Consumer, PE Consumer |
+| Environment Variable    | Default | Description                                                                                                                                           | Components                                   |
+| ----------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `OTEL_METRICS_EXPORTER` | `none`  | OpenTelemetry metrics exporter                                                                                                                        | GMS, MAE Consumer, MCE Consumer, PE Consumer |
+| `OTEL_TRACES_EXPORTER`  | `none`  | OpenTelemetry traces exporter                                                                                                                         | GMS, MAE Consumer, MCE Consumer, PE Consumer |
+| `OTEL_LOGS_EXPORTER`    | `none`  | OpenTelemetry logs exporter                                                                                                                           | GMS, MAE Consumer, MCE Consumer, PE Consumer |
+| `OTEL_PROPAGATORS`      | `null`  | OpenTelemetry propagators. When unset, W3C `tracecontext` is used. AWS X-Ray (`xray`) is not bundled, and setting it stops the service from starting. | GMS, MAE Consumer, MCE Consumer, PE Consumer |
 
 ### Secret Service Configuration
 
