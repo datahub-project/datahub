@@ -5,6 +5,7 @@ containers, ownership, profiling, dashboard/report/app emission) without
 any HTTP: the mapper is driven from hand-built data classes.
 """
 
+import json
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from unittest import mock
 
@@ -256,21 +257,28 @@ def test_dashboard_user_work_units_are_secondary_when_users_are_created() -> Non
     assert [o.owner for o in owners[0].owners] == ["urn:li:corpuser:alice@example.com"]
 
 
-def test_report_work_units_make_pages_charts_with_dataset_edges() -> None:
+@pytest.mark.parametrize("emit_report_dataset_edges", [True, False])
+def test_report_work_units_make_pages_charts_with_dataset_edges(
+    emit_report_dataset_edges: bool,
+) -> None:
     workspace = make_workspace()
-    mapper = make_mapper(powerbi_config(), workspace)
+    config = (
+        powerbi_config()
+        if emit_report_dataset_edges
+        else powerbi_config(emit_report_dataset_edges=False)
+    )
+    source = _source(config, workspace)
     dataset = _dataset()
     pages = [Page(id="r-1.Summary", displayName="Summary", name="Summary", order=2)]
-    wus = list(
-        mapper.report_to_datahub_work_units(
-            make_report(dataset, pages=pages), workspace
-        )
-    )
+    report = make_report(dataset, pages=pages)
+    workspace.reports = {report.id: report}
+    wus = list(source.mapper.report_to_datahub_work_units(report, workspace))
 
     charts = _wu_aspects(wus, ChartInfoClass)
     assert [(c.title, c.customProperties["order"]) for c in charts] == [
         ("Summary", "2")
     ]
+    assert charts[0].inputs == [_ORDERS_URN]
     subtypes: Dict[str, List[str]] = {}
     for wu in wus:
         subtype = wu.get_aspect_of_type(SubTypesClass)
@@ -283,7 +291,45 @@ def test_report_work_units_make_pages_charts_with_dataset_edges() -> None:
     dashboards = _wu_aspects(wus, DashboardInfoClass)
     assert dashboards[0].charts == ["urn:li:chart:(powerbi,pages.r-1.Summary)"]
     assert dashboards[0].datasetEdges is not None
-    assert [e.destinationUrn for e in dashboards[0].datasetEdges] == [_ORDERS_URN]
+    if emit_report_dataset_edges:
+        assert [e.destinationUrn for e in dashboards[0].datasetEdges] == [_ORDERS_URN]
+    else:
+        assert dashboards[0].datasetEdges == []
+
+    [patch] = [
+        wu.metadata
+        for wu in source.get_workspace_workunit(workspace)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "dashboardInfo"
+    ]
+    assert patch.changeType == "PATCH"
+    assert patch.aspect is not None
+    operations = json.loads(patch.aspect.value)
+    assert any(op["path"].startswith("/charts/") for op in operations)
+    dataset_operations = [
+        op for op in operations if op["path"].startswith("/datasetEdges")
+    ]
+    if emit_report_dataset_edges:
+        assert len(dataset_operations) == 1
+        assert dataset_operations[0]["value"]["destinationUrn"] == _ORDERS_URN
+    else:
+        assert dataset_operations == [
+            {"op": "add", "path": "/datasetEdges", "value": []}
+        ]
+
+
+def test_paginated_report_keeps_dataset_edges_when_opted_out() -> None:
+    workspace = make_workspace()
+    mapper = make_mapper(powerbi_config(emit_report_dataset_edges=False), workspace)
+    report = make_report(_dataset())
+    report.type = ReportType.PaginatedReport
+
+    wus = list(mapper.report_to_datahub_work_units(report, workspace))
+
+    [dashboard] = _wu_aspects(wus, DashboardInfoClass)
+    assert dashboard.charts == []
+    assert dashboard.datasetEdges is not None
+    assert [edge.destinationUrn for edge in dashboard.datasetEdges] == [_ORDERS_URN]
 
 
 # --- source-level emission --------------------------------------------------
