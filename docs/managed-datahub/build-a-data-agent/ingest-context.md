@@ -37,7 +37,7 @@ For other tools, add definitions with the [Python SDK](../../api/tutorials/seman
 
 Next, bring in the pages where your team explains how things work: metric definitions, data dictionaries, calculation guides, and known issues. In DataHub, they become [context documents](../../features/feature-guides/context/context-documents.md) that your agent can search in plain language.
 
-Go to **Documents > Import** and choose [Notion](../../features/feature-guides/context/import-notion.md), [Confluence](../../features/feature-guides/context/import-confluence.md), [GitHub](../../features/feature-guides/context/import-github.md), or **Upload files**. You can import once or keep documents in sync on a schedule. You can also write documents directly in DataHub.
+Go to **Documents > Import** and choose [Notion](../../features/feature-guides/context/import-notion.md), [Confluence](../../features/feature-guides/context/import-confluence.md), [GitHub](../../features/feature-guides/context/import-github.md), [SharePoint](../../features/feature-guides/context/import-sharepoint.md), or **Upload files**. You can import once or keep documents in sync on a schedule. You can also write documents directly in DataHub.
 
 <p align="center">
   <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/context-document-import.png"/>

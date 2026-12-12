@@ -5,6 +5,7 @@ import { buildConfluenceDocumentsIngestionState } from '@app/context/import/buil
 import { buildGitHubDocumentsIngestionState } from '@app/context/import/buildGitHubDocumentsIngestionState';
 import { buildGitLabDocumentsIngestionState } from '@app/context/import/buildGitLabDocumentsIngestionState';
 import { buildNotionDocumentsIngestionState } from '@app/context/import/buildNotionDocumentsIngestionState';
+import { buildSharePointDocumentsIngestionState } from '@app/context/import/buildSharePointDocumentsIngestionState';
 import { useLaunchDocumentIngestionSource } from '@app/context/import/hooks/useLaunchDocumentIngestionSource';
 import { ImportSourceType } from '@app/context/import/import.types';
 import { renderHook } from '@utils/test-utils/renderHook';
@@ -16,7 +17,7 @@ vi.mock('@app/ingestV2/source/multiStepBuilder/hooks/useLaunchIngestionSourceCre
 }));
 
 describe('useLaunchDocumentIngestionSource', () => {
-    it('launches github, gitlab, notion, and confluence builders', () => {
+    it('launches github, gitlab, notion, confluence, and sharepoint builders', () => {
         const { result } = renderHook(() => useLaunchDocumentIngestionSource());
 
         result.current({ source: ImportSourceType.GITHUB });
@@ -41,6 +42,12 @@ describe('useLaunchDocumentIngestionSource', () => {
         expect(mockLaunch).toHaveBeenCalledWith({
             sourceType: 'confluence',
             initialBuilderState: buildConfluenceDocumentsIngestionState(),
+        });
+
+        result.current({ source: ImportSourceType.SHAREPOINT });
+        expect(mockLaunch).toHaveBeenCalledWith({
+            sourceType: 'sharepoint',
+            initialBuilderState: buildSharePointDocumentsIngestionState(),
         });
     });
 });
