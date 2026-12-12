@@ -69,11 +69,11 @@ log, because it is the producer reporting that its own lineage output is incompl
 The caller needs `Edit Entity` and `Edit Lineage` privileges on the entity types the event
 touches — DataFlow, DataJob, DataProcessInstance and Dataset.
 
-A job's lineage accumulates across events rather than the last event winning, so a producer
-that declares inputs at `START` and outputs at `COMPLETE` ends up with a DataJob that has both.
-The run itself (the DataProcessInstance) still keeps only the inputs and outputs of the last
-event that reported them. Because lineage is applied additively, an edge a job no longer has is
-not removed automatically; set `DATAHUB_OPENLINEAGE_USE_PATCH=false` for last-event-wins
+Metadata reported across several events for one run accumulates rather than the last event
+winning, so a producer that declares inputs at `START` and outputs at `COMPLETE` ends up with
+both, on the DataJob and on the run (the DataProcessInstance). The same holds for the run's
+parent link and its properties. Because lineage is applied additively, an edge a job no longer
+has is not removed automatically; set `DATAHUB_OPENLINEAGE_USE_PATCH=false` for last-event-wins
 behaviour instead.
 
 Example:
@@ -148,7 +148,7 @@ The DataHub OpenLineage integration can be configured using environment variable
 | `DATAHUB_OPENLINEAGE_MATERIALIZE_DATASET`              | `datahub.openlineage.materialize-dataset`              | Boolean | `true`  | Whether to materialize dataset entities                                                                           |
 | `DATAHUB_OPENLINEAGE_INCLUDE_SCHEMA_METADATA`          | `datahub.openlineage.include-schema-metadata`          | Boolean | `true`  | Whether to include schema metadata in lineage                                                                     |
 | `DATAHUB_OPENLINEAGE_CAPTURE_COLUMN_LEVEL_LINEAGE`     | `datahub.openlineage.capture-column-level-lineage`     | Boolean | `true`  | Whether to capture column-level lineage information                                                               |
-| `DATAHUB_OPENLINEAGE_USE_PATCH`                        | `datahub.openlineage.use-patch`                        | Boolean | `true`  | Apply lineage additively, so inputs and outputs reported across separate events for one job accumulate            |
+| `DATAHUB_OPENLINEAGE_USE_PATCH`                        | `datahub.openlineage.use-patch`                        | Boolean | `true`  | Apply lineage additively, so inputs and outputs reported across separate events for one run accumulate            |
 | `DATAHUB_OPENLINEAGE_FILE_PARTITION_REGEXP_PATTERN`    | `datahub.openlineage.file-partition-regexp-pattern`    | String  | `null`  | Regular expression pattern for file partition detection                                                           |
 | `DATAHUB_OPENLINEAGE_DOMAINS`                          | `datahub.openlineage.domains`                          | List    | `empty` | Comma-separated domain URNs (`urn:li:domain:<id>`) attached to the DataFlow and DataJob                           |
 
