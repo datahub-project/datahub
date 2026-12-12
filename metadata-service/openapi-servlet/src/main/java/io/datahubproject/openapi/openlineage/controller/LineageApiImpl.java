@@ -122,8 +122,10 @@ public class LineageApiImpl implements LineageApi {
    * for a streaming producer — while the resulting proposals are still ingested as a single write.
    *
    * <p>Authorization is not per event: it is a property of the actor, so a batch touching anything
-   * the caller may not write is refused whole, exactly as a single event would be. So is a batch
-   * with an unconvertible event when the caller could not write these entity types at all.
+   * the caller may not write is refused whole, exactly as a single event would be. A caller who
+   * cannot write these entity types at type level, such as one whose access is scoped by domain or
+   * URN, gets a generic reason for an unconvertible event rather than the conversion detail, and a
+   * 403 when no event converts.
    */
   @Override
   public ResponseEntity<LineageBatchResult> postEventBatchRaw(String body) {
@@ -145,7 +147,7 @@ public class LineageApiImpl implements LineageApi {
     // Keyed by the event's index in the request, which is the producer's only handle on an event.
     SortedMap<Integer, List<MetadataChangeProposal>> converted = new TreeMap<>();
     SortedMap<Integer, LineageBatchResult.FailedEvent> failures = new TreeMap<>();
-    boolean anyUnconvertible = false;
+    List<Integer> unconvertible = new ArrayList<>();
     for (int i = 0; i < received; i++) {
       List<MetadataChangeProposal> proposals = new ArrayList<>();
       BatchEventRejection rejection = convertBatchEvent(parsed.get(i), proposals);
@@ -154,16 +156,25 @@ public class LineageApiImpl implements LineageApi {
       } else {
         // Conversion is deterministic: the same bytes fail the same way, so a resend cannot help.
         failEvent(failures, i, rejection.reason());
-        anyUnconvertible |= rejection.describesConversion();
+        if (rejection.describesConversion()) {
+          unconvertible.add(i);
+        }
       }
     }
 
     OperationContext opContext = newOperationContext("postEventBatchRaw");
-    // The same rule as the single-event path, for the same reason: a reported conversion failure
-    // says how an event converts, which a caller with no write access must not learn. Here it would
-    // otherwise leak through a 200, and when every event fails no per-URN check runs at all.
-    if (anyUnconvertible && !isTypeLevelWriter(opContext)) {
-      throw unauthorized(opContext);
+    // A reported conversion failure says how an event converts, which a caller with no write access
+    // must not learn. The type-level check cannot tell such a caller from one whose access is
+    // scoped by domain or URN, so it only hides the detail; the per-URN check below still decides
+    // the events that converted. When none did, no per-URN check would run, so the answer is 403.
+    if (!unconvertible.isEmpty() && !isTypeLevelWriter(opContext)) {
+      if (converted.isEmpty()) {
+        throw unauthorized(opContext);
+      }
+      for (Integer index : unconvertible) {
+        failures.put(
+            index, new LineageBatchResult.FailedEvent(index, UNPROCESSABLE_EVENT_REASON, false));
+      }
     }
     if (!converted.isEmpty()) {
       authorize(
@@ -179,6 +190,9 @@ public class LineageApiImpl implements LineageApi {
     return ResponseEntity.ok(
         LineageBatchResult.of(received, converted.size(), new ArrayList<>(failures.values())));
   }
+
+  private static final String UNPROCESSABLE_EVENT_REASON =
+      "OpenLineage event could not be processed";
 
   private static void failEvent(
       Map<Integer, LineageBatchResult.FailedEvent> failures, int index, String reason) {

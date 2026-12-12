@@ -94,11 +94,11 @@ a `500` for the whole request.
 
 Some outcomes apply to the batch as a whole rather than per event:
 
-| Concern            | Behavior                                                                                                                                                                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Authorization      | A batch touching anything the caller may not write is refused whole with `403`, because privileges belong to the actor.                                                                                                        |
-| Conversion details | If an event is missing a required field, cannot be converted or produces no metadata, a caller without write access to these entity types gets `403` for the whole batch, not the per-event reasons. `/lineage` does the same. |
-| Batch size         | More than `datahub.openlineage.max-batch-size` events (default 1000) is a `400`.                                                                                                                                               |
+| Concern            | Behavior                                                                                                                                                                                                                                                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authorization      | A batch touching anything the caller may not write is refused whole with `403`, because privileges belong to the actor.                                                                                                                                                                                                                                 |
+| Conversion details | If an event is missing a required field, cannot be converted or produces no metadata, a caller without type-level write access to these entity types, such as one scoped by domain, gets a generic reason for it instead of the detail, and the other events are authorized as usual. When no event converts, that caller gets `403`, as on `/lineage`. |
+| Batch size         | More than `datahub.openlineage.max-batch-size` events (default 1000) is a `400`.                                                                                                                                                                                                                                                                        |
 
 A body that is not a JSON array is a `400`. An empty array is accepted and writes nothing.
 
