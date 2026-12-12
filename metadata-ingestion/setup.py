@@ -427,6 +427,8 @@ abs_base = {
     "azure-identity>=1.21.0,<2.0.0",
     "azure-storage-blob>=12.19.0,<13.0.0",
     "azure-storage-file-datalake>=12.14.0,<13.0.0",
+    # Reads storage write logs for the opt-in last_modified_by lookup.
+    "azure-monitor-query>=1.4.0,<3.0.0",
     "more-itertools>=8.12.0,<11.0.0",
     *pyarrow_common,
     "smart-open[azure]>=5.2.1,<8.0.0",

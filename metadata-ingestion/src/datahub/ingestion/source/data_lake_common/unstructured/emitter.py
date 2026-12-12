@@ -40,6 +40,13 @@ def _timestamp(value: Optional[datetime]) -> Optional[TimeStampClass]:
     return TimeStampClass(time=int(value.timestamp() * 1000)) if value else None
 
 
+def _last_modified(obj: StoredObject) -> Optional[TimeStampClass]:
+    timestamp = _timestamp(obj.last_modified)
+    if timestamp is not None and obj.modified_by and obj.modified_by.actor_urn:
+        timestamp.actor = obj.modified_by.actor_urn
+    return timestamp
+
+
 def _container_env(key: ContainerKey) -> Optional[str]:
     # As gen_containers sets it, so this full upsert neither adds nor drops env.
     if not include_env_in_container_properties():
@@ -69,6 +76,7 @@ def file_custom_properties(
         "version": obj.version_id or obj.etag,
         "etag": obj.etag,
         "language": obj.content_language,
+        "last_modified_by": obj.modified_by.actor if obj.modified_by else None,
         "corpus_uri": corpus_uri,
     }
     properties.update({key: value for key, value in optional.items() if value})
@@ -134,7 +142,7 @@ class FileObjectEmitter:
                 customProperties=file_custom_properties(obj, corpus_uri),
                 externalUrl=self.external_url(obj.uri) if self.external_url else None,
                 created=_timestamp(obj.created),
-                lastModified=_timestamp(obj.last_modified),
+                lastModified=_last_modified(obj),
             ),
         ).as_workunit()
         yield MetadataChangeProposalWrapper(

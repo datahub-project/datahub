@@ -1,4 +1,4 @@
-from typing import Any, FrozenSet, List, Optional, Set
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -13,6 +13,13 @@ from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
 )
 from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
     unstructured_workunits,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.models import (
+    ModifiedBy,
+    StoredObject,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.modified_by import (
+    ModifiedByLookupError,
 )
 from datahub.ingestion.source.data_lake_common.unstructured.report import (
     UnstructuredSourceReport,
@@ -211,3 +218,81 @@ def test_sampled_out_files_from_earlier_runs_are_kept_in_state() -> None:
     assert run.keeper.kept == [emitter.dataset_urn("s3://bucket/docs/4.pdf")]
     assert run.report.unstructured_files_kept_from_earlier_runs == 1
     assert list(run.report.unstructured_corpora_sampled) == ["s3://bucket/docs/"]
+
+
+class FakeModifiedBy:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+
+    def lookup(self, objects: Sequence[StoredObject]) -> Dict[str, ModifiedBy]:
+        if self.fail:
+            raise ModifiedByLookupError("workspace unreachable")
+        return {
+            obj.uri: ModifiedBy(
+                actor="ann@example.com", actor_urn="urn:li:corpuser:ann"
+            )
+            for obj in objects
+            if obj.name.startswith("a")
+        }
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_last_modified_by(fail: bool) -> None:
+    path_spec = PathSpec.model_validate(
+        {"include": "s3://bucket/docs/", "unstructured": {"enabled": True}}
+    )
+    report = UnstructuredSourceReport()
+    workunits = list(
+        unstructured_workunits(
+            path_spec,
+            FakeLister(["docs/a.pdf", "docs/b.pdf"]),
+            _emitter(),
+            report,
+            FakeKeeper(),
+            2,
+            modified_by=FakeModifiedBy(fail),
+        )
+    )
+
+    properties: Dict[str, DatasetPropertiesClass] = {}
+    for wu in workunits:
+        aspect = getattr(wu.metadata, "aspect", None)
+        if isinstance(aspect, DatasetPropertiesClass):
+            properties[aspect.name or ""] = aspect
+    # A lookup failure never drops files.
+    assert set(properties) == {"a.pdf", "b.pdf"}
+    a = properties["a.pdf"]
+    if fail:
+        assert "last_modified_by" not in a.customProperties
+        assert [w.title for w in report.warnings] == [
+            "Unstructured last-modified-by could not be read"
+        ]
+    else:
+        assert a.customProperties["last_modified_by"] == "ann@example.com"
+        assert a.lastModified is None or a.lastModified.actor in (
+            None,
+            "urn:li:corpuser:ann",
+        )
+        assert "last_modified_by" not in properties["b.pdf"].customProperties
+        assert report.unstructured_files_with_modified_by == 1
+
+
+def test_a_single_file_writer_is_counted() -> None:
+    path_spec = PathSpec.model_validate(
+        {"include": "s3://bucket/docs/a.pdf", "unstructured": {"enabled": True}}
+    )
+    report = UnstructuredSourceReport()
+
+    list(
+        unstructured_workunits(
+            path_spec,
+            FakeLister(["docs/a.pdf"]),
+            _emitter(),
+            report,
+            FakeKeeper(),
+            1,
+            modified_by=FakeModifiedBy(),
+        )
+    )
+
+    assert report.unstructured_files_with_modified_by == 1

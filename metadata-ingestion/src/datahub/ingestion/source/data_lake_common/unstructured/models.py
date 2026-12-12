@@ -45,6 +45,17 @@ class FileType(BaseModel):
     mime_type: Optional[str] = None
 
 
+class ModifiedBy(BaseModel):
+    """Who last wrote a file, as a store's access logs record it."""
+
+    # A user principal name, an application or object id, or the credential
+    # kind (e.g. "AccountKey") when the writer had no identity.
+    actor: str
+    # A DataHub user when the writer was a person.
+    actor_urn: Optional[str] = None
+    modified_at: Optional[datetime] = None
+
+
 class StoredObject(BaseModel):
     uri: str
     # Path inside the bucket or container, without a leading slash.
@@ -56,6 +67,7 @@ class StoredObject(BaseModel):
     version_id: Optional[str] = None
     content_type: Optional[str] = None
     content_language: Optional[str] = None
+    modified_by: Optional[ModifiedBy] = None
 
     @field_validator("last_modified", "created")
     @classmethod
@@ -136,6 +148,8 @@ class CorpusResult(BaseModel):
     error_kind: Optional[StoreErrorKind] = None
     error_message: Optional[str] = None
     detail_failures: List[DetailFailure] = []
+    # Why last-modified-by could not be looked up for this path, if it failed.
+    modified_by_error: Optional[str] = None
 
 
 class FilePaths(BaseModel):

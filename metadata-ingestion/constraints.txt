@@ -87,6 +87,7 @@ azure-core==1.38.2 ; python_full_version >= '3.11' and python_full_version < '3.
     #   adlfs
     #   azure-identity
     #   azure-mgmt-core
+    #   azure-monitor-query
     #   azure-storage-blob
     #   azure-storage-file-datalake
     #   smart-open
@@ -99,6 +100,8 @@ azure-identity==1.25.2 ; python_full_version >= '3.11' and python_full_version <
 azure-mgmt-core==1.6.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via azure-mgmt-datafactory
 azure-mgmt-datafactory==9.2.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+    # via acryl-datahub
+azure-monitor-query==2.0.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via acryl-datahub
 azure-storage-blob==12.28.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
@@ -630,6 +633,7 @@ installer==0.7.0 ; python_full_version >= '3.11' and python_full_version < '3.14
 isodate==0.6.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via
     #   azure-mgmt-datafactory
+    #   azure-monitor-query
     #   azure-storage-blob
     #   azure-storage-file-datalake
     #   rdflib
@@ -1625,6 +1629,7 @@ typing-extensions==4.16.0 ; python_full_version >= '3.11' and python_full_versio
     #   azure-core
     #   azure-identity
     #   azure-mgmt-datafactory
+    #   azure-monitor-query
     #   azure-storage-blob
     #   azure-storage-file-datalake
     #   beautifulsoup4

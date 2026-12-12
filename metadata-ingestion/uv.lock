@@ -84,6 +84,7 @@ dependencies = [
 abs = [
     { name = "azure-core" },
     { name = "azure-identity" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "cachetools" },
@@ -101,6 +102,7 @@ abs = [
 abs-slim = [
     { name = "azure-core" },
     { name = "azure-identity" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "more-itertools" },
@@ -123,6 +125,7 @@ all = [
     { name = "azure-core" },
     { name = "azure-identity" },
     { name = "azure-mgmt-datafactory" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "boto3" },
@@ -462,6 +465,7 @@ debug-recording = [
 delta-lake = [
     { name = "azure-core" },
     { name = "azure-identity" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "boto3" },
@@ -486,6 +490,7 @@ dev = [
     { name = "avro-gen3" },
     { name = "azure-core" },
     { name = "azure-identity" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "boto3" },
@@ -688,6 +693,7 @@ docs = [
     { name = "avro-gen3" },
     { name = "azure-core" },
     { name = "azure-identity" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "boto3" },
@@ -919,6 +925,7 @@ elasticsearch = [
 excel = [
     { name = "azure-core" },
     { name = "azure-identity" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "boto3" },
@@ -1111,6 +1118,7 @@ integration-tests = [
     { name = "azure-core" },
     { name = "azure-identity" },
     { name = "azure-mgmt-datafactory" },
+    { name = "azure-monitor-query" },
     { name = "azure-storage-blob" },
     { name = "azure-storage-file-datalake" },
     { name = "boto3" },
@@ -1754,6 +1762,14 @@ requires-dist = [
     { name = "azure-mgmt-datafactory", marker = "extra == 'all'", specifier = ">=9.0.0,<10.0.0" },
     { name = "azure-mgmt-datafactory", marker = "extra == 'azure-data-factory'", specifier = ">=9.0.0,<10.0.0" },
     { name = "azure-mgmt-datafactory", marker = "extra == 'integration-tests'", specifier = ">=9.0.0,<10.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'abs'", specifier = ">=1.4.0,<3.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'abs-slim'", specifier = ">=1.4.0,<3.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'all'", specifier = ">=1.4.0,<3.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'delta-lake'", specifier = ">=1.4.0,<3.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'dev'", specifier = ">=1.4.0,<3.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'docs'", specifier = ">=1.4.0,<3.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'excel'", specifier = ">=1.4.0,<3.0.0" },
+    { name = "azure-monitor-query", marker = "extra == 'integration-tests'", specifier = ">=1.4.0,<3.0.0" },
     { name = "azure-storage-blob", marker = "extra == 'abs'", specifier = ">=12.19.0,<13.0.0" },
     { name = "azure-storage-blob", marker = "extra == 'abs-slim'", specifier = ">=12.19.0,<13.0.0" },
     { name = "azure-storage-blob", marker = "extra == 'all'", specifier = ">=12.19.0,<13.0.0" },
@@ -3691,6 +3707,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/fc/7a/253f8d0b4c3971ad0f11408b80c3429dc75408834e219ed2f0d928b4a586/azure_mgmt_datafactory-9.2.0.tar.gz", hash = "sha256:5132e9c24c441ac225f2a60225924baa55079ca81eff7db99a70d661d64bb0d7", size = 484275, upload-time = "2025-04-21T04:21:28.539Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2f/dd/2e7b6bac7420a05bc4ad17cb64099948117b12ca50ea68d6d4665867085e/azure_mgmt_datafactory-9.2.0-py3-none-any.whl", hash = "sha256:d870a7a6099227e91d1c258a956c2aa32c2ea4c0a4409913d8f215887349f128", size = 554231, upload-time = "2025-04-21T04:21:30.956Z" },
+]
+
+[[package]]
+name = "azure-monitor-query"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-core" },
+    { name = "isodate" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/04/c0/e5c760f38224575f1eba35c319842f2be30fab599854ba9bd0b19d39c261/azure_monitor_query-2.0.0.tar.gz", hash = "sha256:7b05f2fcac4fb67fc9f77a7d4c5d98a0f3099fb73b57c69ec1b080773994671b", size = 86658, upload-time = "2025-07-30T22:23:41.534Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/52/0c/6b08a5a1e5f0bd97cefa13c53bf47f281a9a11732d19a94a86709acbc6bd/azure_monitor_query-2.0.0-py3-none-any.whl", hash = "sha256:8f52d581271d785e12f49cd5aaa144b8910fb843db2373855a7ef94c7fc462ea", size = 71102, upload-time = "2025-07-30T22:23:43.056Z" },
 ]
 
 [[package]]
