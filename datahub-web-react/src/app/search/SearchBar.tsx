@@ -41,6 +41,12 @@ import { AutoCompleteResultForEntity, EntityType, FacetFilterInput, ScenarioType
 const StyledAutoComplete = styled(AutoComplete)`
     width: 100%;
     max-width: 650px;
+
+    // The input draws its own rounded focus border, so the select's focus ring would show as a second frame.
+    &&& .ant-select-selector {
+        border: none;
+        box-shadow: none;
+    }
 `;
 
 const AutoCompleteContainer = styled.div`
@@ -59,6 +65,11 @@ const StyledSearchBar = styled(Input)`
 
         &:focus-within {
             border: 2px solid ${(props) => props.theme.colors.borderBrandFocused};
+        }
+
+        // antd 5 makes the input inherit the wrapper's color; the wrapper's tertiary color is meant for the prefix icons.
+        > .ant-input {
+            color: ${(props) => props.theme.colors.text};
         }
     }
     > .ant-input::placeholder {
@@ -414,7 +425,7 @@ export const SearchBar = ({
                             getFiltersWithQuickFilter(selectedQuickFilter),
                         );
                     }}
-                    style={{ ...inputStyle, color: 'red' }}
+                    style={inputStyle}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     data-testid={dataTestId || 'search-input'}
