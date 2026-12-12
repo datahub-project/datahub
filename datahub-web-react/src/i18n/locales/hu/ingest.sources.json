@@ -17,7 +17,7 @@
     "sources.azureAd.description": "Felhasználók és csoportok importálása az Azure Active Directoryból.",
     "sources.azureDataFactory.description": "Data Factories, Pipelines, Activities, futtatási előzmények és Lineage importálása az Azure Data Factory-ból.",
     "sources.bigquery.description": "Projects, adathalmazok, táblák, nézetek, Lineage, lekérdezések és statisztikák importálása a BigQuery-ből.",
-    "sources.boomi.description": "Mappák, folyamatok, telepítések, tulajdonlás és futási előzmények importálása a Boomi Integrationből.",
+    "sources.boomi.description": "Mappák, folyamatok, Lineage, telepítések, tulajdonlás és futási előzmények importálása a Boomi Integrationből.",
     "sources.cassandra.description": "Táblák, Keyspaces és oszlopsémák importálása a Cassandra-ból.",
     "sources.clickhouse.description": "Táblák, nézetek, Materialized Views, Dictionaries, statisztikák, lekérdezések és Lineage importálása a ClickHouse-ból.",
     "sources.cockroachdb.description": "Adatbázisok, sémák, táblák, nézetek, statisztikák és Lineage importálása a CockroachDB-ből.",
