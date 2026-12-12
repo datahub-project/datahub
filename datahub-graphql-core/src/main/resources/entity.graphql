@@ -1884,6 +1884,12 @@ type Dataset implements EntityWithRelationships & Entity & BrowsableEntity {
     @aspectMapping(aspects: ["institutionalMemory"])
 
   """
+  Documentation of the dataset from each source that wrote one, with its attribution. Shown when
+  the dataset has no description of its own.
+  """
+  documentation: Documentation @aspectMapping(aspects: ["documentation"])
+
+  """
   Schema metadata of the dataset, available by version number
   """
   schemaMetadata(version: Long): SchemaMetadata @noAspects
