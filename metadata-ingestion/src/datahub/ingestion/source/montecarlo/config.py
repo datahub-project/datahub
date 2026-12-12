@@ -11,8 +11,8 @@ from datahub.configuration.source_common import (
     LowerCaseDatasetUrnConfigMixin,
     PlatformInstanceConfigMixin,
 )
-from datahub.ingestion.source.montecarlo.constants import (
-    get_known_data_platforms,
+from datahub.ingestion.source.common.data_platforms import (
+    validate_known_data_platform,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -22,33 +22,6 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _validate_platform_value(platform: str) -> str:
-    """Validate a user-configured warehouse platform name against the known
-    DataHub platforms. Raises ``ValueError`` on an unknown value so a typo
-    (e.g. ``snowflke``) fails fast at config load instead of producing a
-    phantom ``urn:li:dataPlatform:snowflke`` that assertions can never attach
-    to. No-ops when the registry cannot be loaded (see
-    ``get_known_data_platforms``).
-    """
-    known = get_known_data_platforms()
-    if known is None:
-        return platform
-    if platform not in known:
-        # Suggest the closest match to make a typo self-evident.
-        import difflib
-
-        suggestions = difflib.get_close_matches(platform, sorted(known), n=3)
-        hint = f" Did you mean one of: {', '.join(suggestions)}?" if suggestions else ""
-        raise ValueError(
-            f"Unknown DataHub platform {platform!r}. It must match a platform "
-            f"name a DataHub source connector emits (e.g. snowflake, bigquery, "
-            f"redshift).{hint} If this is a custom platform registered in your "
-            f"DataHub instance, the MonteCarlo connector cannot currently "
-            f"validate it; see the connector docs."
-        )
-    return platform
 
 
 class MonteCarloPlatformDetail(PlatformInstanceConfigMixin, EnvConfigMixin):
@@ -83,7 +56,7 @@ class MonteCarloPlatformDetail(PlatformInstanceConfigMixin, EnvConfigMixin):
     def _validate_platform(cls, v: str) -> str:
         # Catches a typo in a connection_to_platform_map entry before it produces
         # assertion URNs that point at a platform no warehouse source emits.
-        return _validate_platform_value(v)
+        return validate_known_data_platform(v)
 
 
 class MonteCarloSourceConfig(
@@ -139,7 +112,7 @@ class MonteCarloSourceConfig(
         # fallback platform that covers auto-mapped / unmapped warehouses.
         if v is None:
             return v
-        return _validate_platform_value(v)
+        return validate_known_data_platform(v)
 
     target_platform_instance: Optional[str] = Field(
         default=None,
