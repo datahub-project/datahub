@@ -22,6 +22,16 @@ from datahub.ingestion.agent.verdicts import (
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
 from datahub.ingestion.source.data_lake_common.path_listing import listing_prefix
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.data_lake_common.unstructured.file_types import (
+    file_extension,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.verdict import (
+    SAMPLING_WARNING,
+    UNSTRUCTURED_CONTAINER_WARNING,
+    is_named_file,
+    unstructured_file_reason,
+    unstructured_folder_reason,
+)
 
 TABLE_MARKER = "{table}"
 RECURSIVE_GLOB = "**"
@@ -94,12 +104,46 @@ def _table_name_parses(spec: PathSpec, folder: str) -> bool:
     return parse.parse(head, folder) is not None
 
 
+def _either(primary: Optional[str], secondary: Optional[str]) -> Optional[str]:
+    """Included when either side includes; otherwise the more specific reason."""
+    if primary is None or secondary is None:
+        return None
+    return primary or secondary
+
+
+def _document_reason(
+    spec: PathSpec, uri: str, warn: Callable[[str], None]
+) -> Optional[str]:
+    reason = unstructured_file_reason(spec, uri)
+    if reason is None and not is_named_file(spec, uri):
+        warn(SAMPLING_WARNING)
+    return reason
+
+
 def _dataset_reason(
     spec: PathSpec, uri: str, warn: Callable[[str], None], ignore_ext: bool
 ) -> Optional[str]:
     """None: this spec includes uri. "": it does not reach uri. Else the field."""
+    if spec.unstructured.enabled:
+        if not spec.ingests_tables:
+            return _document_reason(spec, uri, warn)
+        if spec.is_table_file(uri):
+            return _table_reason(spec, uri, warn, ignore_ext)
+        if file_extension(uri.rstrip("/")):
+            return _document_reason(spec, uri, warn)
+        # No extension: a table folder or an extensionless document.
+        return _either(
+            _table_reason(spec, uri, warn, ignore_ext),
+            _document_reason(spec, uri, warn),
+        )
     if spec.emit_folders_only:
         return ""
+    return _table_reason(spec, uri, warn, ignore_ext)
+
+
+def _table_reason(
+    spec: PathSpec, uri: str, warn: Callable[[str], None], ignore_ext: bool
+) -> Optional[str]:
     if TABLE_MARKER in spec.include:
         folder = uri.rstrip("/")
         depth = _table_depth(spec)
@@ -185,6 +229,17 @@ def judge_folder(
         )
 
     def reason(spec: PathSpec) -> Optional[str]:
+        if not spec.unstructured.enabled:
+            return table_reason(spec)
+        documents = unstructured_folder_reason(spec, folder)
+        if documents is None:
+            warn(UNSTRUCTURED_CONTAINER_WARNING)
+            return None
+        return (
+            _either(table_reason(spec), documents) if spec.ingests_tables else documents
+        )
+
+    def table_reason(spec: PathSpec) -> Optional[str]:
         glob_parts = spec.glob_include.rstrip("/").split("/")
         if spec.emit_folders_only:
             depth = folder.count("/")
