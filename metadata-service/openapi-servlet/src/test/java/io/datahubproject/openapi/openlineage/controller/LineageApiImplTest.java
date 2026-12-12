@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -596,9 +597,8 @@ public class LineageApiImplTest {
   }
 
   /**
-   * A caller who could not write these entity types must not learn how its events convert, which a
-   * per-event reason in a 200 would tell it; the single-event path answers 403 for the same reason.
-   * When every event fails, no per-URN check would run at all.
+   * A caller who could not write these entity types must not learn how its events convert. When no
+   * event converts, no per-URN check would run at all, so the answer is 403, as on the single path.
    */
   @Test
   public void testUnconvertibleBatchGets403ForANonWriter() {
@@ -607,6 +607,49 @@ public class LineageApiImplTest {
       assertEquals(
           batchStatusOf(batch(EVENT_WITH_EMPTY_JOB_NAME, EVENT_WITHOUT_RUN_ID)),
           HttpStatus.FORBIDDEN);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  /**
+   * The type-level check cannot match a policy scoped by domain or URN, so it must not refuse the
+   * valid events of such a caller. It only hides why the broken event failed.
+   */
+  @Test
+  public void testScopedWriterGetsAGenericReasonAndTheRestIsIngested() {
+    Set<String> expected = new HashSet<>(writtenAlone(SAMPLE_START_EVENT));
+    String scopedReason;
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0)) {
+      allowTypeLevelWrite(authUtil, false);
+      ResponseEntity<LineageBatchResult> response =
+          controller.postEventBatchRaw(batch(SAMPLE_START_EVENT, EVENT_WITH_EMPTY_JOB_NAME));
+
+      assertEquals(response.getStatusCode(), HttpStatus.OK);
+      LineageBatchResult result = response.getBody();
+      assertEquals(result.getSummary().getSuccessful(), 1);
+      assertEquals(failedIndexes(result), List.of(1));
+      assertEquals(written(ingestedBatch()), expected);
+      scopedReason = result.getFailedEvents().get(0).getReason();
+    }
+
+    String writerReason =
+        postBatch(batch(SAMPLE_START_EVENT, EVENT_WITH_EMPTY_JOB_NAME))
+            .getFailedEvents()
+            .get(0)
+            .getReason();
+    assertNotEquals(
+        scopedReason,
+        writerReason,
+        "a caller without type-level write access was given the conversion detail");
+  }
+
+  /** The events that converted still go through the per-URN check, which refuses the batch. */
+  @Test
+  public void testNonWriterWithAConvertibleEventStillGets403() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(1)) {
+      allowTypeLevelWrite(authUtil, false);
       assertEquals(
           batchStatusOf(batch(SAMPLE_START_EVENT, JOB_EVENT_WITHOUT_JOB_NAME)),
           HttpStatus.FORBIDDEN);

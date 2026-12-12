@@ -123,7 +123,7 @@
             "description": "Bad Request - the payload is not a JSON array, or exceeds the configured batch size"
           },
           "403": {
-            "description": "Forbidden - the actor lacks privileges on one or more affected entities, or the batch holds an event that cannot be converted and the actor cannot write the entity types OpenLineage produces"
+            "description": "Forbidden - the actor lacks privileges on one or more affected entities, or no event of the batch converts and the actor cannot write the entity types OpenLineage produces"
           },
           "500": {
             "description": "Internal Server Error"
