@@ -1223,7 +1223,7 @@
   changeType: UPSERT
   aspect:
     name: Exact
-    description: "Quoted text query. Matches a name prefix, an exact name, and the URN, without the broader analyzed-text clauses. A query of four or more tokens also matches a description that contains every term."
+    description: "Quoted text query. Matches a name prefix, an exact name, and the URN, without the broader analyzed-text clauses. It also matches a description that contains the phrase, words in order and adjacent. A phrase of four or more tokens scores that description far higher, as a pasted description should."
     dialect: ELASTICSEARCH
     apiVersion: 1
     editable: false
@@ -1268,17 +1268,15 @@
                 }
               }
             }
-            {{#longPhrase}}
             ,{
-              "match": {
+              "match_phrase": {
                 "{{descriptionText}}": {
-                  "query": "{{alphanumericSplit}}",
-                  "operator": "AND",
-                  "boost": 100.0
+                  "query": "{{unquoted}}",
+                  "analyzer": "v3_text",
+                  "boost": {{#longPhrase}}100.0{{/longPhrase}}{{^longPhrase}}1.0{{/longPhrase}}
                 }
               }
             }
-            {{/longPhrase}}
           ],
           "minimum_should_match": 1
         }

@@ -70,8 +70,10 @@ bootstrap:
     # bootstrap_mcps/search-templates-semantic-revert.yaml; see docs/how/breaking-changes.md.
     # v20 adds the fulltext-plain rung: light continues to it, and a query of four or more tokens
     # runs without fuzzy matching there before the unchanged fulltext.
+    # v21 matches a quoted query's phrase on the description, at any length, with the index's
+    # word analyzer, so a letter and digit word such as batch2017 matches as indexed.
     - name: search-templates
-      version: v20
+      version: v21
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/search-templates.yaml"
