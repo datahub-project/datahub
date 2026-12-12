@@ -90,6 +90,7 @@ export const useLoadAggregationOptions = ({
     aggregationsEntityTypes,
     extraOrFilters,
     removeOptionsWithNoCount = false,
+    maxAggValues = MAX_AGGREGATION_COUNT,
 }: {
     field: FilterField;
     visible: boolean;
@@ -97,6 +98,7 @@ export const useLoadAggregationOptions = ({
     aggregationsEntityTypes?: Array<EntityType>;
     extraOrFilters?: AndFilterInput[];
     removeOptionsWithNoCount?: boolean;
+    maxAggValues?: number;
 }) => {
     const { entityFilters, query, orFilters, viewUrn } = useGetSearchQueryInputs(
         useMemo(() => [field.field], [field.field]),
@@ -108,7 +110,7 @@ export const useLoadAggregationOptions = ({
                 query,
                 facets: [field.field],
                 searchFlags: {
-                    maxAggValues: MAX_AGGREGATION_COUNT,
+                    maxAggValues,
                 },
                 types: aggregationsEntityTypes || (field.field === ENTITY_FILTER_NAME ? null : entityFilters),
                 orFilters: extraOrFilters ? combineOrFilters(orFilters, extraOrFilters) : orFilters,

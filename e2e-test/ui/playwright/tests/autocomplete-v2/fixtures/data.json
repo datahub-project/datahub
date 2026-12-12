@@ -62,5 +62,329 @@
         }
       }
     }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,quillfeather_db.quillfeather_table,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Table",
+        "description": "Quillfeather dataset",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(looker,quillfeather_chart)",
+    "changeType": "UPSERT",
+    "aspectName": "chartInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "title": "Quillfeather Chart",
+        "description": "Quillfeather chart",
+        "lastModified": {
+          "created": {
+            "time": 1700000000000,
+            "actor": "urn:li:corpuser:datahub"
+          },
+          "lastModified": {
+            "time": 1700000000000,
+            "actor": "urn:li:corpuser:datahub"
+          }
+        }
+      }
+    }
+  },
+  {
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(looker,quillfeather_dashboard)",
+    "changeType": "UPSERT",
+    "aspectName": "dashboardInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "title": "Quillfeather Dashboard",
+        "description": "Quillfeather dashboard",
+        "charts": [],
+        "datasets": [],
+        "dashboards": [],
+        "lastModified": {
+          "created": {
+            "time": 1700000000000,
+            "actor": "urn:li:corpuser:datahub"
+          },
+          "lastModified": {
+            "time": 1700000000000,
+            "actor": "urn:li:corpuser:datahub"
+          }
+        }
+      }
+    }
+  },
+  {
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(airflow,quillfeather_flow,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataFlowInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Pipeline",
+        "description": "Quillfeather pipeline"
+      }
+    }
+  },
+  {
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(airflow,quillfeather_flow,PROD),quillfeather_job)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Task",
+        "description": "Quillfeather task",
+        "type": {
+          "string": "COMMAND"
+        }
+      }
+    }
+  },
+  {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:quillfeather-container",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Container",
+        "description": "Quillfeather container"
+      }
+    }
+  },
+  {
+    "entityType": "domain",
+    "entityUrn": "urn:li:domain:quillfeather-domain",
+    "changeType": "UPSERT",
+    "aspectName": "domainProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Domain",
+        "description": "Quillfeather domain"
+      }
+    }
+  },
+  {
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:quillfeather-term",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Term",
+        "definition": "Quillfeather term",
+        "termSource": "INTERNAL"
+      }
+    }
+  },
+  {
+    "entityType": "glossaryNode",
+    "entityUrn": "urn:li:glossaryNode:quillfeather-node",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryNodeInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "definition": "Quillfeather group",
+        "name": "Quillfeather Term Group"
+      }
+    }
+  },
+  {
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:quillfeather-tag",
+    "changeType": "UPSERT",
+    "aspectName": "tagProperties",
+    "aspect": {
+      "json": {
+        "name": "Quillfeather Tag",
+        "description": "Quillfeather tag"
+      }
+    }
+  },
+  {
+    "entityType": "corpuser",
+    "entityUrn": "urn:li:corpuser:quillfeather.user",
+    "changeType": "UPSERT",
+    "aspectName": "corpUserInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "active": true,
+        "displayName": "Quillfeather User",
+        "fullName": "Quillfeather User",
+        "system": false
+      }
+    }
+  },
+  {
+    "entityType": "corpGroup",
+    "entityUrn": "urn:li:corpGroup:quillfeather-group",
+    "changeType": "UPSERT",
+    "aspectName": "corpGroupInfo",
+    "aspect": {
+      "json": {
+        "displayName": "Quillfeather Group",
+        "admins": [],
+        "members": [],
+        "groups": [],
+        "description": "Quillfeather group"
+      }
+    }
+  },
+  {
+    "entityType": "mlModel",
+    "entityUrn": "urn:li:mlModel:(urn:li:dataPlatform:sagemaker,quillfeather_model,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Model",
+        "description": "Quillfeather model",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "mlModelGroup",
+    "entityUrn": "urn:li:mlModelGroup:(urn:li:dataPlatform:sagemaker,quillfeather_model_group,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelGroupProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Model Group",
+        "description": "Quillfeather model group"
+      }
+    }
+  },
+  {
+    "entityType": "mlFeature",
+    "entityUrn": "urn:li:mlFeature:(quillfeather_ns,quillfeather_feature)",
+    "changeType": "UPSERT",
+    "aspectName": "mlFeatureProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Quillfeather feature"
+      }
+    }
+  },
+  {
+    "entityType": "mlFeatureTable",
+    "entityUrn": "urn:li:mlFeatureTable:(urn:li:dataPlatform:feast,quillfeather_feature_table)",
+    "changeType": "UPSERT",
+    "aspectName": "mlFeatureTableProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Quillfeather feature table"
+      }
+    }
+  },
+  {
+    "entityType": "mlPrimaryKey",
+    "entityUrn": "urn:li:mlPrimaryKey:(quillfeather_ns,quillfeather_primary_key)",
+    "changeType": "UPSERT",
+    "aspectName": "mlPrimaryKeyProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "description": "Quillfeather primary key",
+        "sources": []
+      }
+    }
+  },
+  {
+    "entityType": "dataProduct",
+    "entityUrn": "urn:li:dataProduct:quillfeather-product",
+    "changeType": "UPSERT",
+    "aspectName": "dataProductProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Data Product",
+        "description": "Quillfeather data product"
+      }
+    }
+  },
+  {
+    "entityType": "businessAttribute",
+    "entityUrn": "urn:li:businessAttribute:quillfeather-attribute",
+    "changeType": "UPSERT",
+    "aspectName": "businessAttributeInfo",
+    "aspect": {
+      "json": {
+        "fieldPath": "quillfeather_attribute",
+        "description": "Quillfeather attribute",
+        "customProperties": {},
+        "created": {
+          "time": 1700000000000,
+          "actor": "urn:li:corpuser:unknown"
+        },
+        "lastModified": {
+          "time": 1700000000000,
+          "actor": "urn:li:corpuser:unknown"
+        },
+        "name": "Quillfeather Attribute"
+      }
+    }
+  },
+  {
+    "entityType": "application",
+    "entityUrn": "urn:li:application:quillfeather-app",
+    "changeType": "UPSERT",
+    "aspectName": "applicationProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "Quillfeather Application",
+        "description": "Quillfeather application"
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:bigquery,quillfeather.metrics,quillfeather_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "metricInfo",
+    "aspect": {
+      "json": {
+        "name": "Quillfeather Metric",
+        "description": "Quillfeather metric"
+      }
+    }
+  },
+  {
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:bigquery,quillfeather.metrics,quillfeather_model)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelInfo",
+    "aspect": {
+      "json": {
+        "name": "Quillfeather Semantic Model",
+        "description": "Quillfeather semantic model",
+        "datasets": []
+      }
+    }
   }
 ]
