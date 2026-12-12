@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import importlib
 import json
 import logging
 import math
@@ -9,6 +10,7 @@ import textwrap
 import time
 from datetime import datetime
 from json.decoder import JSONDecodeError
+from types import ModuleType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -150,6 +152,33 @@ _PRECONDITION_FAILED = 412
 # Disk cache for entity/aspect specs, keyed by server URL + commit hash so it
 # survives across short-lived processes and invalidates on server upgrade.
 _ENTITY_SPECS_CACHE = ServerStateDiskCache("entity_aspect_specs")
+
+
+@functools.lru_cache(maxsize=None)
+def _load_graphql_query_adapter() -> Optional[ModuleType]:
+    """Import graphql_query_adapter once and remember the result.
+
+    The adapter needs graphql-core, which is only in optional extras. Without
+    this, a missing graphql-core means a failed import on every
+    execute_graphql() call, since failed imports are not cached.
+
+    Any other error while loading also disables the adapter for the rest of
+    the process, so execute_graphql() keeps sending the original query.
+    """
+    try:
+        return importlib.import_module("datahub.utilities.graphql_query_adapter")
+    except ImportError as e:
+        logger.debug(
+            f"GraphQL query minification and schema adaptation are disabled: {e}"
+        )
+        return None
+    except Exception as e:
+        logger.warning(
+            f"Failed to load graphql_query_adapter; GraphQL query minification "
+            f"and schema adaptation are disabled: {e}"
+        )
+        return None
+
 
 # Alias for backwards compatibility.
 # DEPRECATION: Remove in v0.10.2.
@@ -1599,13 +1628,14 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # Whether the query was already minified by adapt_query() above —
         # avoids a redundant parse+print round-trip on the happy path.
         already_minified = False
+        adapter = _load_graphql_query_adapter()
 
         if strip_unsupported_fields:
             try:
+                if adapter is None:
+                    raise ImportError("graphql-core is not installed")
                 if self._query_projector is None:
-                    from datahub.utilities.graphql_query_adapter import QueryProjector
-
-                    self._query_projector = QueryProjector()
+                    self._query_projector = adapter.QueryProjector()
                 query, removed = self._query_projector.adapt_query(
                     query, self, required_fields=required_fields
                 )
@@ -1615,15 +1645,10 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             except Exception as e:
                 # Let RequiredFieldUnsupportedError propagate — the caller
                 # explicitly declared these fields as mandatory.
-                try:
-                    from datahub.utilities.graphql_query_adapter import (
-                        RequiredFieldUnsupportedError,
-                    )
-
-                    if isinstance(e, RequiredFieldUnsupportedError):
-                        raise
-                except ImportError:
-                    pass
+                if adapter is not None and isinstance(
+                    e, adapter.RequiredFieldUnsupportedError
+                ):
+                    raise
                 logger.warning(
                     f"Failed to adapt query for schema compatibility, "
                     f"falling back to original query: {e}"
@@ -1634,13 +1659,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # The projector's output is already minified; skip the redundant
         # parse+print there. Falls back silently to the original query if
         # minification raises (e.g. unparseable input from a caller).
-        if not already_minified:
+        if not already_minified and adapter is not None:
             try:
-                from datahub.utilities.graphql_query_adapter import (
-                    minify_graphql_query,
-                )
-
-                query = minify_graphql_query(query)
+                query = adapter.minify_graphql_query(query)
             except Exception:
                 pass
 
