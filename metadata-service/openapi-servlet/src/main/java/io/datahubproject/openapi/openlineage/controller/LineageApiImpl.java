@@ -7,8 +7,10 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
-import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
@@ -21,13 +23,20 @@ import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.usage.UsageOperation;
 import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.exception.UnprocessableEntityException;
+import io.datahubproject.openapi.openlineage.config.DatahubOpenlineageProperties;
 import io.datahubproject.openapi.openlineage.mapping.RunEventMapper;
 import io.datahubproject.openlineage.generated.controller.LineageApi;
+import io.datahubproject.openlineage.model.LineageBatchResult;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageClientUtils;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -60,6 +69,8 @@ public class LineageApiImpl implements LineageApi {
 
   @Autowired private AuthorizerChain _authorizerChain;
 
+  @Autowired private DatahubOpenlineageProperties _properties;
+
   @Autowired
   @Qualifier("systemOperationContext")
   OperationContext systemOperationContext;
@@ -82,40 +93,269 @@ public class LineageApiImpl implements LineageApi {
     DATASET
   }
 
+  /**
+   * One deserialized event: the first required field it lacks, if any, and the deferred conversion.
+   * Keeping the two apart lets each endpoint decide how a failure is reported — a status code on
+   * the single path, an entry in the response body on the batch path.
+   */
+  private record PreparedEvent(
+      @Nullable String missingField,
+      Function<RunEventMapper, Stream<MetadataChangeProposal>> conversion) {}
+
   @Override
   public ResponseEntity<Void> postRunEventRaw(String body) {
     // Event payloads carry table names, column names and SQL text, so they stay at DEBUG rather
     // than being written to shipped logs on every request.
     log.debug("Received lineage event: {}", body);
 
+    JsonNode parsed = parse(body, "event");
+    if (!parsed.isObject()) {
+      log.warn("Rejecting OpenLineage payload that is not a JSON object");
+      throw new IllegalArgumentException("Malformed OpenLineage event: expected a JSON object");
+    }
+    return ingest(prepare(body, parsed));
+  }
+
+  /**
+   * The batch counterpart of {@link #postRunEventRaw(String)}. Each event is checked and converted
+   * on its own, so one unusable event does not reject the rest of the array — the point of a batch
+   * for a streaming producer — while the resulting proposals are still ingested as a single write.
+   *
+   * <p>Authorization is not per event: it is a property of the actor, so a batch touching anything
+   * the caller may not write is refused whole, exactly as a single event would be. A caller who
+   * cannot write these entity types at type level, such as one whose access is scoped by domain or
+   * URN, gets a generic reason for an unconvertible event rather than the conversion detail, and a
+   * 403 when no event converts.
+   */
+  @Override
+  public ResponseEntity<LineageBatchResult> postEventBatchRaw(String body) {
+    log.debug("Received lineage batch: {}", body);
+
+    JsonNode parsed = parse(body, "batch");
+    if (!parsed.isArray()) {
+      throw new IllegalArgumentException("Malformed OpenLineage batch: expected a JSON array");
+    }
+    int received = parsed.size();
+    if (received > _properties.getMaxBatchSize()) {
+      throw new IllegalArgumentException(
+          "OpenLineage batch of "
+              + received
+              + " events exceeds the configured maximum of "
+              + _properties.getMaxBatchSize());
+    }
+
+    // Keyed by the event's index in the request, which is the producer's only handle on an event.
+    SortedMap<Integer, List<MetadataChangeProposal>> converted = new TreeMap<>();
+    SortedMap<Integer, LineageBatchResult.FailedEvent> failures = new TreeMap<>();
+    List<Integer> unconvertible = new ArrayList<>();
+    for (int i = 0; i < received; i++) {
+      List<MetadataChangeProposal> proposals = new ArrayList<>();
+      BatchEventRejection rejection = convertBatchEvent(parsed.get(i), proposals);
+      if (rejection == null) {
+        converted.put(i, proposals);
+      } else {
+        // Conversion is deterministic: the same bytes fail the same way, so a resend cannot help.
+        failEvent(failures, i, rejection.reason());
+        if (rejection.describesConversion()) {
+          unconvertible.add(i);
+        }
+      }
+    }
+
+    OperationContext opContext = newOperationContext("postEventBatchRaw");
+    // A reported conversion failure says how an event converts, which a caller with no write access
+    // must not learn. The type-level check cannot tell such a caller from one whose access is
+    // scoped by domain or URN, so it only hides the detail; the per-URN check below still decides
+    // the events that converted. When none did, no per-URN check would run, so the answer is 403.
+    if (!unconvertible.isEmpty() && !isTypeLevelWriter(opContext)) {
+      if (converted.isEmpty()) {
+        throw unauthorized(opContext);
+      }
+      for (Integer index : unconvertible) {
+        failures.put(
+            index, new LineageBatchResult.FailedEvent(index, UNPROCESSABLE_EVENT_REASON, false));
+      }
+    }
+    if (!converted.isEmpty()) {
+      authorize(
+          opContext,
+          converted.values().stream().flatMap(List::stream).collect(Collectors.toList()));
+      AspectsBatch batch = buildPerEvent(opContext, converted, failures);
+      if (batch != null) {
+        // With async=true the batch is queued for the MCE consumer, so "successful" means accepted
+        // for ingestion, as a 201 does on the single-event path.
+        _entityService.ingestProposal(opContext, batch, true);
+      }
+    }
+    return ResponseEntity.ok(
+        LineageBatchResult.of(received, converted.size(), new ArrayList<>(failures.values())));
+  }
+
+  private static final String UNPROCESSABLE_EVENT_REASON =
+      "OpenLineage event could not be processed";
+
+  private static void failEvent(
+      Map<Integer, LineageBatchResult.FailedEvent> failures, int index, String reason) {
+    log.warn("Skipping event {} of OpenLineage batch: {}", index, reason);
+    failures.put(index, new LineageBatchResult.FailedEvent(index, reason, false));
+  }
+
+  /**
+   * Builds the batch so that each event is written whole or not at all. A proposal the builder or a
+   * validator rejects fails only its own event rather than the request, and the rest of that
+   * event's proposals are left out too: acknowledging an event with part of its metadata silently
+   * missing would tell the producer it is stored. Events that lose a proposal are removed from
+   * {@code converted} and added to {@code failures}.
+   *
+   * @return the batch to ingest, or null when no event survived
+   */
+  @Nullable
+  private AspectsBatch buildPerEvent(
+      OperationContext opContext,
+      SortedMap<Integer, List<MetadataChangeProposal>> converted,
+      SortedMap<Integer, LineageBatchResult.FailedEvent> failures) {
+    AuditStamp auditStamp =
+        new AuditStamp().setActor(callerUrn(opContext)).setTime(System.currentTimeMillis());
+    // Each pass drops at least one event, so this ends. The batch is rebuilt rather than filtered
+    // because a validator can depend on the other proposals of the batch.
+    while (!converted.isEmpty()) {
+      // Identity, not equality: two events can produce equal proposals, and a rejected proposal
+      // has to be charged to the event it came from.
+      Map<MetadataChangeProposal, Integer> eventOf = new IdentityHashMap<>();
+      List<MetadataChangeProposal> proposals = new ArrayList<>();
+      converted.forEach(
+          (index, eventProposals) ->
+              eventProposals.forEach(
+                  proposal -> {
+                    eventOf.put(proposal, index);
+                    proposals.add(proposal);
+                  }));
+
+      // A ValidationException that cannot be attributed to a proposal still escapes here and the
+      // global handler maps it to 400, 403 or 412 for the whole request.
+      AspectsBatchImpl batch =
+          AspectsBatchImpl.builder()
+              .mcpsRecordingRejected(
+                  proposals, auditStamp, opContext.getRetrieverContext(), false, false)
+              .buildSkippingRejected(opContext);
+      if (batch.getRejectedProposals().isEmpty()) {
+        return batch;
+      }
+
+      SortedMap<Integer, String> rejectedEvents = new TreeMap<>();
+      for (Pair<MetadataChangeProposal, Exception> rejected : batch.getRejectedProposals()) {
+        // Authorization stays a whole-batch decision, as it is for the per-URN check above.
+        if (isAuthorizationFailure(rejected.getSecond())) {
+          throw unauthorized(opContext);
+        }
+        Integer index = eventOf.get(rejected.getFirst());
+        if (index == null) {
+          throw new IllegalStateException(
+              "Batch builder rejected a proposal that no event of the batch produced");
+        }
+        rejectedEvents.putIfAbsent(index, rejected.getSecond().getMessage());
+      }
+      rejectedEvents.forEach(
+          (index, message) -> {
+            converted.remove(index);
+            failEvent(
+                failures,
+                index,
+                "OpenLineage event produced an aspect that failed validation: " + message);
+          });
+    }
+    return null;
+  }
+
+  private static boolean isAuthorizationFailure(Exception e) {
+    return e instanceof ValidationException validation
+        && validation.getValidationExceptionCollection() != null
+        && validation
+            .getValidationExceptionCollection()
+            .getSubTypes()
+            .contains(ValidationSubType.AUTHORIZATION);
+  }
+
+  /**
+   * Why one batch event cannot be stored.
+   *
+   * @param describesConversion true for the failures the single-event path reports as 422 (a
+   *     missing required field, a conversion error, no metadata), which are only shown to callers
+   *     who could write; false for a malformed event, which is a 400 there whoever asks
+   */
+  private record BatchEventRejection(String reason, boolean describesConversion) {}
+
+  /**
+   * Converts one batch element, appending its proposals to {@code proposals}. Only an
+   * IllegalArgumentException from the converter is the event's fault; anything else, such as an
+   * NPE, is a server fault and fails the whole request with a 500 so the producer retries.
+   *
+   * @return why the event cannot be stored, or null when it converted
+   */
+  @Nullable
+  private BatchEventRejection convertBatchEvent(
+      JsonNode event, List<MetadataChangeProposal> proposals) {
+    if (!event.isObject()) {
+      return new BatchEventRejection("Malformed OpenLineage event: expected a JSON object", false);
+    }
+    PreparedEvent prepared;
+    try {
+      prepared = prepare(event.toString(), event);
+    } catch (IllegalArgumentException e) {
+      return new BatchEventRejection(e.getMessage(), false);
+    }
+    if (prepared.missingField() != null) {
+      return new BatchEventRejection(
+          "OpenLineage event is missing required field " + prepared.missingField(), true);
+    }
+    List<MetadataChangeProposal> converted;
+    try {
+      converted = prepared.conversion().apply(new RunEventMapper()).collect(Collectors.toList());
+    } catch (IllegalArgumentException e) {
+      return new BatchEventRejection(
+          "OpenLineage event could not be converted: " + e.getMessage(), true);
+    }
+    if (converted.isEmpty()) {
+      return new BatchEventRejection("OpenLineage event produced no metadata", true);
+    }
+    proposals.addAll(converted);
+    return null;
+  }
+
+  private static JsonNode parse(String body, String what) {
     JsonNode parsed;
     try {
       parsed = OBJECT_MAPPER.readTree(body);
     } catch (Exception e) {
-      log.warn("Rejecting malformed OpenLineage payload: {}", e.getMessage());
-      throw new IllegalArgumentException("Malformed OpenLineage event: " + e.getMessage());
+      log.warn("Rejecting malformed OpenLineage {} payload: {}", what, e.getMessage());
+      throw new IllegalArgumentException("Malformed OpenLineage " + what + ": " + e.getMessage());
     }
     // An empty or whitespace-only body parses to null rather than throwing.
-    if (parsed == null || parsed.isNull() || !parsed.isObject()) {
-      log.warn("Rejecting OpenLineage payload that is not a JSON object");
-      throw new IllegalArgumentException("Malformed OpenLineage event: expected a JSON object");
+    if (parsed == null || parsed.isNull()) {
+      log.warn("Rejecting empty OpenLineage {} payload", what);
+      throw new IllegalArgumentException("Malformed OpenLineage " + what + ": body is empty");
     }
+    return parsed;
+  }
 
+  /**
+   * Classifies and deserializes one event. Deserialization is the only step whose failure means
+   * "the caller sent us nonsense". It is scoped tightly on purpose: wrapping the ingest call too
+   * would report a GMS write failure, including a transaction conflict, as a 400.
+   */
+  private PreparedEvent prepare(String body, JsonNode parsed) {
     EventKind kind = classify(parsed);
-    // Deserialization is the only step whose failure means "the caller sent us nonsense". It is
-    // scoped tightly on purpose: wrapping the ingest call too would report a GMS write failure,
-    // including a transaction conflict, as a 400.
     switch (kind) {
       case DATASET:
         OpenLineage.DatasetEvent datasetEvent =
             deserialize(body, kind, new TypeReference<OpenLineage.DatasetEvent>() {});
-        return ingest(
+        return new PreparedEvent(
             firstMissingRequiredField(datasetEvent),
             mapper -> mapper.map(datasetEvent, this._mappingConfig.forRequest()));
       case JOB:
         OpenLineage.JobEvent jobEvent =
             deserialize(body, kind, new TypeReference<OpenLineage.JobEvent>() {});
-        return ingest(
+        return new PreparedEvent(
             firstMissingRequiredField(jobEvent.getJob()),
             mapper -> mapper.map(jobEvent, this._mappingConfig.forRequest()));
       case RUN:
@@ -127,8 +367,14 @@ public class LineageApiImpl implements LineageApi {
           log.warn("Rejecting malformed OpenLineage {} payload: {}", kind, e.getMessage());
           throw new IllegalArgumentException("Malformed OpenLineage event: " + e.getMessage());
         }
-        return postRunEventRaw(runEvent);
+        return prepare(runEvent);
     }
+  }
+
+  private PreparedEvent prepare(OpenLineage.RunEvent runEvent) {
+    return new PreparedEvent(
+        firstMissingRequiredField(runEvent),
+        mapper -> mapper.map(runEvent, this._mappingConfig.forRequest()));
   }
 
   private static <T> T deserialize(String body, EventKind kind, TypeReference<T> type) {
@@ -176,9 +422,7 @@ public class LineageApiImpl implements LineageApi {
   }
 
   public ResponseEntity<Void> postRunEventRaw(OpenLineage.RunEvent openlineageRunEvent) {
-    return ingest(
-        firstMissingRequiredField(openlineageRunEvent),
-        mapper -> mapper.map(openlineageRunEvent, this._mappingConfig.forRequest()));
+    return ingest(prepare(openlineageRunEvent));
   }
 
   @Nullable
@@ -218,42 +462,25 @@ public class LineageApiImpl implements LineageApi {
   }
 
   /**
-   * Shared tail for all three event kinds: check required fields, convert, authorize, then ingest
-   * as one batch. A caller fault is a 422; a genuine server failure still surfaces as a 500 so the
-   * producer retries rather than dropping the event.
+   * Single-event tail for all three event kinds: check required fields, convert, authorize, then
+   * ingest as one batch. A caller fault is a 422; a genuine server failure still surfaces as a 500
+   * so the producer retries rather than dropping the event.
    */
-  private ResponseEntity<Void> ingest(
-      @Nullable String missingField,
-      Function<RunEventMapper, Stream<MetadataChangeProposal>> conversion) {
-    Authentication authentication = AuthenticationContext.getAuthentication();
-    OperationContext opContext =
-        OperationContext.asSession(
-            systemOperationContext,
-            RequestContext.builder()
-                .buildOpenapi(
-                    authentication.getActor().toUrnStr(), request, "postRunEventRaw", List.of())
-                .withUsageOperation(UsageOperation.METADATA_INGEST),
-            _authorizerChain,
-            authentication,
-            true);
-
-    AuditStamp auditStamp =
-        new AuditStamp()
-            .setActor(UrnUtils.getUrn(authentication.getActor().toUrnStr()))
-            .setTime(System.currentTimeMillis());
+  private ResponseEntity<Void> ingest(PreparedEvent event) {
+    OperationContext opContext = newOperationContext("postRunEventRaw");
 
     // The converter dereferences these without checks, so a missing one would otherwise surface as
     // an NPE and be reported as a server fault the producer keeps retrying.
-    if (missingField != null) {
+    if (event.missingField() != null) {
       throw rejectUnconvertible(
-          opContext, "OpenLineage event is missing required field " + missingField, null);
+          opContext, "OpenLineage event is missing required field " + event.missingField(), null);
     }
 
     // The converter signals a caller fault with IllegalArgumentException; anything else (an NPE,
     // an aspect serialization failure) is a server fault and is left to surface as a 500.
     List<MetadataChangeProposal> proposals;
     try {
-      proposals = conversion.apply(new RunEventMapper()).collect(Collectors.toList());
+      proposals = event.conversion().apply(new RunEventMapper()).collect(Collectors.toList());
     } catch (IllegalArgumentException e) {
       throw rejectUnconvertible(
           opContext, "OpenLineage event could not be converted: " + e.getMessage(), e);
@@ -263,30 +490,31 @@ public class LineageApiImpl implements LineageApi {
       throw rejectUnconvertible(opContext, "OpenLineage event produced no metadata", null);
     }
 
-    // Authorization has to happen here rather than being left to the entity service: this endpoint
-    // writes through EntityServiceImpl, which is the storage layer and performs no privilege check.
-    List<Pair<MetadataChangeProposal, Integer>> denied =
-        EntityAuthorizationUtils.isAPIAuthorizedIngest(
-                opContext, opContext.getEntityRegistry(), proposals)
-            .stream()
-            .filter(p -> p.getSecond() != com.linkedin.restli.common.HttpStatus.S_200_OK.getCode())
-            .collect(Collectors.toList());
-    if (!denied.isEmpty()) {
-      throw new UnauthorizedException(
-          authentication.getActor().toUrnStr()
-              + " is unauthorized to ingest OpenLineage lineage for: "
-              + denied.stream()
-                  .map(
-                      p ->
-                          p.getFirst().getEntityUrn() == null
-                              ? p.getFirst().getEntityType()
-                              : p.getFirst().getEntityUrn().toString())
-                  .distinct()
-                  .collect(Collectors.joining(", ")));
-    }
+    write(opContext, proposals);
+    return new ResponseEntity<>(HttpStatus.CREATED);
+  }
+
+  private OperationContext newOperationContext(String operationName) {
+    Authentication authentication = AuthenticationContext.getAuthentication();
+    return OperationContext.asSession(
+        systemOperationContext,
+        RequestContext.builder()
+            .buildOpenapi(authentication.getActor().toUrnStr(), request, operationName, List.of())
+            .withUsageOperation(UsageOperation.METADATA_INGEST),
+        _authorizerChain,
+        authentication,
+        true);
+  }
+
+  /** Single-event write: authorizes, then ingests the event's proposals as one batch. */
+  private void write(OperationContext opContext, List<MetadataChangeProposal> proposals) {
+    authorize(opContext, proposals);
+
+    AuditStamp auditStamp =
+        new AuditStamp().setActor(callerUrn(opContext)).setTime(System.currentTimeMillis());
 
     // Plain mcps() drops a proposal it cannot turn into a batch item and only logs it. Record
-    // those instead and refuse the event rather than acknowledge it with part of its metadata
+    // those instead and refuse the write rather than acknowledge it with part of its metadata
     // silently missing. Do not compare proposals.size() with getItems().size(): getItems() also
     // leaves out exact repeats (a dataset that is both input and output), which are accepted.
     AspectsBatchImpl batch =
@@ -313,7 +541,41 @@ public class LineageApiImpl implements LineageApi {
     // Submitted as one batch rather than proposal by proposal. With async=true the batch is queued
     // for the MCE consumer, so 201 means accepted for ingestion, not committed.
     _entityService.ingestProposal(opContext, batch, true);
-    return new ResponseEntity<>(HttpStatus.CREATED);
+  }
+
+  /**
+   * Authorization has to happen here rather than being left to the entity service: this endpoint
+   * writes through EntityServiceImpl, which is the storage layer and performs no privilege check.
+   */
+  private static void authorize(
+      OperationContext opContext, List<MetadataChangeProposal> proposals) {
+    List<Pair<MetadataChangeProposal, Integer>> denied =
+        EntityAuthorizationUtils.isAPIAuthorizedIngest(
+                opContext, opContext.getEntityRegistry(), proposals)
+            .stream()
+            .filter(p -> p.getSecond() != com.linkedin.restli.common.HttpStatus.S_200_OK.getCode())
+            .collect(Collectors.toList());
+    if (!denied.isEmpty()) {
+      throw new UnauthorizedException(
+          callerUrn(opContext)
+              + " is unauthorized to ingest OpenLineage lineage for: "
+              + denied.stream()
+                  .map(
+                      p ->
+                          p.getFirst().getEntityUrn() == null
+                              ? p.getFirst().getEntityType()
+                              : p.getFirst().getEntityUrn().toString())
+                  .distinct()
+                  .collect(Collectors.joining(", ")));
+    }
+  }
+
+  /**
+   * The session actor, not getActorContext(): these contexts allow system authentication, so
+   * getActorContext() would name the system actor, in a message and in the audit stamp alike.
+   */
+  private static Urn callerUrn(OperationContext opContext) {
+    return opContext.getSessionActorContext().getActorUrn();
   }
 
   /**
@@ -323,17 +585,22 @@ public class LineageApiImpl implements LineageApi {
    * 403. This type-level check cannot match URN- or domain-scoped policies, which is why it is used
    * only on this failure path and never to gate a write.
    */
-  // The session actor, not getActorContext(): this context allows system authentication, so
-  // getActorContext() would name the system actor in the message.
   private RuntimeException rejectUnconvertible(
       OperationContext opContext, String message, @Nullable Exception cause) {
-    if (!EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(
-        opContext, ApiOperation.UPDATE, WRITTEN_ENTITY_TYPES)) {
-      return new UnauthorizedException(
-          opContext.getSessionActorContext().getActorUrn().toString()
-              + " is unauthorized to ingest OpenLineage lineage");
+    if (!isTypeLevelWriter(opContext)) {
+      return unauthorized(opContext);
     }
     log.warn(message, cause);
     return new UnprocessableEntityException(message);
+  }
+
+  private static boolean isTypeLevelWriter(OperationContext opContext) {
+    return EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(
+        opContext, ApiOperation.UPDATE, WRITTEN_ENTITY_TYPES);
+  }
+
+  private static UnauthorizedException unauthorized(OperationContext opContext) {
+    return new UnauthorizedException(
+        callerUrn(opContext) + " is unauthorized to ingest OpenLineage lineage");
   }
 }

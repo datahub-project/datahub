@@ -1,5 +1,6 @@
 package io.datahubproject.openapi.openlineage.controller;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -9,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -22,6 +24,8 @@ import com.linkedin.common.Status;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -32,11 +36,14 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.openapi.config.GlobalControllerExceptionHandler;
 import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.exception.UnprocessableEntityException;
+import io.datahubproject.openapi.openlineage.config.DatahubOpenlineageProperties;
 import io.datahubproject.openapi.openlineage.mapping.RunEventMapper;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
+import io.datahubproject.openlineage.model.LineageBatchResult;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.openlineage.client.OpenLineage;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -139,6 +146,11 @@ public class LineageApiImplTest {
   private static final List<String> VALID_EVENTS =
       List.of(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT, SAMPLE_DATASET_EVENT);
 
+  private static final String OTHER_DATASET_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.other,PROD)";
+
+  private static final String TEST_USER = "urn:li:corpuser:testuser";
+
   private static final String SAMPLE_DATASET_URN =
       "urn:li:dataset:(urn:li:dataPlatform:postgres,my_db.my_schema.events,PROD)";
 
@@ -148,6 +160,7 @@ public class LineageApiImplTest {
   @Mock private Authentication authentication;
 
   private LineageApiImpl controller;
+  private DatahubOpenlineageProperties properties;
   private AutoCloseable mocks;
 
   @BeforeMethod
@@ -172,9 +185,10 @@ public class LineageApiImplTest {
     ReflectionTestUtils.setField(controller, "_entityService", entityService);
     ReflectionTestUtils.setField(controller, "_authorizerChain", authorizerChain);
     ReflectionTestUtils.setField(controller, "request", request);
+    properties = new DatahubOpenlineageProperties();
+    ReflectionTestUtils.setField(controller, "_properties", properties);
 
-    when(authentication.getActor())
-        .thenReturn(new Actor(ActorType.USER, "urn:li:corpuser:testuser"));
+    when(authentication.getActor()).thenReturn(new Actor(ActorType.USER, "testuser"));
     when(request.getHeader(anyString())).thenReturn("");
   }
 
@@ -392,6 +406,399 @@ public class LineageApiImplTest {
     assertDispatched(JOB_EVENT_WITHOUT_SCHEMA_URL);
   }
 
+  @Test
+  public void testBatchIngestsEveryEventAsOneWrite() {
+    Set<String> expected = new HashSet<>();
+    for (String event : VALID_EVENTS) {
+      expected.addAll(writtenAlone(event));
+    }
+
+    LineageBatchResult result =
+        postBatch(batch(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT, SAMPLE_DATASET_EVENT));
+
+    assertEquals(result.getStatus(), LineageBatchResult.STATUS_SUCCESS);
+    assertEquals(result.getSummary().getReceived(), 3);
+    assertEquals(result.getSummary().getSuccessful(), 3);
+    assertTrue(result.getFailedEvents().isEmpty());
+    // The point of a batch: three events, one write, holding what each event writes on its own.
+    assertEquals(written(ingestedBatch()), expected);
+  }
+
+  @Test
+  public void testBatchWhereNoEventConvertsReportsFailure() {
+    LineageBatchResult result = postBatch(batch(EVENT_WITH_EMPTY_JOB_NAME, EVENT_WITHOUT_RUN_ID));
+
+    assertEquals(result.getStatus(), LineageBatchResult.STATUS_FAILURE);
+    assertEquals(result.getSummary().getSuccessful(), 0);
+    assertEquals(result.getSummary().getFailed(), 2);
+    verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+  }
+
+  @Test
+  public void testBatchReportsAnUnconvertibleEventAndIngestsTheRest() {
+    Set<String> expected = new HashSet<>(writtenAlone(SAMPLE_START_EVENT));
+    expected.addAll(writtenAlone(SAMPLE_JOB_EVENT));
+
+    LineageBatchResult result =
+        postBatch(batch(SAMPLE_START_EVENT, EVENT_WITH_EMPTY_JOB_NAME, SAMPLE_JOB_EVENT));
+
+    assertEquals(result.getStatus(), LineageBatchResult.STATUS_PARTIAL_SUCCESS);
+    assertEquals(result.getSummary().getReceived(), 3);
+    assertEquals(result.getSummary().getSuccessful(), 2);
+    assertEquals(result.getSummary().getFailed(), 1);
+    assertEquals(result.getFailedEvents().size(), 1);
+    // The index is the producer's only handle on which event it has to fix.
+    assertEquals(result.getFailedEvents().get(0).getIndex(), 1);
+    // Conversion is deterministic, so resending the same bytes cannot help.
+    assertFalse(result.getFailedEvents().get(0).isRetriable());
+    assertEquals(result.getSummary().getNonRetriable(), 1);
+    assertEquals(written(ingestedBatch()), expected);
+  }
+
+  @Test
+  public void testBatchReportsAnElementThatIsNotAnObject() {
+    LineageBatchResult result = postBatch(batch("1", SAMPLE_DATASET_EVENT));
+
+    assertEquals(failedIndexes(result), List.of(0));
+    assertEquals(result.getSummary().getSuccessful(), 1);
+    assertEquals(urnsOf(ingestedBatch()), Set.of(SAMPLE_DATASET_URN));
+  }
+
+  /**
+   * An event that converts to nothing must not be counted as ingested: "successful" would tell the
+   * producer its metadata is stored.
+   */
+  @Test
+  public void testBatchReportsAnEventThatProducesNoMetadata() {
+    ReflectionTestUtils.setField(
+        controller,
+        "_mappingConfig",
+        RunEventMapper.MappingConfig.builder()
+            .datahubConfig(
+                DatahubOpenlineageConfig.builder()
+                    .fabricType(FabricType.PROD)
+                    .materializeDataset(false)
+                    .build())
+            .build());
+
+    LineageBatchResult result = postBatch(batch(SAMPLE_DATASET_EVENT, SAMPLE_JOB_EVENT));
+
+    assertEquals(failedIndexes(result), List.of(0));
+    assertEquals(result.getSummary().getSuccessful(), 1);
+    assertEquals(result.getSummary().getFailed(), 1);
+    assertTrue(
+        ingestedBatch().getItems().stream()
+            .noneMatch(item -> item.getUrn().toString().equals(SAMPLE_DATASET_URN)));
+  }
+
+  /**
+   * A proposal the batch builder rejects fails its own event, and the rest of that event's
+   * proposals are left out too, so no event is acknowledged half-written.
+   */
+  @Test
+  public void testBatchFailsOnlyTheEventWhoseProposalTheBuilderRejects() {
+    MetadataChangeProposal runValid = statusProposal(ChangeType.UPSERT);
+    // DELETE is outside the change types a batch item accepts.
+    MetadataChangeProposal runInvalid = statusProposal(ChangeType.DELETE);
+    MetadataChangeProposal jobValid =
+        statusProposal(ChangeType.UPSERT).setEntityUrn(UrnUtils.getUrn(OTHER_DATASET_URN));
+
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0);
+        MockedConstruction<RunEventMapper> mapper =
+            Mockito.mockConstruction(
+                RunEventMapper.class,
+                (mock, ctx) -> {
+                  when(mock.map(any(OpenLineage.RunEvent.class), any()))
+                      .thenReturn(Stream.of(runValid, runInvalid));
+                  when(mock.map(any(OpenLineage.JobEvent.class), any()))
+                      .thenReturn(Stream.of(jobValid));
+                })) {
+      LineageBatchResult result =
+          controller.postEventBatchRaw(batch(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT)).getBody();
+
+      assertEquals(failedIndexes(result), List.of(0));
+      assertFalse(result.getFailedEvents().get(0).isRetriable());
+      assertEquals(result.getSummary().getSuccessful(), 1);
+      // The START event's valid proposal is dropped along with the rejected one.
+      assertEquals(urnsOf(ingestedBatch()), Set.of(OTHER_DATASET_URN));
+    }
+  }
+
+  /**
+   * START and COMPLETE of one run in a single batch are both written. The job's edges are patches,
+   * so the input declared at START is still there after the COMPLETE that only names an output.
+   */
+  @Test
+  public void testBatchKeepsTheEdgesOfEveryEventOfARun() {
+    String complete =
+        SAMPLE_START_EVENT
+            .replace("\"START\"", "\"COMPLETE\"")
+            .replace("10:00:00.000Z", "10:05:00.000Z")
+            .replace("\"inputs\"", "\"outputs\"")
+            .replace("my_db.my_schema.events", "my_db.my_schema.target");
+
+    LineageBatchResult result = postBatch(batch(SAMPLE_START_EVENT, complete));
+
+    assertEquals(result.getStatus(), LineageBatchResult.STATUS_SUCCESS);
+    assertEquals(result.getSummary().getSuccessful(), 2);
+    List<MCPItem> edges =
+        ingestedBatch().getItems().stream()
+            .filter(item -> item.getAspectName().equals("dataJobInputOutput"))
+            .map(MCPItem.class::cast)
+            .collect(Collectors.toList());
+    assertTrue(
+        edges.stream().allMatch(item -> item.getChangeType() == ChangeType.PATCH), "" + edges);
+    String patches =
+        edges.stream()
+            .map(item -> item.getMetadataChangeProposal().getAspect().getValue().asString(UTF_8))
+            .collect(Collectors.joining());
+    assertTrue(patches.contains(SAMPLE_DATASET_URN), patches);
+    assertTrue(patches.contains("my_db.my_schema.target"), patches);
+  }
+
+  @Test
+  public void testBatchReportsEventsMissingRequiredFields() {
+    LineageBatchResult result =
+        postBatch(
+            batch(
+                EVENT_WITHOUT_RUN_ID,
+                JOB_EVENT_WITHOUT_JOB_NAME,
+                DATASET_EVENT_WITHOUT_DATASET_NAME,
+                SAMPLE_START_EVENT));
+
+    assertEquals(failedIndexes(result), List.of(0, 1, 2));
+    assertEquals(result.getSummary().getSuccessful(), 1);
+  }
+
+  @Test
+  public void testEmptyBatchIngestsNothing() {
+    LineageBatchResult result = postBatch("[]");
+
+    assertEquals(result.getStatus(), LineageBatchResult.STATUS_SUCCESS);
+    assertEquals(result.getSummary().getReceived(), 0);
+    // A producer flushing an empty buffer is not an error, but it must not open a transaction.
+    verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+  }
+
+  @Test
+  public void testBatchRejectsABodyThatIsNotAnArray() {
+    assertEquals(batchStatusOf(SAMPLE_START_EVENT), HttpStatus.BAD_REQUEST);
+    assertEquals(batchStatusOf(""), HttpStatus.BAD_REQUEST);
+  }
+
+  @Test
+  public void testBatchRejectsMoreEventsThanConfigured() {
+    properties.setMaxBatchSize(1);
+    assertEquals(
+        batchStatusOf(batch(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT)), HttpStatus.BAD_REQUEST);
+  }
+
+  @Test
+  public void testBatchIsRefusedWholeWhenTheActorIsUnauthorized() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(1)) {
+      // Authorization is a property of the actor, not of an individual event, so a batch is
+      // refused whole rather than reported as a per-event failure.
+      assertEquals(
+          batchStatusOf(batch(SAMPLE_START_EVENT, SAMPLE_JOB_EVENT)), HttpStatus.FORBIDDEN);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  /**
+   * A caller who could not write these entity types must not learn how its events convert. When no
+   * event converts, no per-URN check would run at all, so the answer is 403, as on the single path.
+   */
+  @Test
+  public void testUnconvertibleBatchGets403ForANonWriter() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(false)) {
+      assertEquals(
+          batchStatusOf(batch(EVENT_WITH_EMPTY_JOB_NAME, EVENT_WITHOUT_RUN_ID)),
+          HttpStatus.FORBIDDEN);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  /**
+   * The type-level check cannot match a policy scoped by domain or URN, so it must not refuse the
+   * valid events of such a caller. It only hides why the broken event failed.
+   */
+  @Test
+  public void testScopedWriterGetsAGenericReasonAndTheRestIsIngested() {
+    Set<String> expected = new HashSet<>(writtenAlone(SAMPLE_START_EVENT));
+    String scopedReason;
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0)) {
+      allowTypeLevelWrite(authUtil, false);
+      ResponseEntity<LineageBatchResult> response =
+          controller.postEventBatchRaw(batch(SAMPLE_START_EVENT, EVENT_WITH_EMPTY_JOB_NAME));
+
+      assertEquals(response.getStatusCode(), HttpStatus.OK);
+      LineageBatchResult result = response.getBody();
+      assertEquals(result.getSummary().getSuccessful(), 1);
+      assertEquals(failedIndexes(result), List.of(1));
+      assertEquals(written(ingestedBatch()), expected);
+      scopedReason = result.getFailedEvents().get(0).getReason();
+    }
+
+    String writerReason =
+        postBatch(batch(SAMPLE_START_EVENT, EVENT_WITH_EMPTY_JOB_NAME))
+            .getFailedEvents()
+            .get(0)
+            .getReason();
+    assertNotEquals(
+        scopedReason,
+        writerReason,
+        "a caller without type-level write access was given the conversion detail");
+  }
+
+  /** The events that converted still go through the per-URN check, which refuses the batch. */
+  @Test
+  public void testNonWriterWithAConvertibleEventStillGets403() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(1)) {
+      allowTypeLevelWrite(authUtil, false);
+      assertEquals(
+          batchStatusOf(batch(SAMPLE_START_EVENT, JOB_EVENT_WITHOUT_JOB_NAME)),
+          HttpStatus.FORBIDDEN);
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  /** A malformed event is a 400 on the single path whoever asks, so it reveals nothing. */
+  @Test
+  public void testMalformedBatchEventIsReportedToANonWriter() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(false)) {
+      LineageBatchResult result = controller.postEventBatchRaw(batch("1")).getBody();
+      assertEquals(failedIndexes(result), List.of(0));
+    }
+  }
+
+  /**
+   * A converter bug is a server fault: reporting it as a non-retriable per-event failure would make
+   * the producer drop an event a fixed server could store.
+   */
+  @Test
+  public void testConverterBugFailsTheWholeBatch() {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0);
+        MockedConstruction<RunEventMapper> mapper =
+            Mockito.mockConstruction(
+                RunEventMapper.class,
+                (mock, ctx) ->
+                    when(mock.map(any(OpenLineage.RunEvent.class), any()))
+                        .thenThrow(new NullPointerException()))) {
+      expectThrows(
+          NullPointerException.class,
+          () -> controller.postEventBatchRaw(batch(SAMPLE_START_EVENT)));
+      verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+    }
+  }
+
+  /**
+   * The write context allows system authentication, so its actor context is the system actor. The
+   * audit stamp and the 403 have to name the caller instead, or every batched write would be
+   * attributed to DataHub itself.
+   */
+  @Test
+  public void testBatchStampsAndNamesTheCallerNotTheSystemActor() {
+    postBatch(batch(SAMPLE_START_EVENT, SAMPLE_DATASET_EVENT));
+    for (BatchItem item : ingestedBatch().getItems()) {
+      assertEquals(item.getAuditStamp().getActor().toString(), TEST_USER, item.getUrn().toString());
+    }
+
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(1)) {
+      UnauthorizedException e =
+          expectThrows(
+              UnauthorizedException.class,
+              () -> controller.postEventBatchRaw(batch(SAMPLE_START_EVENT)));
+      assertTrue(e.getMessage().contains(TEST_USER), e.getMessage());
+    }
+  }
+
+  /**
+   * The response is the spec's wire contract, and Lombok's getter names are camelCase, so the
+   * snake_case field names have to survive serialization.
+   */
+  @Test
+  public void testResultSerializesWithTheSpecFieldNames() throws Exception {
+    String json =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .writeValueAsString(
+                LineageBatchResult.of(
+                    2, 1, List.of(new LineageBatchResult.FailedEvent(1, "nope", false))));
+
+    assertTrue(json.contains("\"failed_events\""), json);
+    assertTrue(json.contains("\"non_retriable\""), json);
+  }
+
+  /** Posts the batch as a caller allowed to write everything it touches. */
+  private LineageBatchResult postBatch(String body) {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0)) {
+      allowTypeLevelWrite(authUtil, true);
+      ResponseEntity<LineageBatchResult> response = controller.postEventBatchRaw(body);
+      assertEquals(response.getStatusCode(), HttpStatus.OK);
+      return response.getBody();
+    }
+  }
+
+  /** Posts the batch and maps any exception to the status the global handler would return. */
+  private HttpStatusCode batchStatusOf(String body) {
+    try {
+      return controller.postEventBatchRaw(body).getStatusCode();
+    } catch (UnauthorizedException e) {
+      return GlobalControllerExceptionHandler.handleUnauthorizedException(e).getStatusCode();
+    } catch (UnprocessableEntityException e) {
+      return GlobalControllerExceptionHandler.handleUnprocessableEntityException(e).getStatusCode();
+    } catch (IllegalArgumentException e) {
+      return GlobalControllerExceptionHandler.handleUrnException(e).getStatusCode();
+    }
+  }
+
+  /** Posts the event alone and returns the "urn aspect" pairs it writes. */
+  private Set<String> writtenAlone(String event) {
+    try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
+        MockedStatic<EntityAuthorizationUtils> authUtil = mockIngestAuthorization(0)) {
+      controller.postRunEventRaw(event);
+    }
+    Set<String> written = written(ingestedBatch());
+    Mockito.clearInvocations(entityService);
+    return written;
+  }
+
+  private static Set<String> written(AspectsBatch batch) {
+    return batch.getItems().stream()
+        .map(item -> item.getUrn() + " " + item.getAspectName())
+        .collect(Collectors.toSet());
+  }
+
+  private static Set<String> urnsOf(AspectsBatch batch) {
+    return batch.getItems().stream()
+        .map(item -> item.getUrn().toString())
+        .collect(Collectors.toSet());
+  }
+
+  private static List<Integer> failedIndexes(LineageBatchResult result) {
+    return result.getFailedEvents().stream()
+        .map(LineageBatchResult.FailedEvent::getIndex)
+        .collect(Collectors.toList());
+  }
+
+  private AspectsBatch ingestedBatch() {
+    ArgumentCaptor<AspectsBatch> captured = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(entityService, times(1)).ingestProposal(any(), captured.capture(), anyBoolean());
+    return captured.getValue();
+  }
+
+  private static String batch(String... events) {
+    return "[" + String.join(",", events) + "]";
+  }
+
   /** Posts the event, expects one ingested batch, and returns the entity types it wrote. */
   private Set<String> assertDispatched(String body) {
     try (MockedStatic<AuthenticationContext> authContext = mockAuthentication();
@@ -476,10 +883,15 @@ public class LineageApiImplTest {
   private static MockedStatic<EntityAuthorizationUtils> mockTypeLevelWrite(boolean allowed) {
     MockedStatic<EntityAuthorizationUtils> authUtil =
         Mockito.mockStatic(EntityAuthorizationUtils.class);
+    allowTypeLevelWrite(authUtil, allowed);
+    return authUtil;
+  }
+
+  private static void allowTypeLevelWrite(
+      MockedStatic<EntityAuthorizationUtils> authUtil, boolean allowed) {
     authUtil
         .when(() -> EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(any(), any(), any()))
         .thenReturn(allowed);
-    return authUtil;
   }
 
   private static List<Pair<MetadataChangeProposal, Integer>> authorize(

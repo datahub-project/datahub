@@ -46,6 +46,90 @@
           }
         }
       }
+    },
+    "/lineage/batch": {
+      "post": {
+        "summary": "Send a batch of OpenLineage events",
+        "description": "Accepts a JSON array of RunEvent, JobEvent or DatasetEvent objects, each classified the same way as on /lineage. Events are converted individually so one bad event does not reject the rest, then ingested together. The response reports per-event outcomes. The body is declared as a string for the same reason as on /lineage: the event types are distinguished by a schemaURL discriminator that this generator cannot express as a typed union.",
+        "operationId": "postEventBatchRaw",
+        "tags": [
+          "OpenLineage"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string",
+                "description": "A JSON array of OpenLineage RunEvent, JobEvent or DatasetEvent objects. Send the array itself as the request body, not the array encoded as a JSON string."
+              },
+              "example": [
+                {
+                  "eventType": "COMPLETE",
+                  "eventTime": "2024-01-01T10:05:00.000Z",
+                  "run": {
+                    "runId": "d46e465b-d358-4d32-83d4-df660ff614dd"
+                  },
+                  "job": {
+                    "namespace": "my_namespace",
+                    "name": "my_job"
+                  },
+                  "inputs": [
+                    {
+                      "namespace": "postgres://my-host:5432",
+                      "name": "my_db.my_schema.source"
+                    }
+                  ],
+                  "outputs": [
+                    {
+                      "namespace": "postgres://my-host:5432",
+                      "name": "my_db.my_schema.target"
+                    }
+                  ],
+                  "producer": "https://github.com/my-org/my-producer/tree/1.0.0",
+                  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"
+                },
+                {
+                  "eventTime": "2024-01-01T10:00:00.000Z",
+                  "job": {
+                    "namespace": "my_namespace",
+                    "name": "my_other_job"
+                  },
+                  "inputs": [
+                    {
+                      "namespace": "postgres://my-host:5432",
+                      "name": "my_db.my_schema.source"
+                    }
+                  ],
+                  "producer": "https://github.com/my-org/my-producer/tree/1.0.0",
+                  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobEvent"
+                }
+              ]
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Batch received - the body reports which events were ingested; an event that converts to no metadata or whose metadata fails validation is reported as failed, and none of its metadata is written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageBatchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request - the payload is not a JSON array, or exceeds the configured batch size"
+          },
+          "403": {
+            "description": "Forbidden - the actor lacks privileges on one or more affected entities, or no event of the batch converts and the actor cannot write the entity types OpenLineage produces"
+          },
+          "500": {
+            "description": "Internal Server Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -420,6 +504,75 @@
             }
           }
         ]
+      },
+      "LineageBatchResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "partial_success",
+              "failure"
+            ],
+            "description": "success when every event was ingested, failure when none was, partial_success otherwise."
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "received": {
+                "type": "integer",
+                "description": "Events in the request array."
+              },
+              "successful": {
+                "type": "integer",
+                "description": "Events whose metadata was ingested."
+              },
+              "failed": {
+                "type": "integer",
+                "description": "Events that were not ingested."
+              },
+              "retriable": {
+                "type": "integer",
+                "description": "Failures a producer may usefully resend."
+              },
+              "non_retriable": {
+                "type": "integer",
+                "description": "Failures that resending cannot fix."
+              }
+            },
+            "required": [
+              "received",
+              "successful",
+              "failed"
+            ]
+          },
+          "failed_events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "description": "Position of the event in the request array."
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the event was not ingested."
+                },
+                "retriable": {
+                  "type": "boolean",
+                  "description": "Whether resending the event unchanged may succeed."
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "status",
+          "summary"
+        ],
+        "description": "Per-event outcome of a batch. Implemented by hand in the generator's model package rather than generated, because this spec generates apis only."
       }
     }
   }

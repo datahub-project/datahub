@@ -30,6 +30,11 @@ POST GMS_SERVER_HOST:GMS_PORT/openapi/openlineage/api/v1/lineage
 
 Include the OpenLineage message in the request body in JSON format.
 
+The OpenLineage spec defines two paths, `/lineage` and `/lineage/batch`, and both accept `POST`
+only. Lineage events are an append-only stream, so the spec has no operation for reading, updating
+or deleting an event after you send it. To read lineage back, use DataHub's GraphQL API or the
+entity and relationship REST APIs.
+
 The endpoint responds with:
 
 | Status | Meaning                                                                                                     |
@@ -44,6 +49,61 @@ The endpoint responds with:
 should not retry them; a `500` is safe to retry. A caller without write access to these entity
 types gets `403` for an event that cannot be converted, not the conversion error.
 
+#### Send a batch
+
+A producer holding several events can send them in one request rather than one at a time:
+
+```
+POST GMS_SERVER_HOST:GMS_PORT/openapi/openlineage/api/v1/lineage/batch
+```
+
+The body is a JSON array of the same three event types. Send the array itself, not the array
+encoded as a JSON string. Each event converts on its own, so one unusable event does not reject the
+rest. Everything that converts is then written in a single request to the storage layer. A request
+that is accepted answers `200` and reports what happened:
+
+```json
+{
+  "status": "partial_success",
+  "summary": {
+    "received": 3,
+    "successful": 2,
+    "failed": 1,
+    "retriable": 0,
+    "non_retriable": 1
+  },
+  "failed_events": [{ "index": 1, "reason": "...", "retriable": false }]
+}
+```
+
+`status` is `success` when every event was accepted, `failure` when none was, and
+`partial_success` otherwise. `index` is the event's position in the array you sent. Use it to
+identify which event to fix.
+
+An event counts as `successful` only when its metadata was accepted for ingestion. Each event is
+written whole or not at all. An event is reported in `failed_events`, and none of its metadata is
+written, when it:
+
+- is not a JSON object, or does not deserialize as an OpenLineage event
+- is missing a required field (`run.runId`, `job.namespace`, `job.name`, `dataset.namespace`,
+  `dataset.name`)
+- cannot be converted, or converts to no metadata at all
+- produces an aspect that DataHub's validation rejects. The event's other aspects are left out too.
+
+`retriable` is always `false`. Every failure reported here is about the event's own content, so
+the same bytes fail the same way. A failure a resend could fix is a server fault, and those return
+a `500` for the whole request.
+
+Some outcomes apply to the batch as a whole rather than per event:
+
+| Concern            | Behavior                                                                                                                                                                                                                                                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authorization      | A batch touching anything the caller may not write is refused whole with `403`, because privileges belong to the actor.                                                                                                                                                                                                                                 |
+| Conversion details | If an event is missing a required field, cannot be converted or produces no metadata, a caller without type-level write access to these entity types, such as one scoped by domain, gets a generic reason for it instead of the detail, and the other events are authorized as usual. When no event converts, that caller gets `403`, as on `/lineage`. |
+| Batch size         | More than `datahub.openlineage.max-batch-size` events (default 1000) is a `400`.                                                                                                                                                                                                                                                                        |
+
+A body that is not a JSON array is a `400`. An empty array is accepted and writes nothing.
+
 ### Supported event types
 
 The endpoint accepts all three OpenLineage 2.0 event types:
@@ -55,9 +115,9 @@ The endpoint accepts all three OpenLineage 2.0 event types:
 | `DatasetEvent` | A single dataset, no job or run   | Dataset aspects only                                |
 
 `JobEvent` and `DatasetEvent` are the spec's static-lineage path: a producer describing a job or a
-table it did not just execute or write. The event type comes from `schemaURL`; when a producer omits
-it, the event's shape decides — a `run` means a RunEvent, a top-level `dataset` means a DatasetEvent,
-otherwise a JobEvent.
+table it did not itself run or write. The event type comes from `schemaURL`. When a producer omits it, the event's shape decides: a
+`run` means a RunEvent, a top-level `dataset` means a DatasetEvent, and anything else is a
+JobEvent.
 
 A `JobEvent` updates the job's and flow's names, type and `jobType` properties field by field, so it
 does not erase a description or properties a `RunEvent` already stored for the same job. A
@@ -89,6 +149,27 @@ facet on a `DatasetEvent` is recorded as an `Operation`, as it is on a `RunEvent
 Facets outside this table are not stored. An `extractionError` facet also raises a warning in the GMS
 log, because it is the producer reporting that its own lineage output is incomplete.
 
+### What DataHub does not capture
+
+OpenLineage 2.0 defines 38 standard facets. DataHub reads 26 of them. A producer can send the
+remaining 12 without error, but nothing is stored:
+
+| OpenLineage facet                                | Level   | Why                                                                       |
+| ------------------------------------------------ | ------- | ------------------------------------------------------------------------- |
+| `dataSource`                                     | Dataset | The dataset namespace carries the same information and drives the URN     |
+| `catalog`                                        | Dataset | Iceberg identity resolves through `symlinks` instead                      |
+| `dataQualityAssertions`                          | Dataset | Maps to DataHub's `Assertion` entity, not to an aspect                    |
+| `hierarchy`, `inputStatistics`, `subset`         | Dataset | No DataHub equivalent                                                     |
+| `sourceCode`                                     | Job     | The job's source text. `sourceCodeLocation`, which links to it, is stored |
+| `tags`                                           | Run     | Job-level and dataset-level `tags` are stored; run-level tags are not     |
+| `environmentVariables`                           | Run     | Holds credentials in practice, so it needs redaction before storage       |
+| `executionParameters`, `jobDependencies`, `test` | Run     | No DataHub equivalent                                                     |
+
+Non-standard vendor facets are stored only where a mapping exists. The Airflow facets and the
+Spark facets — `spark_properties`, `spark_jobDetails`, `spark_version`, `spark.logicalPlan` and
+`unknownSourceAttribute` — become custom properties. Others, including the `gcp_*` facets that
+Dataproc emits, are dropped.
+
 The caller needs `Edit Entity` and `Edit Lineage` privileges on the entity types the event
 touches — DataFlow, DataJob, DataProcessInstance and Dataset.
 
@@ -97,7 +178,7 @@ winning, so a producer that declares inputs at `START` and outputs at `COMPLETE`
 both, on the DataJob and on the run (the DataProcessInstance). The same holds for the run's
 parent link and its properties. Because lineage is applied additively, an edge a job no longer
 has is not removed automatically; set `DATAHUB_OPENLINEAGE_USE_PATCH=false` for last-event-wins
-behaviour instead.
+behavior instead.
 
 Example:
 
@@ -174,6 +255,7 @@ The DataHub OpenLineage integration can be configured using environment variable
 | `DATAHUB_OPENLINEAGE_USE_PATCH`                        | `datahub.openlineage.use-patch`                        | Boolean | `true`  | Apply lineage additively, so inputs and outputs reported across separate events for one run accumulate            |
 | `DATAHUB_OPENLINEAGE_FILE_PARTITION_REGEXP_PATTERN`    | `datahub.openlineage.file-partition-regexp-pattern`    | String  | `null`  | Regular expression pattern for file partition detection                                                           |
 | `DATAHUB_OPENLINEAGE_DOMAINS`                          | `datahub.openlineage.domains`                          | List    | `empty` | Comma-separated domain URNs (`urn:li:domain:<id>`) attached to the DataFlow and DataJob                           |
+| `DATAHUB_OPENLINEAGE_MAX_BATCH_SIZE`                   | `datahub.openlineage.max-batch-size`                   | Integer | `1000`  | Most events accepted by a single `/lineage/batch` request                                                         |
 
 > **Valid `env` values**: `PROD`, `DEV`, `TEST`, `QA`, `UAT`, `EI`, `PRE`, `STG`, `NON_PROD`, `CORP`, `RVW`, `PRD`, `TST`, `SIT`, `SBX`, `SANDBOX`, `CERT`
 >
@@ -297,11 +379,19 @@ The orchestrator name is determined in the following priority order:
 
 #### Known Limitations
 
-With Spark and Airflow we recommend using the Spark Lineage or DataHub's Airflow plugin for tighter integration with DataHub.
+With Spark and Airflow, prefer the Spark Lineage plugin or DataHub's Airflow plugin for tighter
+integration.
 
-- **[PathSpec](https://docs.datahub.com/docs/metadata-integration/java/acryl-spark-lineage/#configuring-hdfs-based-dataset-urns) Support**: While the REST endpoint supports OpenLineage messages, full [PathSpec](https://docs.datahub.com/docs/metadata-integration/java/acryl-spark-lineage/#configuring-hdfs-based-dataset-urns)) support is not yet available in the OpenLineage endpoint but it is available in the DataHub Cloud Spark Plugin.
-
-etc...
+- **Job lineage is append-only.** Events for one run accumulate rather than the last event
+  winning. An edge a job no longer has stays until you remove it. Set
+  `DATAHUB_OPENLINEAGE_USE_PATCH=false` for last-event-wins behavior instead.
+- **A run's own inputs and outputs follow the last event.** `dataProcessInstanceInput` and
+  `dataProcessInstanceOutput` are written whole on every event. A terminal event carrying no
+  inputs therefore replaces the ones an earlier event reported. Job-level lineage is unaffected.
+- **The `parent` facet links runs, not jobs.** A run's DataProcessInstance points at its parent
+  run through `parentInstance`. No job-to-job lineage edge is created from it.
+- **Raw events are not retained.** An event that a later release maps more completely cannot be
+  reprocessed; ask the producer to resend it.
 
 ### 2. Spark Event Listener Plugin
 
