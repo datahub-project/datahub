@@ -519,54 +519,56 @@ class AvroToMceSchemaConverter:
         self, schema: SchemaOrField
     ) -> Iterable[SchemaField]:
         """Handles generation of MCE SchemaFields for all standard AVRO nested types."""
-        # Handle recursive record definitions
-        recurse: bool = True
-        if isinstance(schema, avro.schema.RecordSchema):
-            # Only prevent recursion if we're currently processing this record type (true recursion)
-            # Allow reuse of the same record type in different contexts
-            if schema.fullname in self._record_types_seen:
-                recurse = False
-            else:
-                self._record_types_seen.append(schema.fullname)
-
-        # Adjust actual schema if needed
+        # Unwrap optional unions first so records wrapped in ["null", T] are also cycle-checked.
         actual_schema = self._get_underlying_type_if_option_as_union(schema, schema)
 
-        with AvroToMceSchemaConverter.SchemaFieldEmissionContextManager(
-            schema,
-            actual_schema,
-            self,
-        ) as fe_schema:
-            if isinstance(
-                actual_schema,
-                (
-                    avro.schema.UnionSchema,
-                    avro.schema.PrimitiveSchema,
-                    avro.schema.FixedSchema,
-                    avro.schema.EnumSchema,
-                ),
-            ):
-                # Emit non-AVRO field complex schemas(even optional unions that become primitives) and special-casing for extra union emission.
-                yield from fe_schema.emit()
-
-            if (
-                isinstance(actual_schema, avro.schema.RecordSchema)
-                and self._fields_stack
-            ):
-                # We have encountered a nested record, emit the most-recently seen field.
-                yield from self._gen_from_last_field(actual_schema if recurse else None)
+        # Handle recursive record definitions
+        recurse: bool = True
+        added_record_fullname: Optional[str] = None
+        if isinstance(actual_schema, avro.schema.RecordSchema):
+            # Only prevent recursion if we're currently processing this record type (true recursion)
+            # Allow reuse of the same record type in different contexts
+            if actual_schema.fullname in self._record_types_seen:
+                recurse = False
             else:
-                # We are not yet in the context of any field. Generate all nested sub-schemas under the complex type.
-                if recurse:
-                    for sub_schema in self._get_sub_schemas(actual_schema):
-                        yield from self._to_mce_fields(sub_schema)
+                self._record_types_seen.append(actual_schema.fullname)
+                added_record_fullname = actual_schema.fullname
 
-        # Clean up the processing stack
-        if (
-            isinstance(schema, avro.schema.RecordSchema)
-            and schema.fullname in self._record_types_seen
-        ):
-            self._record_types_seen.remove(schema.fullname)
+        try:
+            with AvroToMceSchemaConverter.SchemaFieldEmissionContextManager(
+                schema,
+                actual_schema,
+                self,
+            ) as fe_schema:
+                if isinstance(
+                    actual_schema,
+                    (
+                        avro.schema.UnionSchema,
+                        avro.schema.PrimitiveSchema,
+                        avro.schema.FixedSchema,
+                        avro.schema.EnumSchema,
+                    ),
+                ):
+                    # Emit non-AVRO field complex schemas(even optional unions that become primitives) and special-casing for extra union emission.
+                    yield from fe_schema.emit()
+
+                if (
+                    isinstance(actual_schema, avro.schema.RecordSchema)
+                    and self._fields_stack
+                ):
+                    # We have encountered a nested record, emit the most-recently seen field.
+                    yield from self._gen_from_last_field(
+                        actual_schema if recurse else None
+                    )
+                else:
+                    # We are not yet in the context of any field. Generate all nested sub-schemas under the complex type.
+                    if recurse:
+                        for sub_schema in self._get_sub_schemas(actual_schema):
+                            yield from self._to_mce_fields(sub_schema)
+        finally:
+            # Only pop the fullname added by this frame so a recursive child doesn't erase an ancestor's guard.
+            if added_record_fullname is not None:
+                self._record_types_seen.remove(added_record_fullname)
 
     def _gen_non_nested_to_mce_fields(
         self, schema: SchemaOrField
