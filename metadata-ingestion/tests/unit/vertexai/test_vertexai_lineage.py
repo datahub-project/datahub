@@ -34,6 +34,7 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_pipeline_resource,
     gen_mock_root_task_detail,
     gen_mock_task_detail,
+    serve_task_details_from_mock,
 )
 
 PROJECT_ID = "acryl-poc"
@@ -58,7 +59,9 @@ def test_gen_run_execution_edges() -> None:
     class _Exec:
         def __init__(self):
             self.create_time = datetime.utcnow()
-            self.update_time = self.create_time + timedelta(seconds=5)
+            self.gca_resource = MagicMock(
+                update_time=self.create_time + timedelta(seconds=5)
+            )
             self.state = "COMPLETE"
             self.name = "exec1"
 
@@ -220,6 +223,7 @@ def test_model_downstream_lineage_from_pipeline_tasks(source: VertexAISource) ->
     )
 
     mock_pipeline.task_details = [task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -275,7 +279,9 @@ def test_model_downstream_lineage_from_experiment_executions(
     mock_execution.state = MagicMock()
     mock_execution.state.name = "COMPLETE"
     mock_execution.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_execution.update_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    mock_execution.gca_resource = MagicMock(
+        update_time=datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    )
 
     model_artifact = MagicMock()
     model_artifact.uri = "projects/test-project/locations/us-central1/models/789"
@@ -372,6 +378,7 @@ def test_model_group_downstream_lineage_from_pipeline_tasks(
     gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
     mock_pipeline.gca_resource = gca_resource
     mock_pipeline.task_details = [mock_task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {

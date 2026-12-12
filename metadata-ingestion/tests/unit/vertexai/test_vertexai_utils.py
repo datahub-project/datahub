@@ -1,18 +1,20 @@
 from contextlib import nullcontext
-from typing import Any, List, cast
+from typing import cast
 from unittest.mock import MagicMock, patch
-
-from google.api_core.exceptions import ResourceExhausted, ServiceUnavailable
 
 from datahub.ingestion.source.vertexai.vertexai_builder import (
     VertexAIExternalURLBuilder,
     VertexAINameFormatter,
 )
+from datahub.ingestion.source.vertexai.vertexai_constants import ResourceReads
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    create_vertex_retry_without_429,
+    QuotaKey,
+    QuotaRetryBudget,
     rate_limited_gapic_list,
     rate_limited_paged_call,
 )
+
+KEY = QuotaKey(ResourceReads.PIPELINES, "test-project-id", "us-central1")
 
 
 def test_vertexai_multi_project_context_naming() -> None:
@@ -30,21 +32,6 @@ def test_vertexai_multi_project_context_naming() -> None:
         url_builder.make_model_url("xyz")
         == "https://console.cloud.google.com/vertex-ai/models/locations/r2/models/xyz?project=p2"
     )
-
-
-# ---------------------------------------------------------------------------
-# create_vertex_retry_without_429
-# ---------------------------------------------------------------------------
-
-
-def test_retry_does_not_retry_429() -> None:
-    retry = create_vertex_retry_without_429()
-    assert not retry._predicate(ResourceExhausted("quota exceeded"))
-
-
-def test_retry_retries_transient_errors() -> None:
-    retry = create_vertex_retry_without_429()
-    assert retry._predicate(ServiceUnavailable("unavailable"))
 
 
 # ---------------------------------------------------------------------------
@@ -67,9 +54,11 @@ def test_rate_limited_paged_call_acquires_token_on_first_page() -> None:
         def __exit__(self, *_):
             return False
 
-    result = rate_limited_paged_call(gapic_fn, "req", CountingLimiter())
+    result = rate_limited_paged_call(
+        gapic_fn, "req", CountingLimiter(), quota=KEY, budget=QuotaRetryBudget()
+    )
 
-    gapic_fn.assert_called_once_with(request="req")
+    gapic_fn.assert_called_once_with(request="req", retry=None, timeout=60.0)
     assert tokens == [1]
     assert result is pager
 
@@ -93,7 +82,11 @@ def test_rate_limited_paged_call_patches_method_for_subsequent_pages() -> None:
     result = cast(
         MagicMock,
         rate_limited_paged_call(
-            MagicMock(return_value=pager), "req", CountingLimiter()
+            MagicMock(return_value=pager),
+            "req",
+            CountingLimiter(),
+            quota=KEY,
+            budget=QuotaRetryBudget(),
         ),
     )
 
@@ -102,7 +95,7 @@ def test_rate_limited_paged_call_patches_method_for_subsequent_pages() -> None:
 
     result._method("arg")
     assert tokens == [1, 1]  # second page consumed another token
-    original_method.assert_called_once_with("arg")
+    original_method.assert_called_once_with("arg", retry=None, timeout=60.0)
 
 
 # ---------------------------------------------------------------------------
@@ -122,17 +115,6 @@ def _make_cls(*, supported_schemas=None, supported_uris=None):
     return cls
 
 
-def test_rate_limited_gapic_list_no_list_method_falls_back() -> None:
-    cls = MagicMock()
-    del cls._list_method
-    cls.list.return_value = ["a", "b"]
-
-    result: List[Any] = rate_limited_gapic_list(cls, nullcontext())
-
-    cls.list.assert_called_once()
-    assert result == ["a", "b"]
-
-
 def test_rate_limited_gapic_list_passes_filter_str() -> None:
     cls = _make_cls()
     with (
@@ -147,7 +129,13 @@ def test_rate_limited_gapic_list_passes_filter_str() -> None:
             "projects/p/locations/l"
         )
         mock_paged.return_value = iter([])
-        rate_limited_gapic_list(cls, nullcontext(), filter_str="my_filter")
+        rate_limited_gapic_list(
+            cls,
+            nullcontext(),
+            quota=KEY,
+            budget=QuotaRetryBudget(),
+            filter_str="my_filter",
+        )
 
     request = mock_paged.call_args[0][1]
     assert request["filter"] == "my_filter"
@@ -170,7 +158,9 @@ def test_rate_limited_gapic_list_training_schema_filter() -> None:
             "projects/p/locations/l"
         )
         mock_paged.return_value = iter([wanted, unwanted])
-        result = rate_limited_gapic_list(cls, nullcontext())
+        result = rate_limited_gapic_list(
+            cls, nullcontext(), quota=KEY, budget=QuotaRetryBudget()
+        )
 
     assert result == [wanted]
 
@@ -192,48 +182,8 @@ def test_rate_limited_gapic_list_metadata_schema_uri_filter() -> None:
             "projects/p/locations/l"
         )
         mock_paged.return_value = iter([wanted, unwanted])
-        result = rate_limited_gapic_list(cls, nullcontext())
+        result = rate_limited_gapic_list(
+            cls, nullcontext(), quota=KEY, budget=QuotaRetryBudget()
+        )
 
     assert result == [wanted]
-
-
-def test_rate_limited_gapic_list_order_by_value_error_retried_without_it() -> None:
-    cls = _make_cls()
-    call_count = [0]
-
-    def paged_call_side_effect(gapic_fn, request, rate_limiter):
-        call_count[0] += 1
-        if call_count[0] == 1:
-            raise ValueError("order_by not supported")
-        pager = MagicMock()
-        del pager._method
-        pager.__iter__ = MagicMock(return_value=iter(["item"]))
-        return pager
-
-    with (
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_utils.vertex_initializer"
-        ) as mock_init,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_utils.rate_limited_paged_call",
-            side_effect=paged_call_side_effect,
-        ),
-    ):
-        mock_init.global_config.common_location_path.return_value = (
-            "projects/p/locations/l"
-        )
-        result = rate_limited_gapic_list(cls, nullcontext(), order_by="update_time")
-
-    assert call_count[0] == 2
-    assert result == ["item"]
-
-
-def test_rate_limited_gapic_list_attribute_error_falls_back() -> None:
-    cls = _make_cls()
-    cls._empty_constructor.side_effect = AttributeError("no constructor")
-    cls.list.return_value = ["fallback"]
-
-    result = rate_limited_gapic_list(cls, nullcontext())
-
-    cls.list.assert_called_once()
-    assert result == ["fallback"]

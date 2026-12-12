@@ -1,13 +1,15 @@
 import re
-from typing import Dict, List, Literal, Set, Type
-
-from google.cloud import aiplatform
+from typing import Dict, List, Literal, Set
 
 # Platform identifier
 PLATFORM: Literal["vertexai"] = "vertexai"
 
 # Progress logging configuration
 PROGRESS_LOG_INTERVAL = 100
+
+VERTEX_CALL_TIMEOUT_SECS: float = 60.0
+# One full quota minute: Vertex AI quotas are per minute, so a shorter wait meets the same 429.
+QUOTA_RETRY_WAIT_SECS: float = 60.0
 
 # Kubeflow Pipelines timestamp suffix pattern (appended to display_name for each run)
 # Example: "my-pipeline-20241107083959" -> extract "my-pipeline"
@@ -133,6 +135,9 @@ UNSCOPED_KEPT = "A read was lost in the project named in the context, so earlier
 UNSCOPED_KEPT_DISCOVERED = "A read was lost in the discovered project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses. If this repeats on every run, exclude the project with `project_id_pattern`, or restore its access."
 UNSCOPED_REMOVED_TITLE = "Experiment folders not kept while unreadable"
 UNSCOPED_REMOVED = "A read in the discovered project named in the context was refused, or failed in a way that repeats, so its earlier experiment folders are not kept for it this run, and stale-entity removal can soft-delete them. They come back on the first run that reads them. To stop this, exclude the project with `project_id_pattern`, or restore its access."
+QUOTA_WAITS_TITLE = "Vertex AI quota waits"
+QUOTA_WAITS_RATE_LIMIT_OFF = "Some Vertex AI requests hit the quota and waited one minute before one retry, at most once per call kind, project and region in a run. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, turn on `rate_limit`."
+QUOTA_WAITS_RATE_LIMIT_ON = "Some Vertex AI requests hit the quota even with `rate_limit` on, and waited one minute before one retry, at most once per call kind, project and region in a run. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, lower `requests_per_min` to leave room under the quota, which other workloads in the same project and region also use."
 INCREMENTAL_LINEAGE_IGNORED_TITLE = "Incremental lineage has no effect"
 INCREMENTAL_LINEAGE_IGNORED = "`incremental_lineage` has no effect for Vertex AI, because pipeline task lineage is always added. You can remove it from the recipe."
 UNEXPECTED_ERROR_TITLE = "Unexpected error while reading Vertex AI"
@@ -491,25 +496,6 @@ class MLMetadataDefaults:
     METADATA_STORE_PATH_TEMPLATE = (
         "projects/{project_id}/locations/{region}/metadataStores/{metadata_store}"
     )
-
-    RETRY_INITIAL_WAIT_SECS = 10.0
-    RETRY_MAXIMUM_WAIT_SECS = 60.0
-    RETRY_MULTIPLIER = 2.0
-    RETRY_DEADLINE_SECS = 120.0
-
-
-SDK_CLASSES_TO_PATCH_FOR_RETRY: List[Type] = [
-    aiplatform.Model,
-    aiplatform.Experiment,
-    aiplatform.ExperimentRun,
-    aiplatform.PipelineJob,
-    aiplatform.Endpoint,
-    aiplatform.TabularDataset,
-    aiplatform.ImageDataset,
-    aiplatform.TextDataset,
-    aiplatform.VideoDataset,
-    aiplatform.TimeSeriesDataset,
-]
 
 
 class IngestionLimits:

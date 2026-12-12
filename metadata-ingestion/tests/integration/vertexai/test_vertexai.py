@@ -21,6 +21,8 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
+    run_read_patches,
+    sdk_model_class,
 )
 
 _EXTRACTOR_MODULES = [
@@ -80,6 +82,8 @@ def _patch_vertexai_apis(exit_stack: contextlib.ExitStack) -> None:
     def mock_gapic_list(cls: Type, _rl: Any, **_kw: Any) -> Any:
         return class_data.get(cls, [])
 
+    for run_patch in run_read_patches():
+        exit_stack.enter_context(run_patch)
     exit_stack.enter_context(patch("google.auth.default", return_value=(None, None)))
     exit_stack.enter_context(patch("google.cloud.aiplatform.init"))
 
@@ -104,7 +108,7 @@ def _patch_vertexai_apis(exit_stack: contextlib.ExitStack) -> None:
     exit_stack.enter_context(
         patch(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-            return_value=gen_mock_model(1),
+            new=sdk_model_class(model=gen_mock_model(1)),
         )
     )
 

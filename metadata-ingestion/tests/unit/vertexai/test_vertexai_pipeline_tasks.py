@@ -1249,8 +1249,8 @@ def test_job_record_run_event_times(removed: str, state: int) -> None:
 def test_training_job_run_event_is_stamped_at_create_time() -> None:
     automl: object = gen_mock_training_automl_job()
     assert isinstance(automl, MagicMock)
-    automl.state = PipelineState.PIPELINE_STATE_SUCCEEDED
-    automl.end_time = automl.create_time + timedelta(minutes=5)
+    automl.gca_resource.state = PipelineState.PIPELINE_STATE_SUCCEEDED
+    automl.gca_resource.end_time = automl.create_time + timedelta(minutes=5)
     automl.to_dict.return_value = {}
     source = bare_source(
         use_ml_metadata_for_lineage=False, extract_execution_metrics=False

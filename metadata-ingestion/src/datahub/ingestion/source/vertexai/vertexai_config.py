@@ -171,14 +171,19 @@ class VertexAIConfig(
     rate_limit: bool = Field(
         default=False,
         description="Slow down ingestion to avoid hitting Vertex AI API quota limits. "
-        "Enable if you see '429 Quota Exceeded' errors during ingestion.",
+        "Enable if you see '429 Quota Exceeded' errors during ingestion, or the report lists quota waits. "
+        "When on, one budget of `requests_per_min` covers every Vertex AI request and "
+        "retry attempt across all projects and regions of the run. "
+        "When off, requests are not limited.",
     )
     requests_per_min: int = Field(
         default=600,
-        description="Max API requests per minute when rate_limit is enabled. "
-        "600 is Google's quota ceiling for resource management requests per project per region "
-        "(see https://cloud.google.com/vertex-ai/docs/quotas). Lower this only if you share "
-        "quota with other workloads running in the same project and region.",
+        description="Max Vertex AI API requests per minute when `rate_limit` is enabled. "
+        "This one budget covers every request and every retry attempt across all projects "
+        "and regions of the run, not each project or region on its own. "
+        "600 is Google's quota for resource management requests per project, per region "
+        "(see https://cloud.google.com/vertex-ai/docs/quotas). Lower this if other "
+        "workloads share that quota.",
     )
     # Optional multi-project / filter support
     project_ids: List[str] = Field(

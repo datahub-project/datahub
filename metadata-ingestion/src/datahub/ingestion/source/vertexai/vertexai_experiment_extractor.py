@@ -1,9 +1,10 @@
 import logging
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from typing import (
+    Any,
     Callable,
     Dict,
     Iterable,
@@ -30,6 +31,7 @@ from google.cloud.aiplatform.metadata.execution import (
     Execution as MetadataExecution,
 )
 from google.cloud.aiplatform.metadata.experiment_resources import Experiment
+from google.cloud.aiplatform_v1.types import Event
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -47,6 +49,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     LEGACY_RUN_EXECUTIONS,
     LEGACY_RUN_EXECUTIONS_TITLE,
     DetailCalls,
+    MLMetadataDefaults,
     ResourceCategory,
     ResourceReads,
     ResourceTypes,
@@ -72,6 +75,9 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    QuotaRetryBudget,
+    RateLimiterLike,
+    call_vertex,
     filter_by_update_time,
     gen_resource_subfolder_container,
     get_actor_from_labels,
@@ -96,7 +102,6 @@ from datahub.metadata.schema_classes import (
     MLTrainingRunPropertiesClass,
     RunResultTypeClass,
 )
-from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.time import datetime_to_ts_millis
 
 logger = logging.getLogger(__name__)
@@ -151,7 +156,8 @@ class VertexAIExperimentExtractor:
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        quota_budget: QuotaRetryBudget,
+        rate_limiter: RateLimiterLike = nullcontext(),
     ):
         self.config = config
         self.urn_builder = urn_builder
@@ -165,6 +171,7 @@ class VertexAIExperimentExtractor:
         self.report = report
         self.state_handler = state_handler
         self.rate_limiter = rate_limiter
+        self._quota_budget = quota_budget
         self._legacy_warned = False
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -190,6 +197,8 @@ class VertexAIExperimentExtractor:
             contexts = rate_limited_gapic_list(
                 MetadataContext,
                 self.rate_limiter,
+                quota=self._get_scope().quota_key(ResourceReads.EXPERIMENTS),
+                budget=self._quota_budget,
                 parent=self._metadata_store_parent(),
                 filter_str=filter_str,
             )
@@ -253,12 +262,16 @@ class VertexAIExperimentExtractor:
             *rate_limited_gapic_list(
                 MetadataContext,
                 self.rate_limiter,
+                quota=self._get_scope().quota_key(ResourceReads.EXPERIMENTS),
+                budget=self._quota_budget,
                 parent=parent,
                 filter_str=run_context_filter,
             ),
             *rate_limited_gapic_list(
                 MetadataExecution,
                 self.rate_limiter,
+                quota=self._get_scope().quota_key(ResourceReads.EXPERIMENTS),
+                budget=self._quota_budget,
                 parent=parent,
                 filter_str=run_exec_filter,
             ),
@@ -276,7 +289,10 @@ class VertexAIExperimentExtractor:
             # lookup_tensorboard_run=False: otherwise, for a run with no TensorBoard
             # run, the SDK creates one in the experiment's backing TensorBoard, or
             # clears the experiment's link to it if that TensorBoard was deleted.
-            with self.rate_limiter if is_legacy else nullcontext():
+            if is_legacy:
+                self._set_run_without_metrics(run, node, experiment)
+                run._metadata_metric_artifact = self._read_legacy_metrics_artifact(run)
+            else:
                 run._initialize_experiment_run(
                     node, experiment, lookup_tensorboard_run=False
                 )
@@ -298,6 +314,34 @@ class VertexAIExperimentExtractor:
                 return None
             self._set_run_without_metrics(run, node, experiment)
         return run
+
+    def _read_legacy_metrics_artifact(self, run: ExperimentRun) -> Artifact:
+        # Not run._v1_get_metric_artifact(): the SDK read retries for 120 s with no
+        # deadline.
+        sdk_artifact: Any = Artifact
+        artifact = sdk_artifact._empty_constructor(
+            project=run.project, location=run.location, credentials=run.credentials
+        )
+        proto = call_vertex(
+            artifact.api_client.get_artifact,
+            self.rate_limiter,
+            quota=self._get_scope().quota_key(
+                DetailCalls.EXPERIMENT_RUN_LEGACY_METRICS
+            ),
+            budget=self._quota_budget,
+            name=(
+                MLMetadataDefaults.METADATA_STORE_PATH_TEMPLATE.format(
+                    project_id=run.project,
+                    region=run.location,
+                    metadata_store=MLMetadataDefaults.DEFAULT_METADATA_STORE,
+                )
+                + f"/artifacts/{run._metadata_node.name}-metrics"
+            ),
+        )
+        if proto.schema_title != metadata_constants.SYSTEM_METRICS:
+            raise NotFound("Experiment run not found.")
+        artifact._gca_resource = proto
+        return artifact
 
     @staticmethod
     def _set_run_without_metrics(
@@ -504,8 +548,82 @@ class VertexAIExperimentExtractor:
             and metadata_constants._CUSTOM_JOB_KEY not in metadata
         ):
             return []
-        with self.rate_limiter:
-            return list(run.get_logged_custom_jobs())
+        return self._get_logged_custom_jobs(run)
+
+    def _get_logged_custom_jobs(self, run: ExperimentRun) -> List[CustomJob]:
+        # Not run.get_logged_custom_jobs(): the SDK read bypasses the limiter and
+        # the deadline.
+        sdk_job: Any = CustomJob
+        jobs: List[CustomJob] = []
+        for entry in run._metadata_node.metadata[metadata_constants._CUSTOM_JOB_KEY]:
+            name = entry[metadata_constants._CUSTOM_JOB_RESOURCE_NAME]
+            resource = sdk_job._empty_constructor(
+                credentials=run.credentials, resource_name=name
+            )
+            gapic_job = call_vertex(
+                resource.api_client.get_custom_job,
+                self.rate_limiter,
+                quota=self._get_scope().quota_key(
+                    DetailCalls.EXPERIMENT_RUN_LOGGED_JOBS
+                ),
+                budget=self._quota_budget,
+                name=name,
+            )
+            jobs.append(
+                sdk_job._construct_sdk_resource_from_gapic(
+                    gapic_job, credentials=run.credentials
+                )
+            )
+        return jobs
+
+    def _read_run_executions(
+        self, experiment: Experiment, run: ExperimentRun
+    ) -> List[MetadataExecution]:
+        # GAPIC listing, not run.get_executions(): the SDK read bypasses the limiter
+        # and the deadline.
+        return rate_limited_gapic_list(
+            MetadataExecution,
+            self.rate_limiter,
+            quota=self._get_scope().quota_key(DetailCalls.EXPERIMENT_RUN_EXECUTIONS),
+            budget=self._quota_budget,
+            parent=self._metadata_store_parent(experiment),
+            filter_str=metadata_utils._make_filter_string(
+                in_context=[run.resource_name]
+            ),
+        )
+
+    def _read_execution_artifacts(
+        self, execution: MetadataExecution
+    ) -> _ExecutionArtifacts:
+        # One query split by event type, not get_input_artifacts() and
+        # get_output_artifacts(): the SDK reads bypass the limiter and the deadline.
+        subgraph = call_vertex(
+            execution.api_client.query_execution_inputs_and_outputs,
+            self.rate_limiter,
+            quota=self._get_scope().quota_key(DetailCalls.EXPERIMENT_RUN_ARTIFACTS),
+            budget=self._quota_budget,
+            execution=execution.resource_name,
+        )
+        by_name = {artifact.name: artifact for artifact in subgraph.artifacts}
+        sdk_artifact: Any = Artifact
+
+        def of_type(event_type: int) -> List[Artifact]:
+            artifacts: List[Artifact] = []
+            for event in subgraph.events:
+                if event.type_ != event_type:
+                    continue
+                artifact = sdk_artifact._empty_constructor(
+                    project=execution.project,
+                    location=execution.location,
+                    credentials=execution.credentials,
+                )
+                artifact._gca_resource = by_name[event.artifact]
+                artifacts.append(artifact)
+            return artifacts
+
+        return _ExecutionArtifacts(
+            inputs=of_type(Event.Type.INPUT), outputs=of_type(Event.Type.OUTPUT)
+        )
 
     def _logged_training_job_urns(self, custom_jobs: List[CustomJob]) -> List[str]:
         """Return DataProcessInstance URNs for any CustomJobs logged to this run."""
@@ -519,7 +637,7 @@ class VertexAIExperimentExtractor:
     def _get_run_timestamps(self, executions: List[MetadataExecution]) -> RunTimestamps:
         if len(executions) == 1:
             create_time = executions[0].create_time
-            update_time = executions[0].update_time
+            update_time = executions[0].gca_resource.update_time
             if create_time and update_time:
                 duration = (
                     update_time.timestamp() * 1000 - create_time.timestamp() * 1000
@@ -554,7 +672,9 @@ class VertexAIExperimentExtractor:
         for exec in executions:
             exec_name = exec.name
             properties[f"created time ({exec_name})"] = str(exec.create_time)
-            properties[f"update time ({exec_name})"] = str(exec.update_time)
+            properties[f"update time ({exec_name})"] = str(
+                exec.gca_resource.update_time
+            )
         return properties
 
     def _make_custom_properties_for_execution(
@@ -591,7 +711,8 @@ class VertexAIExperimentExtractor:
         self, execution: MetadataExecution, run: ExperimentRun, exp: Experiment
     ) -> Iterable[MetadataWorkUnit]:
         create_time = execution.create_time
-        update_time = execution.update_time
+        # The SDK's update_time property would fetch the execution again.
+        update_time = execution.gca_resource.update_time
         duration: Optional[int] = None
         if create_time and update_time:
             duration = datetime_to_ts_millis(update_time) - datetime_to_ts_millis(
@@ -606,10 +727,7 @@ class VertexAIExperimentExtractor:
 
         read_artifacts = self._read_detail(
             DetailCalls.EXPERIMENT_RUN_ARTIFACTS,
-            lambda: _ExecutionArtifacts(
-                inputs=list(execution.get_input_artifacts()),
-                outputs=list(execution.get_output_artifacts()),
-            ),
+            lambda: self._read_execution_artifacts(execution),
             item=f"{exp.name}/{run.name}/{execution.name}",
         )
         if read_artifacts.keep_previous:
@@ -702,7 +820,7 @@ class VertexAIExperimentExtractor:
         if not is_legacy:
             read = self._read_detail(
                 DetailCalls.EXPERIMENT_RUN_EXECUTIONS,
-                lambda: list(run.get_executions()),
+                lambda: self._read_run_executions(experiment, run),
                 item=item,
             )
             if read.keep_previous:

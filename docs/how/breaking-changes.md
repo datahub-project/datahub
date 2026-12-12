@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Vertex AI: `rate_limit` paces every request ([#22173](https://github.com/datahub-project/datahub/pull/22173))
+
+**Affected config:** Vertex AI recipes with `rate_limit: true`.
+
+**Before:** `requests_per_min` paced list pages and some reads. Pipeline run details, experiment run details, some model reads and retry attempts were sent without waiting.
+
+**Now:** every Vertex AI request and retry attempt waits on one `requests_per_min` budget for the whole run. Until your `acryl-datahub` version also has the shared rate limiter fix ([#22163](https://github.com/datahub-project/datahub/pull/22163)), requests made in parallel can still go over `requests_per_min` by up to two in a minute, or by more if the system clock jumps forward during the run. A project with a long pipeline history takes longer: at the default 600, every 600 pipeline runs read add at least a minute. Some repeated reads are gone, so other parts are faster. With or without `rate_limit`, a request that hits the quota waits one minute and is retried once per call kind, project and region, and the report lists these waits. A request that meets a server error or a timeout is retried, listings included: retries start within two minutes of its first try, and that time includes any wait for a `requests_per_min` slot. A retry that starts near the end can still wait for a slot and then run for up to 60 seconds, and a quota wait starts a new two minutes. No request waits more than 60 seconds for a reply.
+
+**Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

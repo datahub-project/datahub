@@ -1,9 +1,9 @@
 import functools
 import itertools
 import logging
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from dataclasses import replace
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Union
+from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
 from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform_v1 import MetadataServiceClient
@@ -42,15 +42,14 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     scope_context,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    create_vertex_retry_without_429,
+    QuotaRetryBudget,
+    RateLimiterLike,
+    call_vertex,
     rate_limited_paged_call,
 )
 from datahub.metadata.schema_classes import MLHyperParamClass, MLMetricClass
-from datahub.utilities.ratelimiter import RateLimiter
 
 logger = logging.getLogger(__name__)
-
-_METADATA_RETRY = create_vertex_retry_without_429()
 
 
 class MLMetadataHelper:
@@ -62,7 +61,8 @@ class MLMetadataHelper:
         report: VertexAISourceReport,
         stopped_scopes: StoppedScopes,
         scope: Callable[[], Scope],
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        quota_budget: QuotaRetryBudget,
+        rate_limiter: RateLimiterLike = nullcontext(),
     ):
         self.client = metadata_client
         self.config = config
@@ -72,13 +72,18 @@ class MLMetadataHelper:
         self._scope = scope
         self._read_detail = DetailReader(report, stopped_scopes, scope)
         self.rate_limiter = rate_limiter
+        self._quota_budget = quota_budget
         self._execution_cache: Optional[List[Execution]] = None
 
-    def _list_executions(self, request: ListExecutionsRequest) -> Iterable[Execution]:
+    def _list_executions(
+        self, request: ListExecutionsRequest, kind: str
+    ) -> Iterable[Execution]:
         return rate_limited_paged_call(
-            functools.partial(self.client.list_executions, retry=_METADATA_RETRY),
+            self.client.list_executions,
             request,
             self.rate_limiter,
+            quota=self._scope().quota_key(kind),
+            budget=self._quota_budget,
         )
 
     def get_job_lineage_metadata(
@@ -140,7 +145,9 @@ class MLMetadataHelper:
         filter_str = f'display_name="{escaped_name}"'
         request = ListExecutionsRequest(parent=parent, filter=filter_str)
 
-        executions: List[Execution] = list(self._list_executions(request))
+        executions: List[Execution] = list(
+            self._list_executions(request, DetailCalls.ML_METADATA)
+        )
 
         if not executions:
             matching = self._find_executions_by_schema_and_name(
@@ -184,7 +191,10 @@ class MLMetadataHelper:
         )
 
         executions = list(
-            itertools.islice(self._list_executions(request), max_to_retrieve)
+            itertools.islice(
+                self._list_executions(request, DetailCalls.ML_METADATA_EXECUTION_CACHE),
+                max_to_retrieve,
+            )
         )
         logger.info(
             f"Loaded {len(executions)} executions into cache for ML Metadata matching"
@@ -276,10 +286,13 @@ class MLMetadataHelper:
     def _extract_artifact_lineage(self, execution_name: str) -> ArtifactURNs:
         request = QueryExecutionInputsAndOutputsRequest(execution=execution_name)
 
-        with self.rate_limiter:
-            response = self.client.query_execution_inputs_and_outputs(
-                request=request, retry=_METADATA_RETRY
-            )
+        response = call_vertex(
+            self.client.query_execution_inputs_and_outputs,
+            self.rate_limiter,
+            quota=self._scope().quota_key(DetailCalls.ML_METADATA_ARTIFACTS),
+            budget=self._quota_budget,
+            request=request,
+        )
 
         input_urns: List[str] = []
         output_urns: List[str] = []
