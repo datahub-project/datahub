@@ -7,6 +7,7 @@ import {
     getEntityTypeFilterValueDisplayName,
     mapFilterCountsToZero,
     mergeFilterOptionsInAllowedValuesOrder,
+    useFilterOptionsBySearchQuery,
     useLoadAggregationOptions,
 } from '@app/searchV2/filters/value/utils';
 import { FILTER_DELIMITER } from '@app/searchV2/utils/constants';
@@ -14,7 +15,7 @@ import useGetSearchQueryInputs from '@src/app/search/useGetSearchQueryInputs';
 import { renderHook } from '@utils/test-utils/renderHook';
 
 import { useAggregateAcrossEntitiesQuery } from '@graphql/search.generated';
-import { AllowedValue, EntityType } from '@types';
+import { AllowedValue, Entity, EntityType } from '@types';
 
 // Mock the GraphQL queries
 vi.mock('@graphql/search.generated', async (importOriginal) => {
@@ -560,5 +561,23 @@ describe('getDefaultFieldOperatorType', () => {
         expect(getDefaultFieldOperatorType(domainsField)).toBe(FilterOperatorType.WITHIN);
         expect(getDefaultFieldOperatorType(containerField)).toBe(FilterOperatorType.WITHIN);
         expect(getDefaultFieldOperatorType(parentDocumentField)).toBe(FilterOperatorType.WITHIN);
+    });
+});
+
+describe('useFilterOptionsBySearchQuery', () => {
+    const container = (urn: string, name: string, parents: Entity[] = []) =>
+        ({ urn, type: EntityType.Container, name, parentContainers: { containers: parents } }) as unknown as Entity;
+    const petshopEast = container('urn:li:container:petshop_east', 'petshop_east');
+    const petshopWest = container('urn:li:container:petshop_west', 'petshop_west');
+    const options: FilterValueOption[] = [
+        container('urn:li:container:east_store', 'store', [petshopEast]),
+        container('urn:li:container:west_store', 'store', [petshopWest]),
+        { urn: 'urn:li:tag:petshop_east', type: EntityType.Tag, name: 'petshop_tag' } as unknown as Entity,
+    ].map((entity) => ({ value: entity.urn, entity }));
+
+    it('matches containers on their whole path and other entities on their name', () => {
+        const { result } = renderHook(() => useFilterOptionsBySearchQuery(options, 'petshop_east'));
+
+        expect(result.current.map((option) => option.value)).toEqual(['urn:li:container:east_store']);
     });
 });

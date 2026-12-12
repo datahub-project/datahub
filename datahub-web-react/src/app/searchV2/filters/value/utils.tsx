@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 
 import { getStructuredPropertyValue } from '@app/entityV2/shared/utils';
+import { getFullContainerPath } from '@app/searchV2/filters/containerDisambiguation';
 import {
     EntityFilterField,
     FieldType,
@@ -27,7 +28,7 @@ import {
     useGetAutoCompleteMultipleResultsQuery,
     useGetSearchResultsForMultipleQuery,
 } from '@graphql/search.generated';
-import { AllowedValue, AndFilterInput, EntityType, StructuredPropertyEntity } from '@types';
+import { AllowedValue, AndFilterInput, Entity, EntityType, StructuredPropertyEntity } from '@types';
 
 const MAX_AGGREGATION_COUNT = 40;
 
@@ -235,9 +236,12 @@ export const useFilterOptionsBySearchQuery = (
         return options;
     }
     return options.filter((option) => {
-        const optionName = option.entity
-            ? entityRegistry.getDisplayName(option.entity.type, option.entity)
-            : option.displayName || option.value;
+        const getLabel = (entity: Entity) => entityRegistry.getDisplayName(entity.type, entity);
+        // Containers are matched on their whole path, so typing a parent shown in a disambiguated label
+        // ("petshop_east" in "petshop_east.store") keeps that option.
+        let optionName = option.displayName || option.value;
+        if (option.entity?.type === EntityType.Container) optionName = getFullContainerPath(option.entity, getLabel);
+        else if (option.entity) optionName = getLabel(option.entity);
         return filterOptionsWithSearch(searchQuery, optionName, []);
     });
 };
