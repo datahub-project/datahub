@@ -1885,7 +1885,11 @@ module.exports = {
       ],
     },
     {
-      "Release History": ["releases", "docs/how/breaking-changes"],
+      "Release History": [
+        // generateDocsDir.ts does not emit releases.md when DOCS_SKIP_RELEASES is set.
+        ...(process.env.DOCS_SKIP_RELEASES === "true" ? [] : ["releases"]),
+        "docs/how/breaking-changes",
+      ],
     },
     {
       type: "doc",
