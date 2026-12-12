@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Tuple
 from unittest import mock
 
+import pytest
+
+from datahub.configuration.common import ConfigurationError
 from datahub.emitter import mce_builder
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -159,9 +162,10 @@ def _aspect_names(out: List[Tuple[str, Any]]) -> List[Tuple[str, str]]:
     return [(urn, wu.metadata.aspectName) for urn, wu in out]
 
 
-def test_patch_merges_server_owners_tags_terms() -> None:
+@pytest.mark.parametrize("write_semantics", ["PATCH", "patch", "Patch"])
+def test_patch_merges_server_owners_tags_terms(write_semantics: str) -> None:
     graph = _make_graph()
-    source = _make_source(graph)
+    source = _make_source(graph, write_semantics=write_semantics)
     node = _make_node(FULL_META, tags=["node_tag"])
     urn = _urn(source, node)
 
@@ -187,6 +191,13 @@ def test_patch_merges_server_owners_tags_terms() -> None:
     graph.get_ownership.assert_called_once_with(urn)
     graph.get_tags.assert_called_once_with(urn)
     graph.get_glossary_terms.assert_called_once_with(urn)
+
+
+def test_lowercase_patch_requires_a_graph() -> None:
+    source = _make_source(None, write_semantics="patch")
+
+    with pytest.raises(ConfigurationError, match="requires a graph"):
+        next(iter(source.get_workunits_internal()))
 
 
 def test_patch_adds_no_aspect_when_node_has_none() -> None:

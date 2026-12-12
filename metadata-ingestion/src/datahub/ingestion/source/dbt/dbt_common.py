@@ -1043,7 +1043,7 @@ class DBTCommonConfig(
                 "For PATCH semantics consider using the datahub-rest sink or "
                 "provide a datahub_api: configuration on your ingestion recipe"
             )
-        return write_semantics
+        return write_semantics.upper()
 
     @field_validator("meta_mapping", mode="after")
     @classmethod
