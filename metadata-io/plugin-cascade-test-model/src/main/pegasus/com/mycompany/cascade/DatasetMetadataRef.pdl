@@ -1,0 +1,18 @@
+namespace com.mycompany.cascade
+
+import com.linkedin.common.Urn
+
+/**
+ * Stored on a dataset: points at the datasetMetadata record that describes it (incoming link from
+ * the datasetMetadata point of view).
+ */
+@Aspect = {
+  "name": "datasetMetadataRef"
+}
+record DatasetMetadataRef {
+  @Relationship = {
+    "name": "DescribedBy",
+    "entityTypes": [ "datasetMetadata" ]
+  }
+  datasetMetadata: Urn
+}

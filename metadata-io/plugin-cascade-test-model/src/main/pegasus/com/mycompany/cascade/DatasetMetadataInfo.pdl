@@ -1,0 +1,22 @@
+namespace com.mycompany.cascade
+
+import com.linkedin.common.Urn
+
+/**
+ * A datasetMetadata record and the datasets it applies to. The tag is cascaded onto every linked
+ * dataset by DatasetMetadataCascadeSideEffect.
+ */
+@Aspect = {
+  "name": "datasetMetadataInfo"
+}
+record DatasetMetadataInfo {
+  /**
+   * Tag cascaded onto every linked dataset.
+   */
+  tag: optional Urn
+
+  /**
+   * Datasets this record links to (outgoing links).
+   */
+  linkedDatasets: array[Urn] = [ ]
+}
