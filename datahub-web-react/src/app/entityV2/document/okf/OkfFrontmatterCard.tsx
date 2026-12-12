@@ -3,8 +3,6 @@ import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import type { ColorOptions } from '@components/theme/config';
-
 import {
     OkfActorPill,
     OkfEntriesTable,
@@ -12,7 +10,6 @@ import {
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.components';
 import { useOkfReferences } from '@app/entityV2/document/okf/OkfFrontmatterCard.hooks';
 import {
-    OKF_DEFAULT_STATUS,
     buildOkfSourceUrl,
     formatOkfDate,
     getOkfActorName,
@@ -21,22 +18,12 @@ import {
     getOkfVerification,
     parseOkfFrontmatter,
     shortenCommit,
-    toOkfTitleCase,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
 import { ErrorBoundary } from '@app/sharedV2/ErrorHandling/ErrorBoundary';
 
 import { OkfProperties } from '@types';
 
 const OkfRawYaml = lazy(() => import('@app/entityV2/document/okf/OkfRawYaml'));
-
-// Statuses the OKF spec defines; any other value gets a generic explanation.
-const KNOWN_STATUSES = new Set(['stable', 'draft', 'deprecated']);
-
-const STATUS_COLORS = new Map<string, ColorOptions>([
-    ['stable', 'green'],
-    ['draft', 'yellow'],
-    ['deprecated', 'red'],
-]);
 
 const Body = styled.div`
     display: flex;
@@ -97,6 +84,8 @@ function RawYamlFallback({ raw }: { raw: string }) {
 
 type Props = {
     okfProperties?: OkfProperties | null;
+    /** Set where the page already shows the OKF description elsewhere (the About section). */
+    hideDescription?: boolean;
 };
 
 function getBundleName(okfProperties: OkfProperties): string | undefined {
@@ -111,7 +100,7 @@ function getBundleName(okfProperties: OkfProperties): string | undefined {
     return bundle.rootPath && bundle.rootPath !== '.' ? `${name}/${bundle.rootPath}` : name;
 }
 
-export default function OkfFrontmatterCard({ okfProperties }: Props) {
+export default function OkfFrontmatterCard({ okfProperties, hideDescription }: Props) {
     const { t } = useTranslation('entity.types');
     const frontmatter = useMemo(() => parseOkfFrontmatter(okfProperties?.frontmatter), [okfProperties?.frontmatter]);
     const entries = useMemo(() => getOkfTableEntries(frontmatter), [frontmatter]);
@@ -127,13 +116,7 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     if (!okfProperties?.raw) return null;
 
     const { description, bundle, conceptId, revision } = okfProperties;
-    // OKF defines `stable` as the default when a concept declares no status.
-    const status = okfProperties.status || OKF_DEFAULT_STATUS;
     const staleness = getOkfStaleness(okfProperties.staleAfter, frontmatter);
-    const statusKey = status.toLowerCase();
-    const statusTooltip = KNOWN_STATUSES.has(statusKey)
-        ? t(`document.okf.statusTooltip.${statusKey}`)
-        : t('document.okf.statusTooltip.other', { status });
     let staleTooltip: string | undefined;
     if (staleness.state === 'stale') {
         staleTooltip = t('document.okf.staleSince', { date: formatOkfDate(staleness.staleAfter) });
@@ -174,20 +157,10 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
           ]
         : [];
 
+    // The OKF status is shown next to the native Status in the summary properties row, not here.
+    const showVerifiedStale = !!verification && !verification.current;
     const pills = (
         <Pills>
-            <Tooltip title={statusTooltip}>
-                <span>
-                    <Pill
-                        label={toOkfTitleCase(status)}
-                        size="sm"
-                        variant="filled"
-                        color={STATUS_COLORS.get(statusKey) ?? 'gray'}
-                        clickable={false}
-                        dataTestId="okf-status-pill"
-                    />
-                </span>
-            </Tooltip>
             {staleTooltip && (
                 <Tooltip title={staleTooltip}>
                     <span>
@@ -228,14 +201,14 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
     return (
         <Card
             title={t('document.okf.title')}
-            pill={pills}
+            pill={staleTooltip || showVerifiedStale ? pills : undefined}
             isCardClickable={false}
             size="sm"
             width="100%"
             dataTestId="okf-frontmatter-card"
         >
             <Body>
-                {description && (
+                {description && !hideDescription && (
                     <PreservedLines size="sm" color="text">
                         {description}
                     </PreservedLines>
