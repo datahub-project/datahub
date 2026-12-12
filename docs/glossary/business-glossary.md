@@ -188,7 +188,7 @@ data type, and then associate this with a higher-level `PII` Glossary Term via a
 This allows you to easily maintain a set of all Data Assets that contain or process `PII`, while keeping it easy to add
 and remove new Terms from the `PII` Classification, e.g. without requiring re-annotation of individual Data Assets or Columns.
 
-In DataHub Cloud, a relationship can be removed from the **Related Terms** tab of either term, even when it is stored on the other term. Removing it requires permission to edit the term that stores it.
+In DataHub Cloud, a relationship can be removed from the **Related Terms** tab only when it is stored on the term currently open. Removing it requires permission to edit that term.
 
 ## Demo
 
