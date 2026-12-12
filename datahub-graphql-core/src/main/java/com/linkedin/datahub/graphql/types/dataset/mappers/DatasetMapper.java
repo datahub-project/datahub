@@ -9,6 +9,7 @@ import com.linkedin.common.AiContext;
 import com.linkedin.common.BrowsePathsV2;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.Deprecation;
+import com.linkedin.common.Documentation;
 import com.linkedin.common.Embed;
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.Forms;
@@ -39,6 +40,7 @@ import com.linkedin.datahub.graphql.types.common.mappers.BrowsePathsV2Mapper;
 import com.linkedin.datahub.graphql.types.common.mappers.CustomPropertiesMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.DataPlatformInstanceAspectMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.DeprecationMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.DocumentationMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.EmbedMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.FabricTypeMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.InstitutionalMemoryMapper;
@@ -144,6 +146,10 @@ public class DatasetMapper implements ModelMapper<EntityResponse, Dataset> {
             dataset.setInstitutionalMemory(
                 InstitutionalMemoryMapper.map(
                     context, new InstitutionalMemory(dataMap), entityUrn)));
+    mappingHelper.mapToResult(
+        DOCUMENTATION_ASPECT_NAME,
+        (dataset, dataMap) ->
+            dataset.setDocumentation(DocumentationMapper.map(context, new Documentation(dataMap))));
     mappingHelper.mapToResult(
         OWNERSHIP_ASPECT_NAME,
         (dataset, dataMap) ->
