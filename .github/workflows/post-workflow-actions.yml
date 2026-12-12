@@ -100,7 +100,7 @@ jobs:
     runs-on: ubuntu-slim
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
@@ -142,7 +142,7 @@ jobs:
           ' "${ARTIFACT_NAME}.json" | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload metrics artifact
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.collect-metrics.outputs.artifact_name }}
           path: .github/scripts/${{ steps.collect-metrics.outputs.artifact_name }}.json
@@ -278,7 +278,7 @@ jobs:
       pull-requests: read # commit -> merged PR lookup
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve merged PR and its last run
         id: resolve
@@ -327,7 +327,7 @@ jobs:
       - name: Download post-merge pytest results
         if: steps.resolve.outputs.pr_run_id != ''
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "Test Results ?smoke tests? pytests *"
           path: post-merge-junit
@@ -338,7 +338,7 @@ jobs:
         if: steps.resolve.outputs.pr_run_id != ''
         # Absent when smart testing was off or the plan step failed.
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pytest-smoke-plan
           path: pr-plan
@@ -348,7 +348,7 @@ jobs:
       - name: Download PR pytest results
         if: steps.resolve.outputs.pr_run_id != ''
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "Test Results ?smoke tests? pytests *"
           path: pr-junit
