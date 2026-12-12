@@ -699,6 +699,29 @@ public class UrlValidatorTest {
         "a link nested under its URL key must be checked like a direct one");
   }
 
+  @Test
+  public void testInstitutionalMemoryPatchChecksLinksDescribedAsUrlOrElements() {
+    // The descriptions are map keys here, so they must not be mistaken for the link's own fields.
+    for (String description : List.of("url", "elements")) {
+      String ops =
+          "[{\"op\":\"add\",\"path\":\"/elements/javascript:alert(1)\",\"value\":{\""
+              + description
+              + "\":{\"url\":\"javascript:alert(1)\",\"description\":\""
+              + description
+              + "\"}}}]";
+      assertEquals(
+          validator
+              .validateProposed(
+                  OperationFingerprint.EMPTY,
+                  Set.of(TestPatchMCP.of(TEST_DATASET_URN, INSTITUTIONAL_MEMORY_ASPECT_NAME, ops)),
+                  mockRetrieverContext,
+                  null)
+              .count(),
+          1,
+          "a link described as '" + description + "' must still be checked");
+    }
+  }
+
   private long validateInstitutionalMemory(String url) {
     InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
     element.setUrl(new Url(url));
