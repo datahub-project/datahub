@@ -83,19 +83,53 @@ def test_fixup_gms_url():
     )
 
 
-def test_guess_frontend_url_from_gms_url():
-    assert (
-        cli_utils.guess_frontend_url_from_gms_url("http://localhost:8080")
-        == "http://localhost:9002"
-    )
-    assert (
-        cli_utils.guess_frontend_url_from_gms_url("http://localhost:8080/")
-        == "http://localhost:9002"
-    )
-    assert (
-        cli_utils.guess_frontend_url_from_gms_url("https://abc.acryl.io/gms")
-        == "https://abc.acryl.io"
-    )
+@pytest.mark.parametrize(
+    "gms_url, frontend_url",
+    [
+        ("http://localhost:8080", "http://localhost:9002"),
+        ("http://localhost:8080/", "http://localhost:9002"),
+        ("http://127.0.0.1:8080", "http://127.0.0.1:9002"),
+        ("https://abc.acryl.io/gms", "https://abc.acryl.io"),
+        # The frontend's own GMS proxy path maps to the frontend root.
+        ("http://localhost:14002/api/gms", "http://localhost:14002"),
+        ("http://localhost:9002/api/gms/", "http://localhost:9002"),
+        # Only the /gms suffix is removed, not trailing g/m/s characters of the host.
+        ("https://forms.example.com/gms", "https://forms.example.com"),
+        # A non-default GMS port cannot be mapped; it is left for --frontend-url.
+        ("http://localhost:13080", "http://localhost:13080"),
+    ],
+)
+def test_guess_frontend_url_from_gms_url(gms_url: str, frontend_url: str) -> None:
+    assert cli_utils.guess_frontend_url_from_gms_url(gms_url) == frontend_url
+
+
+@pytest.mark.parametrize(
+    "frontend_url, expected_login_url",
+    [
+        (None, "http://localhost:9002/logIn"),
+        ("http://localhost:14002/", "http://localhost:14002/logIn"),
+    ],
+)
+def test_generate_access_token_frontend_url(
+    frontend_url: str, expected_login_url: str
+) -> None:
+    session = mock.MagicMock()
+    session.post.return_value.json.return_value = {
+        "data": {"createAccessToken": {"accessToken": "token-123"}}
+    }
+    with mock.patch("datahub.cli.cli_utils.requests.Session", return_value=session):
+        _, token = cli_utils.generate_access_token(
+            username="datahub",
+            password="datahub",
+            gms_url="http://localhost:8080",
+            frontend_url=frontend_url,
+        )
+    assert token == "token-123"
+    posted = [call.args[0] for call in session.post.call_args_list]
+    assert posted == [
+        expected_login_url,
+        expected_login_url.replace("/logIn", "/api/v2/graphql"),
+    ]
 
 
 @pytest.mark.parametrize(

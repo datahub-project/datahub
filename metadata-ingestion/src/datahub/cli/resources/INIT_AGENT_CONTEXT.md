@@ -28,14 +28,16 @@ Support login uses `--support` with `--sso` or `--oauth`. OAuth support login al
 
 ## Defaults and guardrails
 
-| Situation                                   | Behavior                                                        |
-| ------------------------------------------- | --------------------------------------------------------------- |
-| Host omitted with credentials               | Uses `http://localhost:8080`                                    |
-| Token duration omitted for localhost        | `ONE_MONTH`                                                     |
-| Token duration omitted for a remote host    | `ONE_HOUR`                                                      |
-| Existing profile, non-TTY, same server      | Refreshes credentials without prompting                         |
-| Existing profile, non-TTY, different server | Refuses, prints a separate-profile command. `--force` overrides |
-| Existing profile, TTY                       | Prompts for overwrite confirmation                              |
+| Situation                                   | Behavior                                                                         |
+| ------------------------------------------- | -------------------------------------------------------------------------------- |
+| Host omitted with credentials               | Uses `http://localhost:8080`                                                     |
+| Login with username/password or `--sso`     | Frontend guessed from host: `:8080` to `:9002`; `/gms` or `/api/gms` to the root |
+| Frontend on another port                    | Pass `--frontend-url http://localhost:<frontend port>`                           |
+| Token duration omitted for localhost        | `ONE_MONTH`                                                                      |
+| Token duration omitted for a remote host    | `ONE_HOUR`                                                                       |
+| Existing profile, non-TTY, same server      | Refreshes credentials without prompting                                          |
+| Existing profile, non-TTY, different server | Refuses, prints a separate-profile command. `--force` overrides                  |
+| Existing profile, TTY                       | Prompts for overwrite confirmation                                               |
 
 Pass the same host when refreshing a remote profile. CLI arguments override the existing init input
 variables `DATAHUB_GMS_URL`, `DATAHUB_GMS_TOKEN`, `DATAHUB_USERNAME`, and `DATAHUB_PASSWORD`.
