@@ -561,6 +561,34 @@ def test_insert_column_list_maps_positionally(
     )
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param(
+            "CREATE VIEW my_db.my_schema.v (a, b) AS "
+            "SELECT x, SUM(y) FROM my_db.my_schema.src GROUP BY x",
+            id="view",
+        ),
+        pytest.param(
+            # Snowflake keeps column comments in the column list of the view's DDL.
+            "CREATE OR REPLACE VIEW my_db.my_schema.v (a COMMENT 'the key', b) AS "
+            "SELECT x, SUM(y) FROM my_db.my_schema.src GROUP BY x",
+            id="view_with_column_comment",
+        ),
+        pytest.param(
+            "CREATE TABLE my_db.my_schema.v (a VARCHAR, b NUMBER) AS "
+            "SELECT x, SUM(y) FROM my_db.my_schema.src GROUP BY x",
+            id="ctas_with_column_types",
+        ),
+    ],
+)
+def test_create_column_list_maps_positionally(sql: str) -> None:
+    # Like an INSERT's, the CREATE column list names the i-th SELECT output.
+    assert _column_upstreams(
+        sql, "snowflake", {"my_db.my_schema.src": {"x": "VARCHAR", "y": "NUMBER"}}
+    ) == {"a": ["my_db.my_schema.src.x"], "b": ["my_db.my_schema.src.y"]}
+
+
 def test_select_with_full_col_name() -> None:
     # In this case, `widget` is a struct column.
     # This also tests the `default_db` functionality.
