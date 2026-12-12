@@ -15,7 +15,9 @@ stay plain ``MagicMock``s.
 """
 
 import base64
+import json
 import os
+import pathlib
 from datetime import datetime, timedelta, timezone
 from typing import (
     Callable,
@@ -41,8 +43,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.api.source import StructuredLogEntry
+from datahub.ingestion.api.source import SourceReport, StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilter
@@ -50,6 +53,7 @@ from datahub.ingestion.graph.openapi import ScrollResult
 from datahub.ingestion.source.snowflake.constants import SnowflakeEdition
 from datahub.ingestion.source.snowflake.snowflake_config import (
     SnowflakeConfig,
+    SnowflakeFilterConfig,
     SnowflakeIdentifierConfig,
     SnowflakeV2Config,
 )
@@ -60,6 +64,8 @@ from datahub.ingestion.source.snowflake.snowflake_lineage_v2 import (
     SnowflakeLineageExtractor,
 )
 from datahub.ingestion.source.snowflake.snowflake_queries import (
+    SnowflakeQueriesExtractor,
+    SnowflakeQueriesExtractorConfig,
     SnowflakeQueriesSourceConfig,
 )
 from datahub.ingestion.source.snowflake.snowflake_query import SnowflakeQuery
@@ -389,6 +395,80 @@ def fake_native_connection(execute: Callable[[str], object]) -> MagicMock:
 
 def make_aggregator() -> NonCallableMock:
     return create_autospec(SqlParsingAggregator, instance=True)
+
+
+# --- Queries extractor --------------------------------------------------------
+
+
+def audit_row(
+    query_id: str, query_type: str, query_text: str, **overrides: object
+) -> dict:
+    """One row of the enriched query log, as fetch_query_log reads it."""
+    row = {
+        "QUERY_ID": query_id,
+        "QUERY_TEXT": query_text,
+        "QUERY_START_TIME": START,
+        "QUERY_TYPE": query_type,
+        "ROWS_INSERTED": 0,
+        "ROWS_UPDATED": 0,
+        "ROWS_DELETED": 0,
+        "USER_NAME": "ANALYST",
+        "ROLE_NAME": "ROLE",
+        "SESSION_ID": "1",
+        "WAREHOUSE_NAME": "WH",
+        "DATABASE_NAME": "DB",
+        "SCHEMA_NAME": "S",
+        "DEFAULT_DB": "DB",
+        "DEFAULT_SCHEMA": "S",
+        "ROOT_QUERY_ID": None,
+        "QUERY_COUNT": 1,
+        "QUERY_SECONDARY_FINGERPRINT": None,
+        "QUERY_DURATION": 10,
+        "OBJECTS_MODIFIED": json.dumps([]),
+        "DIRECT_OBJECTS_ACCESSED": json.dumps([]),
+        "OBJECT_MODIFIED_BY_DDL": None,
+    }
+    row.update(overrides)
+    return row
+
+
+def dispatch_for(rows: Mapping[str, QueryResult]) -> QueryHandler:
+    """Answer a query from the first marker found in its upper-cased text."""
+
+    def dispatch(sql: str) -> QueryResult:
+        upper = sql.upper()
+        for marker, result in rows.items():
+            if marker in upper:
+                return result
+        raise AssertionError(f"Unexpected query: {sql[:80]}")
+
+    return dispatch
+
+
+def make_queries_extractor(
+    dispatch: QueryHandler,
+    local_temp_path: Optional[pathlib.Path] = None,
+    discovered_tables: Sequence[str] = ("db.s.target", "db.s.src"),
+    **config_overrides: object,
+) -> SnowflakeQueriesExtractor:
+    report = SourceReport()
+    config = SnowflakeQueriesExtractorConfig(
+        window=BaseTimeWindowConfig(start_time=START, end_time=END),
+        local_temp_path=local_temp_path,
+        **config_overrides,  # type: ignore[arg-type]
+    )
+    return SnowflakeQueriesExtractor(
+        connection=fake_connection(dispatch),
+        config=config,
+        structured_report=report,
+        filters=SnowflakeFilter(
+            filter_config=SnowflakeFilterConfig(), structured_reporter=report
+        ),
+        identifiers=SnowflakeIdentifierBuilder(
+            identifier_config=SnowflakeIdentifierConfig(), structured_reporter=report
+        ),
+        discovered_tables=list(discovered_tables),
+    )
 
 
 # --- Dataclass builders -------------------------------------------------------

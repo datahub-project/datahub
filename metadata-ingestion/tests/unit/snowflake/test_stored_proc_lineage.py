@@ -1,125 +1,357 @@
-from datetime import datetime
+"""Lineage for statements run inside Snowflake stored procedures.
 
-from datahub.ingestion.source.snowflake.stored_proc_lineage import (
-    StoredProcCall,
-    StoredProcLineageTracker,
+A procedure's statements are logged as their own query-log rows, with
+ROOT_QUERY_ID pointing at the outermost CALL. These tests drive the queries
+extractor end to end over such rows and assert on the emitted lineage and Query
+entities. The golden-file tests at the end pin everything the extractor emits
+for a few procedure shapes, usage and operations included.
+"""
+
+import json
+import pathlib
+from datetime import timedelta
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+
+import pytest
+
+from datahub.emitter.mce_builder import make_schema_field_urn
+from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.snowflake.snowflake_queries import (
+    SnowflakeQueriesExtractor,
 )
-from datahub.metadata.urns import CorpUserUrn
-from datahub.sql_parsing.sql_parsing_aggregator import PreparsedQuery
-
-# Reused test constants
-_PLATFORM = "snowflake"
-_ROOT_QUERY_ID = "sp_root_123"
-
-_STORED_PROC_CALL = StoredProcCall(
-    snowflake_root_query_id=_ROOT_QUERY_ID,
-    query_text="CALL analytics.user_analysis_proc();",
-    timestamp=datetime(2023, 1, 1, 12, 0, 0),
-    user=CorpUserUrn("analyst"),
-    default_db="ANALYTICS_DB",
-    default_schema="PUBLIC",
+from datahub.metadata.schema_classes import (
+    QueryPropertiesClass,
+    UpstreamLineageClass,
+)
+from datahub.metadata.urns import DatasetUrn
+from datahub.testing import mce_helpers
+from tests.unit.snowflake.conftest import (
+    START,
+    aspects,
+    audit_row,
+    dispatch_for,
+    make_queries_extractor,
 )
 
-_RELATED_QUERY = PreparsedQuery(
-    query_id="query_456",
-    query_text="SELECT * FROM users",
-    upstreams=["urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.users,PROD)"],
-    downstream="urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.results,PROD)",
-    query_count=1,
-    user=CorpUserUrn("analyst"),
-    timestamp=datetime(2023, 1, 1, 12, 0, 0),
-    extra_info={"snowflake_root_query_id": _ROOT_QUERY_ID},
-)
+_CALL_TEXT = "call db.s.etl_proc()"
+_TABLES = ["raw_a", "stage_a", "final_b", "control_tbl", "audit_log"]
+GOLDEN_DIR = pathlib.Path(__file__).parent / "stored_procedure_goldens"
 
 
-def test_stored_procedure_call_tracking_increments_counter() -> None:
-    with StoredProcLineageTracker(platform=_PLATFORM) as tracker:
-        tracker.add_stored_proc_call(_STORED_PROC_CALL)
-
-        assert tracker.report.num_stored_proc_calls == 1
-        assert _ROOT_QUERY_ID in tracker._stored_proc_execution_lineage
+def _objects(name: str, columns: Optional[List[dict]] = None) -> str:
+    return _tables_json([name], columns)
 
 
-def test_related_query_with_matching_root_id_links_successfully() -> None:
-    with StoredProcLineageTracker(platform=_PLATFORM) as tracker:
-        tracker.add_stored_proc_call(_STORED_PROC_CALL)
-
-        result = tracker.add_related_query(_RELATED_QUERY)
-
-        assert result is True
-        execution = tracker._stored_proc_execution_lineage[_ROOT_QUERY_ID]
-        assert execution.inputs == _RELATED_QUERY.upstreams
-        assert execution.outputs == [_RELATED_QUERY.downstream]
-
-
-def test_unrelated_query_returns_false() -> None:
-    with StoredProcLineageTracker(platform=_PLATFORM) as tracker:
-        result = tracker.add_related_query(_RELATED_QUERY)
-        assert result is False
+def _tables_json(names: Sequence[str], columns: Optional[List[dict]] = None) -> str:
+    return json.dumps(
+        [
+            {
+                "objectName": f"DB.S.{name.upper()}",
+                "objectDomain": "Table",
+                "columns": columns or [],
+            }
+            for name in names
+        ]
+    )
 
 
-def test_query_without_extra_info_returns_false() -> None:
-    with StoredProcLineageTracker(platform=_PLATFORM) as tracker:
-        tracker.add_stored_proc_call(_STORED_PROC_CALL)
+class _QueryLog:
+    """Builds query-log rows in start-time order, as Snowflake returns them."""
 
-        query = PreparsedQuery(
-            query_id="query_789",
-            query_text="SELECT 1",
-            upstreams=[],
-            downstream=None,
-            query_count=1,
-            user=CorpUserUrn("test"),
-            timestamp=datetime(2023, 1, 1, 12, 0, 0),
-            extra_info=None,
+    def __init__(self) -> None:
+        self.rows: List[dict] = []
+
+    def _add(self, query_type: str, query_text: str, **overrides: object) -> str:
+        query_id = f"q{len(self.rows)}"
+        self.rows.append(
+            audit_row(
+                query_id,
+                query_type,
+                query_text,
+                QUERY_START_TIME=START + timedelta(seconds=len(self.rows)),
+                **overrides,
+            )
+        )
+        return query_id
+
+    def call(
+        self,
+        query_text: str = _CALL_TEXT,
+        root_query_id: Optional[str] = None,
+        reads: Sequence[str] = (),
+        writes: Sequence[str] = (),
+    ) -> str:
+        """A CALL row; `reads`/`writes` are tables the row itself lists."""
+        return self._add(
+            "CALL",
+            query_text,
+            ROOT_QUERY_ID=root_query_id,
+            DIRECT_OBJECTS_ACCESSED=_tables_json(reads),
+            OBJECTS_MODIFIED=_tables_json(writes),
         )
 
-        result = tracker.add_related_query(query)
-        assert result is False
+    def insert(
+        self,
+        call_id: Optional[str],
+        source: str,
+        target: str,
+        column: Optional[str] = None,
+    ) -> str:
+        """An INSERT ... SELECT, with native column lineage for `column` if given."""
+        query_text = f"insert into db.s.{target} select * from db.s.{source}"
+        read_columns: List[dict] = []
+        written_columns: List[dict] = []
+        if column is not None:
+            read_columns = [{"columnName": column.upper()}]
+            written_columns = [
+                {
+                    "columnName": column.upper(),
+                    "directSources": [
+                        {
+                            "objectName": f"DB.S.{source.upper()}",
+                            "objectDomain": "Table",
+                            "columnName": column.upper(),
+                        }
+                    ],
+                }
+            ]
+        self._add(
+            "INSERT",
+            query_text,
+            DIRECT_OBJECTS_ACCESSED=_objects(source, read_columns),
+            OBJECTS_MODIFIED=_objects(target, written_columns),
+            ROOT_QUERY_ID=call_id,
+        )
+        return query_text
 
-
-def test_lineage_entries_built_with_correct_attributes() -> None:
-    with StoredProcLineageTracker(platform=_PLATFORM) as tracker:
-        tracker.add_stored_proc_call(_STORED_PROC_CALL)
-        tracker.add_related_query(_RELATED_QUERY)
-
-        entries = list(tracker.build_merged_lineage_entries())
-
-        assert len(entries) == 1
-        entry = entries[0]
-        assert entry.query_text == _STORED_PROC_CALL.query_text
-        assert entry.upstreams == _RELATED_QUERY.upstreams
-        assert entry.downstream == _RELATED_QUERY.downstream
-
-
-def test_stored_procedure_without_inputs_skipped() -> None:
-    with StoredProcLineageTracker(platform=_PLATFORM) as tracker:
-        tracker.add_stored_proc_call(_STORED_PROC_CALL)
-
-        entries = list(tracker.build_merged_lineage_entries())
-
-        assert len(entries) == 0
-        assert tracker.report.num_stored_proc_calls_with_no_inputs == 1
-
-
-def test_stored_procedure_without_outputs_skipped() -> None:
-    with StoredProcLineageTracker(platform=_PLATFORM) as tracker:
-        tracker.add_stored_proc_call(_STORED_PROC_CALL)
-
-        query = PreparsedQuery(
-            query_id="query_no_output",
-            query_text="SELECT * FROM source",
-            upstreams=[
-                "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.source,PROD)"
-            ],
-            downstream=None,
-            query_count=1,
-            user=CorpUserUrn("test"),
-            timestamp=datetime(2023, 1, 1, 12, 0, 0),
-            extra_info={"snowflake_root_query_id": _ROOT_QUERY_ID},
+    def insert_values(self, call_id: Optional[str], target: str) -> None:
+        self._add(
+            "INSERT",
+            f"insert into db.s.{target} values (current_timestamp())",
+            OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
         )
 
-        tracker.add_related_query(query)
-        entries = list(tracker.build_merged_lineage_entries())
+    def create_temp_table(
+        self, call_id: Optional[str], source: str, target: str
+    ) -> None:
+        self._add(
+            "CREATE_TABLE_AS_SELECT",
+            f"create temporary table db.s.{target} as select * from db.s.{source}",
+            DIRECT_OBJECTS_ACCESSED=_objects(source),
+            OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
+        )
 
-        assert len(entries) == 0
-        assert tracker.report.num_stored_proc_calls_with_no_outputs == 1
+    def select(self, call_id: Optional[str], source: str) -> None:
+        self._add(
+            "SELECT",
+            f"select max(loaded_at) from db.s.{source}",
+            DIRECT_OBJECTS_ACCESSED=_objects(source),
+            ROOT_QUERY_ID=call_id,
+        )
+
+
+def _run(
+    query_log: _QueryLog,
+    discovered_tables: Sequence[str] = _TABLES,
+    **config_overrides: object,
+) -> Tuple[SnowflakeQueriesExtractor, List[MetadataWorkUnit]]:
+    extractor = make_queries_extractor(
+        dispatch_for(
+            {
+                "SNOWFLAKE.ACCOUNT_USAGE.USERS": [],
+                "COPY_HISTORY": [],
+                "QUERY_HISTORY": query_log.rows,
+            }
+        ),
+        discovered_tables=[f"db.s.{name}" for name in discovered_tables],
+        **config_overrides,  # type: ignore[arg-type]
+    )
+    try:
+        workunits = list(extractor.get_workunits_internal())
+    finally:
+        extractor.close()
+    return extractor, workunits
+
+
+def _table(urn: str) -> str:
+    return DatasetUrn.from_string(urn).name.removeprefix("db.s.")
+
+
+def _lineage(workunits: List[MetadataWorkUnit]) -> Dict[str, UpstreamLineageClass]:
+    return {
+        _table(urn): aspect
+        for urn, aspect in aspects(workunits, UpstreamLineageClass).items()
+    }
+
+
+def _upstream_tables(workunits: List[MetadataWorkUnit]) -> Dict[str, Set[str]]:
+    return {
+        table: {_table(u.dataset) for u in aspect.upstreams}
+        for table, aspect in _lineage(workunits).items()
+    }
+
+
+def _query_texts(workunits: List[MetadataWorkUnit]) -> Dict[str, str]:
+    return {
+        urn: aspect.statement.value
+        for urn, aspect in aspects(workunits, QueryPropertiesClass).items()
+    }
+
+
+def test_procedure_outputs_get_only_upstreams_of_the_statements_that_wrote_them() -> (
+    None
+):
+    log = _QueryLog()
+    call_id = log.call()
+    log.insert(call_id, "raw_a", "stage_a")
+    log.insert(call_id, "stage_a", "final_b")
+    log.insert(call_id, "control_tbl", "audit_log")
+
+    _, workunits = _run(log)
+
+    # No table is its own upstream, and audit_log gets nothing it did not read.
+    assert _upstream_tables(workunits) == {
+        "stage_a": {"raw_a"},
+        "final_b": {"stage_a"},
+        "audit_log": {"control_tbl"},
+    }
+
+
+def test_procedure_calls_including_nested_ones_are_counted_but_not_emitted() -> None:
+    log = _QueryLog()
+    outer_call = log.call()
+    log.call("call db.s.inner_proc()", root_query_id=outer_call)
+    insert_text = log.insert(outer_call, "raw_a", "stage_a")
+
+    extractor, workunits = _run(log)
+
+    assert set(_query_texts(workunits).values()) == {insert_text}
+    assert extractor.report.num_stored_proc_calls == 2
+
+
+def test_repeated_executions_of_a_procedure_keep_each_executions_upstreams() -> None:
+    log = _QueryLog()
+    insert_texts = []
+    for day in ("day_1", "day_2"):
+        call_id = log.call()
+        # A statement repeated within one execution is still one query.
+        for _ in range(3):
+            text = log.insert(call_id, day, "final_b")
+        insert_texts.append(text)
+
+    _, workunits = _run(log, [*_TABLES, "day_1", "day_2"])
+
+    texts = _query_texts(workunits)
+    assert set(texts.values()) == set(insert_texts)
+    # Each upstream is attributed to the statement that read it.
+    attributed = {}
+    for upstream in _lineage(workunits)["final_b"].upstreams:
+        assert upstream.query is not None
+        attributed[_table(upstream.dataset)] = texts[upstream.query]
+    assert attributed == dict(zip(("day_1", "day_2"), insert_texts, strict=True))
+
+
+def test_column_lineage_of_a_statement_inside_a_procedure_is_kept() -> None:
+    log = _QueryLog()
+    call_id = log.call()
+    log.insert(call_id, "raw_a", "final_b", column="col_a")
+
+    extractor, workunits = _run(log)
+
+    fine_grained = _lineage(workunits)["final_b"].fineGrainedLineages or []
+    assert len(fine_grained) == 1
+    urn = extractor.identifiers.gen_dataset_urn
+    # The audit log reports COL_A; its casing in URNs follows the identifier config.
+    col_a = extractor.identifiers.snowflake_column_identifier("COL_A")
+    assert fine_grained[0].upstreams == [
+        make_schema_field_urn(urn("db.s.raw_a"), col_a)
+    ]
+    assert fine_grained[0].downstreams == [
+        make_schema_field_urn(urn("db.s.final_b"), col_a)
+    ]
+
+
+def test_temp_staging_table_inside_a_procedure_collapses_into_its_sources() -> None:
+    log = _QueryLog()
+    call_id = log.call()
+    log.create_temp_table(call_id, "raw_a", "stage_a")
+    log.insert(call_id, "stage_a", "final_b")
+
+    # stage_a is temporary, so schema extraction never discovers it.
+    _, workunits = _run(log, ["raw_a", "final_b"])
+
+    assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}
+    assert not any("stage_a" in wu.get_urn() for wu in workunits)
+
+
+def test_table_only_read_by_a_procedure_is_not_an_upstream_of_its_outputs() -> None:
+    log = _QueryLog()
+    call_id = log.call()
+    log.select(call_id, "control_tbl")
+    log.insert(call_id, "raw_a", "final_b")
+
+    _, workunits = _run(log)
+
+    assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}
+
+
+# --- Golden files ---------------------------------------------------------------
+# Each scenario builds only the rows it needs and has its own golden file, so a
+# new case is a new entry plus its golden, without touching the others.
+
+
+def _temp_table_and_control_table() -> _QueryLog:
+    log = _QueryLog()
+    call_id = log.call()
+    # tmp_stage is temporary, so it is not among the discovered tables.
+    log.create_temp_table(call_id, "raw_a", "tmp_stage")
+    log.select(call_id, "control_tbl")
+    log.insert(call_id, "tmp_stage", "final_b")
+    log.insert_values(call_id, "audit_log")
+    return log
+
+
+def _nested_call() -> _QueryLog:
+    log = _QueryLog()
+    outer_call = log.call()
+    log.call(
+        "call db.s.inner_proc()",
+        root_query_id=outer_call,
+        reads=["raw_a"],
+        writes=["stage_a"],
+    )
+    log.insert(outer_call, "raw_a", "stage_a")
+    log.insert(outer_call, "stage_a", "final_b")
+    return log
+
+
+def _repeated_executions() -> _QueryLog:
+    log = _QueryLog()
+    for _ in range(2):
+        call_id = log.call()
+        log.insert(call_id, "raw_a", "stage_a")
+        log.insert(call_id, "stage_a", "final_b")
+    return log
+
+
+_SCENARIOS: Dict[str, Callable[[], _QueryLog]] = {
+    "temp_table_and_control_table": _temp_table_and_control_table,
+    "nested_call": _nested_call,
+    "repeated_executions": _repeated_executions,
+}
+
+
+@pytest.mark.parametrize("scenario", list(_SCENARIOS))
+def test_stored_procedure_golden(scenario: str) -> None:
+    _, workunits = _run(
+        _SCENARIOS[scenario](),
+        include_usage_statistics=True,
+        include_query_usage_statistics=True,
+        include_operations=True,
+    )
+    mce_helpers.check_goldens_stream(
+        outputs=[wu.metadata for wu in workunits],
+        golden_path=GOLDEN_DIR / f"{scenario}.json",
+    )
