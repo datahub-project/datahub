@@ -1566,6 +1566,9 @@ class PowerBiAPI:
             )
         report.filters = parsed.filters
         self.reporter.report_filters_parsed += len(parsed.filters)
+        # A part or filter that failed to parse may hold fields any page
+        # reads, so no page's field usage is complete then.
+        definition_complete = not failed_parts and not parsed.failed_filters
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
             if parsed_page is None and page.displayName:
@@ -1588,6 +1591,9 @@ class PowerBiAPI:
             page.filters = parsed_page.filters
             self.reporter.report_filters_parsed += len(parsed_page.filters)
             page.field_references = parsed.page_field_refs(parsed_page)
+            page.field_usage_complete = definition_complete and not any(
+                visual.definition_failed for visual in parsed_page.visuals
+            )
             if self.__config.extract_report_visuals:
                 page.visuals = self._visuals_of(page, parsed_page, context)
 

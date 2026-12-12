@@ -1235,8 +1235,68 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn() -> None
     assert api.reporter.report_pages_unmatched == 1
     assert api.reporter.report_filters_parsed == 2
     assert api.reporter.report_filters_failed == 1
+    # A filter failed to parse, and p2 is not in the definition: neither
+    # page's field usage is complete, so neither narrows its chart inputs.
+    assert not page.field_usage_complete
+    assert not unmatched.field_usage_complete
     assert [w.title for w in api.reporter.warnings] == ["Report Filter Not Parsed"]
     assert not api.reporter.failures
+
+
+@pytest.mark.parametrize("visual_text, complete", [(None, True), ("{", False)])
+def test_page_field_usage_is_complete_only_when_its_definition_parsed(
+    visual_text: Optional[str], complete: bool
+) -> None:
+    visual_part = visual_text or json.dumps(
+        {
+            "name": "v1",
+            "visual": {
+                "visualType": "card",
+                "query": {
+                    "queryState": {
+                        "Values": {
+                            "projections": [
+                                {"field": _column_ref("Policies", "WrittenPremium")}
+                            ]
+                        }
+                    }
+                },
+            },
+        }
+    )
+    definition = ItemDefinition(
+        format="PBIR",
+        parts=[
+            DefinitionPart("definition/report.json", json.dumps({})),
+            DefinitionPart(
+                "definition/pages/p1/page.json",
+                json.dumps({"name": "p1", "displayName": "Overview"}),
+            ),
+            DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual_part),
+        ],
+    )
+    api = _api(
+        definitions={"r1": definition},
+        config=_config(extract_report_field_usage=True),
+    )
+    page = Page(id="r1.p1", displayName="Overview", name="p1", order=0)
+    report = Report(
+        id="r1",
+        name="Loss Report",
+        type=ReportType.PowerBIReport,
+        webUrl=None,
+        embedUrl=None,
+        description="",
+        dataset_id=MODEL_A,
+        dataset=None,
+        pages=[page],
+        users=[],
+        tags=[],
+    )
+
+    api._fill_report_field_usage(_workspace(), report)
+
+    assert page.field_usage_complete is complete
 
 
 def test_report_definition_parser_crash_is_a_warning_for_that_report_only() -> None:
