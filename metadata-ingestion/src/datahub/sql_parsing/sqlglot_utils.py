@@ -56,6 +56,58 @@ _SNOWFLAKE_UNSUPPORTED_DDL_PATTERNS: List[re.Pattern] = [
     ),
 ]
 
+# The compiled sqlglot[c] parser recurses on the C stack. On Python 3.12+ deep
+# enough nesting overflows that stack and the process dies with SIGSEGV instead
+# of raising RecursionError, so one pathological query would abort ingestion.
+# Measured with sqlglot 30.22: a SELECT with ~3000 nested parentheses crashes
+# on 3.12/3.13, and 3.11 already raises RecursionError at ~500. No real query
+# nests this deep, so such SQL is rejected before sqlglot sees it.
+MAX_SQL_NESTING_DEPTH = 500
+
+# Strings, quoted identifiers and comments may hold unbalanced brackets, so each
+# is matched as one token and skipped. An unterminated one runs to the end.
+_NESTING_TOKEN_RE = re.compile(
+    r"""
+      '(?:[^'\\]|\\.|'')*(?:'|$)
+    | "(?:[^"]|"")*(?:"|$)
+    | `(?:[^`]|``)*(?:`|$)
+    | --[^\n]*
+    | /\*.*?(?:\*/|$)
+    | [(\[)\]]
+    """,
+    re.DOTALL | re.VERBOSE,
+)
+
+
+class SqlNestingTooDeepError(sqlglot.errors.ParseError):
+    """The SQL nests brackets deeper than sqlglot can parse safely."""
+
+
+def _max_nesting_depth(sql: str) -> int:
+    depth = 0
+    max_depth = 0
+    for match in _NESTING_TOKEN_RE.finditer(sql):
+        token = match.group()
+        if token in ("(", "["):
+            depth += 1
+            max_depth = max(max_depth, depth)
+        elif token in (")", "]"):
+            depth = max(depth - 1, 0)
+    return max_depth
+
+
+def check_sql_nesting_depth(sql: str) -> None:
+    """Raise SqlNestingTooDeepError if `sql` nests brackets deeper than MAX_SQL_NESTING_DEPTH."""
+    # Depth never exceeds the number of opening brackets, so almost every query
+    # skips the scan.
+    if sql.count("(") + sql.count("[") <= MAX_SQL_NESTING_DEPTH:
+        return
+    depth = _max_nesting_depth(sql)
+    if depth > MAX_SQL_NESTING_DEPTH:
+        raise SqlNestingTooDeepError(
+            f"SQL nesting depth {depth} exceeds the limit of {MAX_SQL_NESTING_DEPTH}"
+        )
+
 
 def _sanitize_snowflake_ddl(sql: str) -> str:
     """Strip Snowflake governance DDL constructs unsupported by sqlglot (see patterns above)."""
@@ -179,6 +231,8 @@ def parse_statement(
         if sanitized != sql:
             logger.debug("Sanitized T-SQL temp tables: %s -> %s", sql, sanitized)
         sql = sanitized
+    if isinstance(sql, str):
+        check_sql_nesting_depth(sql)
     return _parse_statement(sql, dialect).copy()
 
 
@@ -188,6 +242,7 @@ def parse_statements_and_pick(sql: str, platform: DialectOrStr) -> sqlglot.exp.E
     # SELECT SQL, never raw DDL with governance metadata.
     logger.debug("Parsing SQL query: %s", sql)
 
+    check_sql_nesting_depth(sql)
     dialect = get_dialect(platform)
     # Filter no-op delimiter nodes (Semicolon, EndStatement) that sqlglot
     # produces for trailing semicolons with attached comments or T-SQL
@@ -335,6 +390,8 @@ def generalize_query(expression: sqlglot.exp.ExpOrStr, dialect: DialectOrStr) ->
     # which is used to determine if queries are functionally equivalent.
 
     dialect = get_dialect(dialect)
+    if isinstance(expression, str):
+        check_sql_nesting_depth(expression)
     expression = sqlglot.maybe_parse(expression, dialect=dialect)
 
     def _simplify_node_expressions(node: sqlglot.exp.Expression) -> None:
