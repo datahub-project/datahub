@@ -1,10 +1,11 @@
 import { curveCatmullRom } from '@visx/curve';
 import { MarkerCircle } from '@visx/marker';
-import { ParentSize } from '@visx/responsive';
 import { scaleLinear, scaleTime } from '@visx/scale';
 import { LinePath } from '@visx/shape';
 import { extent, max } from '@visx/vendor/d3-array';
 import React from 'react';
+
+import { ParentWidth } from '@components/components/ParentWidth/ParentWidth';
 
 import { ChartWrapper } from '@app/dataviz/components';
 
@@ -32,7 +33,7 @@ export const SimpleLineChart = ({ data }: Props) => {
 
     return (
         <ChartWrapper>
-            <ParentSize>
+            <ParentWidth>
                 {({ width }) => {
                     if (!width) return null;
 
@@ -75,7 +76,7 @@ export const SimpleLineChart = ({ data }: Props) => {
                         </svg>
                     );
                 }}
-            </ParentSize>
+            </ParentWidth>
         </ChartWrapper>
     );
 };

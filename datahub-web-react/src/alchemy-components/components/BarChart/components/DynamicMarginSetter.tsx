@@ -1,9 +1,9 @@
 import { DataContext, Margin } from '@visx/xychart';
-import { RefObject, useContext, useEffect, useMemo } from 'react';
+import { RefObject, useContext, useEffect, useMemo, useRef } from 'react';
 
 interface DynamicMarginSetterProps {
     setMargin: (margin: Margin) => void;
-    wrapperRef: RefObject<HTMLDivElement>;
+    wrapperRef: RefObject<HTMLDivElement | null>;
     minimalMargin?: Partial<Margin>;
     // for a case when component is not wrapped with XYChart
     currentMargin?: Partial<Margin>;
@@ -17,7 +17,8 @@ export default function DynamicMarginSetter({
     minimalMargin,
     currentMargin,
 }: DynamicMarginSetterProps) {
-    const { margin } = useContext(DataContext);
+    const { margin, xScale, yScale, width, height } = useContext(DataContext);
+    const lastMarginRef = useRef<Margin | null>(null);
 
     const safeMargin = useMemo(
         () => ({
@@ -29,6 +30,8 @@ export default function DynamicMarginSetter({
         [margin, currentMargin],
     );
 
+    // The axes render only once the series have registered data and the scales exist. React 19
+    // commits those passes after this timeout fires, so measure again whenever the scales change.
     useEffect(() => {
         const adjustMargin = () => {
             const wrapper = wrapperRef.current;
@@ -72,12 +75,23 @@ export default function DynamicMarginSetter({
                 left: Math.max(minimalMargin?.left ?? 0, Math.ceil(leftMargin)),
             };
 
+            // A new margin object re-runs this effect (through the scales or currentMargin), so skip equal values.
+            const last = lastMarginRef.current;
+            if (
+                last?.top === updatedMargin.top &&
+                last?.right === updatedMargin.right &&
+                last?.bottom === updatedMargin.bottom &&
+                last?.left === updatedMargin.left
+            ) {
+                return;
+            }
+            lastMarginRef.current = updatedMargin;
             setMargin(updatedMargin);
         };
 
         const timeout = setTimeout(adjustMargin);
         return () => clearTimeout(timeout);
-    }, [wrapperRef, setMargin, minimalMargin, safeMargin]);
+    }, [wrapperRef, setMargin, minimalMargin, safeMargin, xScale, yScale, width, height]);
 
     return null;
 }
