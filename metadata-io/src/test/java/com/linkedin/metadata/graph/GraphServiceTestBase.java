@@ -199,6 +199,19 @@ public abstract class GraphServiceTestBase extends AbstractTestNGSpringContextTe
   protected static final Urn lifeCycleOwnerOne = createFromString(lifeCycleOwner1String);
   protected static final Urn lifeCycleOwnerTwo = createFromString(lifeCycleOwner2String);
 
+  // test data for domain relations
+  protected static String domainSuperString = "urn:li:domain:super";
+  protected static String domainMiddleString = "urn:li:domain:middle";
+  protected static String domainSub1String = "urn:li:domain:sub-1";
+  protected static String domainSub2String = "urn:li:domain:sub-2";
+  protected static String domainSub3String = "urn:li:domain:sub-3";
+
+  protected static final Urn domainSuper = createFromString(domainSuperString);
+  protected static final Urn domainMiddle = createFromString(domainMiddleString);
+  protected static final Urn domainSub1 = createFromString(domainSub1String);
+  protected static final Urn domainSub2 = createFromString(domainSub2String);
+  protected static final Urn domainSub3 = createFromString(domainSub3String);
+
   protected static String unknownUrnString = "urn:li:unknown:(urn:li:unknown:Unknown)";
 
   /** Some dataset owners. */
@@ -222,6 +235,8 @@ public abstract class GraphServiceTestBase extends AbstractTestNGSpringContextTe
 
   /** Some test relationships. */
   protected static String downstreamOf = "DownstreamOf";
+
+  protected static String isPartOf = "IsPartOf";
 
   protected static String hasOwner = "HasOwner";
   protected static String knowsUser = "KnowsUser";
