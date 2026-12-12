@@ -1,12 +1,15 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.Constants.OWNERSHIP_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SYSTEM_IDS;
 import static com.linkedin.metadata.Constants.SYSTEM_ACTOR;
 import static com.linkedin.metadata.utils.CriterionUtils.buildConjunctiveCriterion;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
+import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -42,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,7 +59,11 @@ import lombok.experimental.Accessors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
-/** Protects system templates and rejects bodies that will not render. */
+/**
+ * Protects system templates, rejects bodies that will not render, and decides who may write a
+ * template and which templates it may reference: see {@link SearchTemplateAuthorization} and {@link
+ * SearchTemplateIntegrity}.
+ */
 @Slf4j
 @Setter
 @Getter
@@ -125,6 +133,16 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
   }
 
   @Override
+  protected Stream<AspectValidationException> validateProposedAspectsWithAuth(
+      OperationFingerprint operationContext,
+      @Nonnull Collection<? extends BatchItem> mcpItems,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nullable AuthorizationSession session) {
+    return SearchTemplateAuthorization.check(operationContext, mcpItems, retrieverContext, session)
+        .stream();
+  }
+
+  @Override
   protected Stream<AspectValidationException> validatePreCommitAspects(
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
@@ -142,6 +160,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         exceptions.addException(AspectValidationException.forItem(item, e.getMessage()));
       }
     }
+    SearchTemplateIntegrity.check(operationContext, changeMCPs, retrieverContext)
+        .forEach(exceptions::addException);
     return exceptions.streamAllExceptions();
   }
 
@@ -153,6 +173,14 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       @Nonnull Set<String> deleted) {
     boolean systemActor = isSystemActor(item);
     boolean systemId = isSystemId(item.getUrn());
+    if (ChangeType.DELETE.equals(item.getChangeType())
+        && OWNERSHIP_ASPECT_NAME.equals(item.getAspectName())) {
+      // Removing owners does not remove the template; SearchTemplateAuthorization decides it.
+      if (systemId && !systemActor) {
+        throw new SearchTemplateException("System search templates cannot be modified");
+      }
+      return;
+    }
     if (ChangeType.DELETE.equals(item.getChangeType())) {
       if (systemId) {
         throw new SearchTemplateException("System search templates cannot be deleted");
@@ -182,6 +210,7 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
           }
         }
       }
+      validateNoReferrers(operationContext, item.getUrn(), retrieverContext, batch, deleted);
       return;
     }
     if (systemId && !systemActor) {
@@ -212,6 +241,62 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         entitySpecs.isEmpty() ? null : entitySpecs,
         registry);
     warnDeprecatedNames(item.getUrn(), properties);
+  }
+
+  /**
+   * A delete is refused while any template or View still references the template, through any
+   * reference field, whoever owns the referrer. A template deleted in this batch, or one whose
+   * proposed body here no longer references it, does not block. A template created in this batch is
+   * not in the index yet and is checked from the batch.
+   */
+  private static void validateNoReferrers(
+      OperationFingerprint operationContext,
+      Urn urn,
+      RetrieverContext retrieverContext,
+      @Nonnull Map<String, SearchTemplateProperties> batch,
+      @Nonnull Set<String> deleted) {
+    // A body in this batch replaces the delete, so the template stays.
+    if (batch.containsKey(urn.toString())) {
+      return;
+    }
+    SearchTemplateReferrers.Found templates =
+        SearchTemplateReferrers.templates(urn, retrieverContext);
+    Set<Urn> blockingTemplates = new LinkedHashSet<>();
+    for (Urn referrer : templates.urns()) {
+      String key = referrer.toString();
+      if (deleted.contains(key)
+          || (batch.containsKey(key) && !SearchTemplateReferrers.references(batch.get(key), urn))) {
+        continue;
+      }
+      blockingTemplates.add(referrer);
+    }
+    for (Map.Entry<String, SearchTemplateProperties> proposed : batch.entrySet()) {
+      if (!deleted.contains(proposed.getKey())
+          && !proposed.getKey().equals(urn.toString())
+          && SearchTemplateReferrers.references(proposed.getValue(), urn)) {
+        blockingTemplates.add(UrnUtils.getUrn(proposed.getKey()));
+      }
+    }
+    SearchTemplateReferrers.Found views = SearchTemplateReferrers.views(urn, retrieverContext);
+    // Referrers past the page are not read, so they cannot be cleared and block
+    long unread = templates.unread() + views.unread();
+    if (blockingTemplates.isEmpty() && views.urns().isEmpty() && unread == 0) {
+      return;
+    }
+    List<SearchTemplateReferrers.Referrer> referrers =
+        new ArrayList<>(
+            SearchTemplateReferrers.describeTemplates(
+                operationContext,
+                retrieverContext.getAspectRetriever(),
+                new ArrayList<>(blockingTemplates)));
+    SearchTemplateReferrers.viewInfos(
+            operationContext, retrieverContext.getAspectRetriever(), views.urns())
+        .forEach((view, info) -> referrers.add(SearchTemplateReferrers.view(view, info)));
+    if (referrers.isEmpty() && unread == 0) {
+      return;
+    }
+    throw new SearchTemplateException(
+        SearchTemplateReferrers.describe("delete", urn, referrers, referrers.size() + unread));
   }
 
   /**
@@ -732,11 +817,17 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     return !proposed.hasParent() || !parent.equals(proposed.getParent());
   }
 
+  /**
+   * The templates deleted in this batch. Only a delete of the key or the properties removes a
+   * template; deleting another aspect, such as its ownership, leaves it in place.
+   */
   @Nonnull
   private static Set<String> deleted(@Nonnull Collection<? extends BatchItem> items) {
     Set<String> deleted = new HashSet<>();
     for (BatchItem item : items) {
-      if (ChangeType.DELETE.equals(item.getChangeType())) {
+      if (ChangeType.DELETE.equals(item.getChangeType())
+          && (SEARCH_TEMPLATE_KEY_ASPECT_NAME.equals(item.getAspectName())
+              || SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME.equals(item.getAspectName()))) {
         deleted.add(item.getUrn().toString());
       }
     }

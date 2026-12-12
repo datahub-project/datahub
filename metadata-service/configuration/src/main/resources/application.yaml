@@ -154,7 +154,7 @@ authorization:
     #   identity: corpuser, corpGroup
     #   platforms: dataPlatform, dataPlatformInstance
     #   metadata model: ownershipType, lifecycleStageType, entityType, dataType, structuredProperty, form, role, dataHubRole
-    #   UI chrome: dataHubPageTemplate, dataHubPageModule, dataHubFile, dataHubPersona, post, searchTemplate
+    #   UI chrome: dataHubPageTemplate, dataHubPageModule, dataHubFile, dataHubPersona, post
     #   settings / internal: globalSettings, dataHubRetention, dataHubOpenAPISchema, telemetry, dataHubUpgrade, dataHubStepState
     unrestrictedEntityTypes:
       value: ${VIEW_UNRESTRICTED_ENTITY_TYPES:dataHubPolicy,dataProcess,dataHubIngestionSource,dataHubSecret,service,dataHubExecutionRequest,assertion,mlModelDeployment,dataHubAccessToken,test,inviteToken,versionSet,incident,erModelRelationship,application,semanticModel,metric,businessAttribute,dataContract,dataHubAction,dataHubConnection,platformResource,aiAgent,api,repository,agentSkill}
@@ -2653,6 +2653,10 @@ metadataChangeProposal:
         enabled: ${MCP_VALIDATION_PRIVILEGE_GRANT:true}
       versionProperties:
         enabled: ${MCP_VALIDATION_VERSION_PROPERTIES:true}
+      viewSearchTemplate:
+        # A global View may name only a system or global search template; a personal View also a
+        # personal template its creator owns. Checked through every write API.
+        enabled: ${MCP_VALIDATION_VIEW_SEARCH_TEMPLATE:true}
     extensions:
       enabled: ${MCP_VALIDATION_EXTENSIONS_ENABLED:false}
     urlValidation:

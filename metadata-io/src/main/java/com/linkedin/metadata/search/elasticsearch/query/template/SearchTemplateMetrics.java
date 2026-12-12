@@ -28,6 +28,11 @@ public final class SearchTemplateMetrics {
 
   public static final String SLOT_CALLER = "caller";
 
+  /**
+   * The template the View the search runs through names, which selection treats as the caller's.
+   */
+  public static final String SLOT_VIEW = "view";
+
   private static final Set<String> SURFACES =
       Set.of(
           SearchTemplateSurfaces.SEARCH_ENTITIES,
@@ -43,7 +48,8 @@ public final class SearchTemplateMetrics {
           "opensearch2",
           "opensearch3",
           "postgres",
-          SLOT_CALLER);
+          SLOT_CALLER,
+          SLOT_VIEW);
 
   private SearchTemplateMetrics() {}
 

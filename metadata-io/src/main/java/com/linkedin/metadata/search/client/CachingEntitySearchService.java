@@ -194,18 +194,26 @@ public class CachingEntitySearchService {
             "Semantic search runs a search template, and no template serves this request");
       }
       // A template that reaches no vector rung can only serve a keyword page, so it is not run.
-      // One the caller's searchTemplate named is a bad request. One a slot or seed selected is the
-      // deployment's misconfiguration, so it stays a server error.
+      // One the caller's searchTemplate, or the View the search runs through, named is a bad
+      // request. One a slot or seed selected is the deployment's misconfiguration, so it stays a
+      // server error.
       if (!resolved.isVectorReachable()) {
         final String message =
             "Semantic search is served only by a vector rung, and search template "
                 + resolved.getUrn()
                 + " reaches none";
-        throw SearchTemplateMetrics.SLOT_CALLER.equals(resolved.getEngineSlot())
+        final String namedBy =
+            SearchTemplateMetrics.SLOT_CALLER.equals(resolved.getEngineSlot())
+                ? "SearchFlags.searchTemplate"
+                : SearchTemplateMetrics.SLOT_VIEW.equals(resolved.getEngineSlot())
+                    ? "The View's searchTemplate"
+                    : null;
+        throw namedBy != null
             ? new SearchTemplateFailClosedException(
                 message,
                 new IllegalArgumentException(
-                    "SearchFlags.searchTemplate names "
+                    namedBy
+                        + " names "
                         + resolved.getUrn()
                         + ", which reaches no vector rung, and only a vector rung serves semantic"
                         + " search"))

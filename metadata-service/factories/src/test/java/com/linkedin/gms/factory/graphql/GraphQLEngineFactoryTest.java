@@ -226,6 +226,10 @@ public class GraphQLEngineFactoryTest extends AbstractTestNGSpringContextTests {
   private ViewService viewService;
 
   @MockitoBean
+  @Qualifier("searchTemplateService")
+  private SearchTemplateService searchTemplateService;
+
+  @MockitoBean
   @Qualifier("ownerShipTypeService")
   private OwnershipTypeService ownershipTypeService;
 
@@ -415,6 +419,7 @@ public class GraphQLEngineFactoryTest extends AbstractTestNGSpringContextTests {
     setField(factoryWithAnalytics, "inviteTokenService", inviteTokenService);
     setField(factoryWithAnalytics, "postService", postService);
     setField(factoryWithAnalytics, "viewService", viewService);
+    setField(factoryWithAnalytics, "searchTemplateService", searchTemplateService);
     setField(factoryWithAnalytics, "ownershipTypeService", ownershipTypeService);
     setField(factoryWithAnalytics, "settingsService", settingsService);
     setField(factoryWithAnalytics, "lineageService", lineageService);
@@ -475,6 +480,7 @@ public class GraphQLEngineFactoryTest extends AbstractTestNGSpringContextTests {
     assertNotNull(inviteTokenService);
     assertNotNull(postService);
     assertNotNull(viewService);
+    assertNotNull(searchTemplateService);
     assertNotNull(ownershipTypeService);
     assertNotNull(settingsService);
     assertNotNull(lineageService);

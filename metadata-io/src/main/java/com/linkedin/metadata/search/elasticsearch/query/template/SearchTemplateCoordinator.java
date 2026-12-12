@@ -33,6 +33,7 @@ import com.linkedin.search.template.SearchTemplateLadder;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import io.datahubproject.metadata.context.SearchTemplateRuntime;
+import io.datahubproject.metadata.exception.ActorAccessException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -128,9 +129,13 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
   }
 
   public boolean active() {
-    SearchTemplateConfiguration templates = templates(elasticSearchConfiguration);
-    return templates.isEnabled()
-        && EntitySearchIndexResolver.shouldReadV3(elasticSearchConfiguration.getEntityIndex());
+    return active(elasticSearchConfiguration);
+  }
+
+  /** The feature switch for a configuration, for callers that have no coordinator. */
+  public static boolean active(@Nonnull ElasticSearchConfiguration configuration) {
+    return templates(configuration).isEnabled()
+        && EntitySearchIndexResolver.shouldReadV3(configuration.getEntityIndex());
   }
 
   /**
@@ -193,6 +198,9 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       lastShadowDsl = preview.queryDsl();
       SearchTemplateMetrics.shadow(
           opContext, preview.resolvedUrn(), opContext.getSearchContext().getSearchSurface());
+    } catch (ActorAccessException e) {
+      // The caller may not read the template it named; the search is served without it
+      lastShadowDsl = null;
     } catch (RuntimeException e) {
       lastShadowDsl = null;
       log.warn("Search template shadow render failed", e);
