@@ -116,7 +116,7 @@ public class LineageApiImpl implements LineageApi {
     try {
       proposals =
           new RunEventMapper()
-              .map(openlineageRunEvent, this._mappingConfig)
+              .map(openlineageRunEvent, this._mappingConfig.forRequest())
               .collect(Collectors.toList());
     } catch (IllegalArgumentException e) {
       throw rejectUnconvertible(
