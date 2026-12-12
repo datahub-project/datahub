@@ -9,6 +9,7 @@ import io.datahubproject.openlineage.dataset.PathSpec;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -57,7 +58,7 @@ public class OpenLineageServletConfig {
     String platformInstance = properties.getPlatformInstance();
     if (platformInstance == null && properties.getEnv() != null && !properties.getEnv().isEmpty()) {
       // Default: use env as the DataFlow cluster
-      platformInstance = properties.getEnv().toLowerCase();
+      platformInstance = properties.getEnv().toLowerCase(Locale.ROOT);
       log.debug(
           "Using env '{}' as DataFlow cluster (platformInstance not specified)", platformInstance);
     }
@@ -130,7 +131,7 @@ public class OpenLineageServletConfig {
       return Optional.empty();
     }
     try {
-      return Optional.of(FabricType.valueOf(spec.getEnv().trim().toUpperCase()).name());
+      return Optional.of(FabricType.valueOf(spec.getEnv().trim().toUpperCase(Locale.ROOT)).name());
     } catch (IllegalArgumentException e) {
       log.warn(
           "Invalid env '{}' for OpenLineage path spec '{}' on platform '{}'; falling back to the"
@@ -158,7 +159,7 @@ public class OpenLineageServletConfig {
           Optional<FabricType> env = Optional.empty();
           if (connection.getEnv() != null && !connection.getEnv().isEmpty()) {
             try {
-              env = Optional.of(FabricType.valueOf(connection.getEnv().toUpperCase()));
+              env = Optional.of(FabricType.valueOf(connection.getEnv().toUpperCase(Locale.ROOT)));
             } catch (IllegalArgumentException e) {
               log.warn(
                   "Invalid env '{}' for OpenLineage connection '{}'; falling back to the global env.",

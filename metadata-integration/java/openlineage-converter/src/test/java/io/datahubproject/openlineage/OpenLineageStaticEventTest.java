@@ -5,6 +5,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.FabricType;
+import com.linkedin.common.TimeStamp;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datajob.DataFlowInfo;
 import com.linkedin.datajob.DataJobInfo;
@@ -164,9 +165,14 @@ public class OpenLineageStaticEventTest {
             .setName("my_job")
             .setType(DataJobInfo.Type.create("airflow"))
             .setDescription("Described by a run")
+            .setCreated(new TimeStamp().setTime(1_700_000_000_000L))
             .setCustomProperties(new StringMap(Map.of("startTime", "2024-03-01T09:00:00Z")));
     DataJobInfo patchedJob = jobTemplate.applyPatch(existingJob, toJsonPatch(jobInfo));
     assertEquals(patchedJob.getDescription(), "Described by a run");
+    assertEquals(
+        patchedJob.getCreated().getTime(),
+        Long.valueOf(1_700_000_000_000L),
+        "a JobEvent's eventTime is not the job's creation time");
     assertEquals(patchedJob.getCustomProperties().get("startTime"), "2024-03-01T09:00:00Z");
 
     DataJobInfo createdJob = jobTemplate.applyPatch(jobTemplate.getDefault(), toJsonPatch(jobInfo));

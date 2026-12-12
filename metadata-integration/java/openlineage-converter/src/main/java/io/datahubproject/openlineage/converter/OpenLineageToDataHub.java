@@ -314,7 +314,7 @@ public class OpenLineageToDataHub {
     // The symlink override is derived from the raw symlink namespace, which skips that lowercasing,
     // so normalize here to keep both paths consistent (matters for mixed-case hosts, e.g. Hive).
     if (connectionKey != null && mappingConfig.isLowerCaseDatasetUrns()) {
-      connectionKey = connectionKey.toLowerCase();
+      connectionKey = connectionKey.toLowerCase(Locale.ROOT);
     }
     // Resolve the per-connection detail once; both platform_instance and env key off it.
     ConnectionInstanceDetail connectionDetail =
@@ -1234,7 +1234,7 @@ public class OpenLineageToDataHub {
       return exact;
     }
     return connections.entrySet().stream()
-        .filter(entry -> entry.getKey().toLowerCase().equals(key))
+        .filter(entry -> entry.getKey().toLowerCase(Locale.ROOT).equals(key))
         .map(Map.Entry::getValue)
         .findFirst()
         .orElse(null);
@@ -2603,9 +2603,9 @@ public class OpenLineageToDataHub {
     if (description != null) {
       jobInfo.setDescription(description);
     }
-    if (event.getEventTime() != null) {
-      jobInfo.setCreated(new TimeStamp().setTime(event.getEventTime().toInstant().toEpochMilli()));
-    }
+    // No created time: a JobEvent is sent whenever the job definition is (re)declared, so its
+    // eventTime is not when the job was created, and patching it would move that time forward on
+    // every event.
     datahubJob.setJobInfo(jobInfo);
     datahubJob.setJobUrn(new DataJobUrn(dataFlowUrn, jobNames.urnName));
 
