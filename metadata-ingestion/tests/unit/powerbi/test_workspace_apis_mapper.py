@@ -16,6 +16,7 @@ from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     create_dataplatform_instance_resolver,
 )
 from datahub.ingestion.source.powerbi.m_query.data_classes import (
+    DataflowReference,
     DataPlatformTable,
     Lineage,
 )
@@ -1174,6 +1175,30 @@ def test_model_internal_lineage_withheld_when_m_source_unresolved() -> None:
 
     assert _lineage_aspect(mcps) is None
     assert mapper._Mapper__reporter.model_internal_lineage_withheld == 1  # type: ignore[attr-defined]
+
+
+def test_model_internal_lineage_withheld_when_dataflow_reference_unresolved() -> None:
+    """A dataflow reference with no ingested dataflow (the default, without
+    extract_dataflows) produces no edge, so the M source resolved to nothing
+    and the stored external lineage must not be replaced."""
+    mapper = _mapper()
+    _, orders = _fact_with_measure()
+    unresolved = Lineage(
+        upstreams=[],
+        column_lineage=[],
+        dataflow_references=[
+            DataflowReference(workspace_id="ws-1", dataflow_id="df-1", entity="Orders")
+        ],
+    )
+    with patch(
+        "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
+        return_value=[unresolved],
+    ):
+        mcps = mapper.extract_lineage(orders, _urn(mapper, orders), _workspace())
+
+    assert _lineage_aspect(mcps) is None
+    assert mapper._Mapper__reporter.model_internal_lineage_withheld == 1  # type: ignore[attr-defined]
+    assert mapper._Mapper__reporter.dataflow_references_not_ingested == 1  # type: ignore[attr-defined]
 
 
 def test_lineage_withheld_when_model_definition_fetch_failed() -> None:
