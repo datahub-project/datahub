@@ -12,6 +12,7 @@ from typing import (
     Set,
     Tuple,
     Type,
+    TypeVar,
     Union,
     cast,
 )
@@ -1829,6 +1830,67 @@ def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
     ]
     assert len(unmapped) == 1
     assert len(unmapped[0].context) == 2
+
+
+AspectT = TypeVar("AspectT", bound=models._Aspect)
+
+
+def _aspect_of(
+    wus: List[MetadataWorkUnit], urn: str, aspect_type: Type[AspectT]
+) -> AspectT:
+    aspects = [
+        aspect
+        for wu in wus
+        if wu.get_urn() == urn
+        for aspect in [wu.get_aspect_of_type(aspect_type)]
+        if aspect is not None
+    ]
+    assert len(aspects) == 1
+    return aspects[0]
+
+
+def test_database_resource_link_marked_as_shared_copy() -> None:
+    _, _, wus = _ingest_database_resource_link(OWNER_CATALOG_MAPPING)
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.resource-link-test-database.transactions,PROD)"
+    )
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert custom_properties["shared_copy_origin_urn"] == OWNER_TABLE_URN
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+    assert custom_properties["shared_copy_origin_database"] == "test-database"
+    assert custom_properties["shared_copy_origin_table"] == "transactions"
+
+
+def test_resource_link_with_unmapped_owner_omits_target_urn() -> None:
+    # The owner resolves to the link's own URN, so pointing at it would be a self-link; the raw
+    # identifiers still say which catalog the table is shared from.
+    databases_response = copy.deepcopy(get_databases_response_with_resource_link)
+    databases_response["DatabaseList"][0]["Name"] = "test-database"
+    _, _, wus = _ingest_database_resource_link(
+        {}, databases_response=databases_response
+    )
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert "shared_copy_origin_urn" not in custom_properties
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
 
 
 def test_database_resource_link_same_name_mapped_owner_does_not_overwrite_owner() -> (

@@ -1,0 +1,29 @@
+import { CustomPropertiesEntry, Maybe } from '@types';
+
+// Written by ingestion on a shared copy of a dataset (e.g. a Glue / Lake Formation resource link)
+// to name the origin dataset it points at. The origin itself carries none of them.
+export const SHARED_COPY_ORIGIN_URN_KEY = 'shared_copy_origin_urn';
+export const SHARED_COPY_ORIGIN_ACCOUNT_KEY = 'shared_copy_origin_account';
+export const SHARED_COPY_ORIGIN_DATABASE_KEY = 'shared_copy_origin_database';
+export const SHARED_COPY_ORIGIN_TABLE_KEY = 'shared_copy_origin_table';
+
+export type SharedCopyOrigin = {
+    urn?: string;
+    account?: string;
+    name?: string;
+};
+
+export function getSharedCopyOrigin(customProperties?: Maybe<CustomPropertiesEntry[]>): SharedCopyOrigin | undefined {
+    const getValue = (key: string) => customProperties?.find((entry) => entry.key === key)?.value || undefined;
+
+    const urn = getValue(SHARED_COPY_ORIGIN_URN_KEY);
+    const account = getValue(SHARED_COPY_ORIGIN_ACCOUNT_KEY);
+    if (!urn && !account) {
+        return undefined;
+    }
+
+    const database = getValue(SHARED_COPY_ORIGIN_DATABASE_KEY);
+    const table = getValue(SHARED_COPY_ORIGIN_TABLE_KEY);
+    const name = database && table ? `${database}.${table}` : table;
+    return { urn, account, name };
+}

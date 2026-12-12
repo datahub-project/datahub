@@ -336,7 +336,12 @@
     "aspectName": "datasetProperties",
     "aspect": {
         "json": {
-            "customProperties": {},
+            "customProperties": {
+                "shared_copy_origin_account": "432143214321",
+                "shared_copy_origin_database": "test-database",
+                "shared_copy_origin_table": "transactions",
+                "shared_copy_origin_urn": "urn:li:dataset:(urn:li:dataPlatform:glue,owner_domain.test-database.transactions,PROD)"
+            },
             "name": "shared-transactions",
             "qualifiedName": "arn:aws:glue:us-east-1:123412341234:table/mixed-database/shared-transactions",
             "created": {
@@ -506,7 +511,8 @@
     "aspect": {
         "json": {
             "typeNames": [
-                "Table"
+                "Table",
+                "Shared Copy"
             ]
         }
     },

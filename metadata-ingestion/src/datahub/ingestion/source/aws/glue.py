@@ -193,6 +193,14 @@ DATAHUB_SYSTEM_ACTOR = "urn:li:corpuser:__datahub_system"
 # DataHub UI, which leaves the association without attribution).
 LAKE_FORMATION_TAG_ORIGIN = "lake-formation"
 
+# Custom properties naming the shared table a Lake Formation resource link points at, so the UI
+# can tell a shared copy from its origin and link back to it.
+SHARED_COPY_ORIGIN_URN_PROP = "shared_copy_origin_urn"
+SHARED_COPY_ORIGIN_ACCOUNT_PROP = "shared_copy_origin_account"
+SHARED_COPY_ORIGIN_DATABASE_PROP = "shared_copy_origin_database"
+SHARED_COPY_ORIGIN_TABLE_PROP = "shared_copy_origin_table"
+SHARED_COPY_ORIGIN_REGION_PROP = "shared_copy_origin_region"
+
 # Structural shape of a Glue catalog ARN authority: arn:{partition}:glue:{region}:{account}. The
 # partition/region agreement is validated separately (check_catalog_arn_keys) against botocore's
 # authoritative partition data, so the shape here only pins the segments and the 12-digit account.
@@ -1143,6 +1151,32 @@ class GlueSource(StatefulIngestionSourceBase):
             return None
 
         return owner_urn
+
+    @staticmethod
+    def _resource_link_properties(
+        table: Dict, owner_urn: Optional[str]
+    ) -> Dict[str, str]:
+        """Custom properties identifying the shared table a resource link points at.
+
+        The raw TargetTable identifiers are always written; the owner URN only when it resolves to
+        a dataset other than the link itself (see ``_resource_link_upstream_urn``).
+        """
+        target = table.get("TargetTable")
+        if not target:
+            return {}
+        props = {
+            prop: str(target[field])
+            for prop, field in (
+                (SHARED_COPY_ORIGIN_ACCOUNT_PROP, "CatalogId"),
+                (SHARED_COPY_ORIGIN_DATABASE_PROP, "DatabaseName"),
+                (SHARED_COPY_ORIGIN_TABLE_PROP, "Name"),
+                (SHARED_COPY_ORIGIN_REGION_PROP, "Region"),
+            )
+            if target.get(field)
+        }
+        if owner_urn is not None:
+            props[SHARED_COPY_ORIGIN_URN_PROP] = owner_urn
+        return props
 
     def _resource_link_schema(
         self, table: Dict, dataset_urn: str, table_name: str
@@ -2665,11 +2699,16 @@ class GlueSource(StatefulIngestionSourceBase):
 
         is_view = table.get("TableType") == self._VIRTUAL_VIEW_TABLE_TYPE
 
+        type_names: List[str] = [
+            DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE
+        ]
+        if "TargetTable" in table:
+            # Appended so the UI keeps showing Table/View as the entity's type; the "Shared copy"
+            # badge already marks the link, and this subtype makes it filterable in search.
+            type_names.append(DatasetSubTypes.SHARED_COPY)
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
-            aspect=SubTypes(
-                typeNames=[DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE]
-            ),
+            aspect=SubTypes(typeNames=type_names),
         ).as_workunit()
 
         if is_view:
@@ -2819,6 +2858,9 @@ class GlueSource(StatefulIngestionSourceBase):
         )
 
         dataset_properties = self._get_dataset_properties(table)
+        dataset_properties.customProperties.update(
+            self._resource_link_properties(table, resource_link_owner_urn)
+        )
         aspects: List[_Aspect] = [Status(removed=False), dataset_properties]
 
         # Add operations if available

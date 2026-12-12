@@ -24,6 +24,7 @@ import ContextPath from '@app/previewV2/ContextPath';
 import HealthIcon from '@app/previewV2/HealthIcon';
 import NotesIcon from '@app/previewV2/NotesIcon';
 import { useGenerateDomainColorFromPalette } from '@app/sharedV2/colors/colorUtils';
+import SharedFromBadge from '@app/sharedV2/sharedCopy/SharedFromBadge';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { DataPlatform, DisplayProperties, Domain, EntityType, Post } from '@types';
@@ -258,6 +259,7 @@ export const DefaultEntityHeader = ({
                                             versionProperties={entityData?.versionProperties ?? undefined}
                                             showPopover
                                         />
+                                        <SharedFromBadge customProperties={entityData?.customProperties} />
                                     </TitleRow>
                                     <HeaderRow>
                                         <ContextPath
