@@ -24,10 +24,12 @@ from urllib.parse import urlencode
 import defusedxml.ElementTree
 import requests
 from defusedxml.common import DefusedXmlException
+from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from datahub.ingestion.source.informatica.config import (
+    ACTIVITY_LOG_PAGE_SIZE,
     DEFAULT_LOGIN_TIMEOUT_SECS,
     DEFAULT_SESSION_VALIDATION_TIMEOUT_SECS,
     InformaticaSourceConfig,
@@ -35,6 +37,7 @@ from datahub.ingestion.source.informatica.config import (
 from datahub.ingestion.source.informatica.models import (
     ExportJobState,
     ExportJobStatus,
+    IdmcActivityLogEntry,
     IdmcConnection,
     IdmcMapping,
     IdmcMappingTask,
@@ -488,6 +491,65 @@ class InformaticaClient:
             extra="v2-connections",
         )
         return connections
+
+    def iter_activity_log(self) -> Iterator[IdmcActivityLogEntry]:
+        """Page through completed jobs in the activity log.
+
+        The API has no time filter and does not document its sort order, so
+        every page is read and the caller filters by time. Rows already seen
+        are skipped, since jobs that finish during the scan shift the pages.
+        """
+        offset = 0
+        seen_log_ids: Set[str] = set()
+        while True:
+            data = self._get_v2(
+                "/api/v2/activity/activityLog",
+                params={"offset": offset, "rowLimit": ACTIVITY_LOG_PAGE_SIZE},
+            )
+            if not isinstance(data, list):
+                raise InformaticaApiError(
+                    f"activityLog returned {type(data).__name__}, expected a list "
+                    f"(offset={offset}): {str(data)[:200]!r}"
+                )
+            entries: List[IdmcActivityLogEntry] = []
+            repeated = 0
+            for row in data:
+                if not isinstance(row, dict):
+                    self.report.execution_runs_invalid.append(
+                        f"non-object activity log row at offset {offset}"
+                    )
+                    continue
+                try:
+                    entry = IdmcActivityLogEntry.from_api_response(row)
+                except ValidationError as e:
+                    self.report.execution_runs_invalid.append(
+                        f"log={row.get('id')!r}: {e.error_count()} invalid field(s)"
+                    )
+                    continue
+                if entry.log_id and entry.log_id in seen_log_ids:
+                    repeated += 1
+                    continue
+                if entry.log_id:
+                    seen_log_ids.add(entry.log_id)
+                entries.append(entry)
+            self.report.report_api_response(
+                method="GET",
+                url=f"{self._base_url}/api/v2/activity/activityLog?offset={offset}",
+                status=200,
+                item_count=len(entries),
+                extra="v2-activity-log",
+            )
+            yield from entries
+            if len(data) < ACTIVITY_LOG_PAGE_SIZE:
+                return
+            if repeated == len(data):
+                # A full page of rows already seen: the API is not honouring
+                # offset, and paging would never end.
+                raise InformaticaApiError(
+                    f"activityLog returned a full page of rows already read at "
+                    f"offset={offset}; stopping"
+                )
+            offset += len(data)
 
     def list_mapping_tasks(self) -> Iterator[IdmcMappingTask]:
         """Iterate mapping tasks via the v3 objects API (type=MTT).

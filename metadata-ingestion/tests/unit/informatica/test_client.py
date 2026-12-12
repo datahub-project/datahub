@@ -1,6 +1,7 @@
 import io
 import json
 import zipfile
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator, List
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +18,7 @@ from datahub.ingestion.source.informatica.client import (
 )
 from datahub.ingestion.source.informatica.config import InformaticaSourceConfig
 from datahub.ingestion.source.informatica.models import (
+    ActivityRunState,
     ExportJobState,
     InformaticaApiError,
     InformaticaLoginError,
@@ -582,6 +584,7 @@ class TestListMappingTasksEnrichment:
         assert len(tasks) == 1
         mt = tasks[0]
         assert mt.v2_id == "mt-guid-1"  # v3 id comes through from_idmc_object
+        assert mt.task_id == "v2-task-1"
         assert mt.mapping_id == "m-1"
         assert mt.mapping_name == "copy_mapping"
         assert mt.connection_id == "c-1"
@@ -627,6 +630,146 @@ class TestListMappingTasksEnrichment:
             "enrich IDMC mapping task" in (w.title or "")
             for w in client.report.warnings
         )
+
+
+def _activity_row(task_id: str, run_id: int, **extra: Any) -> Dict[str, Any]:
+    return {
+        "id": f"log-{task_id}-{run_id}",
+        "type": "MTT",
+        "objectId": task_id,
+        "objectName": f"task-{task_id}",
+        "runId": run_id,
+        "startTimeUtc": "2026-12-10T17:30:30.000Z",
+        "endTimeUtc": "2026-12-10T17:32:30.000Z",
+        "state": 1,
+        **extra,
+    }
+
+
+class TestIterActivityLog:
+    @pytest.fixture(autouse=True)
+    def _session(self, client):
+        client._session_id = "s"
+        client._base_url = "https://pod/saas"
+        client._session_last_validated_at = 1e12
+
+    def test_pages_until_short_page(self, client):
+        pages = [
+            _build_response(200, [_activity_row("t1", 1), _activity_row("t1", 2)]),
+            _build_response(200, [_activity_row("t2", 1)]),
+        ]
+        with (
+            patch(
+                "datahub.ingestion.source.informatica.client.ACTIVITY_LOG_PAGE_SIZE", 2
+            ),
+            patch.object(client._session, "request", side_effect=pages) as req,
+        ):
+            entries = list(client.iter_activity_log())
+
+        assert [(e.task_id, e.run_id) for e in entries] == [
+            ("t1", "1"),
+            ("t1", "2"),
+            ("t2", "1"),
+        ]
+        assert [c.kwargs["params"] for c in req.call_args_list] == [
+            {"offset": 0, "rowLimit": 2},
+            {"offset": 2, "rowLimit": 2},
+        ]
+
+    def test_rows_shifted_onto_the_next_page_are_read_once(self, client):
+        pages = [
+            _build_response(200, [_activity_row("t1", 1), _activity_row("t1", 2)]),
+            _build_response(200, [_activity_row("t1", 2)]),
+        ]
+        with (
+            patch(
+                "datahub.ingestion.source.informatica.client.ACTIVITY_LOG_PAGE_SIZE", 2
+            ),
+            patch.object(client._session, "request", side_effect=pages),
+        ):
+            entries = list(client.iter_activity_log())
+        assert [e.run_id for e in entries] == ["1", "2"]
+
+    def test_full_page_of_repeated_rows_stops_paging(self, client):
+        page = [_activity_row("t1", 1), _activity_row("t1", 2)]
+        with (
+            patch(
+                "datahub.ingestion.source.informatica.client.ACTIVITY_LOG_PAGE_SIZE", 2
+            ),
+            patch.object(
+                client._session,
+                "request",
+                side_effect=[_build_response(200, page), _build_response(200, page)],
+            ),
+            pytest.raises(InformaticaApiError),
+        ):
+            list(client.iter_activity_log())
+
+    def test_non_list_response_raises(self, client):
+        with (
+            patch.object(
+                client._session,
+                "request",
+                return_value=_build_response(200, {"error": "unexpected"}),
+            ),
+            pytest.raises(InformaticaApiError),
+        ):
+            list(client.iter_activity_log())
+
+    def test_non_object_rows_are_reported(self, client):
+        with patch.object(
+            client._session,
+            "request",
+            return_value=_build_response(200, ["junk", _activity_row("t1", 1)]),
+        ):
+            entries = list(client.iter_activity_log())
+        assert len(entries) == 1
+        assert len(client.report.execution_runs_invalid) == 1
+
+    def test_parses_times_state_counts_and_failed_child_error(self, client):
+        row = _activity_row(
+            "t1",
+            12,
+            state=3,
+            startTimeUtc="2026-12-10T17:30:30",
+            failedTargetRows=200.0,
+            successTargetRows=0,
+            errorMsg=None,
+            entries=[
+                {"state": 1, "errorMsg": "No errors encountered.", "startedBy": "svc"},
+                {
+                    "state": 3,
+                    "errorMsg": "Target table has no keys specified.",
+                    "runContextType": "SCHEDULER",
+                },
+            ],
+        )
+        with patch.object(
+            client._session, "request", return_value=_build_response(200, [row])
+        ):
+            (entry,) = list(client.iter_activity_log())
+
+        assert entry.start_time == datetime(
+            2026, 12, 10, 17, 30, 30, tzinfo=timezone.utc
+        )
+        assert entry.state == ActivityRunState.FAILED
+        assert entry.failed_target_rows == 200
+        assert entry.success_target_rows == 0
+        assert entry.error_message == "Target table has no keys specified."
+        assert entry.started_by == "svc"
+        assert entry.run_context_type == "SCHEDULER"
+
+    def test_unknown_state_and_bad_time_keep_raw_values(self, client):
+        row = _activity_row("t1", 1, state=9, startTimeUtc="not-a-time")
+        with patch.object(
+            client._session, "request", return_value=_build_response(200, [row])
+        ):
+            (entry,) = list(client.iter_activity_log())
+        assert entry.state == ActivityRunState.UNKNOWN
+        assert entry.raw_state == "9"
+        assert entry.start_time is None
+        assert entry.raw_start_time == "not-a-time"
+        assert not entry.is_complete()
 
 
 class TestExtractLineage:
