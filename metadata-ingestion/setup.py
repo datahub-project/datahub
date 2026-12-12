@@ -817,6 +817,7 @@ plugins: Dict[str, Set[str]] = {
     },
     "datahub-debug": {"dnspython==2.7.0", "requests<3.0.0"},
     "datahub-gc": set(),
+    "datahub-lineage-ghosts": set(),
     "datahub-documents": unstructured_lib,
     # Optional add-on: embed documents in-process with ONNX instead of a cloud
     # provider, matching the GMS built-in query-side provider. Install alongside
@@ -1316,6 +1317,7 @@ entry_points = {
         "looker = datahub.ingestion.source.looker.looker_source:LookerDashboardSource",
         "lookml = datahub.ingestion.source.looker.lookml_source:LookMLSource",
         "datahub-gc = datahub.ingestion.source.gc.datahub_gc:DataHubGcSource",
+        "datahub-lineage-ghosts = datahub.ingestion.source.lineage_ghosts.lineage_ghosts:LineageGhostsSource",
         "datahub-debug = datahub.ingestion.source.debug.datahub_debug:DataHubDebugSource",
         "datahub-documents = datahub.ingestion.source.datahub_documents.datahub_documents_source:DataHubDocumentsSource",
         "datahub-apply = datahub.ingestion.source.apply.datahub_apply:DataHubApplySource",
