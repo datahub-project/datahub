@@ -32,17 +32,39 @@ Include the OpenLineage message in the request body in JSON format.
 
 The endpoint responds with:
 
-| Status | Meaning                                                                                   |
-| ------ | ----------------------------------------------------------------------------------------- |
-| `201`  | The event was accepted for ingestion                                                      |
-| `400`  | The payload is not a well-formed OpenLineage event                                        |
-| `403`  | The caller lacks privileges on one or more of the entities the event would write          |
-| `422`  | The event is well-formed but carries nothing DataHub can store (for example, no job name) |
-| `500`  | A server-side failure                                                                     |
+| Status | Meaning                                                                                                     |
+| ------ | ----------------------------------------------------------------------------------------------------------- |
+| `201`  | The event was accepted for ingestion                                                                        |
+| `400`  | The payload is not a well-formed OpenLineage event                                                          |
+| `403`  | The caller lacks privileges on one or more of the entities the event would write                            |
+| `422`  | The event is well-formed but DataHub cannot store it (for example, no job name, or it produced no metadata) |
+| `500`  | A server-side failure                                                                                       |
 
 `400`, `403` and `422` responses carry a JSON body of the form `{"error": "<reason>"}`. Producers
 should not retry them; a `500` is safe to retry. A caller without write access to these entity
 types gets `403` for an event that cannot be converted, not the conversion error.
+
+### Supported event types
+
+The endpoint accepts all three OpenLineage 2.0 event types:
+
+| Event          | Carries                           | What DataHub creates                                |
+| -------------- | --------------------------------- | --------------------------------------------------- |
+| `RunEvent`     | A run, its job, and dataset edges | DataFlow, DataJob, DataProcessInstance, lineage     |
+| `JobEvent`     | A job and dataset edges, no run   | DataFlow, DataJob, lineage — no DataProcessInstance |
+| `DatasetEvent` | A single dataset, no job or run   | Dataset aspects only                                |
+
+`JobEvent` and `DatasetEvent` are the spec's static-lineage path: a producer describing a job or a
+table it did not just execute or write. The event type comes from `schemaURL`; when a producer omits
+it, the event's shape decides — a `run` means a RunEvent, a top-level `dataset` means a DatasetEvent,
+otherwise a JobEvent.
+
+A `JobEvent` updates the job's and flow's names, type and `jobType` properties field by field, so it
+does not erase a description or properties a `RunEvent` already stored for the same job. A
+`DatasetEvent`'s facets are written even when `materialize-dataset` is `false`; that setting only
+controls whether a dataset entity is created as a side effect of lineage. A `DatasetEvent` with no
+facets and `materialize-dataset` off produces no metadata and gets a `422`. A `lifecycleStateChange`
+facet on a `DatasetEvent` is recorded as an `Operation`, as it is on a `RunEvent` output.
 
 ### What DataHub captures from an event
 
@@ -175,6 +197,42 @@ Values must be full domain URNs. A domain name such as `finance` cannot be resol
 skipped with a warning. The remaining valid domains are written as the entity's complete domain
 list, replacing any existing assignment — including one made in the UI. If no configured value
 parses at all, nothing is emitted, so a bad value cannot silently clear domains.
+
+##### Path specs and per-connection instances
+
+Two settings take structured values and so cannot be set through environment variables. `path-specs`
+is keyed by platform and nests a list of objects, which environment variable names cannot express;
+`connections` is keyed by an OpenLineage namespace authority containing `:` and `/`, which they
+cannot express either. Set both in `application.yml`:
+
+```yaml
+datahub:
+  openlineage:
+    # Per-platform path-to-URN rules for object-storage datasets.
+    path-specs:
+      s3:
+        - alias: events
+          platform: s3
+          platform-instance: my_s3
+          env: DEV # optional; case-insensitive, overrides env for datasets this spec matches
+          path-spec-list:
+            - "s3://my-bucket/{table}"
+    # Align URNs with what each platform's own connector stamps. Keys are OpenLineage namespace
+    # authorities: arn:aws:glue:{region}:{account}, snowflake://{account}, postgres://{host}:{port}.
+    connections:
+      "snowflake://my-account":
+        platform-instance: my_instance
+        env: PROD
+      "arn:aws:glue:us-east-1:111111111111":
+        platform-instance: my_glue_catalog
+```
+
+An invalid `env` on a path spec or connection is logged at startup and ignored, so those datasets
+use the global env.
+
+Without `connections`, a deployment spanning two accounts emits URNs for one of them and the lineage
+for the other dangles against datasets the platform's own connector ingested under a different
+instance.
 
 ##### Usage Examples
 

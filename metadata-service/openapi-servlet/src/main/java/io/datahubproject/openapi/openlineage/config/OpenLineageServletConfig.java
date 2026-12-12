@@ -4,8 +4,15 @@ import com.linkedin.common.FabricType;
 import com.linkedin.common.FabricTypeNames;
 import io.datahubproject.openapi.openlineage.mapping.RunEventMapper;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
+import io.datahubproject.openlineage.dataset.ConnectionInstanceDetail;
+import io.datahubproject.openlineage.dataset.PathSpec;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -51,7 +58,7 @@ public class OpenLineageServletConfig {
     String platformInstance = properties.getPlatformInstance();
     if (platformInstance == null && properties.getEnv() != null && !properties.getEnv().isEmpty()) {
       // Default: use env as the DataFlow cluster
-      platformInstance = properties.getEnv().toLowerCase();
+      platformInstance = properties.getEnv().toLowerCase(Locale.ROOT);
       log.debug(
           "Using env '{}' as DataFlow cluster (platformInstance not specified)", platformInstance);
     }
@@ -70,9 +77,103 @@ public class OpenLineageServletConfig {
             .env(env)
             .orchestrator(properties.getOrchestrator())
             .domains(properties.getDomains())
+            .pipelineName(properties.getPipelineName())
+            .pathSpecs(toPathSpecs(properties.getPathSpecs()))
+            .connectionInstanceMap(toConnectionInstanceMap(properties.getConnections()))
+            .lowerCaseDatasetUrns(properties.isLowerCaseDatasetUrns())
+            .hivePlatformAlias(properties.getHivePlatformAlias())
+            .disableSymlinkResolution(properties.isDisableSymlinkResolution())
+            .removeLegacyLineage(properties.isRemoveLegacyLineage())
+            .includeIndirectColumnLineage(properties.isIncludeIndirectColumnLineage())
+            .enhancedMergeIntoExtraction(properties.isEnhancedMergeIntoExtraction())
             .parentJobUrn(null)
             .build();
     log.info("Starting OpenLineage Endpoint with config: {}", datahubOpenlineageConfig);
     return RunEventMapper.MappingConfig.builder().datahubConfig(datahubOpenlineageConfig).build();
+  }
+
+  /**
+   * Translates the bound path-spec properties into the converter's {@code PathSpec}, which uses
+   * final fields and {@code Optional} and so cannot be bound directly.
+   */
+  private static Map<String, List<PathSpec>> toPathSpecs(
+      Map<String, List<DatahubOpenlineageProperties.PathSpecProperties>> configured) {
+    Map<String, List<PathSpec>> pathSpecs = new HashMap<>();
+    if (configured == null) {
+      return pathSpecs;
+    }
+    configured.forEach(
+        (platform, specs) ->
+            pathSpecs.put(
+                platform,
+                specs.stream()
+                    .map(
+                        spec ->
+                            PathSpec.builder()
+                                .alias(spec.getAlias())
+                                .platform(
+                                    spec.getPlatform() == null ? platform : spec.getPlatform())
+                                .pathSpecList(spec.getPathSpecList())
+                                .env(toPathSpecEnv(platform, spec))
+                                .platformInstance(Optional.ofNullable(spec.getPlatformInstance()))
+                                .build())
+                    .collect(Collectors.toList())));
+    return pathSpecs;
+  }
+
+  /**
+   * Normalizes a path spec's env to the {@link FabricType} name the converter matches, so a
+   * lower-case value works and an invalid one is reported once, at startup.
+   */
+  private static Optional<String> toPathSpecEnv(
+      String platform, DatahubOpenlineageProperties.PathSpecProperties spec) {
+    if (spec.getEnv() == null || spec.getEnv().trim().isEmpty()) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(FabricType.valueOf(spec.getEnv().trim().toUpperCase(Locale.ROOT)).name());
+    } catch (IllegalArgumentException e) {
+      log.warn(
+          "Invalid env '{}' for OpenLineage path spec '{}' on platform '{}'; falling back to the"
+              + " global env.",
+          spec.getEnv(),
+          spec.getAlias(),
+          platform);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Translates the bound connection properties into {@code ConnectionInstanceDetail}. {@code env}
+   * is parsed to a {@link FabricType} here so an invalid value is reported once, at startup, rather
+   * than being dropped silently for every dataset during URN construction.
+   */
+  private static Map<String, ConnectionInstanceDetail> toConnectionInstanceMap(
+      Map<String, DatahubOpenlineageProperties.ConnectionProperties> configured) {
+    Map<String, ConnectionInstanceDetail> connections = new HashMap<>();
+    if (configured == null) {
+      return connections;
+    }
+    configured.forEach(
+        (key, connection) -> {
+          Optional<FabricType> env = Optional.empty();
+          if (connection.getEnv() != null && !connection.getEnv().isEmpty()) {
+            try {
+              env = Optional.of(FabricType.valueOf(connection.getEnv().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException e) {
+              log.warn(
+                  "Invalid env '{}' for OpenLineage connection '{}'; falling back to the global env.",
+                  connection.getEnv(),
+                  key);
+            }
+          }
+          connections.put(
+              key,
+              ConnectionInstanceDetail.builder()
+                  .platformInstance(Optional.ofNullable(connection.getPlatformInstance()))
+                  .env(env)
+                  .build());
+        });
+    return connections;
   }
 }
