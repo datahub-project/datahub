@@ -111,13 +111,13 @@ public class LineageApiImpl implements LineageApi {
             deserialize(body, kind, new TypeReference<OpenLineage.DatasetEvent>() {});
         return ingest(
             firstMissingRequiredField(datasetEvent),
-            mapper -> mapper.map(datasetEvent, this._mappingConfig));
+            mapper -> mapper.map(datasetEvent, this._mappingConfig.forRequest()));
       case JOB:
         OpenLineage.JobEvent jobEvent =
             deserialize(body, kind, new TypeReference<OpenLineage.JobEvent>() {});
         return ingest(
             firstMissingRequiredField(jobEvent.getJob()),
-            mapper -> mapper.map(jobEvent, this._mappingConfig));
+            mapper -> mapper.map(jobEvent, this._mappingConfig.forRequest()));
       case RUN:
       default:
         OpenLineage.RunEvent runEvent;
@@ -178,7 +178,7 @@ public class LineageApiImpl implements LineageApi {
   public ResponseEntity<Void> postRunEventRaw(OpenLineage.RunEvent openlineageRunEvent) {
     return ingest(
         firstMissingRequiredField(openlineageRunEvent),
-        mapper -> mapper.map(openlineageRunEvent, this._mappingConfig));
+        mapper -> mapper.map(openlineageRunEvent, this._mappingConfig.forRequest()));
   }
 
   @Nullable

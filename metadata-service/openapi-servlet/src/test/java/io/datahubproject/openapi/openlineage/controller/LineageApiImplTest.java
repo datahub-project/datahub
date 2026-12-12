@@ -105,6 +105,17 @@ public class LineageApiImplTest {
   private static final String EVENT_WITH_EMPTY_JOB_NAME =
       SAMPLE_START_EVENT.replace("\"name\":\"my_job\"", "\"name\":\"\"");
 
+  /** Converts until the column lineage, whose field name cannot form a schemaField URN. */
+  private static final String EVENT_WITH_UNPARSEABLE_COLUMN =
+      SAMPLE_START_EVENT.replace(
+          "\"producer\"",
+          "\"outputs\":[{\"namespace\":\"postgres://my-host:5432\","
+              + "\"name\":\"my_db.my_schema.target\",\"facets\":{\"columnLineage\":{"
+              + "\"_producer\":\"https://example.com\",\"_schemaURL\":\"https://example.com\","
+              + "\"fields\":{\"col_(a\":{\"inputFields\":[{\"namespace\":\"postgres://my-host:5432\","
+              + "\"name\":\"my_db.my_schema.events\",\"field\":\"col_a\"}]}}}}}],"
+              + "\"producer\"");
+
   /** Deserializes, but the converter would dereference the missing run id. */
   private static final String EVENT_WITHOUT_RUN_ID =
       SAMPLE_START_EVENT.replace(
@@ -121,6 +132,7 @@ public class LineageApiImplTest {
       List.of(
           EVENT_WITH_EMPTY_JOB_NAME,
           EVENT_WITHOUT_RUN_ID,
+          EVENT_WITH_UNPARSEABLE_COLUMN,
           JOB_EVENT_WITHOUT_JOB_NAME,
           DATASET_EVENT_WITHOUT_DATASET_NAME);
 
