@@ -2646,6 +2646,7 @@ public class OpenLineageToDataHub {
     builder.tags(getDatasetTags(dataset));
     builder.ownership(getDatasetOwnership(dataset));
     builder.properties(getDatasetProperties(dataset));
+    builder.documentation(getDatasetDocumentation(dataset, event.getEventTime()));
     DatasetProfile profile = getDatasetProfile(dataset, event.getEventTime());
     if (profile != null) {
       builder.profile(profile);
