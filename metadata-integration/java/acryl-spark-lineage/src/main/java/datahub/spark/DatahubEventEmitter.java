@@ -384,6 +384,9 @@ public class DatahubEventEmitter extends EventEmitter {
               .setProperties(
                   mergeProperties(oldDataset.get().getProperties(), dataset.getProperties()));
         }
+        if (dataset.getDocumentation() != null) {
+          oldDataset.get().setDocumentation(dataset.getDocumentation());
+        }
       } else {
         // A copy, because the merges above mutate the entry: adding the stored dataset itself
         // would fold later events into the stored job, and each periodic coalesce would then
@@ -429,6 +432,7 @@ public class DatahubEventEmitter extends EventEmitter {
         .tags(dataset.getTags())
         .ownership(dataset.getOwnership())
         .properties(dataset.getProperties())
+        .documentation(dataset.getDocumentation())
         .build();
   }
 

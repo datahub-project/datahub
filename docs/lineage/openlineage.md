@@ -54,7 +54,8 @@ types gets `403` for an event that cannot be converted, not the conversion error
 | `outputStatistics`, `lifecycleStateChange`                        | Dataset `Operation` — row counts, operation type, write history                  |
 | `dataQualityMetrics`                                              | Dataset `DatasetProfile` — row count, size, per-column null and distinct counts  |
 | `tags`, `ownership` (dataset)                                     | Dataset `GlobalTags`, `Ownership`                                                |
-| `documentation`, `storage`, `datasetType`, `version`              | Dataset `DatasetProperties` custom properties (not the description)              |
+| `documentation`                                                   | Dataset `Documentation`, as an entry attributed to OpenLineage                   |
+| `storage`, `datasetType`, `version`                               | Dataset `DatasetProperties` custom properties                                    |
 | `tags`, `ownership` (job)                                         | DataJob `GlobalTags`, `Ownership`                                                |
 | `documentation` (job)                                             | DataJob description                                                              |
 | `jobType`                                                         | DataJob custom properties — `BATCH` vs `STREAMING`, and the emitting integration |

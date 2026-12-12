@@ -1,5 +1,6 @@
 package io.datahubproject.openlineage.dataset;
 
+import com.linkedin.common.DocumentationAssociation;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Operation;
 import com.linkedin.common.Ownership;
@@ -31,4 +32,5 @@ public class DatahubDataset {
   GlobalTags tags;
   Ownership ownership;
   DatasetProperties properties;
+  DocumentationAssociation documentation;
 }
