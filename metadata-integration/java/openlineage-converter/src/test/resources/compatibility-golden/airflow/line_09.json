@@ -1,0 +1,118 @@
+[ {
+  "entityType" : "dataFlow",
+  "entityUrn" : "urn:li:dataFlow:(airflow,dag,airflow)",
+  "aspectName" : "dataFlowInfo",
+  "changeType" : "UPSERT",
+  "aspect" : {
+    "customProperties" : {
+      "openlineageAdapterVersion" : "1.14.0",
+      "processingEngineVersion" : "3.0.0.dev0",
+      "processingEngine" : "Airflow"
+    },
+    "name" : "dag"
+  }
+}, {
+  "entityType" : "dataFlow",
+  "entityUrn" : "urn:li:dataFlow:(airflow,dag,airflow)",
+  "aspectName" : "status",
+  "changeType" : "UPSERT",
+  "aspect" : {
+    "removed" : false
+  }
+}, {
+  "entityType" : "dataJob",
+  "entityUrn" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag,airflow),dag)",
+  "aspectName" : "dataJobInfo",
+  "changeType" : "UPSERT",
+  "aspect" : {
+    "customProperties" : {
+      "processingType" : "BATCH",
+      "openlineageAdapterVersion" : "1.14.0",
+      "processingEngineVersion" : "3.0.0.dev0",
+      "integration" : "AIRFLOW",
+      "processingEngine" : "Airflow",
+      "jobType" : "DAG"
+    },
+    "created" : {
+      "time" : 1732626369256
+    },
+    "name" : "dag",
+    "flowUrn" : "urn:li:dataFlow:(airflow,dag,airflow)",
+    "type" : {
+      "string" : "airflow"
+    }
+  }
+}, {
+  "entityType" : "dataJob",
+  "entityUrn" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag,airflow),dag)",
+  "aspectName" : "status",
+  "changeType" : "UPSERT",
+  "aspect" : {
+    "removed" : false
+  }
+}, {
+  "entityType" : "dataJob",
+  "entityUrn" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag,airflow),dag)",
+  "aspectName" : "ownership",
+  "changeType" : "PATCH",
+  "aspect" : {
+    "arrayPrimaryKeys" : {
+      "owners" : [ "owner", "type", "typeUrn", "attribution␟source" ]
+    },
+    "patch" : [ {
+      "op" : "add",
+      "path" : "/owners/urn:li:corpuser:***/TECHNICAL_OWNER//",
+      "value" : {
+        "owner" : "urn:li:corpuser:***",
+        "type" : "TECHNICAL_OWNER",
+        "source" : {
+          "type" : "SERVICE"
+        }
+      }
+    } ]
+  }
+}, {
+  "entityType" : "dataProcessInstance",
+  "entityUrn" : "urn:li:dataProcessInstance:01936894-494e-7b5c-938a-7b0fcc5f8eb9",
+  "aspectName" : "dataProcessInstanceProperties",
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/name",
+    "value" : "01936894-494e-7b5c-938a-7b0fcc5f8eb9"
+  }, {
+    "op" : "add",
+    "path" : "/created",
+    "value" : {
+      "time" : 1732626369256,
+      "actor" : "urn:li:corpuser:datahub"
+    }
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalEndTime",
+    "value" : "2024-11-26T13:06:08.846147Z"
+  }, {
+    "op" : "add",
+    "path" : "/customProperties/nominalStartTime",
+    "value" : "2024-11-26T13:06:08.846147Z"
+  } ]
+}, {
+  "entityType" : "dataProcessInstance",
+  "entityUrn" : "urn:li:dataProcessInstance:01936894-494e-7b5c-938a-7b0fcc5f8eb9",
+  "aspectName" : "dataProcessInstanceRunEvent",
+  "changeType" : "UPSERT",
+  "aspect" : {
+    "timestampMillis" : 1732626369256,
+    "status" : "STARTED"
+  }
+}, {
+  "entityType" : "dataProcessInstance",
+  "entityUrn" : "urn:li:dataProcessInstance:01936894-494e-7b5c-938a-7b0fcc5f8eb9",
+  "aspectName" : "dataProcessInstanceRelationships",
+  "changeType" : "PATCH",
+  "aspect" : [ {
+    "op" : "add",
+    "path" : "/parentTemplate",
+    "value" : "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag,airflow),dag)"
+  } ]
+} ]
