@@ -2092,6 +2092,10 @@ class DBTModelPerformance:
     # (e.g. ``dbt compile``), so it says nothing about contracts.
     built_relation: bool = True
 
+    def __post_init__(self) -> None:
+        # dbt Core writes "success"/"error"; dbt v2 (Fusion) writes "Success"/"Error".
+        self.status = self.status.strip().lower()
+
     def is_success(self) -> bool:
         return self.status == "success"
 
