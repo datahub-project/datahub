@@ -90,7 +90,7 @@ publish:
 
 The deploy token needs privileges to publish evals and to set their owners. When one is missing, the deploy says which: it publishes the pages and skips the evals with a warning, or fails with exit code 3.
 
-To check a token before it deploys anything, run `ctx doctor`. It asks DataHub what the token can do for this repository (create and edit its pages, unpublish copies, publish evals) and lists any missing privilege and whom to grant it to. It writes nothing. `ctx init --set-secrets` runs the same check, and so does every deploy before it writes.
+To check a token before it deploys anything, run `ctx doctor`. It asks DataHub what the token can do for this repository (create and edit its pages, unpublish copies, publish evals) and lists any missing privilege and whom to grant it to. It writes nothing. `ctx init … --set-secrets` runs the same check, and so does every deploy before it writes.
 
 ## Git is the record
 

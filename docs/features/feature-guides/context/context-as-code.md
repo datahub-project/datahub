@@ -33,7 +33,7 @@ Git is the record. If a published page is changed directly in DataHub, the next 
 
 ## What works with open-source DataHub, and what Cloud adds
 
-Everything on this page works with open-source DataHub. DataHub Cloud adds a ready-made way to run evals, evals that DataHub runs on a schedule, and certification.
+Everything on this page works with open-source DataHub, except where marked. DataHub Cloud adds a ready-made way to run evals, evals that DataHub runs on a schedule, and certification.
 
 | What                                                                                                    | Works with                                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -56,7 +56,7 @@ Everything on this page works with open-source DataHub. DataHub Cloud adds a rea
 | **Routing**  | Where to go for something ("for customer decks, start here").                                                                |
 | **Eval**     | A real question and its reference query or reference answer. Evals are how `ctx test` knows whether a change helped or hurt. |
 
-Metrics are written in [Apache Ossie](https://ossie.apache.org/), either inline on the guide that explains them or in a semantic model file, and DataHub publishes them as Metrics in lineage next to the tables they read. Pages follow the open [Open Knowledge Format (OKF)](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf), so any tool can read them without `ctx`.
+Metrics are written in [Apache Ossie](https://ossie.apache.org/), either inline on the guide that explains them or in a semantic model file, and DataHub publishes them as Metrics in lineage next to the tables they read. Pages follow the open [Open Knowledge Format (OKF)](../../../standards/okf.md), so any tool can read them without `ctx`.
 
 A small example:
 
@@ -225,19 +225,19 @@ The starter pages are held back from DataHub until you write them; see [What dep
 
 With `--github owner/name`, `ctx init` creates the private repository and pushes it to `main`. It commits and pushes only the files it wrote: anything else in the folder stays uncommitted. When the repository already has commits that aren't init's, it pushes nothing and says what to push or open as a pull request. `--set-secrets` stores `DATAHUB_GMS_URL` and `DATAHUB_GMS_TOKEN` as repository secrets and, on DataHub Cloud, sets the variables that install `ctx` and its plugin from your instance in CI.
 
-**Give CI a service account's token.** `--set-secrets` stores whatever `DATAHUB_GMS_TOKEN` holds in your shell, and CI deploys as that token's user. Deploy certifies a page only when a person has verified it, and that person can't be the deploy token's user. If CI uses your token, your own verifications never count. Create a service account in DataHub (**Settings > Users & Groups > Service Accounts**; see [Service accounts](../service-accounts.md)), generate a token for it, and set `DATAHUB_GMS_TOKEN` to that token before you run `ctx init --set-secrets`. Give the service account the **Editor** role, plus what an admin grants under **Settings > Permissions > Policies**:
+**Give CI a service account's token.** `--set-secrets` stores whatever `DATAHUB_GMS_TOKEN` holds in your shell, and CI deploys as that token's user. Deploy certifies a page only when a person has verified it, and that person can't be the deploy token's user. If CI uses your token, your own verifications never count. Create a service account in DataHub (**Settings > Users & Groups > Service Accounts**; see [Service accounts](../service-accounts.md)), generate a token for it, and set `DATAHUB_GMS_TOKEN` to that token before you run `ctx init … --set-secrets`. Give the service account the **Editor** role, plus what an admin grants under **Settings > Permissions > Policies**:
 
 - a platform policy with **Manage Documents** (the Editor role alone can't create documents);
 - a metadata policy with **Edit Entity** on data jobs (each deploy records a checkpoint as one);
 - on DataHub Cloud, the privileges to publish evals and set their owners.
 
-`ctx init --set-secrets` and `ctx doctor` list any privilege the token still lacks. If you already stored your own, replace it (`gh` reads the token from the prompt, so it stays out of your shell history):
+`ctx init … --set-secrets` and `ctx doctor` list any privilege the token still lacks. If you already stored your own, replace it (`gh` reads the token from the prompt, so it stays out of your shell history):
 
 ```bash
 gh secret set DATAHUB_GMS_TOKEN --repo <org>/my-context
 ```
 
-`ctx init --set-secrets` and `ctx doctor` say which DataHub user the token is, and whether DataHub marks it as a service account (a service account made before DataHub added that mark may not have it).
+`ctx init … --set-secrets` and `ctx doctor` say which DataHub user the token is, and whether DataHub marks it as a service account (a service account made before DataHub added that mark may not have it).
 
 `--protect` turns on branch protection for `main`: pull requests must pass the `ctx-check` and `ctx-test` checks and get a review from code owners. If `main` already has a rule, `ctx init` only adds those checks and the code-owner review to it, and never removes or lowers anything. GitHub offers branch protection on private repositories only on paid plans (Pro, Team or Enterprise). If GitHub refuses, `ctx init` prints a warning with GitHub's reason, finishes setting up the repository, and lists what to set by hand under the repository's **Settings → Branches**.
 
@@ -269,7 +269,7 @@ sync:
 
 This link is how an agent working with a table finds the pages about it, so set it before your first publish. If your datasets use another environment than `PROD`, edit it here. Without `--table-platform`, `ctx init` writes this line commented out; uncomment it and set your platform. Each deploy checks that every linked table exists in DataHub (see [Linking tables](context-as-code-publishing.md#what-deploy-publishes)).
 
-Use a service account's token for CI, not your own: deploy never certifies a page stamped by the deploy token's own user. The token needs to create and edit documents and to manage evals, for `ctx deploy` and `ctx test`. On DataHub Cloud it also needs the **Certify** privilege on documents: `ctx init` writes `certification.requires: [human_verified]` in `ctx.yaml`, so deploy certifies the pages a person has verified (see [Draft, verified and certified pages](context-as-code-publishing.md#draft-verified-and-certified-pages)). `ctx doctor` checks each privilege once it matters: Certify once a page has a verified stamp to certify, and the eval privileges when the DataHub Cloud plugin is installed.
+On DataHub Cloud, the deploy token also needs the **Certify** privilege on documents: `ctx init` writes `certification.requires: [human_verified]` in `ctx.yaml`, so deploy certifies the pages a person has verified (see [Draft, verified and certified pages](context-as-code-publishing.md#draft-verified-and-certified-pages)). `ctx doctor` checks each privilege once it matters: Certify once a page has a verified stamp to certify, and the eval privileges when the DataHub Cloud plugin is installed.
 
 :::tip Make ctx test required once you trust it
 A `ctx test` run with evals takes several minutes, and early on it can come back inconclusive while your evals settle. You can remove `ctx-test` from the required checks under **Settings → Branches** at first, keep `ctx check` and the code-owner review required, and add it back later.
@@ -336,7 +336,7 @@ Then turn publishing on:
 
 Until the secrets are set, the dry run lists the pages from the repository alone and passes. `ctx doctor` and `ctx status` say when merges only preview.
 
-To publish once without changing the setting, run the **ctx deploy** workflow by hand with its `publish` input checked, or run `ctx deploy` yourself. Both publish whatever `deploy` says. Unchecked, a hand run of the workflow is a dry run. On a merge, the workflow runs `ctx deploy --on-merge`, which follows the setting.
+To publish once without changing the setting, run the **ctx deploy** workflow by hand with its `publish` input checked, or run `ctx deploy` yourself. Both publish regardless of the `deploy` setting. Unchecked, a hand run of the workflow is a dry run. On a merge, the workflow runs `ctx deploy --on-merge`, which follows the setting.
 
 **Repositories created by an earlier `ctx`** have no `deploy` setting. That means `merge`, so they keep publishing. `ctx upgrade` writes `deploy: merge` into `ctx.yaml` to make the setting visible.
 
@@ -348,7 +348,7 @@ Only `ctx deploy` may publish a context repository's pages. Don't also import th
 
 `ctx status` tells you where you are and what to run next.
 
-1. **Write.** `ctx new guide <name> --domain <domain> --covers table:<db.schema.table>` creates a page with valid frontmatter in the right folder. Other kinds: `table`, `policy`, `eval`, `decision`, `runbook`, `routing`, and `metric` and `semantic-model` (see [Metrics](#metrics)).
+1. **Write.** `ctx new guide <name> --domain <domain> --covers table:<db.schema.table>` creates a page with valid frontmatter in the right folder. Other kinds: `table`, `policy`, `eval`, `decision`, `runbook`, `routing`, `skill` (an agent skill, which deploy publishes to DataHub too), and `metric` and `semantic-model` (see [Metrics](#metrics)).
 2. **Check.** `ctx check` runs the static checks. `ctx check --fix` applies the safe fixes. `ctx explain <RULE>` says why a rule exists and how to fix it.
 3. **Test.** `ctx test --dry-run` lists the evals your change affects; `ctx test` runs the static tests and the evals locally, the same way CI does (`ctx test --static` for the static tests only).
 4. **Open a pull request.** CI checks and tests it, a code owner reviews it, and on merge it is published (once `deploy: merge` is set).
@@ -382,17 +382,21 @@ The commands an agent runs as it works (`ctx status`, `ctx check`, `ctx test`, `
 
 Ask in plain language, for example: "Add a rule to the MAU guide: bots now send events with `platform = 'bot'`; exclude them."
 
+## Telemetry
+
+`ctx` sends anonymous counts of how it's used and how it fails (no names, paths, URLs or content), so its maintainers can find and fix problems. It's on by default, in CI too, and says so the first time it runs. To turn it off, set `CTX_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1`. `ctx explain telemetry` lists exactly what is sent.
+
 ## Troubleshooting
 
-| You see                                               | What it means                                                                                                                                                                                                                                                                            |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domain:<d> (no DataHub domain ...)` under unresolved | The repository domain is not linked to a DataHub Domain. Create the Domain in DataHub (an admin), then run `ctx reconcile --write` and commit `.ctx/datahub.yaml`.                                                                                                                       |
-| `table reference(s) not linked to their datasets`     | `ctx.yaml` has no `sync.table_dataset_urn`. Pages publish, but agents looking at a table do not see them. Add it (see Step 2).                                                                                                                                                           |
-| `linked table(s) are not in DataHub`                  | The template names datasets DataHub doesn't have. Compare the URN shown with the dataset's URN in DataHub: platform, environment and case must match.                                                                                                                                    |
-| `this DataHub has no okfProperties aspect`            | Your DataHub is older than 1.10 (open source) or 2.4.4 (DataHub Cloud). Upgrade it, or set `okf: false` on the `datahub` target in `ctx.yaml`.                                                                                                                                           |
-| `401` from deploy                                     | DataHub did not accept the token. Check `DATAHUB_GMS_TOKEN`.                                                                                                                                                                                                                             |
-| `403` from deploy                                     | DataHub refused a write; the message names what. Documents need the **Manage Documents** privilege; the deploy's checkpoint needs **Edit Entity** on data jobs.                                                                                                                          |
-| `ctx test` says the evals were not run                | No eval harness is installed. On DataHub Cloud, install `ctx` with its plugin (see the [Cloud quickstart](context-as-code-quickstart-cloud.md)), and in CI run `ctx init --set-secrets` again. On open-source DataHub, install your own harness, or treat the static tests as the check. |
+| You see                                               | What it means                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `domain:<d> (no DataHub domain ...)` under unresolved | The repository domain is not linked to a DataHub Domain. Create the Domain in DataHub (an admin), then run `ctx reconcile --write` and commit `.ctx/datahub.yaml`.                                                                                                                                                  |
+| `table reference(s) not linked to their datasets`     | `ctx.yaml` has no `sync.table_dataset_urn`. Pages publish, but agents looking at a table do not see them. Add it (see Step 2).                                                                                                                                                                                      |
+| `linked table(s) are not in DataHub`                  | The template names datasets DataHub doesn't have. Compare the URN shown with the dataset's URN in DataHub: platform, environment and case must match.                                                                                                                                                               |
+| `this DataHub has no okfProperties aspect`            | Your DataHub is older than 1.10 (open source) or 2.4.4 (DataHub Cloud). Upgrade it, or set `okf: false` on the `datahub` target in `ctx.yaml`.                                                                                                                                                                      |
+| `401` from deploy                                     | DataHub did not accept the token. Check `DATAHUB_GMS_TOKEN`.                                                                                                                                                                                                                                                        |
+| `403` from deploy                                     | DataHub refused a write; the message names what. Documents need the **Manage Documents** privilege; the deploy's checkpoint needs **Edit Entity** on data jobs.                                                                                                                                                     |
+| `ctx test` says the evals were not run                | No eval harness is installed. On DataHub Cloud, install `ctx` with its plugin (see the [Cloud quickstart](context-as-code-quickstart-cloud.md)), and for CI run `ctx init . --github <owner>/<name> --set-secrets` again. On open-source DataHub, install your own harness, or treat the static tests as the check. |
 
 `ctx` exit codes: `0` success, `1` a finding (a check failed, an answer got worse, DataHub differs from the repository), `2` a usage error, `3` an environment problem (credentials, access, the plugin), `4` inconclusive (an eval gave no clear result, which is never a pass).
 

@@ -17,7 +17,7 @@ Using DataHub Cloud? See [Quickstart on DataHub Cloud](context-as-code-quickstar
 
 ## What you need
 
-- Python 3.11 or later, and [uv](https://docs.astral.sh/uv/) (or pipx).
+- [uv](https://docs.astral.sh/uv/), or Python 3.11 or later with pipx.
 - Docker, to run DataHub locally.
 - git.
 
@@ -138,13 +138,21 @@ Open `http://localhost:9002` and search for **Churn by segment**. The page is a 
 
 The page isn't in a DataHub domain yet: a new DataHub has none, and `ctx` never creates one. To put your pages in one, create a domain named **Revenue** in DataHub, then run `ctx reconcile --write`. It links the `revenue` folder to that domain in `.ctx/datahub.yaml`. Commit that file and run `ctx deploy` again.
 
-The page doesn't link to `db.s.accounts`, because that table isn't in your local DataHub. With real tables, deploy links each page to the tables it covers once `ctx.yaml` names their platform: run `ctx init` with `--table-platform <platform>`, such as `snowflake`, or see [Step 2](context-as-code.md#step-2-create-the-repository) of the full guide.
+The page doesn't link to `db.s.accounts`, because that table isn't in your local DataHub. With real tables, deploy links each page to the tables it covers once `ctx.yaml` names their platform: uncomment `table_dataset_urn` under `sync:` in `ctx.yaml` and set your platform, such as `snowflake`. See [Step 2](context-as-code.md#step-2-create-the-repository) of the full guide.
 
 Edit the page, commit, and run `ctx deploy` again: the document in DataHub follows the file.
 
 ## Next steps
 
-- **Share the repository.** One command pushes it to GitHub and sets up CI: `ctx init . --github <owner>/<name> --set-secrets --protect`. After that, every pull request is checked, and every merge previews what it would publish until you set `deploy: merge` (see [Step 4](context-as-code.md#step-4-publish-for-the-first-time)). See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
+- **Share the repository.** Push it to a new private GitHub repository, then let `ctx init` set up CI for it:
+
+  ```bash
+  gh repo create <owner>/<name> --private --source . --push
+  ctx init . --github <owner>/<name> --set-secrets --protect
+  ```
+
+  Because the repository is already on GitHub, `ctx init` writes no files: it stores the secrets and turns on branch protection. After that, every pull request is checked, and every merge previews what it would publish until you set `deploy: merge` (see [Step 4](context-as-code.md#step-4-publish-for-the-first-time)). See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
+
 - **Bring in what you have.** `ctx import` brings in Markdown guides and DataHub documents you already have. See [Step 3](context-as-code.md#step-3-bring-in-what-you-already-have).
 - **Use open standards.** Every page is an [OKF](../../../standards/okf.md) (Open Knowledge Format) file. `ctx standards add` turns on more: [Apache Ossie](../../../standards/apache-ossie.md) for metric definitions, [ODCS](../../../standards/odcs.md) for data contracts, and [RDF](../../../standards/rdf.md) for ontologies.
 - **Ask `ctx`.** `ctx status` says what to run next, and `ctx explain` says how `ctx` works.
