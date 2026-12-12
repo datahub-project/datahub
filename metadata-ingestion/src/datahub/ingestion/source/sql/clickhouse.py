@@ -242,6 +242,11 @@ class _QueryKey(NamedTuple):
     # Optional only to mirror ObservedQuery; _parse_query_log_row always sets it.
     query_hash: Optional[str]
     database: str
+    # Names that normalizeQuery replaces before hashing but the parser reads: a
+    # table named in a string literal (dictGet('db.dict', ...)) or an identifier
+    # with three or more digits (events_20240101). Empty where the caller does not
+    # set it.
+    hidden_names: Tuple[str, ...] = ()
 
 
 class _UsageKey(NamedTuple):
