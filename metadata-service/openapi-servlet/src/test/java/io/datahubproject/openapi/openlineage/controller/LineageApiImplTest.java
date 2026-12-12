@@ -425,6 +425,16 @@ public class LineageApiImplTest {
   }
 
   @Test
+  public void testBatchWhereNoEventConvertsReportsFailure() {
+    LineageBatchResult result = postBatch(batch(EVENT_WITH_EMPTY_JOB_NAME, EVENT_WITHOUT_RUN_ID));
+
+    assertEquals(result.getStatus(), LineageBatchResult.STATUS_FAILURE);
+    assertEquals(result.getSummary().getSuccessful(), 0);
+    assertEquals(result.getSummary().getFailed(), 2);
+    verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
+  }
+
+  @Test
   public void testBatchReportsAnUnconvertibleEventAndIngestsTheRest() {
     Set<String> expected = new HashSet<>(writtenAlone(SAMPLE_START_EVENT));
     expected.addAll(writtenAlone(SAMPLE_JOB_EVENT));

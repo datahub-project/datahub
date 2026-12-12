@@ -512,9 +512,10 @@
             "type": "string",
             "enum": [
               "success",
-              "partial_success"
+              "partial_success",
+              "failure"
             ],
-            "description": "success when every event was ingested."
+            "description": "success when every event was ingested, failure when none was, partial_success otherwise."
           },
           "summary": {
             "type": "object",

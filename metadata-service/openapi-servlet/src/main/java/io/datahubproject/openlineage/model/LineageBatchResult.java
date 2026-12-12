@@ -25,6 +25,7 @@ import lombok.Value;
 public class LineageBatchResult {
   public static final String STATUS_SUCCESS = "success";
   public static final String STATUS_PARTIAL_SUCCESS = "partial_success";
+  public static final String STATUS_FAILURE = "failure";
 
   String status;
   Summary summary;
@@ -50,8 +51,10 @@ public class LineageBatchResult {
               + " failed");
     }
     int retriable = (int) failedEvents.stream().filter(FailedEvent::isRetriable).count();
+    String status =
+        failed == 0 ? STATUS_SUCCESS : successful == 0 ? STATUS_FAILURE : STATUS_PARTIAL_SUCCESS;
     return new LineageBatchResult(
-        failed == 0 ? STATUS_SUCCESS : STATUS_PARTIAL_SUCCESS,
+        status,
         new Summary(received, successful, failed, retriable, failed - retriable),
         failedEvents);
   }
