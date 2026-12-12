@@ -2,7 +2,6 @@ import logging
 import threading
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
@@ -54,6 +53,7 @@ def test_concurrent_calls_stay_within_window() -> None:
     max_calls = 10
     period = 0.5
     total_calls = 40
+    workers = 4
     limiter = RateLimiter(max_calls=max_calls, period=period)
     arrivals: List[float] = []
 
@@ -68,9 +68,22 @@ def test_concurrent_calls_stay_within_window() -> None:
                 time.sleep(0.02)
                 arrivals.append(time.monotonic())
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for future in [pool.submit(call, i) for i in range(total_calls)]:
-            future.result()
+    def work(first: int) -> None:
+        for index in range(first, total_calls, workers):
+            call(index)
+
+    # Daemon threads and a bounded join: a slot that is never freed fails the
+    # test instead of hanging the run.
+    threads = [
+        threading.Thread(target=work, args=(first,), daemon=True)
+        for first in range(workers)
+    ]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + _PATIENCE_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    assert not any(thread.is_alive() for thread in threads)
 
     # Exact, no margin: a call's slot is held from its start to a period after
     # its end, so max_calls + 1 arrivals never fit inside one period.
