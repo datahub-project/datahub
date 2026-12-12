@@ -14,7 +14,7 @@ public class IndexLayoutResolverTest {
   @Test
   public void testUsageDataStreamResolvesToItsGenerations() throws Exception {
     StubCluster cluster = new StubCluster(SearchClientShim.SearchEngineType.ELASTICSEARCH_8);
-    cluster.on("GET", "/_alias/usage", new StubCluster.Reply(404, "{}"));
+    cluster.on("GET", "/usage/_alias/usage", new StubCluster.Reply(404, "{}"));
     cluster.on(
         "GET",
         "/_data_stream/usage",
@@ -34,7 +34,7 @@ public class IndexLayoutResolverTest {
     StubCluster cluster = new StubCluster(SearchClientShim.SearchEngineType.OPENSEARCH_2);
     cluster.on(
         "GET",
-        "/_alias/usage",
+        "/usage/_alias/usage",
         StubCluster.Reply.ok(
             "{\"usage-000002\":{\"aliases\":{\"usage\":{\"is_write_index\":true}}},"
                 + "\"usage-000001\":{\"aliases\":{\"usage\":{\"is_write_index\":false}}}}"));
@@ -56,7 +56,7 @@ public class IndexLayoutResolverTest {
     String alias = "tgt_datahub_usage_event";
     cluster.on(
         "GET",
-        "/_alias/" + alias,
+        "/" + alias + "/_alias/" + alias,
         StubCluster.Reply.ok(
             "{\"tgt_datahub_usage_event-000002\":{\"aliases\":{\"tgt_datahub_usage_event\":{}}},"
                 + "\"tgt_datahub_usage_event-000001\":{\"aliases\":{\"tgt_datahub_usage_event\":{}}},"
@@ -76,7 +76,7 @@ public class IndexLayoutResolverTest {
   @Test
   public void testLegacyConcreteUsageIndexAndMissingIndex() throws Exception {
     StubCluster cluster = new StubCluster(SearchClientShim.SearchEngineType.OPENSEARCH_2);
-    cluster.on("GET", "/_alias/usage", new StubCluster.Reply(404, "{}"));
+    cluster.on("GET", "/usage/_alias/usage", new StubCluster.Reply(404, "{}"));
     cluster.on("HEAD", "/usage", StubCluster.Reply.ok(""));
 
     SourceIndexSet set =

@@ -24,7 +24,7 @@ public class UsageStagingAdoptionTest {
     // never planned; the live staging index takes mirrored writes until the flip.
     target.on(
         "GET",
-        "/_alias/tgt_datahub_usage_event",
+        "/tgt_datahub_usage_event/_alias/tgt_datahub_usage_event",
         StubCluster.Reply.ok(
             "{\"tgt_datahub_usage_event-000001\":{\"aliases\":{\"tgt_datahub_usage_event\":{\"is_write_index\":true}}},"
                 + "\"tgt_datahub_usage_migration-000001\":{\"aliases\":{\"tgt_datahub_usage_event\":{\"is_write_index\":false}}}}"));

@@ -26,7 +26,7 @@ public class UsagePostFlipSweepTest {
     // history and is never swept.
     oldCluster.on(
         "GET",
-        "/_alias/tgt_datahub_usage_event",
+        "/tgt_datahub_usage_event/_alias/tgt_datahub_usage_event",
         StubCluster.Reply.ok(
             "{\"tgt_datahub_usage_event-000005\":{\"aliases\":{\"tgt_datahub_usage_event\":{\"is_write_index\":true}}},"
                 + "\"tgt_datahub_usage_event-000004\":{\"aliases\":{\"tgt_datahub_usage_event\":{}}},"
