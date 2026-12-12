@@ -142,6 +142,24 @@ class PartialRead(StrEnum):
     NOT_KEPT = "not_kept"
 
 
+class LastWriter(StrEnum):
+    KEPT = "kept"
+    NO_LONGER_STORES = "no_longer_stores"
+    # Its app is deleted or no longer ingested.
+    GONE = "gone"
+
+
+@dataclass
+class DatasetWriters:
+    # App -> its tables that store into the dataset this run, or that the last
+    # run saw storing into it and may still.
+    tables_by_app: Dict[str, Set[str]] = field(default_factory=dict)
+    # Tables the dataset's lineage graph no longer names but that are kept.
+    kept: Set[str] = field(default_factory=set)
+    # Tables of apps no longer read, whose edges are removed.
+    gone: Set[str] = field(default_factory=set)
+
+
 class GraphNamedApps(BaseModel):
     apps: Set[str]
     # Whether an app keeps the dataset from its last read, as this run could
