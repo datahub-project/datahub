@@ -11,9 +11,10 @@
                 "github_repo": "example-org/analytics",
                 "github_branch": "main",
                 "is_repo_root_document": "true",
+                "github_index_path": "index.md",
                 "import_source_id": "github.example-org.analytics._repo"
             },
-            "title": "analytics",
+            "title": "Analytics knowledge bundle",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://github.com/example-org/analytics/blob/main/",
@@ -23,7 +24,7 @@
                 "state": "PUBLISHED"
             },
             "contents": {
-                "text": ""
+                "text": "# Analytics knowledge bundle\n\n- [Monthly active users](guides/mau.md)\n"
             },
             "created": {
                 "time": 1767225600000,
@@ -73,9 +74,13 @@
                 "github_branch": "main",
                 "github_directory_path": "guides",
                 "is_folder_document": "true",
+                "github_index_path": "guides/index.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "github_blob_sha": "1986b57e80f8d4b05729d1a916a97a03f6edb7c2",
+                "source_content_hash": "84e588c06644053a45f9e77bd5604dedd1c537848533f8d030e147abb1df8015",
                 "import_source_id": "github.example-org.analytics.guides._dir"
             },
-            "title": "guides",
+            "title": "Guides",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://github.com/example-org/analytics/blob/main/guides",
@@ -85,7 +90,7 @@
                 "state": "PUBLISHED"
             },
             "contents": {
-                "text": ""
+                "text": "# Guides\n\n* [Monthly active users](mau.md) - How MAU is counted.\n"
             },
             "created": {
                 "time": 1767225600000,
@@ -151,7 +156,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 }
             ]
@@ -259,14 +264,83 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_file_path": "metrics.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "github.example-org.analytics.metrics",
+                "content_hash": "10756b9ad21592286bcba3bff27509d480adff7e4c85cafd08a791b207bd484b",
+                "source_content_hash": "c128153a867d079e29fc73e284de877e2f532fc6daa2a4aa4cce2bb85006eceb",
+                "extraction_algo_version": "2",
+                "github_blob_sha": "f1b021227a02182b5d1984dd52f475f90188451d"
+            },
+            "title": "Metrics",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/metrics.md",
+                "externalId": "metrics.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "# Metrics\n\nEngagement metrics for the analytics product.\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
         }
     },
     "systemMetadata": {
@@ -317,6 +391,72 @@
             },
             "parentDocument": {
                 "document": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Metric Group"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1",
+    "changeType": "UPSERT",
+    "aspectName": "okfProperties",
+    "aspect": {
+        "json": {
+            "bundle": {
+                "location": "https://github.com/example-org/analytics",
+                "rootPath": ".",
+                "okfVersion": "0.2"
+            },
+            "conceptId": "metrics",
+            "type": "Metric Group",
+            "description": "Product engagement metrics.",
+            "raw": "---\ntype: Metric Group\ntitle: Metrics\ndescription: Product engagement metrics.\n---\n",
+            "revision": {
+                "ref": "main",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "blobSha": "f1b021227a02182b5d1984dd52f475f90188451d"
             }
         }
     },
@@ -414,6 +554,28 @@
         "json": {
             "typeNames": [
                 "Guide"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "Analytics knowledge bundle",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                }
             ]
         }
     },
@@ -593,11 +755,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
@@ -705,11 +867,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
@@ -817,11 +979,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:github.example-org.analytics.guides._dir-fc9b09937d37e3c0"
                 }
             ]
@@ -836,93 +998,7 @@
 },
 {
     "entityType": "document",
-    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
-    "changeType": "UPSERT",
-    "aspectName": "documentInfo",
-    "aspect": {
-        "json": {
-            "customProperties": {
-                "import_source": "github",
-                "github_repo": "example-org/analytics",
-                "github_branch": "main",
-                "github_file_path": "index.md",
-                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "import_source_id": "github.example-org.analytics.index",
-                "content_hash": "f508de285142d8aff109d44cd1c90b1520235e1c254f30a74561f1c1dd89ba4b",
-                "source_content_hash": "d24e1eda7b902c65e6c79b531474938321706b1f74032b24f459914afdc655e9",
-                "extraction_algo_version": "2",
-                "github_blob_sha": "f45872f0101a221b869987f6b2e63f9c3b89207b"
-            },
-            "title": "index.md",
-            "source": {
-                "sourceType": "NATIVE",
-                "externalUrl": "https://github.com/example-org/analytics/blob/main/index.md",
-                "externalId": "index.md"
-            },
-            "status": {
-                "state": "PUBLISHED"
-            },
-            "contents": {
-                "text": "---\nokf_version: \"0.2\"\n---\n# Analytics knowledge bundle\n\n- [Monthly active users](guides/mau.md)\n"
-            },
-            "created": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            },
-            "lastModified": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            },
-            "parentDocument": {
-                "document": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
-            }
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "github-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "github-documents-golden"
-    }
-},
-{
-    "entityType": "document",
     "entityUrn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "github-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "github-documents-golden"
-    }
-},
-{
-    "entityType": "document",
-    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
-    "changeType": "UPSERT",
-    "aspectName": "dataPlatformInstance",
-    "aspect": {
-        "json": {
-            "platform": "urn:li:dataPlatform:github",
-            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "github-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "github-documents-golden"
-    }
-},
-{
-    "entityType": "document",
-    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {
@@ -990,28 +1066,6 @@
 },
 {
     "entityType": "document",
-    "entityUrn": "urn:li:document:github.example-org.analytics.index-cc38dc8a34cf7503",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "analytics",
-                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
-                }
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "github-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "github-documents-golden"
-    }
-},
-{
-    "entityType": "document",
     "entityUrn": "urn:li:document:github.example-org.analytics.log-42802d892ac538f9",
     "changeType": "UPSERT",
     "aspectName": "dataPlatformInstance",
@@ -1054,9 +1108,170 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
                 }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.dau-762da7229a248eed",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "Analytics knowledge bundle",
+                    "urn": "urn:li:document:github.example-org.analytics._repo-ef98c18f95ec22c9"
+                },
+                {
+                    "id": "Metrics",
+                    "urn": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.dau-762da7229a248eed",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "github",
+                "github_repo": "example-org/analytics",
+                "github_branch": "main",
+                "github_file_path": "metrics/dau.md",
+                "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "github.example-org.analytics.metrics.dau",
+                "content_hash": "469f85dee12c46ea14d4e9880c7019f7055b7a953c13617c00ef355e56fe0eba",
+                "source_content_hash": "1f7fbcd4f129c3eeaa5bc0cdee0c1de7c1c3d9aec5a909e4719a1d74a54acddd",
+                "extraction_algo_version": "2",
+                "github_blob_sha": "aec66a8c55e7df275b3530ce35a43f1c40edb59d"
+            },
+            "title": "Daily active users",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://github.com/example-org/analytics/blob/main/metrics/dau.md",
+                "externalId": "metrics/dau.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "# Definition\n\nDistinct users with at least one event in the UTC day.\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:github.example-org.analytics.metrics-955010bc001954e1"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.dau-762da7229a248eed",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.dau-762da7229a248eed",
+    "changeType": "UPSERT",
+    "aspectName": "okfProperties",
+    "aspect": {
+        "json": {
+            "bundle": {
+                "location": "https://github.com/example-org/analytics",
+                "rootPath": ".",
+                "okfVersion": "0.2"
+            },
+            "conceptId": "metrics/dau",
+            "type": "Metric",
+            "description": "Distinct users active in a UTC day.",
+            "raw": "---\ntype: Metric\ntitle: Daily active users\ndescription: Distinct users active in a UTC day.\n---\n",
+            "revision": {
+                "ref": "main",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "blobSha": "aec66a8c55e7df275b3530ce35a43f1c40edb59d"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.dau-762da7229a248eed",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:github",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,example-org/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "github-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "github-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:github.example-org.analytics.metrics.dau-762da7229a248eed",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Metric"
             ]
         }
     },
