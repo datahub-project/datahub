@@ -45,6 +45,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Dashboard,
     FabricArtifact,
     Measure,
+    Page,
     PowerBIDataset,
     RemoteModelMatch,
     RemoteModelReference,
@@ -53,6 +54,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     RlsTableFilter,
     Table,
     User,
+    Visual,
     Workspace,
     new_powerbi_dashboards,
     new_powerbi_dataset,
@@ -107,6 +109,14 @@ from datahub.utilities.file_backed_collections import (
 
 # Logger instance
 logger = logging.getLogger(__name__)
+
+VISUALS_LOST_NOT_FETCHED = "definition not fetched"
+VISUALS_LOST_NOT_PARSED = "definition not parsed"
+VISUALS_LOST_PAGE_UNMATCHED = "page not in definition"
+VISUALS_LOST_PART_UNREADABLE = "visual definition unreadable"
+VISUALS_LOST_PART_NOT_DECODED = "definition part not decoded"
+VISUALS_LOST_NO_FABRIC_TOKEN = "no Fabric token"
+VISUALS_LOST_PAGES_NOT_FETCHED = "report pages not fetched"
 
 
 # TMDL partition modes are camelCase; the scan API's `storageMode` uses the
@@ -759,7 +769,13 @@ class PowerBiAPI:
                     report.pages = self._get_resolver().get_pages_by_report(
                         workspace=workspace,
                         report_id=report.id,
-                        strict=workspace_apis,
+                        # Strict whenever empty pages would lose charts: an
+                        # HTTP error must not pass as a report without pages.
+                        strict=workspace_apis
+                        or (
+                            self.__config.extract_report_visuals
+                            and report.type is not ReportType.PaginatedReport
+                        ),
                     )
             except Exception:
                 self.log_http_error(
@@ -781,6 +797,14 @@ class PowerBiAPI:
                         message="Report pages could not be fetched; the report will appear in DataHub without chart children.",
                         context=f"workspace={workspace.name}, report_name={report.name}, report_id={report.id}",
                     )
+                    # With no pages, _fill_report_field_usage returns early, so
+                    # the visual charts the definition would give are lost too.
+                    # Paginated reports have no visual charts to lose.
+                    if report.type is not ReportType.PaginatedReport:
+                        self._report_visuals_lost(
+                            f"workspace={workspace.name}, report={report.name} id={report.id}",
+                            VISUALS_LOST_PAGES_NOT_FETCHED,
+                        )
             if self.__config.extract_report_field_usage:
                 self._fill_report_field_usage(workspace, report)
             if report.dataset_id:
@@ -1363,8 +1387,9 @@ class PowerBiAPI:
                     exc=e,
                 )
             return
-        # Report definitions only enrich existing entities (visual field usage,
-        # paginated-report dataset binding); losing them does not lose entities.
+        # Report definitions mostly enrich existing entities (visual field
+        # usage, paginated-report dataset binding). Visual charts are the
+        # exception: _fill_report_field_usage reports their loss as a failure.
         if data_resolver.is_permission_error(e):
             self.reporter.fabric_report_definitions_denied += 1
             self.reporter.warning(
@@ -1409,14 +1434,33 @@ class PowerBiAPI:
             exc=e,
         )
 
+    def _report_visuals_lost(
+        self, context: str, reason: str, exc: Optional[Exception] = None
+    ) -> None:
+        """Visual charts are entities that exist only when the report
+        definition is read, so with stale-entity removal a green run that
+        misses them would soft-delete charts that still exist. A failure keeps
+        the run from removing them."""
+        if not self.__config.extract_report_visuals:
+            return
+        self.reporter.report_visual_definitions_lost += 1
+        self.reporter.failure(
+            title="Report Visuals Not Emitted",
+            message="Visual charts of this report could not be built from its definition this run; the run is marked failed so stale-entity removal does not soft-delete them.",
+            context=f"{context}, reason={reason}",
+            exc=exc,
+        )
+
     def _fill_report_field_usage(self, workspace: Workspace, report: Report) -> None:
         if report.type is ReportType.PaginatedReport or not report.pages:
             return
-        if self.__fabric_resolver is None:
-            # enrich_from_item_definitions without a Fabric token; reported
-            # once at startup.
-            return
         context = f"workspace={workspace.name}, report={report.name} id={report.id}"
+        if self.__fabric_resolver is None:
+            # enrich_from_item_definitions without a Fabric token; the token
+            # failure is reported once at startup, but each report's visual
+            # charts are still lost this run.
+            self._report_visuals_lost(context, VISUALS_LOST_NO_FABRIC_TOKEN)
+            return
         try:
             definition = self._require_fabric_resolver().get_item_definition(
                 workspace_id=workspace.id,
@@ -1426,6 +1470,7 @@ class PowerBiAPI:
             self.reporter.fabric_definitions_fetched += 1
         except Exception as e:
             self._report_definition_failure(e, context, FABRIC_KIND_REPORTS)
+            self._report_visuals_lost(context, VISUALS_LOST_NOT_FETCHED, e)
             return
 
         try:
@@ -1440,14 +1485,22 @@ class PowerBiAPI:
                 context=context,
                 exc=e,
             )
+            self._report_visuals_lost(context, VISUALS_LOST_NOT_PARSED, e)
             return
         self.reporter.report_definitions_parsed += 1
+        if definition.failed_parts:
+            # These parts never reached the parser (missing path, or not
+            # decodable), so whether a visual was among them is unknown.
+            self._report_visuals_lost(
+                f"{context}, parts={definition.failed_parts}",
+                VISUALS_LOST_PART_NOT_DECODED,
+            )
         failed_parts = definition.failed_parts + parsed.failed_parts
         if failed_parts:
             self.reporter.report_definition_parts_failed += len(failed_parts)
             self.reporter.warning(
                 title="Report Definition Part Not Parsed",
-                message="Some parts of the report definition were not valid JSON; the visuals they describe are missing from the page's inputFields.",
+                message="Some parts of the report definition were not valid JSON; the fields they reference are missing from the page's inputFields, and a visual whose own definition is unreadable is not emitted as a visual chart.",
                 context=f"{context}, parts={failed_parts}",
             )
         if parsed.failed_filters:
@@ -1456,6 +1509,17 @@ class PowerBiAPI:
                 title="Report Filter Not Parsed",
                 message="Some report or page filters in the report definition could not be read; they are missing from the `filters` properties and the page's inputFields.",
                 context=f"{context}, filters={parsed.failed_filters}",
+            )
+        # Visual-level filters only surface on visual charts, so their
+        # failures are only worth a warning when those are emitted.
+        if parsed.failed_visual_filters and self.__config.extract_report_visuals:
+            self.reporter.report_visual_filters_failed += len(
+                parsed.failed_visual_filters
+            )
+            self.reporter.warning(
+                title="Report Visual Filter Not Parsed",
+                message="Some visual-level filters in the report definition could not be read; they are missing from the visual chart's `filters` property.",
+                context=f"{context}, filters={parsed.failed_visual_filters}",
             )
         report.filters = parsed.filters
         self.reporter.report_filters_parsed += len(parsed.filters)
@@ -1472,12 +1536,65 @@ class PowerBiAPI:
                 )
                 # Report-level filters apply to every page, matched or not.
                 page.field_references = parsed.report_filter_field_refs()
+                self._report_visuals_lost(
+                    f"{context}, page={page.name}", VISUALS_LOST_PAGE_UNMATCHED
+                )
                 continue
             page.visual_count = len(parsed_page.visuals)
             page.visual_types = parsed_page.visual_types
             page.filters = parsed_page.filters
             self.reporter.report_filters_parsed += len(parsed_page.filters)
             page.field_references = parsed.page_field_refs(parsed_page)
+            if self.__config.extract_report_visuals:
+                page.visuals = self._visuals_of(page, parsed_page, context)
+
+    def _visuals_of(
+        self, page: Page, parsed_page: ParsedPage, context: str
+    ) -> List[Visual]:
+        """Visuals that can be emitted as charts: those whose definition parsed,
+        that are not a visual group, and whose name is present and unique on
+        the page (the name keys the chart URN). Unparsed definitions are
+        already covered by the part-failure warning."""
+        visuals: List[Visual] = []
+        seen: Set[str] = set()
+        for index, parsed_visual in enumerate(parsed_page.visuals):
+            page_context = f"{context}, page={page.name}, visual_index={index}"
+            if parsed_visual.definition_failed:
+                self._report_visuals_lost(page_context, VISUALS_LOST_PART_UNREADABLE)
+                continue
+            if parsed_visual.is_group:
+                self.reporter.report_visual_groups_skipped += 1
+                logger.debug("Visual group skipped (%s)", page_context)
+                continue
+            if not parsed_visual.name:
+                self.reporter.report_visuals_skipped_unnamed += 1
+                self.reporter.warning(
+                    title="Report Visual Without Name",
+                    message="A visual in the report definition has no name, which the chart URN needs; it is not emitted as a visual chart.",
+                    context=page_context,
+                )
+                continue
+            if parsed_visual.name in seen:
+                self.reporter.report_visuals_duplicate_name += 1
+                self.reporter.warning(
+                    title="Report Visual Name Duplicated",
+                    message="Two visuals on the same page share a name; only the first is emitted as a visual chart.",
+                    context=f"{page_context}, visual={parsed_visual.name}",
+                )
+                continue
+            seen.add(parsed_visual.name)
+            self.reporter.report_filters_parsed += len(parsed_visual.filters)
+            visuals.append(
+                Visual(
+                    name=parsed_visual.name,
+                    page_id=page.id,
+                    title=parsed_visual.title,
+                    visual_type=parsed_visual.visual_type,
+                    field_references=list(parsed_visual.fields),
+                    filters=parsed_visual.filters,
+                )
+            )
+        return visuals
 
     def _fabric_artifacts_from_items(
         self, workspace: Workspace, items: List[FabricItem]
