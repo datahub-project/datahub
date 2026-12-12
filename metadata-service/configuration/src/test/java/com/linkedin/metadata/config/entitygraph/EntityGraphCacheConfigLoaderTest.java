@@ -205,7 +205,7 @@ public class EntityGraphCacheConfigLoaderTest {
     assertEquals(effective.getGraphs().get("domain").getBuildSource(), "search");
     assertEquals(effective.getGraphs().get("domain").getBounds().getMaxVertices(), 500);
     assertEquals(effective.getEviction().getNearCache().getFull().isEnabled(), true);
-    assertEquals(effective.getEviction().getNearCache().getFull().getMaxSize(), 2);
+    assertEquals(effective.getEviction().getNearCache().getFull().getMaxSize(), 3);
     assertEquals(effective.getEviction().getNearCache().getPartial().isEnabled(), false);
     assertEquals(
         effective.getGraphs().get("domain").getPopulation().getStrategy(),
@@ -247,6 +247,16 @@ public class EntityGraphCacheConfigLoaderTest {
         Integer.valueOf(21000));
     assertEquals(
         effective.getGraphs().get("membership").getBounds().getMaxEdges(), Integer.valueOf(60000));
+
+    assertEquals(effective.getGraphs().get("domainDataProduct").getBuildSource(), "search");
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getScope().getMode(), ScopeMode.FULL);
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getPopulation().getStrategy(),
+        PopulationStrategy.LAZY);
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getPopulation().getRebuildExecution(),
+        RebuildExecution.BACKGROUND);
   }
 
   @Test

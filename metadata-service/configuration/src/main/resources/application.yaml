@@ -528,6 +528,7 @@ searchService:
       enabled: ${SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_ENABLED:true}
       pageSize: ${SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_PAGE_SIZE:100}
       limit: ${SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_LIMIT:100}
+      includeDataProducts: ${SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS:false} # Explicit domain Within filters also match assets of data products in those domains
     documentExpansion:
       enabled: ${SEARCH_SERVICE_FILTER_DOCUMENT_EXPANSION_ENABLED:true}
       pageSize: ${SEARCH_SERVICE_FILTER_DOCUMENT_EXPANSION_PAGE_SIZE:100}

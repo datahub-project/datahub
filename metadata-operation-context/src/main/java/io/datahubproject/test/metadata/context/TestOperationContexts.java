@@ -4,6 +4,7 @@ import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
 import com.datahub.authentication.Authentication;
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
+import com.datahub.context.ConfigEnrichment;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.plugins.auth.authorization.Authorizer;
 import com.linkedin.common.urn.Urn;
@@ -179,6 +180,31 @@ public class TestOperationContexts {
   public static OperationContext systemContextNoValidate() {
     return systemContextNoSearchAuthorization(
         null, null, null, () -> ValidationContext.builder().alternateValidation(true).build());
+  }
+
+  /** {@code opContext} resolving {@code overrides} per operation; other keys use the default. */
+  @Nonnull
+  public static OperationContext withConfigOverrides(
+      @Nonnull OperationContext opContext, @Nonnull Map<String, Object> overrides) {
+    return opContext.withEnrichment(new TestConfigEnrichment(Map.copyOf(overrides)));
+  }
+
+  /** Single-key form of {@link #withConfigOverrides(OperationContext, Map)}. */
+  @Nonnull
+  public static OperationContext withConfigOverride(
+      @Nonnull OperationContext opContext, @Nonnull String key, @Nonnull Object value) {
+    return withConfigOverrides(opContext, Map.of(key, value));
+  }
+
+  private record TestConfigEnrichment(@Nonnull Map<String, Object> overrides)
+      implements ConfigEnrichment {
+    @Override
+    @Nonnull
+    @SuppressWarnings("unchecked")
+    public <T> T resolve(
+        @Nonnull OperationFingerprint operation, @Nonnull String key, @Nonnull T defaultValue) {
+      return overrides.containsKey(key) ? (T) overrides.get(key) : defaultValue;
+    }
   }
 
   public static OperationContext systemContextNoSearchAuthorization(

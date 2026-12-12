@@ -186,6 +186,25 @@ Membership call sites use [`BoundMembershipAccess`](../../metadata-io/src/main/j
 
 Sync invalidation maps `groupMembership`, `nativeGroupMembership`, and `roleMembership` aspect changes on `corpuser` / `corpGroup` to the membership graph (see bundled `entity-graph-cache.yaml` edges).
 
+### Bundled domain data product graph (`domainDataProduct@search`)
+
+A **FULL** graph of `dataProduct → domain` `AssociatedWith` edges. It serves only domain Within filters with `SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS` on: after the domain walk, `DomainExpansionRewriter` reads the data products of the expanded domains with a `REVERSE` expand on this graph and also matches their assets on `dataProduct`.
+
+| Property     | Value                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| Graph id     | `domainDataProduct`                                                                                                  |
+| Build source | `search` (the `domains` field of data products)                                                                      |
+| Scope        | `FULL`                                                                                                               |
+| Population   | `LAZY`, `rebuildExecution: BACKGROUND`, `intervalSeconds: 600`                                                       |
+| Invalidation | `SUBMIT_BOUND`, `marginSeconds: 1`, `maxWalkSeconds: 120` (see [Invalidation visibility](#invalidation-visibility))  |
+| Bounds       | `maxVertices: 5000`, `maxEdges: 7500` (data products plus their domains; raise via `ENTITY_GRAPH_CACHE_CONFIG_JSON`) |
+
+Sync-gated writes of a data product's `domains` aspect (including `createDataProduct` with a domain) record a visibility watermark instead of dropping the graph. The graph is LAZY, so the first read after a write starts its rebuild; dropping at write time would let that rebuild scroll the index before its refresh and keep the pre-write graph for `intervalSeconds`.
+
+Nothing is built until the option is used. Until the background build finishes, and on any other `Miss` (including `TRUNCATED` and `OVER_LIMIT`), the rewriter falls back to a `GraphRetriever` scroll reported in the `datahub.filter_rewrite` metrics. It also falls back when the graph returns more data products than the expansion limit leaves, so the scroll decides what to keep and logs the truncation.
+
+The graph holds only domains that have data products, and an expand reports `ABSENT` when any root is missing from it. The rewriter therefore expands each domain on its own and treats an `ABSENT` domain as having no data products, as long as at least one other domain of the filter was found in the graph. When none was found, `ABSENT` can also mean that no snapshot is loaded, so the rewriter falls back to the scroll.
+
 ## Enabling
 
 **Default:** on (`ENTITY_GRAPH_CACHE_ENABLED=true`) with bundled classpath `entity-graph-cache.yaml`.
@@ -487,9 +506,9 @@ Each write's time is kept in a short list per graph in the `entityGraphVisibilit
 
 Until then reads keep serving the previous snapshot. A build that finishes late is still accepted, and it is superseded rather than trusted for `intervalSeconds`. A published snapshot is never replaced by one that read its source earlier. On PARTIAL graphs, once a snapshot is TTL-stale or superseded, the rebuild walks from the requested roots at the same cache key rather than merging prior edges, re-walking every direction the old snapshot covered so a root's children or a leaf's ancestors are not lost (other roots from a split component lazily rebuild on their next read). When a rebuild produces the same topology as the stored snapshot, the stored snapshot's build time is moved forward instead of republishing; a rebuild that disagrees does not extend it.
 
-`publishFullWalk` write-backs should set `walkStartedAtMillis`. Without it, a graph with this option rejects the walk with `REJECTED_START_UNKNOWN` when a write became searchable within the last `invalidation.maxWalkSeconds` (the rebuild lease, `max(5, intervalSeconds)` seconds, when unset), because the walk may have read the index before that write. Bundled `glossary` and `container` set 120. A write that is still pending needs no start time: the walk finishes before it becomes searchable and is superseded when it does. When `publishFullWalk` targets a TTL-stale or superseded snapshot, it replaces rather than merges prior edges (and evicts the stale entry if the walk found zero edges).
+`publishFullWalk` write-backs should set `walkStartedAtMillis`. Without it, a graph with this option rejects the walk with `REJECTED_START_UNKNOWN` when a write became searchable within the last `invalidation.maxWalkSeconds` (the rebuild lease, `max(5, intervalSeconds)` seconds, when unset), because the walk may have read the index before that write. Bundled `glossary`, `container` and `domainDataProduct` set 120. A write that is still pending needs no start time: the walk finishes before it becomes searchable and is superseded when it does. When `publishFullWalk` targets a TTL-stale or superseded snapshot, it replaces rather than merges prior edges (and evicts the stale entry if the walk found zero edges).
 
-A `COOLDOWN` tombstone is dropped immediately so its retry suppression does not outlive the write. Surgical vertex removal on status changes and `deleteAspectWithoutMCL` invalidation stay immediate. Bundled `glossary` and `container` use `SUBMIT_BOUND`; `domain` and `membership` use `NONE` because they rebuild on a schedule.
+A `COOLDOWN` tombstone is dropped immediately so its retry suppression does not outlive the write. Surgical vertex removal on status changes and `deleteAspectWithoutMCL` invalidation stay immediate. Bundled `glossary`, `container` and `domainDataProduct` use `SUBMIT_BOUND`; `domain` and `membership` use `NONE` because they rebuild on a schedule.
 
 #### For implementers
 

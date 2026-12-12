@@ -4,7 +4,7 @@ import static com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilte
 import static com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterSearchType.FULLTEXT_SEARCH;
 import static com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterSearchType.STRUCTURED_SEARCH;
 
-import com.linkedin.metadata.config.search.QueryFilterRewriterConfiguration;
+import com.linkedin.metadata.config.search.DomainExpansionRewriterConfiguration;
 import com.linkedin.metadata.graph.cache.EntityGraphBinding;
 import com.linkedin.metadata.graph.cache.KnownEntityGraph;
 import com.linkedin.metadata.graph.cache.TraversalDirection;
@@ -32,7 +32,7 @@ public class DomainExpansionRewriter extends BaseQueryFilterRewriter {
 
   @Builder.Default private Condition defaultCondition = Condition.DESCENDANTS_INCL;
 
-  @Nonnull private final QueryFilterRewriterConfiguration.ExpansionRewriterConfiguration config;
+  @Nonnull private final DomainExpansionRewriterConfiguration config;
 
   @Nonnull
   @Override
@@ -67,13 +67,28 @@ public class DomainExpansionRewriter extends BaseQueryFilterRewriter {
           ? defaultCondition
           : rewriterContext.getCondition()) {
         case DESCENDANTS_INCL:
-          return expandUrnsByGraph(
-              opContext,
-              filterQuery,
-              Set.of("IsPartOf"),
-              RelationshipDirection.INCOMING,
-              config.getPageSize(),
-              config.getLimit());
+          T expanded =
+              expandUrnsByGraph(
+                  opContext,
+                  filterQuery,
+                  Set.of("IsPartOf"),
+                  RelationshipDirection.INCOMING,
+                  config.getPageSize(),
+                  config.getLimit());
+          // Only an explicitly set Within: a null condition falls back to defaultCondition for
+          // plain equality filters, which must not pick up data product assets.
+          if (rewriterContext.getCondition() == Condition.DESCENDANTS_INCL
+              && config.isIncludeDataProducts(opContext)) {
+            return (T)
+                DomainDataProductExpansion.apply(
+                    opContext,
+                    metricUtils,
+                    expanded,
+                    rewriterFieldNames(opContext),
+                    config.getPageSize(),
+                    config.getLimit());
+          }
+          return expanded;
         case ANCESTORS_INCL:
           return expandUrnsByGraph(
               opContext,

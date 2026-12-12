@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -121,47 +122,31 @@ public abstract class BaseQueryFilterRewriter implements QueryFilterRewriter {
       RelationshipDirection relationshipDirection,
       int pageSize,
       int limit) {
+    return rewriteBoolClauses(
+        boolQueryBuilder,
+        qb ->
+            expandUrnsByGraph(
+                opContext, qb, relationshipTypes, relationshipDirection, pageSize, limit));
+  }
 
-    List<QueryBuilder> filterQueryBuilders =
-        boolQueryBuilder.filter().stream()
-            .map(
-                qb ->
-                    expandUrnsByGraph(
-                        opContext, qb, relationshipTypes, relationshipDirection, pageSize, limit))
-            .collect(Collectors.toList());
-    List<QueryBuilder> shouldQueryBuilders =
-        boolQueryBuilder.should().stream()
-            .map(
-                qb ->
-                    expandUrnsByGraph(
-                        opContext, qb, relationshipTypes, relationshipDirection, pageSize, limit))
-            .collect(Collectors.toList());
-    List<QueryBuilder> mustQueryBuilders =
-        boolQueryBuilder.must().stream()
-            .map(
-                qb ->
-                    expandUrnsByGraph(
-                        opContext, qb, relationshipTypes, relationshipDirection, pageSize, limit))
-            .collect(Collectors.toList());
-    List<QueryBuilder> mustNotQueryBuilders =
-        boolQueryBuilder.mustNot().stream()
-            .map(
-                qb ->
-                    expandUrnsByGraph(
-                        opContext, qb, relationshipTypes, relationshipDirection, pageSize, limit))
-            .collect(Collectors.toList());
-
-    BoolQueryBuilder expandedQueryBuilder = QueryBuilders.boolQuery();
-    filterQueryBuilders.forEach(expandedQueryBuilder::filter);
-    shouldQueryBuilders.forEach(expandedQueryBuilder::should);
-    mustQueryBuilders.forEach(expandedQueryBuilder::must);
-    mustNotQueryBuilders.forEach(expandedQueryBuilder::mustNot);
-    expandedQueryBuilder.queryName(boolQueryBuilder.queryName());
-    expandedQueryBuilder.adjustPureNegative(boolQueryBuilder.adjustPureNegative());
-    expandedQueryBuilder.minimumShouldMatch(boolQueryBuilder.minimumShouldMatch());
-    expandedQueryBuilder.boost(boolQueryBuilder.boost());
-
-    return expandedQueryBuilder;
+  /**
+   * Rebuilds {@code boolQueryBuilder} with {@code clauseRewriter} applied to each of its filter,
+   * should, must and must_not clauses. The new bool keeps the original's name, boost,
+   * minimumShouldMatch and adjustPureNegative.
+   */
+  static BoolQueryBuilder rewriteBoolClauses(
+      @Nonnull BoolQueryBuilder boolQueryBuilder,
+      @Nonnull UnaryOperator<QueryBuilder> clauseRewriter) {
+    BoolQueryBuilder rewritten = QueryBuilders.boolQuery();
+    boolQueryBuilder.filter().stream().map(clauseRewriter).forEach(rewritten::filter);
+    boolQueryBuilder.should().stream().map(clauseRewriter).forEach(rewritten::should);
+    boolQueryBuilder.must().stream().map(clauseRewriter).forEach(rewritten::must);
+    boolQueryBuilder.mustNot().stream().map(clauseRewriter).forEach(rewritten::mustNot);
+    rewritten.queryName(boolQueryBuilder.queryName());
+    rewritten.adjustPureNegative(boolQueryBuilder.adjustPureNegative());
+    rewritten.minimumShouldMatch(boolQueryBuilder.minimumShouldMatch());
+    rewritten.boost(boolQueryBuilder.boost());
+    return rewritten;
   }
 
   /**

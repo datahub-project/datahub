@@ -1176,6 +1176,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "searchService.queryFilterRewriter.documentExpansion.limit",
           "searchService.queryFilterRewriter.documentExpansion.pageSize",
           "searchService.queryFilterRewriter.domainExpansion.enabled",
+          "searchService.queryFilterRewriter.domainExpansion.includeDataProducts",
           "searchService.queryFilterRewriter.domainExpansion.limit",
           "searchService.queryFilterRewriter.domainExpansion.pageSize",
           "searchService.resultBatchSize",
