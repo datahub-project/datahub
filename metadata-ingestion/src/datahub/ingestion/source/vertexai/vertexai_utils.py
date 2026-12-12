@@ -108,7 +108,8 @@ def call_vertex(
             return fn(**call_kwargs)
 
     # Retry wraps the whole attempt, limiter included, so a retried call takes a
-    # new token.
+    # new token, and slot waits count toward the 120 s, which bounds how long one
+    # failing call can hold its thread.
     run = DEFAULT_VERTEX_RETRY(attempt)
     try:
         return run()
