@@ -17,6 +17,7 @@ import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.TagAssociation;
 import com.linkedin.common.TagAssociationArray;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.DataJobUrn;
 import com.linkedin.common.urn.DataPlatformUrn;
@@ -26,6 +27,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.dataprocess.DataProcessInstanceProperties;
+import com.linkedin.dataprocess.DataProcessInstanceRelationships;
 import com.linkedin.dataset.DatasetProperties;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
@@ -236,6 +238,30 @@ class DatahubEventEmitterCoalesceTest {
     assertEquals("2024-03-01T00:00Z", merged.get("nominalStartTime"), "a diagnostic was dropped");
     assertEquals("COMPLETE", merged.get("state"), "the latest event's value should win");
     assertEquals(1, last.getDataProcessInstanceProperties().getCustomProperties().size());
+  }
+
+  @Test
+  void testParentRunLinkSurvivesALaterEventWithoutIt() throws URISyntaxException {
+    Urn parentRun = UrnUtils.getUrn("urn:li:dataProcessInstance:parent_run");
+    DatahubJob first = DatahubJob.builder().build();
+    first.setEventTime(1000L);
+    first.setDataProcessInstanceRelationships(
+        new DataProcessInstanceRelationships()
+            .setUpstreamInstances(new UrnArray())
+            .setParentInstance(parentRun));
+    DatahubJob last = DatahubJob.builder().build();
+    last.setEventTime(2000L);
+
+    DatahubJob coalesced = DatahubJob.builder().build();
+    coalesced.setJobUrn(
+        DataJobUrn.createFromString("urn:li:dataJob:(urn:li:dataFlow:(spark,my_app,PROD),my_app)"));
+    DatahubEventEmitter.mergeDataProcessInstance(coalesced, first);
+    DatahubEventEmitter.mergeDataProcessInstance(coalesced, last);
+
+    assertEquals(
+        parentRun,
+        coalesced.getDataProcessInstanceRelationships().getParentInstance(),
+        "the parent run link from the earlier event was dropped");
   }
 
   private static DataProcessInstanceProperties runProperties(Map<String, String> custom) {
