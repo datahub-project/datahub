@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from threading import Lock
+from typing import Iterable, Optional, Set
 
 import cachetools
 from pydantic import BaseModel, ValidationError
@@ -9,6 +10,7 @@ from datahub.api.entities.platformresource.platform_resource import (
     PlatformResource,
     PlatformResourceKey,
 )
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.urns import TagUrn
 
@@ -71,8 +73,20 @@ class BigQueryPlatformResourceHelper:
     ):
         self.bq_project = bq_project
         self.graph = graph
+        self._emitted_resource_ids: Set[str] = set()
+        self._emitted_resource_ids_lock = Lock()
 
     platform_resource_cache: cachetools.LRUCache = cachetools.LRUCache(maxsize=500)
+
+    def emit_platform_resource_once(
+        self, resource: PlatformResource
+    ) -> Iterable[MetadataWorkUnit]:
+        with self._emitted_resource_ids_lock:
+            if resource.id in self._emitted_resource_ids:
+                return
+            workunits = [mcp.as_workunit() for mcp in resource.to_mcps()]
+            self._emitted_resource_ids.add(resource.id)
+        yield from workunits
 
     def get_platform_resource(
         self, platform_resource_key: PlatformResourceKey

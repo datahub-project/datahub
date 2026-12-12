@@ -425,8 +425,9 @@ class BigQuerySchemaGenerator:
                         )
                         tag_urn = TagUrn.from_string(label_info.datahub_urn)
 
-                        for mcpw in platform_resource.to_mcps():
-                            yield mcpw.as_workunit()
+                        yield from self.platform_resource_helper.emit_platform_resource_once(
+                            platform_resource
+                        )
                     except ValueError as e:
                         logger.warning(
                             f"Failed to generate platform resource for label {k}:{v}: {e}"
@@ -1306,8 +1307,9 @@ class BigQuerySchemaGenerator:
                         )
                         tag_urn = TagUrn.from_string(label_info.datahub_urn)
 
-                        for mcpw in platform_resource.to_mcps():
-                            yield mcpw.as_workunit()
+                        yield from self.platform_resource_helper.emit_platform_resource_once(
+                            platform_resource
+                        )
                     except ValueError as e:
                         logger.warning(
                             f"Failed to generate platform resource for label {k}:{v}: {e}"
@@ -1348,8 +1350,9 @@ class BigQuerySchemaGenerator:
                         )
                         tag_urn = TagUrn.from_string(label_info.datahub_urn)
 
-                        for mcpw in platform_resource.to_mcps():
-                            yield mcpw.as_workunit()
+                        yield from self.platform_resource_helper.emit_platform_resource_once(
+                            platform_resource
+                        )
                     except ValueError as e:
                         logger.warning(
                             f"Failed to generate platform resource for label {k}:{v}: {e}"
