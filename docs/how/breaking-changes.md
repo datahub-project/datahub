@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
+
+**Affected config:** Mode recipes with `max_threads` above 1, and Vertex AI recipes with `rate_limit: true`. Mode with `max_threads` 1, BigQuery and document chunking use the same limiter from one thread at a time; they get only the change after a pause. Slack gets that change too. Its public channel listing counted each request twice, so it got at most half of `api_requests_per_min` (default 10 a minute); it now gets the full rate.
+
+**Before:** a call counted against the limit only when it finished, so calls still running did not count. With N parallel requests, up to N − 1 extra calls a minute could go over the setting: at Mode's default of 180 with 50 threads, up to 229. After a pause, the next call could wait up to a minute for no reason.
+
+**Now:** a call counts against the limit from when it starts until a minute after it ends, so calls running in parallel no longer push a minute over `requests_per_minute` (Mode) or, for the Vertex AI calls that go through the limiter, `requests_per_min`. A call after a pause no longer waits.
+
+**Action:** none.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
