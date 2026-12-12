@@ -227,3 +227,33 @@ def make_onelake_urn(
         platform_instance=platform_instance,
         env=env,
     )
+
+
+def make_onelake_file_name(workspace_id: str, item_id: str, file_path: str) -> str:
+    """Generate qualified dataset name for an OneLake file-store path.
+
+    Format: {workspaceGUID}.{itemGUID}.{file_path} (e.g. ...Files/raw/src/entity)
+    """
+    normalized_path = file_path.strip("/")
+    return f"{workspace_id}{URN_PATTERN_SEPARATOR}{item_id}{URN_PATTERN_SEPARATOR}{normalized_path}"
+
+
+def make_onelake_file_urn(
+    workspace_id: str,
+    item_id: str,
+    file_path: str,
+    env: str = "PROD",
+    platform_instance: Optional[str] = None,
+) -> str:
+    """Create a dataset URN for an OneLake `/Files/` path."""
+    qualified_name = make_onelake_file_name(
+        workspace_id=workspace_id,
+        item_id=item_id,
+        file_path=file_path,
+    )
+    return builder.make_dataset_urn_with_platform_instance(
+        platform=FABRIC_ONELAKE_PLATFORM,
+        name=qualified_name,
+        platform_instance=platform_instance,
+        env=env,
+    )

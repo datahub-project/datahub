@@ -11,6 +11,7 @@ from datahub.ingestion.source.fabric.onelake.client import (
 )
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
+    extract_landing_files,
     extract_spark_lineage,
 )
 
@@ -344,3 +345,131 @@ def test_get_spark_sql_plans_pages_past_the_default_limit() -> None:
     assert plans[-1] == "page1-write"
     offsets = [call.kwargs["params"]["offset"] for call in client.get.call_args_list]
     assert offsets == ["0", str(_SPARK_SQL_PAGE_SIZE)]
+
+
+def test_merge_into_catalog_table_is_an_output_when_files_enabled() -> None:
+    # A bronze MERGE has no `path=` sink. Its Delta target is named with a
+    # truncated workspace GUID, so only the tail is in the plan text.
+    ws = "5c58928a-2f07-4898-8555-eaac6d2a8f81"
+    lh = "32b99d2d-fe87-4d55-ba26-cd46f5a782d1"
+    landing = f"abfss://{ws}@onelake.dfs.fabric.microsoft.com/{lh}/Files/raw/ca_sftp/orders/part-0.parquet"
+    merge = (
+        "Execute MergeIntoCommand (1)\n"
+        "+- MergeIntoCommand (2)\n"
+        "(2) MergeIntoCommand\n"
+        f"Arguments: SubqueryAlias source, SubqueryAlias target, Delta[version=7, ... fs.fabric.microsoft.com/{lh}/Tables/ca_sftp/orders], (x = y)"
+    )
+    plans = [f"FileScan parquet [{landing}]", merge]
+
+    target = SparkTableRef(ws, lh, "orders", "ca_sftp")
+    file_ref = SparkTableRef(ws, lh, "Files/raw/ca_sftp/orders", None, is_file=True)
+
+    assert extract_spark_lineage(plans, include_files=True, workspace_id=ws) == {
+        target: {file_ref}
+    }
+    # Off by default: the MERGE is not treated as a write, so table lineage is unchanged.
+    assert extract_spark_lineage(plans, workspace_id=ws) == {}
+
+
+def test_merge_subplans_and_history_do_not_leak_into_next_write() -> None:
+    ws = "5c58928a-2f07-4898-8555-eaac6d2a8f81"
+    lh = "32b99d2d-fe87-4d55-ba26-cd46f5a782d1"
+    meta_lh = "1ba1c85e-5881-4272-89dd-d5e3acc548c7"
+    feed = (
+        f"abfss://{ws}@onelake.dfs.fabric.microsoft.com/{meta_lh}/Tables/metadata/feed"
+    )
+    dq = f"abfss://{ws}@onelake.dfs.fabric.microsoft.com/{meta_lh}/Tables/dataquality/rules"
+    landing = f"abfss://{ws}@onelake.dfs.fabric.microsoft.com/{lh}/Files/raw/ca_sftp/orders/part-0.parquet"
+    target_path = (
+        f"abfss://{ws}@onelake.dfs.fabric.microsoft.com/{lh}/Tables/ca_sftp/orders"
+    )
+    plans = [
+        # Control tables .collect()ed before the MERGE must not pollute the target
+        # once the MERGE's own child plan names the real source (`landing`).
+        f"CollectLimit\nFileScan parquet [{feed}]",
+        f"FileScan parquet [{landing}]",
+        f"CollectLimit\nFileScan parquet [{dq}]",
+        (
+            "(2) MergeIntoCommand\n"
+            f"Arguments: Delta[version=7, ... fs.fabric.microsoft.com/{lh}/Tables/ca_sftp/orders]"
+        ),
+        f"FileScan json [{target_path}/_delta_log/000.json]",
+        f"FileScan parquet [{landing}]\nFileScan parquet [{target_path}/part-000.parquet]",
+        (
+            "(2) MergeIntoCommand\n"
+            f"Arguments: Delta[version=1, ... fs.fabric.microsoft.com/{meta_lh}/Tables/metadata/watermark]"
+        ),
+    ]
+
+    lineage = extract_spark_lineage(plans, include_files=True, workspace_id=ws)
+    target = SparkTableRef(ws, lh, "orders", "ca_sftp")
+    watermark = SparkTableRef(ws, meta_lh, "watermark", "metadata")
+    file_ref = SparkTableRef(ws, lh, "Files/raw/ca_sftp/orders", None, is_file=True)
+
+    assert lineage[target] == {file_ref}
+    assert lineage[watermark] == set()
+
+
+def test_merge_target_skipped_when_workspace_tail_does_not_match() -> None:
+    lh = "32b99d2d-fe87-4d55-ba26-cd46f5a782d1"
+    merge = (
+        "(2) MergeIntoCommand\n"
+        f"Arguments: Delta[version=7, ... 99999999@onelake.dfs.fabric.microsoft.com/{lh}/Tables/ca_sftp/orders]"
+    )
+    assert (
+        extract_spark_lineage(
+            [merge],
+            include_files=True,
+            workspace_id="5c58928a-2f07-4898-8555-eaac6d2a8f81",
+        )
+        == {}
+    )
+
+
+def test_extract_spark_lineage_files_off_by_default() -> None:
+    ws = "11111111-1111-1111-1111-111111111111"
+    lh = "22222222-2222-2222-2222-222222222222"
+    plans = [
+        f"FileScan parquet [abfss://{ws}@onelake.dfs.fabric.microsoft.com/{lh}/Files/raw/src_sys/orders/year=2026/month=12/part-00000.parquet]",
+        f"Execute SaveIntoDataSourceCommand (path=abfss://{ws}@onelake.dfs.fabric.microsoft.com/{lh}/Tables/src_sys/orders)",
+    ]
+
+    lineage_default = extract_spark_lineage(plans)
+    target = SparkTableRef(ws, lh, "orders", "src_sys")
+    assert lineage_default == {target: set()}
+
+    lineage_with_files = extract_spark_lineage(plans, include_files=True)
+    file_ref = SparkTableRef(ws, lh, "Files/raw/src_sys/orders", None, is_file=True)
+    assert lineage_with_files == {target: {file_ref}}
+    assert (
+        file_ref.to_urn("PROD", None)
+        == f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{ws}.{lh}.Files/raw/src_sys/orders,PROD)"
+    )
+
+
+def test_extract_landing_files_names_files_relative_to_folder() -> None:
+    folder = "Files/raw/ca_sftp/orders"
+    load = (
+        f"FileScan parquet [{_onelake(folder + '/year=2026/part-0.parquet')}]\n"
+        "Location: InMemoryFileIndex["
+        f"{_onelake(folder + '/year=2026/part-0.parquet')}, "
+        f"{_onelake(folder + '/year=2026/part-1.parquet')}]"
+    )
+    # A read of the whole folder names only the folder, so it adds no files.
+    whole_folder = f"FileScan parquet [{_onelake(folder)}]"
+
+    assert extract_landing_files([load, whole_folder]) == {
+        SparkTableRef(WS, LH, folder, None, is_file=True): {
+            "year=2026/part-0.parquet",
+            "year=2026/part-1.parquet",
+        }
+    }
+
+
+def test_extract_landing_files_ignores_tables_and_delta_log() -> None:
+    plan = (
+        f"FileScan json [{_onelake('Tables/ca_sftp/orders/_delta_log/0.json')}]\n"
+        f"FileScan parquet [{_onelake('Tables/ca_sftp/orders/part-0.parquet')}]"
+    )
+
+    assert extract_landing_files([plan]) == {}

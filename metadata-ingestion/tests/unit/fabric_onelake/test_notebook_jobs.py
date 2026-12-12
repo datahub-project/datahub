@@ -25,6 +25,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
+from datahub.sdk.dataset import Dataset
 
 
 def _executions(plans: list) -> list:
@@ -584,4 +585,75 @@ def test_materialized_lake_view_definition_gives_the_notebook_a_job() -> None:
     assert mapped == {
         ("customer_id)", "customer_id)"),
         ("order_date_full)", "order_date)"),
+    }
+
+
+def test_landing_folder_lists_files_of_the_latest_run() -> None:
+    folder = "Files/raw/ca_sftp/orders"
+    target = _ref("gold_out", "gold")
+
+    def load_plan(*files: str) -> str:
+        listed = ", ".join(_onelake(f"{folder}/{name}") for name in files)
+        return (
+            "== Physical Plan ==\n"
+            f"FileScan parquet\nLocation: InMemoryFileIndex[{listed}]\n"
+            "(1) SaveIntoDataSourceCommand\n"
+            f"Arguments: [path={_onelake('Tables/gold/gold_out')}], Overwrite\n"
+        )
+
+    plans = {
+        "app-old": load_plan("year=2026/part-0.parquet"),
+        "app-new": load_plan("year=2026/part-1.parquet", "year=2026/part-2.parquet"),
+    }
+    # The newer run is listed first, so the older one must not overwrite it.
+    sessions = [
+        FabricSparkSession(
+            livy_id="livy-new",
+            application_id="app-new",
+            item_id=NB,
+            start_time_utc="2026-10-12T07:00:00Z",
+        ),
+        FabricSparkSession(
+            livy_id="livy-old",
+            application_id="app-old",
+            item_id=NB,
+            start_time_utc="2026-10-11T07:00:00Z",
+        ),
+    ]
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = sessions
+    client.get_spark_sql_executions.side_effect = lambda _ws, _nb, _livy, app: (
+        _executions([plans[app]])
+    )
+    client.get_notebook_runs.return_value = []
+
+    emitter = NotebookProcessEmitter(
+        platform_instance=None,
+        env="PROD",
+        execution_history_days=30,
+        include_file_lineage=True,
+        report=FabricOneLakeSourceReport(),
+        client=client,
+        known_table_urns={target.to_urn("PROD", None)},
+        normalize_name=lambda name: name,
+        owners_fn=lambda _upn: None,
+    )
+    nb = PendingNotebook(
+        workspace_id=WS,
+        workspace_name="analytics",
+        notebook_id=NB,
+        display_name="pipeline",
+        description=None,
+        owner_user_principal_name=None,
+        content=None,
+        language="python",
+    )
+    folders = [e for e in emitter.emit([nb]) if isinstance(e, Dataset)]
+
+    assert len(folders) == 1
+    assert folders[0].custom_properties == {
+        "latest_run_start": "2026-10-12T07:00:00+00:00",
+        "latest_run_notebook": "pipeline",
+        "latest_run_file_count": "2",
+        "latest_run_files": "year=2026/part-1.parquet, year=2026/part-2.parquet",
     }
