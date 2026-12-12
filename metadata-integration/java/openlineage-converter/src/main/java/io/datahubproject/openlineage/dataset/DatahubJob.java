@@ -44,7 +44,10 @@ import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
 import com.linkedin.metadata.aspect.patch.builder.DataJobInputOutputPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceInputPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceOutputPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataProcessInstancePropertiesPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceRelationshipsPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DatasetPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.InstitutionalMemoryPatchBuilder;
@@ -315,16 +318,39 @@ public class DatahubJob {
       UrnArray outputUrnArray,
       DatahubOpenlineageConfig config,
       List<MetadataChangeProposal> mcps) {
-    DataProcessInstanceInput dataProcessInstanceInput = new DataProcessInstanceInput();
-    dataProcessInstanceInput.setInputs(inputUrnArray);
+    if (config.isUsePatch()) {
+      // Each event of a run lists only the datasets it saw, so a COMPLETE that omits the inputs a
+      // START declared must not clear them. Patches add; an event with none adds nothing.
+      if (!inputUrnArray.isEmpty()) {
+        DataProcessInstanceInputPatchBuilder inputPatch =
+            new DataProcessInstanceInputPatchBuilder().urn(dataProcessInstanceUrn);
+        inputUrnArray.forEach(inputPatch::addInput);
+        mcps.add(inputPatch.build());
+      }
+      if (!outputUrnArray.isEmpty()) {
+        DataProcessInstanceOutputPatchBuilder outputPatch =
+            new DataProcessInstanceOutputPatchBuilder().urn(dataProcessInstanceUrn);
+        outputUrnArray.forEach(outputPatch::addOutput);
+        mcps.add(outputPatch.build());
+      }
+    } else {
+      DataProcessInstanceInput dataProcessInstanceInput = new DataProcessInstanceInput();
+      dataProcessInstanceInput.setInputs(inputUrnArray);
 
-    DataProcessInstanceOutput dataProcessInstanceOutput = new DataProcessInstanceOutput();
-    dataProcessInstanceOutput.setOutputs(outputUrnArray);
+      DataProcessInstanceOutput dataProcessInstanceOutput = new DataProcessInstanceOutput();
+      dataProcessInstanceOutput.setOutputs(outputUrnArray);
 
-    addAspectToMcps(
-        dataProcessInstanceUrn, DATA_PROCESS_INSTANCE_ENTITY_TYPE, dataProcessInstanceInput, mcps);
-    addAspectToMcps(
-        dataProcessInstanceUrn, DATA_PROCESS_INSTANCE_ENTITY_TYPE, dataProcessInstanceOutput, mcps);
+      addAspectToMcps(
+          dataProcessInstanceUrn,
+          DATA_PROCESS_INSTANCE_ENTITY_TYPE,
+          dataProcessInstanceInput,
+          mcps);
+      addAspectToMcps(
+          dataProcessInstanceUrn,
+          DATA_PROCESS_INSTANCE_ENTITY_TYPE,
+          dataProcessInstanceOutput,
+          mcps);
+    }
 
     if (dataProcessInstanceProperties != null) {
       log.debug("Adding dataProcessInstanceProperties to {}", jobUrn);
@@ -340,7 +366,7 @@ public class DatahubJob {
     }
 
     generateDataProcessInstanceRunEvent(mcps);
-    generateDataProcessInstanceRelationship(mcps);
+    generateDataProcessInstanceRelationship(config, mcps);
   }
 
   /**
@@ -699,9 +725,35 @@ public class DatahubJob {
     }
   }
 
-  private void generateDataProcessInstanceRelationship(List<MetadataChangeProposal> mcps) {
+  private void generateDataProcessInstanceRelationship(
+      DatahubOpenlineageConfig config, List<MetadataChangeProposal> mcps) {
     if (dataProcessInstanceRelationships != null) {
       log.debug("Adding dataProcessInstanceRelationships to {}", jobUrn);
+      if (config.isUsePatch()) {
+        // Only events that carry a ParentRunFacet know the parent run, so a whole-aspect write
+        // from a later event without it would drop the link.
+        DataProcessInstanceRelationshipsPatchBuilder patch =
+            new DataProcessInstanceRelationshipsPatchBuilder().urn(dataProcessInstanceUrn);
+        boolean any = false;
+        if (dataProcessInstanceRelationships.getParentTemplate() != null) {
+          patch.setParentTemplate(dataProcessInstanceRelationships.getParentTemplate());
+          any = true;
+        }
+        if (dataProcessInstanceRelationships.getParentInstance() != null) {
+          patch.setParentInstance(dataProcessInstanceRelationships.getParentInstance());
+          any = true;
+        }
+        if (dataProcessInstanceRelationships.getUpstreamInstances() != null) {
+          for (Urn upstream : dataProcessInstanceRelationships.getUpstreamInstances()) {
+            patch.addUpstreamInstance(upstream);
+            any = true;
+          }
+        }
+        if (any) {
+          mcps.add(patch.build());
+        }
+        return;
+      }
       try {
         mcps.add(
             eventFormatter.convert(
