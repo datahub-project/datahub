@@ -2380,6 +2380,12 @@
           "supported": true
         },
         {
+          "capability": "TAGS",
+          "description": "Table- and column-level labels from Iceberg REST catalogs (for example, Unity Catalog tags), enabled by default via `extract_catalog_labels`.",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "PARTITION_SUPPORT",
           "description": "Currently not supported.",
           "subtype_modifier": null,
