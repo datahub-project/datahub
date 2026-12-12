@@ -271,6 +271,9 @@ public class OpenLineageFacetCoverageTest {
         mcps(ol, baseEvent(ol).inputs(Collections.singletonList(input)).build());
 
     String properties = datasetAspectJson(mcps, "datasetProperties");
+    // A connector owns the description; the documentation facet must not take it over.
+    assertTrue(!properties.contains("/description"), properties);
+    assertTrue(properties.contains("/customProperties/documentation"), properties);
     assertTrue(properties.contains("Raw event landing zone"), properties);
     assertTrue(properties.contains("iceberg"), properties);
     assertTrue(properties.contains("parquet"), properties);
