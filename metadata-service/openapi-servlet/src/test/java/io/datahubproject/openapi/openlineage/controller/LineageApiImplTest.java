@@ -75,6 +75,17 @@ public class LineageApiImplTest {
   private static final String EVENT_WITH_EMPTY_JOB_NAME =
       SAMPLE_START_EVENT.replace("\"name\":\"my_job\"", "\"name\":\"\"");
 
+  /** Converts until the column lineage, whose field name cannot form a schemaField URN. */
+  private static final String EVENT_WITH_UNPARSEABLE_COLUMN =
+      SAMPLE_START_EVENT.replace(
+          "\"producer\"",
+          "\"outputs\":[{\"namespace\":\"postgres://my-host:5432\","
+              + "\"name\":\"my_db.my_schema.target\",\"facets\":{\"columnLineage\":{"
+              + "\"_producer\":\"https://example.com\",\"_schemaURL\":\"https://example.com\","
+              + "\"fields\":{\"col_(a\":{\"inputFields\":[{\"namespace\":\"postgres://my-host:5432\","
+              + "\"name\":\"my_db.my_schema.events\",\"field\":\"col_a\"}]}}}}}],"
+              + "\"producer\"");
+
   /** Deserializes, but the converter would dereference the missing run id. */
   private static final String EVENT_WITHOUT_RUN_ID =
       SAMPLE_START_EVENT.replace(
@@ -182,6 +193,7 @@ public class LineageApiImplTest {
         MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(true)) {
       assertEquals(statusOf(EVENT_WITH_EMPTY_JOB_NAME), HttpStatus.UNPROCESSABLE_ENTITY);
       assertEquals(statusOf(EVENT_WITHOUT_RUN_ID), HttpStatus.UNPROCESSABLE_ENTITY);
+      assertEquals(statusOf(EVENT_WITH_UNPARSEABLE_COLUMN), HttpStatus.UNPROCESSABLE_ENTITY);
       verify(entityService, never()).ingestProposal(any(), any(AspectsBatch.class), anyBoolean());
     }
   }
@@ -192,6 +204,7 @@ public class LineageApiImplTest {
         MockedStatic<EntityAuthorizationUtils> authUtil = mockTypeLevelWrite(false)) {
       assertEquals(statusOf(EVENT_WITH_EMPTY_JOB_NAME), HttpStatus.FORBIDDEN);
       assertEquals(statusOf(EVENT_WITHOUT_RUN_ID), HttpStatus.FORBIDDEN);
+      assertEquals(statusOf(EVENT_WITH_UNPARSEABLE_COLUMN), HttpStatus.FORBIDDEN);
       try {
         controller.postRunEventRaw(EVENT_WITH_EMPTY_JOB_NAME);
       } catch (UnauthorizedException e) {

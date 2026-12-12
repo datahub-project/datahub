@@ -8,6 +8,7 @@ import io.openlineage.client.OpenLineage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URISyntaxException;
+import java.util.HashMap;
 import java.util.stream.Stream;
 import lombok.Builder;
 import lombok.Getter;
@@ -38,5 +39,20 @@ public class RunEventMapper {
   @Getter
   public static class MappingConfig {
     DatahubOpenlineageConfig datahubConfig;
+
+    /**
+     * The converter records symlink aliases in the config as it converts, which suits the Spark
+     * agent's single application. A server converts every caller's events, so each request gets its
+     * own alias map: one caller's symlinks must not change how another's datasets resolve, and
+     * conversion runs before the caller is authorized.
+     */
+    public MappingConfig forRequest() {
+      return MappingConfig.builder()
+          .datahubConfig(
+              datahubConfig.toBuilder()
+                  .urnAliases(new HashMap<>(datahubConfig.getUrnAliases()))
+                  .build())
+          .build();
+    }
   }
 }
