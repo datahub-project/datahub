@@ -451,7 +451,7 @@ class QlikAPI(QlikBaseAPI):
                 if table.tableName in table_qri_dict:
                     table.tableQri = table_qri_dict[table.tableName]
                 table.graphQri = graph_qris.get(table.tableName)
-            matched = {table.graphQri for table in tables if table.tableQri}
+            matched = {table.graphQri for table in tables if table.graphQri}
             errors.unmatched_graph_tables = sorted(
                 {
                     node.get(Constant.LABEL) or qri.rpartition("#")[2]

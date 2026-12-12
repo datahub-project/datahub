@@ -137,6 +137,9 @@ class QlikSourceBase:
     # Table QRI -> dataset URN for the tables of apps read or kept this run.
     # Lineage only links to tables in here, as other URNs may never exist.
     _app_table_urns_by_qri: Dict[str, str]
+    # App id -> graph table QRI -> dataset URN, for data model tables without
+    # a tableQri that are ingested from the load script.
+    _script_graph_table_urns: Dict[str, Dict[str, str]]
     # The table URNs of each app read or kept this run.
     _table_urns_by_app: Dict[str, Set[str]]
     # Tables the last run recorded for apps whose tables are known this

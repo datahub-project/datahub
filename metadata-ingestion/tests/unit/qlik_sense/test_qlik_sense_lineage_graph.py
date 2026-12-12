@@ -568,6 +568,37 @@ def test_data_model_tables_get_their_lineage_graph_node(
     assert errors.unmatched_graph_tables == unmatched
 
 
+def test_data_model_table_without_a_table_qri_keeps_its_lineage_graph_node(
+    requests_mock: requests_mock_module.Mocker,
+) -> None:
+    requests_mock.get(f"{BASE_URL}/api-keys", json={})
+    api = QlikAPI(QlikSourceConfig.model_validate(CLOUD_CONFIG))
+    requests_mock.get(
+        _expand_url(DATA_MODEL_APP),
+        json={"graph": {"nodes": {f"{DATA_MODEL_APP}#Ord": {"label": "Orders"}}}},
+    )
+    requests_mock.get(
+        re.compile(r".*level=FIELD$"),
+        json={"graph": {"nodes": {f"{DATA_MODEL_APP}#Ord#F": {"label": "id"}}}},
+    )
+    requests_mock.post(
+        re.compile(r".*/overview$"),
+        json={
+            "resources": [
+                {"lineage": [{"tableLabel": "Other", "tableQRI": f"{SOURCE_QVD}#X"}]}
+            ]
+        },
+    )
+    table = _data_model_table()
+    errors = ReadErrors()
+
+    api._add_qri_of_tables([table], "dm-app", errors)
+
+    assert table.tableQri is None
+    assert table.graphQri == f"{DATA_MODEL_APP}#Ord"
+    assert errors.unmatched_graph_tables == []
+
+
 def _data_model_table() -> QlikTable:
     return QlikTable.model_validate(
         {
@@ -588,7 +619,7 @@ def _data_model_table() -> QlikTable:
 def _data_model_app(
     unmatched_graph_tables: Optional[List[str]] = None,
     lineage_graph_missing: bool = False,
-    table_qri: str = f"{SOURCE_QVD}#Orders",
+    table_qri: Optional[str] = f"{SOURCE_QVD}#Orders",
 ) -> App:
     data_model = _app("dm-app", [])
     table = _data_model_table()
@@ -738,6 +769,52 @@ def test_dataset_store_lineage_of_an_app_with_unmatched_graph_tables(
         assert not _removed_upstreams(ops.get(stored, []))
         [context] = only_added
         assert stored in context
+
+
+@pytest.mark.parametrize("script_table", ["data", "mapping", None])
+@patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
+def test_dataset_store_lineage_of_a_table_kept_after_its_store(
+    mock_api_cls: MagicMock, script_table: Optional[str]
+) -> None:
+    stored = _urn("space-1.stored.qvd")
+    source = _source(
+        mock_api_cls,
+        DATASETS,
+        items=[
+            _data_model_app(table_qri=None),
+            _dataset("stored.qvd", STORED_QVD, [f"{DATA_MODEL_APP}#Ord"]),
+        ],
+    )
+    script_tables = (
+        [
+            ScriptTableLineage(
+                label="Orders",
+                identifier="dm-app.orders",
+                upstream_urns=[make_dataset_urn("postgres", "db.sales.orders")],
+                mapping=script_table == "mapping",
+            )
+        ]
+        if script_table
+        else []
+    )
+
+    with patch.object(
+        QlikSenseSource,
+        "_build_script_tables",
+        lambda self, app, parsed=None: script_tables,
+    ):
+        workunits = list(source.get_workunits_internal())
+
+    unmatched = _warning_contexts(
+        source, "Qlik app tables not matched to their lineage graph"
+    )
+    if script_table == "data":
+        assert _lineage(workunits)[1][stored] == [_urn("dm-app.orders")]
+        assert not unmatched
+    else:
+        assert stored not in _lineage(workunits)[1]
+        [context] = unmatched
+        assert "dm-app" in context and "Orders" in context
 
 
 @pytest.mark.parametrize(

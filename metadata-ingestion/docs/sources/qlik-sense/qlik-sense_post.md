@@ -367,6 +367,10 @@ These apps load another app with a mapped `BINARY` statement and also include sc
 
 Apps read or store files through these connections, but their storage is not known. Their files are linked only between Qlik apps, by space, connection and path (see [Lineage from files on cloud storage](#lineage-from-files-on-azure-storage-amazon-s3-and-google-cloud-storage-qlik-cloud)). A personal-space app's file on a connection named without its space is named from the loading app's lineage graph when the app's tables come from the graph, and is otherwise left out of lineage; a `STORE` into it is not linked. For an Azure Storage, Amazon S3 or Google Cloud Storage connection, add it to `file_connection_to_storage` with its `storage_uri`, or give the API key's user **Can consume data** in the connection's space. Other connectors, such as SFTP, Dropbox or SharePoint, can't be mapped; a file an app's lineage graph places on one of those is not listed here.
 
+#### "Qlik app tables not matched to their lineage graph" (Qlik Cloud)
+
+These tables of the app's lineage graph match no table ingested from the app, so lineage that other apps' tables or QVDs have from them is only added to. A graph table is matched by its label to a data model table. When Qlik doesn't say where that table's data comes from, as for a table the app keeps after storing it into a QVD, it is matched to the table of that name in the load script. A table is left unmatched when neither is found, for example when the load script can't be read or two graph tables share a label.
+
 #### "Unable to read Qlik upstream lineage graph" (Qlik Cloud)
 
 The upstream lineage graph of these apps could not be read, so sources only the graph names, such as QVDs in spaces the API key's user can't see, are left out of their tables' lineage, and the tables' lineage is only added to this run. Datasets the last run named from the graph are kept, as they are when the datasets could not be listed or a listed QVD has no QRI. The graph is read again on the next run.
