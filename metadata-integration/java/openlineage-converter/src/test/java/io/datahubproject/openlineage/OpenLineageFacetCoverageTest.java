@@ -273,12 +273,21 @@ public class OpenLineageFacetCoverageTest {
     String properties = datasetAspectJson(mcps, "datasetProperties");
     // A connector owns the description; the documentation facet must not take it over.
     assertTrue(!properties.contains("/description"), properties);
-    assertTrue(properties.contains("/customProperties/documentation"), properties);
-    assertTrue(properties.contains("Raw event landing zone"), properties);
+    assertTrue(!properties.contains("Raw event landing zone"), properties);
     assertTrue(properties.contains("iceberg"), properties);
     assertTrue(properties.contains("parquet"), properties);
     assertTrue(properties.contains("TABLE"), properties);
     assertTrue(properties.contains("42"), properties);
+
+    // The facet is an entry of its own in the documentation aspect, keyed by its source so the
+    // next run replaces it and nothing else.
+    String documentation = datasetAspectJson(mcps, "documentation");
+    assertTrue(documentation.contains("Raw event landing zone"), documentation);
+    assertTrue(
+        documentation.contains(
+            "/documentations/" + OpenLineageToDataHub.OPENLINEAGE_DOCUMENTATION_SOURCE),
+        documentation);
+    assertTrue(documentation.contains("\"actor\":\"urn:li:corpuser:datahub\""), documentation);
   }
 
   @Test
@@ -481,7 +490,7 @@ public class OpenLineageFacetCoverageTest {
 
   @Test
   public void datasetTagsAndOwnershipUsePatchSoOtherSourcesSurvive() throws Exception {
-    // A full upsert of globalTags/ownership/datasetProperties would erase whatever another
+    // A full upsert of globalTags/ownership/documentation would erase whatever another
     // connector had already written to the same dataset. In patch mode these must be patches.
     OpenLineage ol = new OpenLineage(PRODUCER);
     OpenLineage.InputDataset input =
@@ -519,7 +528,7 @@ public class OpenLineageFacetCoverageTest {
           OpenLineageToDataHub.convertRunEventToJob(
               baseEvent(ol).inputs(Collections.singletonList(input)).build(), config);
 
-      for (String aspect : new String[] {"globalTags", "ownership", "datasetProperties"}) {
+      for (String aspect : new String[] {"globalTags", "ownership", "documentation"}) {
         MetadataChangeProposal mcp =
             job.toMcps(config).stream()
                 .filter(
@@ -652,7 +661,7 @@ public class OpenLineageFacetCoverageTest {
                 .outputs(Collections.singletonList(output))
                 .build());
 
-    for (String aspect : new String[] {"globalTags", "datasetProperties"}) {
+    for (String aspect : new String[] {"globalTags", "documentation"}) {
       long count =
           mcps.stream()
               .filter(m -> aspect.equals(m.getAspectName()) && "dataset".equals(m.getEntityType()))

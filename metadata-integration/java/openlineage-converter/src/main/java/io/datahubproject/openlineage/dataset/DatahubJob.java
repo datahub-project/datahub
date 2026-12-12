@@ -49,6 +49,7 @@ import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceOutputPatch
 import com.linkedin.metadata.aspect.patch.builder.DataProcessInstancePropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceRelationshipsPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DatasetPropertiesPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DocumentationPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.InstitutionalMemoryPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.OwnershipPatchBuilder;
@@ -606,7 +607,7 @@ public class DatahubJob {
   /**
    * Emits the dataset aspects derived from OpenLineage dataset facets. {@code operation} and {@code
    * profile} are timeseries aspects, so repeated events append points rather than overwriting and
-   * need no patch handling; tags, ownership and properties are always patched.
+   * need no patch handling; tags, ownership, properties and documentation are always patched.
    */
   private void addDatasetFacetAspects(
       DatahubDataset dataset, List<MetadataChangeProposal> mcps, Set<String> emittedFacetAspects) {
@@ -644,6 +645,15 @@ public class DatahubJob {
     generateDatasetGlobalTagsPatch(dataset.getUrn(), dataset.getTags(), mcps);
     generateDatasetOwnershipPatch(dataset.getUrn(), dataset.getOwnership(), mcps);
     generateDatasetPropertiesAspect(dataset.getUrn(), dataset.getProperties(), mcps);
+    if (dataset.getDocumentation() != null) {
+      // Always a patch, for the same reason as the properties: the aspect also holds what users
+      // and other sources wrote, and the patch replaces only the OpenLineage entry.
+      mcps.add(
+          new DocumentationPatchBuilder()
+              .urn(dataset.getUrn())
+              .addDocumentation(dataset.getDocumentation())
+              .build());
+    }
   }
 
   /**

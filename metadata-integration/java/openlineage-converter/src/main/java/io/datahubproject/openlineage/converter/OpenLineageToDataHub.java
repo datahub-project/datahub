@@ -2,12 +2,14 @@ package io.datahubproject.openlineage.converter;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
+import com.linkedin.common.DocumentationAssociation;
 import com.linkedin.common.Edge;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.InstitutionalMemory;
 import com.linkedin.common.InstitutionalMemoryMetadata;
 import com.linkedin.common.InstitutionalMemoryMetadataArray;
+import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.Operation;
 import com.linkedin.common.OperationType;
 import com.linkedin.common.Owner;
@@ -140,7 +142,14 @@ public class OpenLineageToDataHub {
   public static final String DATASET_TYPE_KEY = "datasetType";
   public static final String DATASET_SUB_TYPE_KEY = "datasetSubType";
   public static final String DATASET_VERSION_KEY = "datasetVersion";
-  public static final String DATASET_DOCUMENTATION_KEY = "documentation";
+
+  /**
+   * Attribution source of the documentation entries this converter writes. The documentation aspect
+   * keeps one entry per source, so each run replaces its own entry and leaves a connector's or a
+   * user's alone.
+   */
+  public static final String OPENLINEAGE_DOCUMENTATION_SOURCE = "urn:li:dataPlatform:openlineage";
+
   public static final String LIFECYCLE_STATE_CHANGE_KEY = "lifecycleStateChange";
   // Extraction-error messages are producer-supplied and unbounded; cap the joined string so one
   // bad run cannot write a multi-megabyte aspect.
@@ -1573,6 +1582,7 @@ public class OpenLineageToDataHub {
           builder.tags(getDatasetTags(input));
           builder.ownership(getDatasetOwnership(input));
           builder.properties(getDatasetProperties(input));
+          builder.documentation(getDatasetDocumentation(input, event.getEventTime()));
           DatasetProfile inputProfile = getDatasetProfile(input, event.getEventTime());
           if (inputProfile != null) {
             builder.profile(inputProfile);
@@ -1610,6 +1620,7 @@ public class OpenLineageToDataHub {
           builder.tags(getDatasetTags(output));
           builder.ownership(getDatasetOwnership(output));
           builder.properties(getDatasetProperties(output));
+          builder.documentation(getDatasetDocumentation(output, event.getEventTime()));
           DatasetProfile outputProfile = getDatasetProfile(output, event.getEventTime());
           if (outputProfile != null) {
             builder.profile(outputProfile);
@@ -2286,11 +2297,32 @@ public class OpenLineageToDataHub {
   }
 
   /**
-   * Collects the descriptive dataset facets DataHub has no dedicated aspect for — {@code
-   * documentation}, {@code storage}, {@code datasetType} and {@code version} — into {@code
-   * DatasetProperties} custom properties. The documentation is not written as the description:
-   * connectors write the whole aspect on every run, so the two descriptions would keep replacing
-   * each other.
+   * The {@code documentation} facet as an attributed entry of the dataset's documentation aspect.
+   * It is not written as the description: connectors write the whole {@code DatasetProperties}
+   * aspect on every run, so the two descriptions would keep replacing each other.
+   */
+  @Nullable
+  private static DocumentationAssociation getDatasetDocumentation(
+      OpenLineage.Dataset dataset, @Nullable ZonedDateTime eventTime) {
+    if (dataset.getFacets() == null
+        || dataset.getFacets().getDocumentation() == null
+        || dataset.getFacets().getDocumentation().getDescription() == null
+        || dataset.getFacets().getDocumentation().getDescription().isBlank()) {
+      return null;
+    }
+    AuditStamp stamp = createAuditStamp(eventTime);
+    return new DocumentationAssociation()
+        .setDocumentation(dataset.getFacets().getDocumentation().getDescription())
+        .setAttribution(
+            new MetadataAttribution()
+                .setTime(stamp.getTime())
+                .setActor(stamp.getActor())
+                .setSource(UrnUtils.getUrn(OPENLINEAGE_DOCUMENTATION_SOURCE)));
+  }
+
+  /**
+   * Collects the descriptive dataset facets DataHub has no dedicated aspect for — {@code storage},
+   * {@code datasetType} and {@code version} — into {@code DatasetProperties} custom properties.
    */
   private static DatasetProperties getDatasetProperties(OpenLineage.Dataset dataset) {
     if (dataset.getFacets() == null) {
@@ -2301,9 +2333,6 @@ public class OpenLineageToDataHub {
     boolean populated = false;
 
     StringMap customProperties = new StringMap();
-    if (facets.getDocumentation() != null && facets.getDocumentation().getDescription() != null) {
-      customProperties.put(DATASET_DOCUMENTATION_KEY, facets.getDocumentation().getDescription());
-    }
     if (facets.getStorage() != null) {
       if (facets.getStorage().getStorageLayer() != null) {
         customProperties.put(STORAGE_LAYER_KEY, facets.getStorage().getStorageLayer());
