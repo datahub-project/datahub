@@ -140,6 +140,7 @@ public class OpenLineageToDataHub {
   public static final String DATASET_TYPE_KEY = "datasetType";
   public static final String DATASET_SUB_TYPE_KEY = "datasetSubType";
   public static final String DATASET_VERSION_KEY = "datasetVersion";
+  public static final String DATASET_DOCUMENTATION_KEY = "documentation";
   public static final String LIFECYCLE_STATE_CHANGE_KEY = "lifecycleStateChange";
   // Extraction-error messages are producer-supplied and unbounded; cap the joined string so one
   // bad run cannot write a multi-megabyte aspect.
@@ -2285,9 +2286,11 @@ public class OpenLineageToDataHub {
   }
 
   /**
-   * Collects the descriptive dataset facets DataHub has no dedicated aspect for — {@code storage},
-   * {@code datasetType} and {@code version} — into {@code DatasetProperties}, with {@code
-   * documentation} becoming the description.
+   * Collects the descriptive dataset facets DataHub has no dedicated aspect for — {@code
+   * documentation}, {@code storage}, {@code datasetType} and {@code version} — into {@code
+   * DatasetProperties} custom properties. The documentation is not written as the description:
+   * connectors write the whole aspect on every run, so the two descriptions would keep replacing
+   * each other.
    */
   private static DatasetProperties getDatasetProperties(OpenLineage.Dataset dataset) {
     if (dataset.getFacets() == null) {
@@ -2297,12 +2300,10 @@ public class OpenLineageToDataHub {
     DatasetProperties properties = new DatasetProperties();
     boolean populated = false;
 
-    if (facets.getDocumentation() != null && facets.getDocumentation().getDescription() != null) {
-      properties.setDescription(facets.getDocumentation().getDescription());
-      populated = true;
-    }
-
     StringMap customProperties = new StringMap();
+    if (facets.getDocumentation() != null && facets.getDocumentation().getDescription() != null) {
+      customProperties.put(DATASET_DOCUMENTATION_KEY, facets.getDocumentation().getDescription());
+    }
     if (facets.getStorage() != null) {
       if (facets.getStorage().getStorageLayer() != null) {
         customProperties.put(STORAGE_LAYER_KEY, facets.getStorage().getStorageLayer());
