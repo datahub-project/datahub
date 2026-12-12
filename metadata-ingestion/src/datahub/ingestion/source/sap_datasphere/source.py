@@ -1534,9 +1534,9 @@ class SapDatasphereSource(StatefulIngestionSourceBase, TestableSource):
         if parse_result is not None:
             custom_properties.update(parse_result.entity_custom_props)
 
-        source_label = (
-            parse_result.entity_label if parse_result is not None else None
-        ) or (csn_def.get(CSN_ATTR_LABEL) if csn_def is not None else None)
+        source_label = parse_result.entity_label if parse_result is not None else None
+        if (source_label is None or not source_label.strip()) and csn_def is not None:
+            source_label = csn_def.get(CSN_ATTR_LABEL)
         # The display name is the catalog label (or the technical name when the catalog
         # has none); the EDMX/CSN business label is the dataset's description, suppressed
         # when it just repeats that name. Keeping the label out of the name avoids
