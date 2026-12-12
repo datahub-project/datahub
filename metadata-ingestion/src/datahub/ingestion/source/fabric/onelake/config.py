@@ -134,12 +134,26 @@ class NotebookExecutionConfig(ConfigModel):
             "different columns. Used when `reconcile_code=True`."
         ),
     )
+    include_file_lineage: bool = Field(
+        default=False,
+        description=(
+            "Include OneLake `/Files/` paths read or written by Spark plans as "
+            "file-store datasets in notebook lineage. Partition directories and "
+            "part-files are collapsed to their logical folder path (e.g. "
+            "`Files/raw/source/entity`). Off by default; requires `enabled=True`."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_reconcile_code_requires_enabled(self):
         if self.reconcile_code and not self.enabled:
             raise ValueError(
                 "notebook_execution.reconcile_code=True requires "
+                "notebook_execution.enabled=True."
+            )
+        if self.include_file_lineage and not self.enabled:
+            raise ValueError(
+                "notebook_execution.include_file_lineage=True requires "
                 "notebook_execution.enabled=True."
             )
         return self

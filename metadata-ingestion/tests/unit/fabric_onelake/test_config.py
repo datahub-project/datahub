@@ -322,3 +322,13 @@ class TestSqlEndpointDependencyValidator:
                 usage=FabricUsageConfig(include_usage_statistics=True),
                 sql_endpoint=SqlEndpointConfig(enabled=False),
             )
+
+    def test_include_file_lineage_default_and_validation(self) -> None:
+        config = FabricOneLakeSourceConfig(credential=AzureCredentialConfig())
+        assert config.notebook_execution.include_file_lineage is False
+
+        with pytest.raises(ValidationError, match="include_file_lineage"):
+            FabricOneLakeSourceConfig(
+                credential=AzureCredentialConfig(),
+                notebook_execution={"enabled": False, "include_file_lineage": True},
+            )

@@ -32,6 +32,7 @@ from datahub.api.entities.dataprocess.dataprocess_instance import (
     DataProcessInstance,
     InstanceRunResult,
 )
+from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.agent.redact import scrub_text
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import (
@@ -41,6 +42,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import (
     FabricJobInstance,
+    FabricSparkSession,
     ItemJobStatus,
     SparkSqlExecution,
     WorkspaceKey,
@@ -48,6 +50,7 @@ from datahub.ingestion.source.fabric.common.models import (
 from datahub.ingestion.source.fabric.common.urn_generator import (
     DEFAULT_SCHEMA_FOR_SCHEMALESS,
     make_notebook_flow_id,
+    make_onelake_file_name,
 )
 from datahub.ingestion.source.fabric.common.utils import (
     make_workspace_key,
@@ -65,6 +68,7 @@ from datahub.ingestion.source.fabric.onelake.notebook_code_lineage import (
 )
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
+    extract_landing_files,
     extract_spark_lineage,
 )
 from datahub.ingestion.source.fabric.onelake.notebook_sql_lineage import (
@@ -88,7 +92,9 @@ from datahub.metadata.schema_classes import (
 from datahub.metadata.urns import CorpUserUrn, DataFlowUrn, DataJobUrn
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
+from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity
+from datahub.utilities.sentinels import unset
 
 OwnersFn = Callable[[Optional[str]], Optional[List[Tuple[CorpUserUrn, str]]]]
 
@@ -137,6 +143,19 @@ class _JobLineage:
 
 
 @dataclass
+class _LatestFileRun:
+    """The most recent run that read files from one landing folder."""
+
+    run_start: datetime
+    notebook: str
+    files: List[str]
+
+
+# Bounds the properties aspect of a folder read by a very large batch.
+_MAX_LISTED_FILES = 100
+
+
+@dataclass
 class PendingNotebook:
     """A notebook deferred for process emission after all tables are ingested.
 
@@ -166,6 +185,7 @@ class NotebookProcessEmitter:
         execution_history_days: int,
         reconcile_code: bool = False,
         case_sensitive_columns: bool = False,
+        include_file_lineage: bool = False,
         include_source: bool = False,
         report: FabricOneLakeSourceReport,
         client: OneLakeClient,
@@ -174,13 +194,17 @@ class NotebookProcessEmitter:
         owners_fn: OwnersFn,
         table_columns: Optional[Dict[str, List[str]]] = None,
         item_ids: Optional[Dict[Tuple[str, str], str]] = None,
+        item_container_keys: Optional[Dict[Tuple[str, str], ContainerKey]] = None,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
         self._execution_history_days = execution_history_days
         self._reconcile_code = reconcile_code
         self._case_sensitive_columns = case_sensitive_columns
+        self._include_file_lineage = include_file_lineage
         self._include_source = include_source
+        self._pending_file_refs: Dict[str, SparkTableRef] = {}
+        self._latest_file_runs: Dict[str, _LatestFileRun] = {}
         self._report = report
         self._client = client
         self._known_table_urns = known_table_urns
@@ -188,6 +212,7 @@ class NotebookProcessEmitter:
         # (workspace id, lower-cased lakehouse name) -> lakehouse id, to resolve
         # the lakehouse a SQL statement names.
         self._item_ids = item_ids or {}
+        self._item_container_keys = item_container_keys or {}
         # Same name normalization the source applied when registering ingested
         # tables, so Spark-plan URNs match the known set regardless of case.
         self._normalize_name = normalize_name
@@ -233,17 +258,68 @@ class NotebookProcessEmitter:
                 for out in lineage
             }
             # Deterministic order (by job id) so repeated runs emit identically.
+            acyclic_input_jobs = self._acyclic_sibling_jobs(lineage, output_job_urns)
             for output in sorted(lineage, key=self._job_id):
+                output_urn = output.to_urn(
+                    self._env, self._platform_instance, self._normalize_name
+                )
                 yield from self._emit_output_job(
                     nb,
                     dataflow,
                     workspace_key,
                     output,
                     lineage[output],
-                    output_job_urns,
+                    acyclic_input_jobs.get(output_urn, []),
                 )
 
             yield from self._emit_runs(nb, dataflow, output_job_urns)
+
+        # Folders are emitted once after every notebook, so a folder read by
+        # several notebooks carries the single latest run across them.
+        yield from self._emit_file_datasets()
+
+    def _acyclic_sibling_jobs(
+        self,
+        lineage: Dict[SparkTableRef, _JobLineage],
+        output_job_urns: Dict[str, str],
+    ) -> Dict[str, List[str]]:
+        """Build sibling `inputDatajobs` edges without introducing cycles."""
+        # Track accepted upstream job URNs per job URN so we can reject any
+        # edge that would create a cycle (e.g. A -> B -> C -> A).
+        accepted: Dict[str, Set[str]] = {}
+        result: Dict[str, List[str]] = {}
+
+        def _reaches(start: str, target: str) -> bool:
+            stack = [start]
+            seen: Set[str] = set()
+            while stack:
+                node = stack.pop()
+                if node == target:
+                    return True
+                if node in seen:
+                    continue
+                seen.add(node)
+                stack.extend(accepted.get(node, ()))
+            return False
+
+        for output in sorted(lineage, key=self._job_id):
+            output_urn = output.to_urn(
+                self._env, self._platform_instance, self._normalize_name
+            )
+            this_job = output_job_urns.get(output_urn)
+            if this_job is None:
+                continue
+            upstream_jobs: List[str] = []
+            for in_urn in lineage[output].input_urns:
+                up_job = output_job_urns.get(in_urn)
+                if up_job is None or up_job == this_job:
+                    continue
+                if _reaches(up_job, this_job):
+                    continue
+                accepted.setdefault(this_job, set()).add(up_job)
+                upstream_jobs.append(up_job)
+            result[output_urn] = sorted(set(upstream_jobs))
+        return result
 
     def _emit_output_job(
         self,
@@ -252,20 +328,11 @@ class NotebookProcessEmitter:
         workspace_key: WorkspaceKey,
         output: SparkTableRef,
         resolved: _JobLineage,
-        output_job_urns: Dict[str, str],
+        input_datajobs: List[str],
     ) -> Iterable[Union[MetadataWorkUnit, Entity]]:
         input_urns = resolved.input_urns
         output_urn = output.to_urn(
             self._env, self._platform_instance, self._normalize_name
-        )
-        # An input that is itself a notebook output is written by a sibling job,
-        # giving a job -> job edge alongside the dataset edge.
-        this_job_urn = output_job_urns.get(output_urn)
-        input_datajobs = sorted(
-            job_urn
-            for in_urn in input_urns
-            if (job_urn := output_job_urns.get(in_urn)) is not None
-            and job_urn != this_job_urn
         )
         io_aspect = DataJobInputOutputClass(
             inputDatasets=input_urns,
@@ -325,6 +392,72 @@ class NotebookProcessEmitter:
     def _output_label(output: SparkTableRef) -> str:
         return f"{output.schema}.{output.table}" if output.schema else output.table
 
+    def _keep_ref(self, ref: SparkTableRef, ref_urn: str) -> bool:
+        if ref_urn in self._known_table_urns:
+            return True
+        if self._include_file_lineage and ref.is_file:
+            self._pending_file_refs.setdefault(ref_urn, ref)
+            return True
+        return False
+
+    def _record_latest_files(
+        self,
+        nb: PendingNotebook,
+        session: FabricSparkSession,
+        executions: List[SparkSqlExecution],
+    ) -> None:
+        if not self._include_file_lineage or not session.start_time_utc:
+            return
+        run_start = parse_iso_datetime(session.start_time_utc)
+        landing = extract_landing_files([e.plan for e in executions])
+        for folder, files in landing.items():
+            urn = folder.to_urn(
+                self._env, self._platform_instance, self._normalize_name
+            )
+            current = self._latest_file_runs.get(urn)
+            if current is not None and current.run_start >= run_start:
+                continue
+            self._latest_file_runs[urn] = _LatestFileRun(
+                run_start=run_start,
+                notebook=nb.display_name,
+                files=sorted(files),
+            )
+
+    def _latest_run_properties(self, urn: str) -> Optional[Dict[str, str]]:
+        run = self._latest_file_runs.get(urn)
+        if run is None:
+            return None
+        listed = run.files[:_MAX_LISTED_FILES]
+        if len(run.files) > len(listed):
+            listed.append(f"... {len(run.files) - len(listed)} more")
+        return {
+            "latest_run_start": run.run_start.isoformat(),
+            "latest_run_notebook": run.notebook,
+            "latest_run_file_count": str(len(run.files)),
+            "latest_run_files": ", ".join(listed),
+        }
+
+    def _emit_file_datasets(self) -> Iterable[Dataset]:
+        """Emit lightweight Dataset entities for OneLake `/Files/` paths seen in plans."""
+        for urn, ref in sorted(self._pending_file_refs.items()):
+            yield Dataset(
+                platform=_PLATFORM,
+                name=make_onelake_file_name(
+                    workspace_id=ref.workspace_id,
+                    item_id=ref.item_id,
+                    file_path=self._normalize_name(ref.table),
+                ),
+                platform_instance=self._platform_instance,
+                env=self._env,
+                display_name=ref.table,
+                parent_container=self._item_container_keys.get(
+                    (ref.workspace_id, ref.item_id), unset
+                ),
+                subtype="Folder",
+                custom_properties=self._latest_run_properties(urn),
+            )
+        self._pending_file_refs.clear()
+
     def _job_id(self, output: SparkTableRef) -> str:
         """A per-output job id, unique within the notebook's DataFlow.
 
@@ -335,6 +468,8 @@ class NotebookProcessEmitter:
         ``Tables/dbo/orders`` map to one job (and one run history), not two.
         """
         table = self._normalize_name(output.table)
+        if output.is_file:
+            return f"{output.item_id}.{table}"
         schema = (
             self._normalize_name(output.schema)
             if output.schema
@@ -471,7 +606,12 @@ class NotebookProcessEmitter:
                 )
                 continue
             own = self._own_executions(nb, executions)
-            for output, inputs in extract_spark_lineage([e.plan for e in own]).items():
+            self._record_latest_files(nb, session, own)
+            for output, inputs in extract_spark_lineage(
+                [e.plan for e in own],
+                include_files=self._include_file_lineage,
+                workspace_id=nb.workspace_id,
+            ).items():
                 raw.setdefault(output, set()).update(inputs)
 
         # Plans credit every earlier read to the next write. The notebook
@@ -530,7 +670,6 @@ class NotebookProcessEmitter:
         if self._reconcile_code and nb.content:
             self._apply_sql_lineage(nb, raw, code_columns)
 
-        known = self._known_table_urns
         # Case/space variants of one output table normalize to a single URN and
         # job id, so merge their input sets by that URN. Otherwise each variant
         # emits the same job and the later emission overwrites the earlier,
@@ -560,13 +699,19 @@ class NotebookProcessEmitter:
 
         lineage: Dict[SparkTableRef, _JobLineage] = {}
         for output_urn, (output, inputs, columns) in merged.items():
-            if output_urn not in known:
+            if not self._keep_ref(output, output_urn):
                 continue
-            input_urns = {
-                ref.to_urn(self._env, self._platform_instance, self._normalize_name)
+            kept_inputs = {
+                ref_urn
                 for ref in inputs
+                if (
+                    ref_urn := ref.to_urn(
+                        self._env, self._platform_instance, self._normalize_name
+                    )
+                )
+                != output_urn
+                and self._keep_ref(ref, ref_urn)
             }
-            kept_inputs = input_urns & known - {output_urn}
             kept_columns = {
                 downstream: {
                     (dataset_urn, column)

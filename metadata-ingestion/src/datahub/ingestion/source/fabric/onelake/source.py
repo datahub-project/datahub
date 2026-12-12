@@ -297,6 +297,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         self._ingested_dataset_names: set[str] = set()
         # dataset name (lowered) -> (name used in the URN, schema field paths)
         self._ingested_columns: dict[str, tuple[str, list[str]]] = {}
+        # (workspace_id, item_id) -> ContainerKey so file datasets attach to
+        # their Lakehouse container and inherit workspace/lakehouse browse paths.
+        self._item_container_keys: dict[tuple[str, str], ContainerKey] = {}
         # Shortcut datasets whose origin may be ingested later in the run.
         # Emitted after every workspace so column lineage can see that origin.
         self._deferred_shortcut_datasets: list[tuple[Dataset, list[str], str]] = []
@@ -794,6 +797,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             lakehouse_id=lakehouse.id,
         )
 
+        if hasattr(self, "_item_container_keys"):
+            self._item_container_keys[(workspace.id, lakehouse.id)] = lakehouse_key
         lakehouse_container = Container(
             container_key=lakehouse_key,
             display_name=lakehouse.name,
@@ -1379,12 +1384,14 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             execution_history_days=self.config.notebook_execution.history_days,
             reconcile_code=self.config.notebook_execution.reconcile_code,
             case_sensitive_columns=self.config.notebook_execution.case_sensitive_columns,
+            include_file_lineage=self.config.notebook_execution.include_file_lineage,
             include_source=self.config.include_notebook_source,
             report=self.report,
             client=self.client,
             known_table_urns=self._notebook_known_table_urns,
             table_columns=self._notebook_table_columns,
             item_ids=self._notebook_item_ids,
+            item_container_keys=self._item_container_keys,
             normalize_name=self._norm,
             owners_fn=self._owners,
         )
