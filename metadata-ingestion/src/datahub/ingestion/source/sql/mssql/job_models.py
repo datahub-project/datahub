@@ -20,7 +20,6 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     DataFlowInfoClass,
     DataJobInfoClass,
-    DataJobInputOutputClass,
     DataPlatformInstanceClass,
     QueryLanguageClass,
     SubTypesClass,
@@ -174,12 +173,10 @@ class JobStep:
     source: str = "mssql"
 
     @property
-    def formatted_step(self) -> str:
-        return self.step_name.replace(",", "-").replace(" ", "_").lower()
-
-    @property
     def formatted_name(self) -> str:
-        return self.job_name.replace(",", "-")
+        # SQL Server Agent requires step names to be unique within a job, and the
+        # job is already the flow, so the step name alone identifies the task.
+        return self.step_name.replace(",", "-")
 
     @property
     def full_type(self) -> str:
@@ -198,9 +195,6 @@ class MSSQLDataJob:
     external_url: Optional[str] = None
     description: Optional[str] = None
     status: Optional[str] = None
-    incoming: List[str] = field(default_factory=list)
-    outgoing: List[str] = field(default_factory=list)
-    input_jobs: List[str] = field(default_factory=list)
     job_properties: Dict[str, str] = field(default_factory=dict)
 
     @property
@@ -225,14 +219,6 @@ class MSSQLDataJob:
         if self.job_properties:
             return {k: v for k, v in self.job_properties.items() if v is not None}
         return self.job_properties
-
-    @property
-    def as_datajob_input_output_aspect(self) -> DataJobInputOutputClass:
-        return DataJobInputOutputClass(
-            inputDatasets=sorted(self.incoming),
-            outputDatasets=sorted(self.outgoing),
-            inputDatajobs=sorted(self.input_jobs),
-        )
 
     @property
     def as_datajob_info_aspect(self) -> DataJobInfoClass:

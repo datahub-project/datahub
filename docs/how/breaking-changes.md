@@ -30,6 +30,33 @@ The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`,
 
 **Action:** if you turn one of these settings off with a value other than `false` or `0`, including an empty value, change it to `false`.
 
+### SQL Server: each SQL Agent job step gets its own dataJob ([#22097](https://github.com/datahub-project/datahub/pull/22097))
+
+**Affected:** `mssql` and `mssql-odbc` ingestion with `include_jobs` on (the default) in instances
+that have SQL Server Agent jobs.
+
+**Before:** every step of a job was emitted under one dataJob named after the job, for example
+`urn:li:dataJob:(urn:li:dataFlow:(mssql,Nightly Load,PROD),Nightly Load)`. Each step overwrote the
+one before it, so only the last step's command and properties were kept. With
+`incremental_lineage: false` (the default), every run also sent an empty `dataJobInputOutput` for that
+dataJob, which erased lineage added to it by hand. With `incremental_lineage: true` the empty aspect
+was already dropped.
+
+**Now:** each step is its own dataJob, keyed and named by its step name, for example
+`urn:li:dataJob:(urn:li:dataFlow:(mssql,Nightly Load,PROD),Step One)`. Job steps no longer emit
+`dataJobInputOutput`. The dataFlow URN for the job is unchanged. Renaming a step in SQL Server now
+changes its URN.
+
+**What to do:** check for leftover job-named dataJobs after the first run. The old dataJobs are
+soft-deleted only when stateful ingestion with stale-metadata removal is on, and only if the run's
+change in entities stays under `stateful_ingestion.fail_safe_threshold` (default 75%). A run where
+job steps make up most of the entities can exceed it; stale-entity removal is then skipped and
+reported in the run report, and the old dataJobs stay next to the new ones. In that case raise the
+threshold for one run, or delete the old dataJobs yourself. Without stateful ingestion, delete them
+yourself.
+Anything added by hand to the old dataJobs (docs, owners, tags, lineage) has to be added again to the
+step dataJobs.
+
 ### SQLMesh: external models with variables in their names get new URNs ([#22049](https://github.com/datahub-project/datahub/pull/22049))
 
 **Affected:** SQLMesh ingestion of external models whose names use SQLMesh variables, such as
