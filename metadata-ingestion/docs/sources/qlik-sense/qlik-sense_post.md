@@ -269,24 +269,27 @@ With stateful ingestion and stale metadata removal enabled, each run records whi
 
 The checkpoint holds every entity URN of every app, alongside the stale metadata removal state. On-prem, it also holds the data model field lists of the apps named in `binary_file_to_app`. If it grows past `stateful_ingestion.max_checkpoint_state_size` (16 MB by default), it is not saved and the run reports a warning.
 
-##### Skipping unchanged apps (on-prem)
+##### Skipping unchanged apps
 
-With `skip_unchanged_apps: true` in the `on_prem` block and stateful ingestion enabled, later runs only open apps that changed in the Engine. This is on-prem only, because the Repository Service reports when each app, sheet, story and master item was last modified, and Qlik Cloud has no equivalent listing.
+With `skip_unchanged_apps: true` and stateful ingestion enabled, later runs only read apps that changed since the last run. How the connector tells is different on each deployment:
+
+- On-prem, the Repository Service reports when each app, sheet, story and master item was last modified, so unchanged apps are not opened in the Engine at all.
+- Qlik Cloud has no such listing. Each app's item, which the connector lists anyway, gives its last update, reload and publish times. The app is then opened in the Engine without its data to list its sheets, stories and master items. That is much faster than a full read, which opens the app with its data and reads every chart, table and lineage graph.
 
 ```yaml
 max_workers: 4
-on_prem:
-  # server and certificates as above
-  skip_unchanged_apps: true
+skip_unchanged_apps: true
 stateful_ingestion:
   enabled: true
   remove_stale_metadata: true
 ```
 
+`on_prem.skip_unchanged_apps` still works, but is deprecated in favour of the top-level option.
+
 An app is read again when:
 
 - the app or any of its sheets, stories or master items is saved
-- it is reloaded, published or moves stream
+- it is reloaded, published or moves stream or space
 - its owner or a sheet's owner changes
 - the recipe or a data connection changes, or the connector is upgraded
 - the last read of it failed

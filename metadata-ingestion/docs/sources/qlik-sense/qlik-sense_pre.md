@@ -14,7 +14,7 @@ The `qlik-sense` module ingests metadata from Qlik Cloud and from Qlik Sense Ent
 | Lineage from files on cloud storage             | Azure Storage, Amazon S3 and Google Cloud Storage connections                                                                                                                           | QVDs on connections mapped in `file_connection_to_storage` |
 | Chart input fields and column-level lineage     | Yes                                                                                                                                                                                     | Yes                                                        |
 | Owners                                          | Yes                                                                                                                                                                                     | Yes, by Qlik user id                                       |
-| Skipping unchanged apps (`skip_unchanged_apps`) | No                                                                                                                                                                                      | Yes                                                        |
+| Skipping unchanged apps (`skip_unchanged_apps`) | Yes, checked by opening each app without its data                                                                                                                                       | Yes, checked from the Repository Service                   |
 
 ### Prerequisites
 
