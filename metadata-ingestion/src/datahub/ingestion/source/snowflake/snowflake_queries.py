@@ -14,7 +14,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Union
 import pydantic
 from typing_extensions import Self
 
-from datahub.configuration.common import AllowDenyPattern, ConfigModel, HiddenFromDocs
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigModel,
+    ConfigurationError,
+    HiddenFromDocs,
+)
 from datahub.configuration.time_window_config import (
     BaseTimeWindowConfig,
     BucketDuration,
@@ -88,6 +93,7 @@ from datahub.sql_parsing.sqlglot_lineage import (
 from datahub.sql_parsing.sqlglot_utils import get_query_fingerprint
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    DeserializationError,
     FileBackedList,
 )
 from datahub.utilities.lossy_collections import LossyList
@@ -433,7 +439,8 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         with self.report.users_fetch_timer:
             users = self.fetch_users()
 
-        # TODO: Add some logic to check if the cached audit log is stale or not.
+        # TODO: A cached audit log is reused without checking that it covers the
+        # configured time window or is complete. Unreadable rows are reported.
         audit_log_file = self.local_temp_path / "audit_log.sqlite"
         self.report.audit_log_path = str(audit_log_file)
         use_cached_audit_log = audit_log_file.exists()
@@ -493,27 +500,38 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         self.report.stored_proc_lineage = stored_proc_tracker.report
 
         with self.report.audit_log_load_timer:
-            for i, query in enumerate(queries):
-                if i % 1000 == 0:
-                    logger.info(f"Added {i} query log entries to SQL aggregator")
+            try:
+                for i, query in enumerate(queries):
+                    if i % 1000 == 0:
+                        logger.info(f"Added {i} query log entries to SQL aggregator")
 
-                if isinstance(query, StoredProcCall):
-                    stored_proc_tracker.add_stored_proc_call(query)
-                    continue
+                    if isinstance(query, StoredProcCall):
+                        stored_proc_tracker.add_stored_proc_call(query)
+                        continue
 
-                # Stored-proc child queries go to both the tracker (for synthetic
-                # proc-level lineage) and the aggregator (for per-query CLL).
-                # The tracker produces table-level-only lineage; without the
-                # aggregator copy, native column-level lineage from the audit
-                # log would be discarded for queries inside stored procs.
-                if isinstance(query, PreparsedQuery):
-                    stored_proc_tracker.add_related_query(query)
-                self.aggregator.add(query)
+                    # Stored-proc child queries go to both the tracker (for synthetic
+                    # proc-level lineage) and the aggregator (for per-query CLL).
+                    # The tracker produces table-level-only lineage; without the
+                    # aggregator copy, native column-level lineage from the audit
+                    # log would be discarded for queries inside stored procs.
+                    if isinstance(query, PreparsedQuery):
+                        stored_proc_tracker.add_related_query(query)
+                    self.aggregator.add(query)
 
-            # Generate and add stored procedure lineage entries.
-            for lineage_entry in stored_proc_tracker.build_merged_lineage_entries():
-                # TODO: Make this the lowest priority lineage - so that it doesn't override other lineage entries.
-                self.aggregator.add(lineage_entry)
+                # Generate and add stored procedure lineage entries.
+                for lineage_entry in stored_proc_tracker.build_merged_lineage_entries():
+                    # TODO: Make this the lowest priority lineage - so that it doesn't override other lineage entries.
+                    self.aggregator.add(lineage_entry)
+            except DeserializationError as e:
+                # A file written in this run can't be from another DataHub version.
+                if not use_cached_audit_log:
+                    raise
+                raise ConfigurationError(
+                    f"Failed to load the cached Snowflake audit log at {audit_log_file}. "
+                    "It was probably written by a different version of DataHub. "
+                    "Delete this file, or set local_temp_path to an empty directory, "
+                    "and re-run ingestion."
+                ) from e
 
         with self.report.aggregator_generate_timer:
             yield from auto_workunit(self.aggregator.gen_metadata())
