@@ -16,8 +16,10 @@ import AutoCompleteItem from '@app/searchV2/autoComplete/AutoCompleteItem';
 import RecommendedOption from '@app/searchV2/autoComplete/RecommendedOption';
 import SectionHeader, { EntityTypeLabel } from '@app/searchV2/autoComplete/SectionHeader';
 import QuickFilters from '@app/searchV2/autoComplete/quickFilters/QuickFilters';
+import { collectSuggestionUrns } from '@app/searchV2/searchAnalytics.utils';
 import Skeleton from '@app/searchV2/searchBarV2/components/Skeleton';
 import useFocusElementByCommandK from '@app/searchV2/searchBarV2/hooks/useFocusSearchBarByCommandK';
+import { useSearchId } from '@app/searchV2/useSearchId';
 import useSearchViewAll from '@app/searchV2/useSearchViewAll';
 import { combineSiblingsInAutoComplete } from '@app/searchV2/utils/combineSiblingsInAutoComplete';
 import { EXACT_SEARCH_PREFIX, SEARCH_BAR_CLASS_NAME } from '@app/searchV2/utils/constants';
@@ -343,6 +345,9 @@ export const SearchBar = ({
         t,
     ]);
 
+    const suggestionUrns = useMemo(() => collectSuggestionUrns(options), [options]);
+    const searchId = useSearchId(`${effectiveQuery}\u0001${suggestionUrns.join('\n')}`);
+
     const searchBarWrapperRef = useRef<HTMLDivElement>(null);
 
     function handleSearchBarClick(isSearchBarFocused: boolean) {
@@ -416,6 +421,9 @@ export const SearchBar = ({
                                 analytics.event({
                                     type: EventType.SelectAutoCompleteOption,
                                     optionType: option.type,
+                                    query: effectiveQuery,
+                                    searchId,
+                                    suggestionUrns,
                                     showSearchBarAutocompleteRedesign: false,
                                 } as Event);
                             } else {
@@ -427,6 +435,9 @@ export const SearchBar = ({
                                     optionType: option.type,
                                     entityType: option.type,
                                     entityUrn: value,
+                                    query: effectiveQuery,
+                                    searchId,
+                                    suggestionUrns,
                                     showSearchBarAutocompleteRedesign: false,
                                 } as Event);
                             }

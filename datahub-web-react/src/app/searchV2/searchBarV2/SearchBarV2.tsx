@@ -7,6 +7,7 @@ import ViewSelectContextProvider from '@app/entityV2/view/select/ViewSelectConte
 import ViewsExternalDropdown from '@app/entityV2/view/select/ViewsExternalDropdown';
 import { SearchBarProps } from '@app/searchV2/SearchBar';
 import useAppliedFilters from '@app/searchV2/filtersV2/context/useAppliedFilters';
+import { collectSuggestionUrns } from '@app/searchV2/searchAnalytics.utils';
 import AutocompletePlaceholder from '@app/searchV2/searchBarV2/components/AutocompletePlaceholder';
 import SearchBarDropdown from '@app/searchV2/searchBarV2/components/SearchBarDropdown';
 import SearchBarInput from '@app/searchV2/searchBarV2/components/SearchBarInput';
@@ -21,6 +22,7 @@ import useOptions from '@app/searchV2/searchBarV2/hooks/useOptions';
 import { useSearchBarData } from '@app/searchV2/searchBarV2/hooks/useSearchBarData';
 import useSelectOption from '@app/searchV2/searchBarV2/hooks/useSelectOption';
 import useSelectedView from '@app/searchV2/searchBarV2/hooks/useSelectedView';
+import { useSearchId } from '@app/searchV2/useSearchId';
 import { MIN_CHARACTER_COUNT_FOR_SEARCH, SEARCH_BAR_CLASS_NAME } from '@app/searchV2/utils/constants';
 import filterSearchQuery from '@app/searchV2/utils/filterSearchQuery';
 import { useAppConfig, useIsShowSeparateSiblingsEnabled } from '@app/useAppConfig';
@@ -133,7 +135,13 @@ export const SearchBarV2 = ({
         clear();
     }, [clear]);
 
-    const selectOption = useSelectOption(onSearch, flatAppliedFilters);
+    const suggestionUrns = useMemo(() => collectSuggestionUrns(options), [options]);
+    const searchId = useSearchId(`${inputValue}\u0001${suggestionUrns.join('\n')}`);
+    const selectOption = useSelectOption(onSearch, flatAppliedFilters, {
+        query: inputValue,
+        searchId,
+        suggestionUrns,
+    });
 
     // clear filters when this search bar is unmounted (ie. going from search results to home page)
     useEffect(() => () => clearQueryAndFilters(), [clearQueryAndFilters]);

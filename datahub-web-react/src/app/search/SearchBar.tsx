@@ -29,6 +29,8 @@ import { getFiltersWithQuickFilter } from '@app/search/utils/filterUtils';
 import { navigateToSearchUrl } from '@app/search/utils/navigateToSearchUrl';
 import { ViewSelect } from '@app/search/view/select/ViewSelect';
 import SectionHeader, { EntityTypeLabel } from '@app/searchV2/autoComplete/SectionHeader';
+import { collectSuggestionUrns } from '@app/searchV2/searchAnalytics.utils';
+import { useSearchId } from '@app/searchV2/useSearchId';
 import { combineSiblingsInAutoComplete } from '@app/searchV2/utils/combineSiblingsInAutoComplete';
 import usePrevious from '@app/sharedV2/usePrevious';
 import { useIsShowSeparateSiblingsEnabled } from '@app/useAppConfig';
@@ -291,6 +293,9 @@ export const SearchBar = ({
         return [...quickFilterOption, ...autoCompleteQueryOptions, ...tail];
     }, [emptyQueryOptions, autoCompleteEntityOptions, autoCompleteQueryOptions, quickFilterOption]);
 
+    const suggestionUrns = useMemo(() => collectSuggestionUrns(options), [options]);
+    const searchId = useSearchId(`${effectiveQuery}\u0001${suggestionUrns.join('\n')}`);
+
     const searchBarWrapperRef = useRef<HTMLDivElement>(null);
 
     function handleSearchBarClick(isSearchBarFocused: boolean) {
@@ -366,6 +371,9 @@ export const SearchBar = ({
                         analytics.event({
                             type: EventType.SelectAutoCompleteOption,
                             optionType: option.type,
+                            query: effectiveQuery,
+                            searchId,
+                            suggestionUrns,
                             showSearchBarAutocompleteRedesign: false,
                         } as Event);
                     } else {
@@ -377,6 +385,9 @@ export const SearchBar = ({
                             optionType: option.type,
                             entityType: option.type,
                             entityUrn: value,
+                            query: effectiveQuery,
+                            searchId,
+                            suggestionUrns,
                             showSearchBarAutocompleteRedesign: false,
                         } as Event);
                     }

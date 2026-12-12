@@ -4,7 +4,8 @@ import { Entity, EntityPath, MatchedField } from '@types';
 
 type MaybeEntityWithPlatform = Entity & { platform?: { name?: string }; urn?: string };
 type MaybeEntityWithSiblings = Entity & { platform?: { name?: string }; urn?: string } & {
-    siblingsSearch?: { searchResults?: { entity?: MaybeEntityWithPlatform }[] };
+    // GraphQL Maybe is T | null. Optional chaining in the combiner treats null like a missing value.
+    siblingsSearch?: { searchResults?: { entity?: MaybeEntityWithPlatform }[] } | null;
 };
 
 type UncombinedSeaerchResults = {
