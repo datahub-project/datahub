@@ -13,6 +13,7 @@ import com.linkedin.common.Operation;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.DataJobUrn;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.template.JacksonDataTemplateCodec;
 import com.linkedin.data.template.StringMap;
@@ -62,6 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -430,6 +432,12 @@ public class DatahubEventEmitter extends EventEmitter {
         .build();
   }
 
+  @Nullable
+  private static Urn parentInstance(DatahubJob job) {
+    DataProcessInstanceRelationships relationships = job.getDataProcessInstanceRelationships();
+    return relationships == null ? null : relationships.getParentInstance();
+  }
+
   static void mergeDataProcessInstance(DatahubJob datahubJob, DatahubJob storedDatahubJob) {
     // To merge multiple events into one DataProcess we should do the following steps:
     // 1. A run is only in SUCCESS if all the process instance status are SUCCESS
@@ -442,6 +450,12 @@ public class DatahubEventEmitter extends EventEmitter {
       datahubJob.setDataProcessInstanceUrn(storedDatahubJob.getDataProcessInstanceUrn());
     }
 
+    // Only the events that carry a ParentRunFacet know the parent run, so keep the link whichever
+    // event ends up newer.
+    Urn parentInstance = parentInstance(datahubJob);
+    if (parentInstance == null) {
+      parentInstance = parentInstance(storedDatahubJob);
+    }
     if (storedDatahubJob.getEventTime() > datahubJob.getEventTime()) {
       datahubJob.setEventTime(storedDatahubJob.getEventTime());
       datahubJob.setDataProcessInstanceProperties(
@@ -458,6 +472,9 @@ public class DatahubEventEmitter extends EventEmitter {
           mergeRunProperties(
               datahubJob.getDataProcessInstanceProperties(),
               storedDatahubJob.getDataProcessInstanceProperties()));
+    }
+    if (parentInstance != null && datahubJob.getDataProcessInstanceRelationships() != null) {
+      datahubJob.getDataProcessInstanceRelationships().setParentInstance(parentInstance);
     }
     log.info("DataProcessInstanceRunEvent: {}", storedDatahubJob.getDataProcessInstanceRunEvent());
     if ((storedDatahubJob.getDataProcessInstanceRunEvent() != null)
