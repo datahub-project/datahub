@@ -120,6 +120,9 @@ task yarnGenerate(type: YarnTask, dependsOn: [yarnInstall,
     ':metadata-ingestion:modelDocGen', ':metadata-ingestion:docGen',
     ]) {
   inputs.files(projectMdFiles)
+  // Production builds turn on last-updated dates (see vercel-build.sh); a cached
+  // output from a build without them must not be reused, or the reverse.
+  inputs.property('docsLastUpdated', providers.environmentVariable('DOCS_LAST_UPDATED').orElse(''))
   outputs.cacheIf { true }
   args = ['run', 'generate']
 }
@@ -157,6 +160,7 @@ task serve(type: YarnTask, dependsOn: [yarnInstall] ) {
 task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   inputs.files(projectMdFiles)
   inputs.file("package.json").withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.property('docsLastUpdated', providers.environmentVariable('DOCS_LAST_UPDATED').orElse(''))
   inputs.dir("src").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.dir("static").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.file("yarn.lock").withPathSensitivity(PathSensitivity.RELATIVE)

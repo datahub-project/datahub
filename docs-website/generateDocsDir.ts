@@ -319,6 +319,60 @@ This page is auto-generated from the underlying source code. To make changes, pl
   }
 }
 
+// The site builds from copies in genDocs/, which git doesn't track, so a page's
+// last-updated date comes from its source file. One `git log` pass maps each
+// tracked Markdown file to its newest commit. A shallow clone has no reliable
+// history (older files would get the clone's boundary date), so it gets none.
+function load_last_update_dates(): Map<string, string> {
+  const dates = new Map<string, string>();
+  // Only the production docs build (vercel-build.sh) turns this on; other
+  // builds skip the history pass.
+  if (process.env.DOCS_LAST_UPDATED !== "true") {
+    return dates;
+  }
+  const shallow = execSync("git rev-parse --is-shallow-repository")
+    .toString()
+    .trim();
+  if (shallow !== "false") {
+    console.log("Shallow git clone: pages get no last-updated date.");
+    return dates;
+  }
+  const log = execSync("git log --format=@@%cI --name-only -- '*.md' '*.mdx'", {
+    cwd: "..",
+    maxBuffer: 1024 * 1024 * 1024,
+  }).toString();
+  // git log isn't strictly date-ordered across merged branches, so keep each
+  // file's newest commit date rather than the first one listed.
+  let commitDate = "";
+  for (const line of log.split("\n")) {
+    if (line.startsWith("@@")) {
+      commitDate = line.slice(2);
+    } else if (
+      line &&
+      commitDate &&
+      (!dates.has(line) ||
+        Date.parse(commitDate) > Date.parse(dates.get(line) as string))
+    ) {
+      dates.set(line, commitDate);
+    }
+  }
+  return dates;
+}
+
+function markdown_add_last_update(
+  contents: matter.GrayMatterFile<string>,
+  filepath: string,
+  dates: Map<string, string>
+): void {
+  const date = dates.get(filepath);
+  if (!date || contents.data.last_update) {
+    return;
+  }
+  // Docusaurus 2 only skips its own per-file git lookup (which fails on the
+  // untracked genDocs copies) when both fields are set. The footer hides the author.
+  contents.data.last_update = { date, author: "git" };
+}
+
 function markdown_add_slug(
   contents: matter.GrayMatterFile<string>,
   filepath: string
@@ -844,6 +898,7 @@ function write_served_markdown(
   // Clear stale served-markdown output so deleted/renamed pages don't linger.
   fs.rmSync(SERVED_MD_DIR, { recursive: true, force: true });
 
+  const last_update_dates = load_last_update_dates();
   for (const filepath of markdown_files) {
     //console.log("Processing:", filepath);
     const contents_string = fs.readFileSync(`../${filepath}`).toString();
@@ -852,6 +907,7 @@ function write_served_markdown(
     markdown_guess_title(contents, filepath);
     markdown_add_slug(contents, filepath);
     markdown_add_edit_url(contents, filepath);
+    markdown_add_last_update(contents, filepath, last_update_dates);
     markdown_rewrite_urls(contents, filepath);
     markdown_enable_specials(contents, filepath);
     markdown_process_inline_directives(contents, filepath);

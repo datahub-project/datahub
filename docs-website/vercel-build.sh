@@ -15,6 +15,19 @@ set -euxo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Only the production site (docs.datahub.com) shows "last updated" dates and
+# sitemap lastmod. Those come from git history (generateDocsDir.ts), and Vercel's
+# checkout is shallow, so production fetches the full history first. Preview
+# builds skip both. If the fetch fails, pages show no date rather than a wrong one.
+if [ "${VERCEL_ENV:-}" = "production" ] || [ "${DOCS_LAST_UPDATED:-}" = "true" ]; then
+  export DOCS_LAST_UPDATED=true
+  if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+    git fetch --unshallow --no-tags --quiet \
+      "https://github.com/${VERCEL_GIT_REPO_OWNER:-datahub-project}/${VERCEL_GIT_REPO_SLUG:-datahub}.git" \
+      || echo "Could not fetch full git history; pages get no last-updated date."
+  fi
+fi
+
 ./gradlew -PuseSystemNode=true :docs-website:yarnGenerate
 ./gradlew --stop
 
