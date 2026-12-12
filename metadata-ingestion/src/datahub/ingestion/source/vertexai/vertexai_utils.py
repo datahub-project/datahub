@@ -25,6 +25,7 @@ from google.api_core.exceptions import (
     InternalServerError,
     ServiceUnavailable,
     TooManyRequests,
+    Unknown,
 )
 from google.auth.credentials import Credentials
 from google.cloud.aiplatform import initializer as vertex_initializer
@@ -72,13 +73,14 @@ QuotaRetryBudget = GuardedSet[QuotaKey]
 
 # 429 errors are left out: a 429 gets the single quota-minute retry in
 # call_vertex, not the exponential backoff. GatewayTimeout covers
-# DeadlineExceeded, its subclass.
+# DeadlineExceeded, its subclass. Unknown is gRPC's form of an HTTP 500.
 DEFAULT_VERTEX_RETRY = api_retry.Retry(
     predicate=api_retry.if_exception_type(
         InternalServerError,
         BadGateway,
         ServiceUnavailable,
         GatewayTimeout,
+        Unknown,
     ),
     initial=1.0,
     maximum=60.0,

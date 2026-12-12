@@ -16,6 +16,7 @@ from google.api_core.exceptions import (
     RetryError,
     ServiceUnavailable,
     TooManyRequests,
+    Unknown,
 )
 from google.cloud import aiplatform
 from google.cloud.aiplatform import initializer as vertex_initializer
@@ -51,7 +52,10 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 from datahub.ingestion.source.vertexai.vertexai_ml_metadata_helper import (
     MLMetadataHelper,
 )
-from datahub.ingestion.source.vertexai.vertexai_models import MLMetadataConfig
+from datahub.ingestion.source.vertexai.vertexai_models import (
+    MLMetadataConfig,
+    ModelMetadata,
+)
 from datahub.ingestion.source.vertexai.vertexai_scope import ErrorKind, Scope
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     DEFAULT_VERTEX_RETRY,
@@ -65,6 +69,7 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
 from datahub.metadata.schema_classes import (
     DataProcessInstanceInputClass,
     DataProcessInstanceOutputClass,
+    MLModelDeploymentPropertiesClass,
     MLModelGroupPropertiesClass,
     RunResultTypeClass,
 )
@@ -215,6 +220,7 @@ def test_default_retry_covers_5xx_and_deadline_not_429() -> None:
         ServiceUnavailable("x"),
         GatewayTimeout("x"),
         DeadlineExceeded("x"),
+        Unknown("x"),
     ):
         assert retry._predicate(exc)
     assert not retry._predicate(ResourceExhausted("429"))
@@ -1509,6 +1515,7 @@ def test_endpoint_deployed_models_read_from_listed_message(
         aiplatform.Endpoint,
         EndpointProto(
             name=f"projects/{PROJECT}/locations/{REGION}/endpoints/1",
+            display_name="my-endpoint",
             deployed_models=[DeployedModel(model=_MODEL_NAME)],
         ),
     )
@@ -1518,6 +1525,26 @@ def test_endpoint_deployed_models_read_from_listed_message(
         return_value=[endpoint],
     ):
         assert extractor._read_endpoints() == {_MODEL_NAME: [endpoint]}
+
+    # The deployment it becomes is written from the same listed message.
+    urns = extractor._build_endpoint_urns([endpoint])
+    meta = ModelMetadata(
+        model=MagicMock(description="d"),
+        model_version=MagicMock(version_id="1"),
+        endpoints=[endpoint],
+    )
+    deployments = [
+        (wu.get_urn(), wu.metadata.aspect)
+        for wu in extractor._gen_endpoints_mcps(meta)
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, MLModelDeploymentPropertiesClass)
+    ]
+    assert len(urns) == 1 and urns[0].endswith(".endpoint.1,PROD)")
+    assert [urn for urn, _ in deployments] == urns
+    aspect = deployments[0][1]
+    assert isinstance(aspect, MLModelDeploymentPropertiesClass)
+    assert aspect.customProperties["displayName"] == "my-endpoint"
+    assert aspect.createdAt is None
     assert gapic_spy.get_endpoint.call_count == 0
 
 

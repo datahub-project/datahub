@@ -22,6 +22,8 @@ from google.cloud.aiplatform_v1 import PipelineTaskDetail
 from google.cloud.aiplatform_v1.types import (
     Artifact,
     CustomJob as CustomJobType,
+    DeployedModel,
+    Endpoint as EndpointProto,
     Event,
     JobState,
     PipelineJob as PipelineJobType,
@@ -229,8 +231,11 @@ def gen_mock_endpoint(serving: Sequence[str] = ()) -> Endpoint:
     mock_endpoint.display_name = "test_endpoint_display_name"
     mock_endpoint.name = "test-endpoint"
     mock_endpoint.create_time = MOCK_CREATE_TIME
-    mock_endpoint._gca_resource = MagicMock(
-        deployed_models=[MagicMock(model=name) for name in serving]
+    mock_endpoint._gca_resource = EndpointProto(
+        name="projects/123/locations/us-central1/endpoints/test-endpoint",
+        display_name=mock_endpoint.display_name,
+        create_time=MOCK_CREATE_TIME,
+        deployed_models=[DeployedModel(model=name) for name in serving],
     )
     return mock_endpoint
 

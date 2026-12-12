@@ -8,6 +8,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 from google.cloud.aiplatform import Endpoint, ModelEvaluation
 from google.cloud.aiplatform.models import Model, VersionInfo
+from google.cloud.aiplatform_v1.types import Endpoint as EndpointProto
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -561,24 +562,23 @@ class VertexAIModelExtractor:
 
         if model_meta.endpoints:
             for endpoint in model_meta.endpoints:
-                endpoint_urn = builder.make_ml_model_deployment_urn(
-                    platform=self.platform,
-                    deployment_name=self.name_formatter.format_endpoint_name(
-                        entity_id=endpoint.name
-                    ),
-                    env=self.config.env,
-                )
+                listed = endpoint._gca_resource
+                endpoint_urn = self._endpoint_urn(listed)
 
                 yield MetadataChangeProposalWrapper(
                     entityUrn=endpoint_urn,
                     aspect=MLModelDeploymentPropertiesClass(
                         description=model.description,
-                        createdAt=datetime_to_ts_millis(endpoint.create_time),
+                        createdAt=(
+                            datetime_to_ts_millis(listed.create_time)
+                            if listed.create_time
+                            else None
+                        ),
                         version=VersionTagClass(
                             versionTag=str(model_version.version_id)
                         ),
                         customProperties=EndpointDeploymentCustomProperties(
-                            display_name=endpoint.display_name,
+                            display_name=listed.display_name,
                         ).to_custom_properties(),
                     ),
                 ).as_workunit()
@@ -590,20 +590,23 @@ class VertexAIModelExtractor:
                     include_subtypes=False,
                 )
 
+    def _endpoint_urn(self, listed: EndpointProto) -> str:
+        # The listed message, not the SDK's Endpoint getters: on a message
+        # without create_time they send a GetEndpoint outside call_vertex.
+        return builder.make_ml_model_deployment_urn(
+            platform=self.platform,
+            deployment_name=self.name_formatter.format_endpoint_name(
+                entity_id=listed.name.split("/")[-1]
+            ),
+            env=self.config.env,
+        )
+
     def _build_endpoint_urns(self, endpoints: Optional[List[Endpoint]]) -> List[str]:
         endpoint_urns: List[str] = []
-        if endpoints:
-            for endpoint in endpoints:
-                logger.info(f"found endpoint ({endpoint.display_name}) for model")
-                endpoint_urns.append(
-                    builder.make_ml_model_deployment_urn(
-                        platform=self.platform,
-                        deployment_name=self.name_formatter.format_endpoint_name(
-                            entity_id=endpoint.name
-                        ),
-                        env=self.config.env,
-                    )
-                )
+        for endpoint in endpoints or []:
+            listed = endpoint._gca_resource
+            logger.info(f"found endpoint ({listed.display_name}) for model")
+            endpoint_urns.append(self._endpoint_urn(listed))
         return endpoint_urns
 
     def _create_ml_model_properties_aspect(
