@@ -2,9 +2,16 @@ package io.datahubproject.openlineage.converter;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
+import com.linkedin.common.DocumentationAssociation;
 import com.linkedin.common.Edge;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
+import com.linkedin.common.InstitutionalMemory;
+import com.linkedin.common.InstitutionalMemoryMetadata;
+import com.linkedin.common.InstitutionalMemoryMetadataArray;
+import com.linkedin.common.MetadataAttribution;
+import com.linkedin.common.Operation;
+import com.linkedin.common.OperationType;
 import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
@@ -15,6 +22,7 @@ import com.linkedin.common.TagAssociation;
 import com.linkedin.common.TagAssociationArray;
 import com.linkedin.common.TimeStamp;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.DataFlowUrn;
 import com.linkedin.common.urn.DataJobUrn;
 import com.linkedin.common.urn.DataPlatformUrn;
@@ -22,6 +30,7 @@ import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.TupleKey;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datajob.DataFlowInfo;
 import com.linkedin.datajob.DataJobInfo;
@@ -31,7 +40,11 @@ import com.linkedin.dataprocess.DataProcessInstanceRunEvent;
 import com.linkedin.dataprocess.DataProcessInstanceRunResult;
 import com.linkedin.dataprocess.DataProcessRunStatus;
 import com.linkedin.dataprocess.RunResultType;
+import com.linkedin.dataset.DatasetFieldProfile;
+import com.linkedin.dataset.DatasetFieldProfileArray;
 import com.linkedin.dataset.DatasetLineageType;
+import com.linkedin.dataset.DatasetProfile;
+import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.FineGrainedLineage;
 import com.linkedin.dataset.FineGrainedLineageArray;
 import com.linkedin.dataset.FineGrainedLineageDownstreamType;
@@ -40,6 +53,7 @@ import com.linkedin.dataset.Upstream;
 import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
+import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.schema.ArrayType;
 import com.linkedin.schema.BooleanType;
 import com.linkedin.schema.BytesType;
@@ -73,12 +87,13 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -86,6 +101,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -112,6 +128,33 @@ public class OpenLineageToDataHub {
   public static final String SPARK_VERSION_KEY = "spark-version";
   public static final String OPENLINEAGE_SPARK_VERSION_KEY = "openlineage-spark-version";
   public static final String SPARK_LOGICAL_PLAN_KEY = "spark.logicalPlan";
+  public static final String NOMINAL_START_TIME_KEY = "nominalStartTime";
+  public static final String NOMINAL_END_TIME_KEY = "nominalEndTime";
+  public static final String EXTERNAL_QUERY_ID_KEY = "externalQueryId";
+  public static final String EXTERNAL_QUERY_SOURCE_KEY = "externalQuerySource";
+  public static final String EXTRACTION_ERROR_TOTAL_TASKS_KEY = "extractionErrorTotalTasks";
+  public static final String EXTRACTION_ERROR_FAILED_TASKS_KEY = "extractionErrorFailedTasks";
+  public static final String EXTRACTION_ERROR_MESSAGES_KEY = "extractionErrorMessages";
+  public static final String JOB_PROCESSING_TYPE_KEY = "processingType";
+  public static final String JOB_INTEGRATION_KEY = "integration";
+  public static final String JOB_TYPE_KEY = "jobType";
+  public static final String STORAGE_LAYER_KEY = "storageLayer";
+  public static final String FILE_FORMAT_KEY = "fileFormat";
+  public static final String DATASET_TYPE_KEY = "datasetType";
+  public static final String DATASET_SUB_TYPE_KEY = "datasetSubType";
+  public static final String DATASET_VERSION_KEY = "datasetVersion";
+
+  /**
+   * Attribution source of the documentation entries this converter writes. The documentation aspect
+   * keeps one entry per source, so each run replaces its own entry and leaves a connector's or a
+   * user's alone.
+   */
+  public static final String OPENLINEAGE_DOCUMENTATION_SOURCE = "urn:li:dataPlatform:openlineage";
+
+  public static final String LIFECYCLE_STATE_CHANGE_KEY = "lifecycleStateChange";
+  // Extraction-error messages are producer-supplied and unbounded; cap the joined string so one
+  // bad run cannot write a multi-megabyte aspect.
+  private static final int EXTRACTION_ERROR_MESSAGE_CAP = 4096;
 
   // SQL patterns
   public static final String MERGE_INTO_COMMAND_PATTERN = "execute_merge_into_command_edge";
@@ -271,11 +314,16 @@ public class OpenLineageToDataHub {
     // The symlink override is derived from the raw symlink namespace, which skips that lowercasing,
     // so normalize here to keep both paths consistent (matters for mixed-case hosts, e.g. Hive).
     if (connectionKey != null && mappingConfig.isLowerCaseDatasetUrns()) {
-      connectionKey = connectionKey.toLowerCase();
+      connectionKey = connectionKey.toLowerCase(Locale.ROOT);
     }
     // Resolve the per-connection detail once; both platform_instance and env key off it.
     ConnectionInstanceDetail connectionDetail =
-        connectionKey == null ? null : mappingConfig.getConnectionInstanceMap().get(connectionKey);
+        connectionKey == null
+            ? null
+            : findConnection(
+                mappingConfig.getConnectionInstanceMap(),
+                connectionKey,
+                mappingConfig.isLowerCaseDatasetUrns());
     if (!mappingConfig.getConnectionInstanceMap().isEmpty()) {
       // Surface every connection-key lookup so a configured `connections` entry that never matches
       // an emitted namespace (trailing slash, omitted port, sqlserver:// vs mssql, case when
@@ -372,14 +420,11 @@ public class OpenLineageToDataHub {
         && mappingConfig.getPathSpecs().containsKey(platform)) {
       List<PathSpec> pathSpecs = mappingConfig.getPathSpecs().get(platform);
       for (PathSpec pathSpec : pathSpecs) {
-        if (pathSpec.getEnv().isPresent()) {
+        Optional<FabricType> pathSpecEnv = pathSpec.envAsFabricType();
+        if (pathSpecEnv.isPresent()) {
           // Built-in values only, as before: an unknown value is ignored rather than used as a
           // custom env, so a misconfigured path spec keeps falling back to the job env.
-          try {
-            return FabricType.valueOf(pathSpec.getEnv().get()).name();
-          } catch (IllegalArgumentException e) {
-            log.warn("Invalid environment value: {}", pathSpec.getEnv().get());
-          }
+          return pathSpecEnv.get().name();
         }
       }
     }
@@ -489,34 +534,15 @@ public class OpenLineageToDataHub {
     log.debug("Emitting lineage: {}", OpenLineageClientUtils.toJson(event));
     DataFlowInfo dfi = convertRunEventToDataFlowInfo(event, datahubConf.getPipelineName());
 
-    String processingEngine = null;
-
-    if (event.getRun().getFacets() != null
-        && event.getRun().getFacets().getProcessing_engine() != null) {
-      processingEngine = event.getRun().getFacets().getProcessing_engine().getName();
-    }
-
     DataFlowUrn dataFlowUrn =
         getFlowUrn(
             event.getJob().getNamespace(),
             event.getJob().getName(),
-            processingEngine,
+            runProcessingEngine(event),
             event.getProducer(),
             datahubConf);
     jobBuilder.flowUrn(dataFlowUrn);
-
-    if (datahubConf.getPlatformInstance() != null) {
-      DataPlatformInstance dpi =
-          new DataPlatformInstance()
-              .setPlatform(new DataPlatformUrn(dataFlowUrn.getOrchestratorEntity()))
-              .setInstance(
-                  dataPlatformInstanceUrn(
-                      dataFlowUrn.getOrchestratorEntity(), datahubConf.getPlatformInstance()));
-      jobBuilder.flowPlatformInstance(dpi);
-      // Stamp the same instance on the DataJob so the job entity carries its own
-      // DataPlatformInstance aspect, not just the instance embedded in the parent DataFlow URN.
-      jobBuilder.jobPlatformInstance(dpi);
-    }
+    applyJobFacets(jobBuilder, dataFlowUrn, event.getJob(), event.getEventTime(), datahubConf);
 
     StringMap customProperties = generateCustomProperties(event, true);
     dfi.setCustomProperties(customProperties);
@@ -535,28 +561,54 @@ public class OpenLineageToDataHub {
     }
     jobBuilder.dataFlowInfo(dfi);
 
-    // Ownership comes from the OpenLineage OwnershipJobFacet (a job facet), so it belongs on the
-    // DataJob.
-    Ownership ownership = generateOwnership(event);
-    jobBuilder.jobOwnership(ownership);
-
     // Airflow-style DAG tags live in the run facet and stay on the DataFlow (backward compatible).
     GlobalTags flowTags = generateTags(event);
     jobBuilder.flowGlobalTags(flowTags);
 
+    DatahubJob datahubJob = jobBuilder.build();
+    convertJobToDataJob(datahubJob, event, datahubConf);
+    return datahubJob;
+  }
+
+  /**
+   * The job-level aspects a RunEvent and a JobEvent derive the same way, kept in one place so the
+   * two paths cannot drift: an entity described by both must not change depending on which event
+   * arrived last.
+   */
+  private static void applyJobFacets(
+      DatahubJob.DatahubJobBuilder jobBuilder,
+      DataFlowUrn dataFlowUrn,
+      OpenLineage.Job job,
+      ZonedDateTime eventTime,
+      DatahubOpenlineageConfig datahubConf) {
+    if (datahubConf.getPlatformInstance() != null) {
+      DataPlatformInstance dpi =
+          new DataPlatformInstance()
+              .setPlatform(new DataPlatformUrn(dataFlowUrn.getOrchestratorEntity()))
+              .setInstance(
+                  dataPlatformInstanceUrn(
+                      dataFlowUrn.getOrchestratorEntity(), datahubConf.getPlatformInstance()));
+      jobBuilder.flowPlatformInstance(dpi);
+      // Stamp the same instance on the DataJob so the job entity carries its own
+      // DataPlatformInstance aspect, not just the instance embedded in the parent DataFlow URN.
+      jobBuilder.jobPlatformInstance(dpi);
+    }
+
+    // Ownership comes from the OpenLineage OwnershipJobFacet (a job facet), so it belongs on the
+    // DataJob.
+    jobBuilder.jobOwnership(generateOwnership(job));
+
+    // SourceCodeLocationJobFacet points at the code that produced this job.
+    jobBuilder.jobInstitutionalMemory(getSourceCodeLocation(job, eventTime));
+
     // Standard OpenLineage TagsJobFacet tags are a job facet, so they go on the DataJob.
-    GlobalTags jobTags = generateJobTags(event);
-    jobBuilder.jobGlobalTags(jobTags);
+    jobBuilder.jobGlobalTags(generateJobTags(job));
 
     // OpenLineage has no domain facet, so domains come from configuration only. An empty or
     // fully-rejected list yields an empty aspect, which DatahubJob then declines to emit.
     Domains domains = generateDomains(datahubConf.getDomains());
     jobBuilder.flowDomains(domains);
     jobBuilder.jobDomains(domains);
-
-    DatahubJob datahubJob = jobBuilder.build();
-    convertJobToDataJob(datahubJob, event, datahubConf);
-    return datahubJob;
   }
 
   static void forEachValue(Map<String, Object> source, StringMap customProperties) {
@@ -571,16 +623,22 @@ public class OpenLineageToDataHub {
     }
   }
 
-  private static Ownership generateOwnership(OpenLineage.RunEvent event) {
+  private static Ownership generateOwnership(OpenLineage.Job job) {
     Ownership ownership = new Ownership();
     OwnerArray owners = new OwnerArray();
-    if ((event.getJob().getFacets() != null)
-        && (event.getJob().getFacets().getOwnership() != null)) {
+    if ((job.getFacets() != null) && (job.getFacets().getOwnership() != null)) {
       for (OpenLineage.OwnershipJobFacetOwners ownerFacet :
-          event.getJob().getFacets().getOwnership().getOwners()) {
+          job.getFacets().getOwnership().getOwners()) {
+        // A blank name would mint urn:li:corpuser: with no identity behind it, which is a
+        // catalog entry nobody can act on. The dataset path already guards this; the job path
+        // did not.
+        if (ownerFacet.getName() == null || ownerFacet.getName().trim().isEmpty()) {
+          log.warn("Skipping OpenLineage job owner with no name");
+          continue;
+        }
         Owner owner = new Owner();
         try {
-          owner.setOwner(Urn.createFromString(URN_LI_CORPUSER + ownerFacet.getName()));
+          owner.setOwner(Urn.createFromString(URN_LI_CORPUSER + ownerFacet.getName().trim()));
           owner.setType(mapOwnershipType(ownerFacet.getType()));
           OwnershipSource source = new OwnershipSource();
           source.setType(OwnershipSourceType.SERVICE);
@@ -590,6 +648,11 @@ public class OpenLineageToDataHub {
           log.warn("Unable to create owner urn for owner: {}", ownerFacet.getName());
         }
       }
+    }
+    // Null rather than an empty aspect, like getDatasetOwnership: the coalescer keeps the first
+    // non-null ownership it sees, so an empty one from an early event would hide later owners.
+    if (owners.isEmpty()) {
+      return null;
     }
     ownership.setOwners(owners);
     try {
@@ -630,15 +693,15 @@ public class OpenLineageToDataHub {
    * pair becomes a {@code key:value} tag (or just {@code key} when the value is empty). Returns
    * {@code null} when no tags are present.
    */
-  private static GlobalTags generateJobTags(OpenLineage.RunEvent event) {
-    if (event.getJob() == null
-        || event.getJob().getFacets() == null
-        || event.getJob().getFacets().getTags() == null
-        || event.getJob().getFacets().getTags().getTags() == null) {
+  private static GlobalTags generateJobTags(OpenLineage.Job job) {
+    if (job == null
+        || job.getFacets() == null
+        || job.getFacets().getTags() == null
+        || job.getFacets().getTags().getTags() == null) {
       return null;
     }
     List<String> tagNames = new LinkedList<>();
-    for (OpenLineage.TagsJobFacetFields tag : event.getJob().getFacets().getTags().getTags()) {
+    for (OpenLineage.TagsJobFacetFields tag : job.getFacets().getTags().getTags()) {
       String key = tag.getKey();
       if (key == null || key.trim().isEmpty()) {
         continue;
@@ -653,10 +716,9 @@ public class OpenLineageToDataHub {
     return generateTags(tagNames);
   }
 
-  private static String getDescription(OpenLineage.RunEvent event) {
-    if (event.getJob().getFacets() != null
-        && event.getJob().getFacets().getDocumentation() != null) {
-      return event.getJob().getFacets().getDocumentation().getDescription();
+  private static String getDescription(OpenLineage.Job job) {
+    if (job.getFacets() != null && job.getFacets().getDocumentation() != null) {
+      return job.getFacets().getDocumentation().getDescription();
     }
     return null;
   }
@@ -689,108 +751,110 @@ public class OpenLineageToDataHub {
     Set<Map.Entry<String, OpenLineage.ColumnLineageDatasetFacetFieldsAdditional>> fields =
         columnLineage.getFields().getAdditionalProperties().entrySet();
     for (Map.Entry<String, OpenLineage.ColumnLineageDatasetFacetFieldsAdditional> field : fields) {
-      FineGrainedLineage fgl = new FineGrainedLineage();
-
-      UrnArray upstreamFields = new UrnArray();
-      UrnArray downstreamsFields = new UrnArray();
       Optional<DatasetUrn> datasetUrn =
           convertOpenlineageDatasetToDatasetUrn(dataset, mappingConfig);
-      datasetUrn.ifPresent(urn -> downstreamsFields.add(schemaFieldUrn(urn, field.getKey())));
-
-      LinkedHashSet<String> transformationTexts = new LinkedHashSet<>();
-      OpenLineage.StaticDatasetBuilder staticDatasetBuilder =
-          new OpenLineage.StaticDatasetBuilder();
-      field
-          .getValue()
-          .getInputFields()
-          .forEach(
-              inputField -> {
-                // Capture transformation tags up front so the user can still see that the
-                // SQL involves JOIN/FILTER/GROUP_BY operations even when we drop the URN
-                // that contributed only an INDIRECT role.
-                if (inputField.getTransformations() != null) {
-                  for (OpenLineage.InputFieldTransformations transformation :
-                      inputField.getTransformations()) {
-                    transformationTexts.add(
-                        String.format(
-                            "%s:%s", transformation.getType(), transformation.getSubtype()));
-                  }
-                }
-
-                // Drop input fields whose only role is INDIRECT (JOIN/FILTER/GROUP BY) when
-                // the caller opts out. Mixed DIRECT+INDIRECT and DIRECT-only fields pass.
-                if (!includeIndirect && isIndirectOnly(inputField)) {
-                  return;
-                }
-
-                OpenLineage.Dataset staticDataset =
-                    staticDatasetBuilder
-                        .name(inputField.getName())
-                        .namespace(inputField.getNamespace())
-                        .build();
-                Optional<DatasetUrn> urn =
-                    convertOpenlineageDatasetToDatasetUrn(staticDataset, mappingConfig);
-                if (urn.isPresent()) {
-                  Urn datasetFieldUrn = schemaFieldUrn(urn.get(), inputField.getField());
-                  upstreamFields.add(datasetFieldUrn);
-                  if (upstreams.stream()
-                      .noneMatch(
-                          upstream ->
-                              upstream.getDataset().toString().equals(urn.get().toString()))) {
-                    upstreams.add(
-                        new Upstream()
-                            .setDataset(urn.get())
-                            .setType(DatasetLineageType.TRANSFORMED));
-                  }
-                }
-              });
-
-      if (upstreamFields.isEmpty()) {
+      if (!datasetUrn.isPresent()) {
         continue;
       }
+      Urn downstreamUrn = schemaFieldUrn(datasetUrn.get(), field.getKey());
 
-      String combinedTransformations = "";
+      // Every input column of this output field keeps its own transformations. OpenLineage states
+      // them per (output, input) pair, and a column that only took part in a GROUP BY must not end
+      // up advertising the DIRECT:IDENTITY that a sibling column earned.
+      Map<Urn, LinkedHashSet<String>> transformationsByUpstream = new LinkedHashMap<>();
+      // Transformations belonging to inputs that indirect filtering drops. They describe the query
+      // rather than any surviving pair, but with those inputs gone there is nowhere else for them
+      // to live, so they are folded back in below.
+      LinkedHashSet<String> droppedTransformations = new LinkedHashSet<>();
 
-      // Capture transformation information from OpenLineage
-      if (!transformationTexts.isEmpty()) {
-        List<String> sortedList =
-            transformationTexts.stream()
-                .sorted(String.CASE_INSENSITIVE_ORDER)
-                .collect(Collectors.toList());
-        combinedTransformations = String.join(",", sortedList);
-      }
-
-      // Extract SQL query from SQLJobFacet if available
-      if (job != null
-          && job.getFacets() != null
-          && job.getFacets().getSql() != null
-          && job.getFacets().getSql().getQuery() != null) {
-        String sqlQuery = job.getFacets().getSql().getQuery();
-        if (!sqlQuery.trim().isEmpty()) {
-          if (!combinedTransformations.isEmpty()) {
-            combinedTransformations = "-- " + combinedTransformations + "\n" + sqlQuery;
-          } else {
-            combinedTransformations = sqlQuery;
+      for (OpenLineage.InputField inputField : field.getValue().getInputFields()) {
+        LinkedHashSet<String> own = new LinkedHashSet<>();
+        if (inputField.getTransformations() != null) {
+          for (OpenLineage.InputFieldTransformations transformation :
+              inputField.getTransformations()) {
+            own.add(String.format("%s:%s", transformation.getType(), transformation.getSubtype()));
           }
+        }
+
+        // Drop input fields whose only role is INDIRECT (JOIN/FILTER/GROUP BY) when the caller
+        // opts out. Mixed DIRECT+INDIRECT and DIRECT-only fields pass.
+        if (!includeIndirect && isIndirectOnly(inputField)) {
+          droppedTransformations.addAll(own);
+          continue;
+        }
+
+        OpenLineage.Dataset staticDataset =
+            new OpenLineage.StaticDatasetBuilder()
+                .name(inputField.getName())
+                .namespace(inputField.getNamespace())
+                .build();
+        Optional<DatasetUrn> upstreamDatasetUrn =
+            convertOpenlineageDatasetToDatasetUrn(staticDataset, mappingConfig);
+        if (!upstreamDatasetUrn.isPresent()) {
+          continue;
+        }
+        Urn datasetFieldUrn = schemaFieldUrn(upstreamDatasetUrn.get(), inputField.getField());
+        // A producer may name the same column twice for one output; merge rather than duplicate.
+        transformationsByUpstream
+            .computeIfAbsent(datasetFieldUrn, k -> new LinkedHashSet<>())
+            .addAll(own);
+
+        if (upstreams.stream()
+            .noneMatch(
+                upstream ->
+                    upstream.getDataset().toString().equals(upstreamDatasetUrn.get().toString()))) {
+          upstreams.add(
+              new Upstream()
+                  .setDataset(upstreamDatasetUrn.get())
+                  .setType(DatasetLineageType.TRANSFORMED));
         }
       }
 
-      upstreamFields.sort(Comparator.comparing(Urn::toString));
-      fgl.setUpstreams(upstreamFields);
-      fgl.setConfidenceScore(0.5f);
-      fgl.setUpstreamType(FineGrainedLineageUpstreamType.FIELD_SET);
+      if (transformationsByUpstream.isEmpty()) {
+        continue;
+      }
 
-      downstreamsFields.sort(Comparator.comparing(Urn::toString));
-      fgl.setDownstreams(downstreamsFields);
-      fgl.setDownstreamType(FineGrainedLineageDownstreamType.FIELD_SET);
-      fgl.setTransformOperation(combinedTransformations);
-      fgla.add(fgl);
+      for (Map.Entry<Urn, LinkedHashSet<String>> pair : transformationsByUpstream.entrySet()) {
+        LinkedHashSet<String> tags = new LinkedHashSet<>(pair.getValue());
+        tags.addAll(droppedTransformations);
+
+        FineGrainedLineage fgl = new FineGrainedLineage();
+        fgl.setUpstreams(new UrnArray(Collections.singletonList(pair.getKey())));
+        fgl.setUpstreamType(FineGrainedLineageUpstreamType.FIELD_SET);
+        fgl.setDownstreams(new UrnArray(Collections.singletonList(downstreamUrn)));
+        fgl.setDownstreamType(FineGrainedLineageDownstreamType.FIELD_SET);
+        fgl.setConfidenceScore(0.5f);
+        fgl.setTransformOperation(transformOperation(tags, job));
+        fgla.add(fgl);
+      }
     }
 
     UpstreamLineage upstreamLineage = new UpstreamLineage();
     upstreamLineage.setFineGrainedLineages(fgla);
     upstreamLineage.setUpstreams(upstreams);
     return upstreamLineage;
+  }
+
+  /**
+   * The transformation label for one (downstream, upstream) pair: its own transformation tags, and
+   * the SQL the job ran when the job facet carries it.
+   */
+  private static String transformOperation(LinkedHashSet<String> tags, OpenLineage.Job job) {
+    String combined =
+        tags.isEmpty()
+            ? ""
+            : tags.stream().sorted(String.CASE_INSENSITIVE_ORDER).collect(Collectors.joining(","));
+
+    if (job != null
+        && job.getFacets() != null
+        && job.getFacets().getSql() != null
+        && job.getFacets().getSql().getQuery() != null) {
+      String sqlQuery = job.getFacets().getSql().getQuery();
+      if (!sqlQuery.trim().isEmpty()) {
+        return combined.isEmpty() ? sqlQuery : "-- " + combined + "\n" + sqlQuery;
+      }
+    }
+    return combined;
   }
 
   private static boolean isIndirectOnly(OpenLineage.InputField inputField) {
@@ -888,6 +952,10 @@ public class OpenLineageToDataHub {
   private static StringMap generateCustomProperties(
       OpenLineage.RunEvent event, boolean flowProperties) {
     StringMap customProperties = new StringMap();
+
+    if (!flowProperties) {
+      customProperties.putAll(jobTypeProperties(event.getJob()));
+    }
     if ((event.getRun().getFacets() != null)
         && (event.getRun().getFacets().getProcessing_engine() != null)) {
       if (event.getRun().getFacets().getProcessing_engine().getName() != null) {
@@ -1090,17 +1158,11 @@ public class OpenLineageToDataHub {
     // Set the display name
     dji.setName(jobNames.displayName);
 
-    String jobProcessingEngine = null;
-    if ((event.getRun().getFacets() != null)
-        && (event.getRun().getFacets().getProcessing_engine() != null)) {
-      jobProcessingEngine = event.getRun().getFacets().getProcessing_engine().getName();
-    }
-
     DataFlowUrn flowUrn =
         getFlowUrn(
             event.getJob().getNamespace(),
             job.getName(), // Use original job name for flow URN
-            jobProcessingEngine,
+            runProcessingEngine(event),
             event.getProducer(),
             datahubConf);
 
@@ -1120,7 +1182,7 @@ public class OpenLineageToDataHub {
       dji.setCreated(timestamp.setTime(event.getEventTime().toInstant().toEpochMilli()));
     }
 
-    String description = getDescription(event);
+    String description = getDescription(event.getJob());
     if (description != null) {
       dji.setDescription(description);
     }
@@ -1129,10 +1191,12 @@ public class OpenLineageToDataHub {
     // Process inputs and outputs
     boolean inputsEqualOutputs = checkInputsEqualOutputs(event, job, datahubConf);
 
-    processJobInputs(datahubJob, event, datahubConf);
+    processJobInputs(
+        datahubJob, event.getInputs(), event.getJob(), event.getEventTime(), datahubConf);
 
     if (!inputsEqualOutputs) {
-      processJobOutputs(datahubJob, event, datahubConf);
+      processJobOutputs(
+          datahubJob, event.getOutputs(), event.getJob(), event.getEventTime(), datahubConf);
     }
 
     // Set run event and instance properties
@@ -1155,6 +1219,25 @@ public class OpenLineageToDataHub {
     if (parentRunUrn != null && !parentRunUrn.equals(dpiUrn)) {
       dataProcessInstanceRelationships.setParentInstance(parentRunUrn);
     }
+  }
+
+  /**
+   * The lookup key is lowercased with the URNs, but configured keys are taken as written, so a
+   * mixed-case entry such as a Snowflake account would never match. Fall back to comparing the
+   * configured keys lowercased too.
+   */
+  @Nullable
+  private static ConnectionInstanceDetail findConnection(
+      Map<String, ConnectionInstanceDetail> connections, String key, boolean lowerCase) {
+    ConnectionInstanceDetail exact = connections.get(key);
+    if (exact != null || !lowerCase) {
+      return exact;
+    }
+    return connections.entrySet().stream()
+        .filter(entry -> entry.getKey().toLowerCase(Locale.ROOT).equals(key))
+        .map(Map.Entry::getValue)
+        .findFirst()
+        .orElse(null);
   }
 
   private static Urn dataProcessInstanceUrn(UUID runId) {
@@ -1239,6 +1322,12 @@ public class OpenLineageToDataHub {
     tableName = extractTableNameFromSql(job);
     if (tableName != null) {
       return tableName;
+    }
+
+    // The remaining strategies all read the run event. A JobEvent has no run, so only the
+    // SQL facet above is available to it.
+    if (event == null) {
+      return null;
     }
 
     // Method 2: Look for direct table names in the outputs
@@ -1407,10 +1496,12 @@ public class OpenLineageToDataHub {
     dpiProperties.setCreated(auditStamp);
 
     // Surface the OpenLineage ErrorMessageRunFacet (message / programmingLanguage / stackTrace) as
-    // custom properties so FAIL/ABORT diagnostics aren't lost.
-    StringMap errorProperties = errorMessageProperties(event);
-    if (!errorProperties.isEmpty()) {
-      dpiProperties.setCustomProperties(errorProperties);
+    // custom properties so FAIL/ABORT diagnostics aren't lost, alongside the run-level facets that
+    // have no dedicated aspect (nominalTime, externalQuery, extractionError).
+    StringMap runProperties = errorMessageProperties(event);
+    runProperties.putAll(runDiagnosticProperties(event));
+    if (!runProperties.isEmpty()) {
+      dpiProperties.setCustomProperties(runProperties);
     }
     return dpiProperties;
   }
@@ -1483,14 +1574,18 @@ public class OpenLineageToDataHub {
   }
 
   private static void processJobInputs(
-      DatahubJob datahubJob, OpenLineage.RunEvent event, DatahubOpenlineageConfig datahubConf) {
+      DatahubJob datahubJob,
+      List<OpenLineage.InputDataset> inputs,
+      OpenLineage.Job job,
+      ZonedDateTime eventTime,
+      DatahubOpenlineageConfig datahubConf) {
 
-    if (event.getInputs() == null) {
+    if (inputs == null) {
       return;
     }
 
     // Use LinkedHashSet to maintain order and remove duplicates more efficiently
-    Set<OpenLineage.InputDataset> uniqueInputs = new LinkedHashSet<>(event.getInputs());
+    Set<OpenLineage.InputDataset> uniqueInputs = new LinkedHashSet<>(inputs);
 
     for (OpenLineage.InputDataset input : uniqueInputs) {
       Optional<DatasetUrn> datasetUrn = convertOpenlineageDatasetToDatasetUrn(input, datahubConf);
@@ -1499,10 +1594,19 @@ public class OpenLineageToDataHub {
         builder.urn(datasetUrn.get());
         if (datahubConf.isMaterializeDataset()) {
           builder.schemaMetadata(getSchemaMetadata(input, datasetUrn.get()));
+          // Descriptive facets are gated the same way schema is: if we are not materializing the
+          // dataset we do not decorate it either.
+          builder.tags(getDatasetTags(input));
+          builder.ownership(getDatasetOwnership(input));
+          builder.properties(getDatasetProperties(input));
+          builder.documentation(getDatasetDocumentation(input, eventTime));
+          DatasetProfile inputProfile = getDatasetProfile(input, eventTime);
+          if (inputProfile != null) {
+            builder.profile(inputProfile);
+          }
         }
         if (datahubConf.isCaptureColumnLevelLineage()) {
-          UpstreamLineage upstreamLineage =
-              getFineGrainedLineage(input, datahubConf, event.getJob());
+          UpstreamLineage upstreamLineage = getFineGrainedLineage(input, datahubConf, job);
           if (upstreamLineage != null) {
             builder.lineage(upstreamLineage);
           }
@@ -1513,14 +1617,18 @@ public class OpenLineageToDataHub {
   }
 
   private static void processJobOutputs(
-      DatahubJob datahubJob, OpenLineage.RunEvent event, DatahubOpenlineageConfig datahubConf) {
+      DatahubJob datahubJob,
+      List<OpenLineage.OutputDataset> outputs,
+      OpenLineage.Job job,
+      ZonedDateTime eventTime,
+      DatahubOpenlineageConfig datahubConf) {
 
-    if (event.getOutputs() == null) {
+    if (outputs == null) {
       return;
     }
 
     // Use LinkedHashSet to maintain order and remove duplicates more efficiently
-    Set<OpenLineage.OutputDataset> uniqueOutputs = new LinkedHashSet<>(event.getOutputs());
+    Set<OpenLineage.OutputDataset> uniqueOutputs = new LinkedHashSet<>(outputs);
 
     for (OpenLineage.OutputDataset output : uniqueOutputs) {
       Optional<DatasetUrn> datasetUrn = convertOpenlineageDatasetToDatasetUrn(output, datahubConf);
@@ -1529,10 +1637,22 @@ public class OpenLineageToDataHub {
         builder.urn(datasetUrn.get());
         if (datahubConf.isMaterializeDataset()) {
           builder.schemaMetadata(getSchemaMetadata(output, datasetUrn.get()));
+          builder.tags(getDatasetTags(output));
+          builder.ownership(getDatasetOwnership(output));
+          builder.properties(getDatasetProperties(output));
+          builder.documentation(getDatasetDocumentation(output, eventTime));
+          DatasetProfile outputProfile = getDatasetProfile(output, eventTime);
+          if (outputProfile != null) {
+            builder.profile(outputProfile);
+          }
+          // Only outputs get an Operation: it records what this run wrote.
+          Operation operation = getOperation(output, eventTime);
+          if (operation != null) {
+            builder.operation(operation);
+          }
         }
         if (datahubConf.isCaptureColumnLevelLineage()) {
-          UpstreamLineage upstreamLineage =
-              getFineGrainedLineage(output, datahubConf, event.getJob());
+          UpstreamLineage upstreamLineage = getFineGrainedLineage(output, datahubConf, job);
           if (upstreamLineage != null) {
             builder.lineage(upstreamLineage);
           }
@@ -1939,6 +2059,604 @@ public class OpenLineageToDataHub {
       }
     }
     return false;
+  }
+
+  /**
+   * Builds an {@link Operation} from an output dataset's {@code outputStatistics} and {@code
+   * lifecycleStateChange} facets. Operation is a timeseries aspect, so each run appends a point
+   * rather than overwriting — this is what gives a dataset a write history and a freshness signal
+   * from OpenLineage alone.
+   */
+  private static Operation getOperation(OpenLineage.OutputDataset output, ZonedDateTime eventTime) {
+    return getOperation(
+        output.getOutputFacets() == null ? null : output.getOutputFacets().getOutputStatistics(),
+        output.getFacets() == null ? null : output.getFacets().getLifecycleStateChange(),
+        eventTime);
+  }
+
+  /**
+   * A DatasetEvent has no output statistics, but a {@code lifecycleStateChange} facet on it still
+   * records a CREATE, DROP or ALTER that the dataset's write history should show.
+   */
+  private static Operation getOperation(OpenLineage.Dataset dataset, ZonedDateTime eventTime) {
+    return getOperation(
+        null,
+        dataset.getFacets() == null ? null : dataset.getFacets().getLifecycleStateChange(),
+        eventTime);
+  }
+
+  private static Operation getOperation(
+      OpenLineage.OutputStatisticsOutputDatasetFacet statistics,
+      OpenLineage.LifecycleStateChangeDatasetFacet lifecycle,
+      ZonedDateTime eventTime) {
+    if (statistics == null && lifecycle == null) {
+      return null;
+    }
+
+    long timestamp =
+        eventTime == null ? System.currentTimeMillis() : eventTime.toInstant().toEpochMilli();
+    Operation operation = new Operation();
+    operation.setTimestampMillis(timestamp);
+    operation.setLastUpdatedTimestamp(timestamp);
+    operation.setActor(UrnUtils.getUrn(URN_LI_CORPUSER_DATAHUB));
+    if (lifecycle == null) {
+      // Statistics without a lifecycle facet only tell us the run wrote to the dataset. UPDATE is
+      // the least surprising reading of that and still feeds the freshness signal.
+      operation.setOperationType(OperationType.UPDATE);
+    } else {
+      operation.setOperationType(mapLifecycleToOperationType(lifecycle.getLifecycleStateChange()));
+    }
+
+    if (statistics != null && statistics.getRowCount() != null) {
+      operation.setNumAffectedRows(statistics.getRowCount());
+    }
+
+    StringMap operationProperties = new StringMap();
+    if (lifecycle != null && lifecycle.getLifecycleStateChange() != null) {
+      // TRUNCATE and OVERWRITE collapse onto DELETE and UPDATE, so keep the original word.
+      // It goes here rather than in customOperationType, which the model documents as belonging
+      // to operationType CUSTOM and which consumers may therefore ignore for other types.
+      operationProperties.put(
+          LIFECYCLE_STATE_CHANGE_KEY, lifecycle.getLifecycleStateChange().name());
+    }
+    if (statistics != null) {
+      if (statistics.getSize() != null) {
+        operationProperties.put("sizeInBytes", String.valueOf(statistics.getSize()));
+      }
+      if (statistics.getFileCount() != null) {
+        operationProperties.put("fileCount", String.valueOf(statistics.getFileCount()));
+      }
+    }
+    if (!operationProperties.isEmpty()) {
+      operation.setCustomProperties(operationProperties);
+    }
+    return operation;
+  }
+
+  /**
+   * OpenLineage's lifecycle vocabulary is wider than DataHub's {@link OperationType}. TRUNCATE and
+   * OVERWRITE have no direct equivalent, so they map to the closest type and keep their original
+   * name in {@code customOperationType} via the caller.
+   */
+  private static OperationType mapLifecycleToOperationType(
+      OpenLineage.LifecycleStateChangeDatasetFacet.LifecycleStateChange lifecycle) {
+    if (lifecycle == null) {
+      return OperationType.UPDATE;
+    }
+    switch (lifecycle) {
+      case CREATE:
+        return OperationType.CREATE;
+      case DROP:
+        return OperationType.DROP;
+      case TRUNCATE:
+        return OperationType.DELETE;
+      case ALTER:
+      case RENAME:
+        return OperationType.ALTER;
+      case OVERWRITE:
+      default:
+        return OperationType.UPDATE;
+    }
+  }
+
+  /**
+   * Builds a {@link DatasetProfile} from the {@code dataQualityMetrics} facet. The spec defines it
+   * as an input facet ({@code inputs[].inputFacets}), where producers such as Spark and Airflow
+   * send it; the older dataset-facet location is still read when the input facet is absent. Only
+   * the metrics DataHub models are carried across; producer-specific ones in {@code
+   * additionalProperties} are left alone rather than being flattened into a shape they do not fit.
+   */
+  private static DatasetProfile getDatasetProfile(
+      OpenLineage.Dataset dataset, ZonedDateTime eventTime) {
+    DatasetFieldProfileArray fieldProfiles = new DatasetFieldProfileArray();
+    Long rowCount;
+    Long bytes;
+    OpenLineage.DataQualityMetricsInputDatasetFacet inputMetrics =
+        dataset instanceof OpenLineage.InputDataset input && input.getInputFacets() != null
+            ? input.getInputFacets().getDataQualityMetrics()
+            : null;
+    if (inputMetrics != null) {
+      rowCount = inputMetrics.getRowCount();
+      bytes = inputMetrics.getBytes();
+      if (inputMetrics.getColumnMetrics() != null
+          && inputMetrics.getColumnMetrics().getAdditionalProperties() != null) {
+        inputMetrics
+            .getColumnMetrics()
+            .getAdditionalProperties()
+            .forEach(
+                (fieldName, column) -> {
+                  if (column != null) {
+                    addFieldProfile(
+                        fieldProfiles,
+                        fieldName,
+                        column.getNullCount(),
+                        column.getDistinctCount(),
+                        column.getMin(),
+                        column.getMax());
+                  }
+                });
+      }
+    } else if (dataset.getFacets() != null && dataset.getFacets().getDataQualityMetrics() != null) {
+      OpenLineage.DataQualityMetricsDatasetFacet metrics =
+          dataset.getFacets().getDataQualityMetrics();
+      rowCount = metrics.getRowCount();
+      bytes = metrics.getBytes();
+      if (metrics.getColumnMetrics() != null
+          && metrics.getColumnMetrics().getAdditionalProperties() != null) {
+        metrics
+            .getColumnMetrics()
+            .getAdditionalProperties()
+            .forEach(
+                (fieldName, column) -> {
+                  if (column != null) {
+                    addFieldProfile(
+                        fieldProfiles,
+                        fieldName,
+                        column.getNullCount(),
+                        column.getDistinctCount(),
+                        column.getMin(),
+                        column.getMax());
+                  }
+                });
+      }
+    } else {
+      return null;
+    }
+
+    DatasetProfile profile = new DatasetProfile();
+    profile.setTimestampMillis(
+        eventTime == null ? System.currentTimeMillis() : eventTime.toInstant().toEpochMilli());
+    if (rowCount != null) {
+      profile.setRowCount(rowCount);
+    }
+    if (bytes != null) {
+      profile.setSizeInBytes(bytes);
+    }
+    if (!fieldProfiles.isEmpty()) {
+      profile.setFieldProfiles(fieldProfiles);
+    }
+    if (!profile.hasRowCount() && !profile.hasSizeInBytes() && !profile.hasFieldProfiles()) {
+      return null;
+    }
+    return profile;
+  }
+
+  private static void addFieldProfile(
+      DatasetFieldProfileArray fieldProfiles,
+      String fieldName,
+      @Nullable Long nullCount,
+      @Nullable Long distinctCount,
+      @Nullable Double min,
+      @Nullable Double max) {
+    DatasetFieldProfile fieldProfile = new DatasetFieldProfile();
+    fieldProfile.setFieldPath(fieldName);
+    if (nullCount != null) {
+      fieldProfile.setNullCount(nullCount);
+    }
+    if (distinctCount != null) {
+      fieldProfile.setUniqueCount(distinctCount);
+    }
+    // DataHub stores min/max as strings so they can hold any column type.
+    if (min != null) {
+      fieldProfile.setMin(String.valueOf(min));
+    }
+    if (max != null) {
+      fieldProfile.setMax(String.valueOf(max));
+    }
+    fieldProfiles.add(fieldProfile);
+  }
+
+  /** Maps the dataset-level {@code tags} facet onto DataHub {@code GlobalTags}. */
+  private static GlobalTags getDatasetTags(OpenLineage.Dataset dataset) {
+    if (dataset.getFacets() == null
+        || dataset.getFacets().getTags() == null
+        || dataset.getFacets().getTags().getTags() == null) {
+      return null;
+    }
+    TagAssociationArray tagAssociations = new TagAssociationArray();
+    for (OpenLineage.TagsDatasetFacetFields tag : dataset.getFacets().getTags().getTags()) {
+      if (tag.getKey() == null || tag.getKey().trim().isEmpty()) {
+        continue;
+      }
+      // Same key:value convention the job-level TagsJobFacet mapping uses.
+      // Trim both halves so a producer's stray whitespace cannot publish a different tag here
+      // than the job-level mapper produces for the same key.
+      String key = tag.getKey().trim();
+      String value = tag.getValue() == null ? null : tag.getValue().trim();
+      String name = (value == null || value.isEmpty()) ? key : key + ":" + value;
+      try {
+        tagAssociations.add(
+            new TagAssociation().setTag(TagUrn.createFromString("urn:li:tag:" + name)));
+      } catch (URISyntaxException e) {
+        log.warn("Unable to create tag urn for dataset tag: {}", name);
+      }
+    }
+    if (tagAssociations.isEmpty()) {
+      return null;
+    }
+    return new GlobalTags().setTags(tagAssociations);
+  }
+
+  /** Maps the dataset-level {@code ownership} facet onto a DataHub {@code Ownership} aspect. */
+  private static Ownership getDatasetOwnership(OpenLineage.Dataset dataset) {
+    if (dataset.getFacets() == null
+        || dataset.getFacets().getOwnership() == null
+        || dataset.getFacets().getOwnership().getOwners() == null) {
+      return null;
+    }
+    OwnerArray owners = new OwnerArray();
+    for (OpenLineage.OwnershipDatasetFacetOwners ownerFacet :
+        dataset.getFacets().getOwnership().getOwners()) {
+      if (ownerFacet.getName() == null || ownerFacet.getName().trim().isEmpty()) {
+        continue;
+      }
+      try {
+        Owner owner = new Owner();
+        owner.setOwner(Urn.createFromString(URN_LI_CORPUSER + ownerFacet.getName().trim()));
+        owner.setType(mapOwnershipType(ownerFacet.getType()));
+        OwnershipSource source = new OwnershipSource();
+        source.setType(OwnershipSourceType.SERVICE);
+        owner.setSource(source);
+        owners.add(owner);
+      } catch (URISyntaxException e) {
+        log.warn("Unable to create owner urn for dataset owner: {}", ownerFacet.getName());
+      }
+    }
+    if (owners.isEmpty()) {
+      return null;
+    }
+    Ownership ownership = new Ownership();
+    ownership.setOwners(owners);
+    ownership.setLastModified(createAuditStamp(null));
+    return ownership;
+  }
+
+  /**
+   * The {@code documentation} facet as an attributed entry of the dataset's documentation aspect.
+   * It is not written as the description: connectors write the whole {@code DatasetProperties}
+   * aspect on every run, so the two descriptions would keep replacing each other.
+   */
+  @Nullable
+  private static DocumentationAssociation getDatasetDocumentation(
+      OpenLineage.Dataset dataset, @Nullable ZonedDateTime eventTime) {
+    if (dataset.getFacets() == null
+        || dataset.getFacets().getDocumentation() == null
+        || dataset.getFacets().getDocumentation().getDescription() == null
+        || dataset.getFacets().getDocumentation().getDescription().isBlank()) {
+      return null;
+    }
+    AuditStamp stamp = createAuditStamp(eventTime);
+    return new DocumentationAssociation()
+        .setDocumentation(dataset.getFacets().getDocumentation().getDescription())
+        .setAttribution(
+            new MetadataAttribution()
+                .setTime(stamp.getTime())
+                .setActor(stamp.getActor())
+                .setSource(UrnUtils.getUrn(OPENLINEAGE_DOCUMENTATION_SOURCE)));
+  }
+
+  /**
+   * Collects the descriptive dataset facets DataHub has no dedicated aspect for — {@code storage},
+   * {@code datasetType} and {@code version} — into {@code DatasetProperties} custom properties.
+   */
+  private static DatasetProperties getDatasetProperties(OpenLineage.Dataset dataset) {
+    if (dataset.getFacets() == null) {
+      return null;
+    }
+    OpenLineage.DatasetFacets facets = dataset.getFacets();
+    DatasetProperties properties = new DatasetProperties();
+    boolean populated = false;
+
+    StringMap customProperties = new StringMap();
+    if (facets.getStorage() != null) {
+      if (facets.getStorage().getStorageLayer() != null) {
+        customProperties.put(STORAGE_LAYER_KEY, facets.getStorage().getStorageLayer());
+      }
+      if (facets.getStorage().getFileFormat() != null) {
+        customProperties.put(FILE_FORMAT_KEY, facets.getStorage().getFileFormat());
+      }
+    }
+    if (facets.getDatasetType() != null) {
+      if (facets.getDatasetType().getDatasetType() != null) {
+        customProperties.put(DATASET_TYPE_KEY, facets.getDatasetType().getDatasetType());
+      }
+      if (facets.getDatasetType().getSubType() != null) {
+        customProperties.put(DATASET_SUB_TYPE_KEY, facets.getDatasetType().getSubType());
+      }
+    }
+    if (facets.getVersion() != null && facets.getVersion().getDatasetVersion() != null) {
+      customProperties.put(DATASET_VERSION_KEY, facets.getVersion().getDatasetVersion());
+    }
+    if (!customProperties.isEmpty()) {
+      properties.setCustomProperties(customProperties);
+      populated = true;
+    }
+    return populated ? properties : null;
+  }
+
+  /**
+   * Run-level diagnostics that have no dedicated DataHub aspect. {@code nominalTime} distinguishes
+   * a backfill from a scheduled run, {@code externalQuery} is the join key back to the warehouse's
+   * own query history, and {@code extractionError} is the producer reporting that its own output is
+   * incomplete.
+   */
+  private static StringMap runDiagnosticProperties(OpenLineage.RunEvent event) {
+    StringMap properties = new StringMap();
+    if (event.getRun() == null || event.getRun().getFacets() == null) {
+      return properties;
+    }
+    OpenLineage.RunFacets facets = event.getRun().getFacets();
+
+    if (facets.getNominalTime() != null) {
+      if (facets.getNominalTime().getNominalStartTime() != null) {
+        properties.put(
+            NOMINAL_START_TIME_KEY, facets.getNominalTime().getNominalStartTime().toString());
+      }
+      if (facets.getNominalTime().getNominalEndTime() != null) {
+        properties.put(
+            NOMINAL_END_TIME_KEY, facets.getNominalTime().getNominalEndTime().toString());
+      }
+    }
+
+    if (facets.getExternalQuery() != null) {
+      if (facets.getExternalQuery().getExternalQueryId() != null) {
+        properties.put(EXTERNAL_QUERY_ID_KEY, facets.getExternalQuery().getExternalQueryId());
+      }
+      if (facets.getExternalQuery().getSource() != null) {
+        properties.put(EXTERNAL_QUERY_SOURCE_KEY, facets.getExternalQuery().getSource());
+      }
+    }
+
+    if (facets.getExtractionError() != null) {
+      OpenLineage.ExtractionErrorRunFacet extractionError = facets.getExtractionError();
+      if (extractionError.getTotalTasks() != null) {
+        properties.put(
+            EXTRACTION_ERROR_TOTAL_TASKS_KEY, String.valueOf(extractionError.getTotalTasks()));
+      }
+      if (extractionError.getFailedTasks() != null) {
+        properties.put(
+            EXTRACTION_ERROR_FAILED_TASKS_KEY, String.valueOf(extractionError.getFailedTasks()));
+      }
+      if (extractionError.getErrors() != null && !extractionError.getErrors().isEmpty()) {
+        String messages =
+            extractionError.getErrors().stream()
+                .map(OpenLineage.ExtractionErrorRunFacetErrors::getErrorMessage)
+                .filter(Objects::nonNull)
+                .collect(Collectors.joining("; "));
+        if (!messages.isEmpty()) {
+          properties.put(EXTRACTION_ERROR_MESSAGES_KEY, truncate(messages));
+        }
+      }
+      // The producer is telling us its own lineage is incomplete. That must not be silent, or a
+      // partial graph looks identical to a complete one.
+      log.warn(
+          "OpenLineage producer reported extraction errors for job '{}': {} of {} tasks failed",
+          event.getJob() == null ? "unknown" : event.getJob().getName(),
+          extractionError.getFailedTasks(),
+          extractionError.getTotalTasks());
+    }
+    return properties;
+  }
+
+  private static String truncate(String value) {
+    return value.length() <= EXTRACTION_ERROR_MESSAGE_CAP
+        ? value
+        : value.substring(0, EXTRACTION_ERROR_MESSAGE_CAP) + "...[truncated]";
+  }
+
+  /**
+   * Turns the {@code sourceCodeLocation} job facet into an {@code InstitutionalMemory} link, which
+   * is where DataHub keeps "go and read the code that produced this".
+   */
+  private static InstitutionalMemory getSourceCodeLocation(
+      OpenLineage.Job job, ZonedDateTime eventTime) {
+    if (job == null || job.getFacets() == null || job.getFacets().getSourceCodeLocation() == null) {
+      return null;
+    }
+    OpenLineage.SourceCodeLocationJobFacet location = job.getFacets().getSourceCodeLocation();
+    String url = location.getUrl() != null ? location.getUrl().toString() : location.getRepoUrl();
+    if (url == null || url.trim().isEmpty()) {
+      return null;
+    }
+
+    StringBuilder description = new StringBuilder("Source code location");
+    if (location.getBranch() != null) {
+      description.append(" (branch ").append(location.getBranch()).append(")");
+    } else if (location.getTag() != null) {
+      description.append(" (tag ").append(location.getTag()).append(")");
+    }
+
+    InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
+    try {
+      element.setUrl(new Url(url));
+    } catch (IllegalArgumentException e) {
+      log.warn("Unable to record source code location '{}': {}", url, e.getMessage());
+      return null;
+    }
+    element.setDescription(description.toString());
+    element.setCreateStamp(createAuditStamp(eventTime));
+
+    InstitutionalMemoryMetadataArray elements = new InstitutionalMemoryMetadataArray();
+    elements.add(element);
+    return new InstitutionalMemory().setElements(elements);
+  }
+
+  /**
+   * JobTypeJobFacet describes the task (BATCH vs STREAMING, and which integration emitted it), so
+   * it belongs on the DataJob rather than the parent DataFlow. It was previously read only to
+   * detect RDD_JOB and then discarded.
+   */
+  private static StringMap jobTypeProperties(OpenLineage.Job job) {
+    StringMap properties = new StringMap();
+    if (job == null || job.getFacets() == null || job.getFacets().getJobType() == null) {
+      return properties;
+    }
+    OpenLineage.JobTypeJobFacet jobType = job.getFacets().getJobType();
+    if (jobType.getProcessingType() != null) {
+      properties.put(JOB_PROCESSING_TYPE_KEY, jobType.getProcessingType());
+    }
+    if (jobType.getIntegration() != null) {
+      properties.put(JOB_INTEGRATION_KEY, jobType.getIntegration());
+    }
+    if (jobType.getJobType() != null) {
+      properties.put(JOB_TYPE_KEY, jobType.getJobType());
+    }
+    return properties;
+  }
+
+  /**
+   * Names the orchestrator for a RunEvent: the {@code processing_engine} run facet when the
+   * producer sends one, and otherwise {@code jobType.integration}, which dbt, Flink and other
+   * producers send instead. Without the fallback those producers reach getOrchestrator with nothing
+   * but a producer URI it does not recognise, and the whole event is rejected.
+   *
+   * <p>Both places that build a DataFlow URN for a run go through this, because they have to agree:
+   * if they disagreed, a job's DataJobInfo would point at a different DataFlow than the job itself.
+   */
+  private static String runProcessingEngine(OpenLineage.RunEvent event) {
+    if (event.getRun() != null
+        && event.getRun().getFacets() != null
+        && event.getRun().getFacets().getProcessing_engine() != null
+        && event.getRun().getFacets().getProcessing_engine().getName() != null) {
+      return event.getRun().getFacets().getProcessing_engine().getName();
+    }
+    return jobIntegration(event.getJob());
+  }
+
+  /**
+   * A JobEvent has no run, so it cannot carry the {@code processing_engine} run facet the RunEvent
+   * path reads to name the orchestrator. {@code jobType.integration} names the same thing from the
+   * job side -- SPARK, AIRFLOW, DBT -- so it stands in. Without it the orchestrator falls back to
+   * the producer-URI heuristics, and a JobEvent and a RunEvent describing the same job land under
+   * different DataFlow URNs; a producer the heuristics do not recognise is rejected outright.
+   */
+  private static String jobIntegration(OpenLineage.Job job) {
+    if (job == null || job.getFacets() == null || job.getFacets().getJobType() == null) {
+      return null;
+    }
+    return job.getFacets().getJobType().getIntegration();
+  }
+
+  /**
+   * Converts an OpenLineage {@code JobEvent} — job metadata and dataset edges with no run attached
+   * — into a {@link DatahubJob}. This is the spec's static-lineage path: a producer describing what
+   * a job reads and writes without having just executed it. No DataProcessInstance is produced,
+   * because there is no run to represent.
+   */
+  public static DatahubJob convertJobEventToJob(
+      OpenLineage.JobEvent event, DatahubOpenlineageConfig datahubConf) throws URISyntaxException {
+    if (event.getJob() == null) {
+      throw new IllegalArgumentException("OpenLineage JobEvent carries no job");
+    }
+    OpenLineage.Job job = event.getJob();
+    DatahubJob.DatahubJobBuilder jobBuilder = DatahubJob.builder();
+
+    if (event.getEventTime() != null) {
+      jobBuilder.eventTime(event.getEventTime().toInstant().toEpochMilli());
+    }
+
+    DataFlowUrn dataFlowUrn =
+        getFlowUrn(
+            job.getNamespace(),
+            job.getName(),
+            jobIntegration(job),
+            event.getProducer(),
+            datahubConf);
+    jobBuilder.flowUrn(dataFlowUrn);
+
+    DataFlowInfo dataFlowInfo = new DataFlowInfo();
+    dataFlowInfo.setName(getFlowName(job.getName(), datahubConf.getPipelineName()));
+    jobBuilder.dataFlowInfo(dataFlowInfo);
+    jobBuilder.patchInfoAspects(true);
+    applyJobFacets(jobBuilder, dataFlowUrn, job, event.getEventTime(), datahubConf);
+
+    DatahubJob datahubJob = jobBuilder.build();
+
+    DataJobInfo jobInfo = new DataJobInfo();
+    // Mirror the RunEvent path so the display name is trimmed the same way.
+    JobNameResult jobNames = extractJobNames(job, null, datahubConf);
+    jobInfo.setName(jobNames.displayName);
+    jobInfo.setFlowUrn(dataFlowUrn);
+    jobInfo.setType(DataJobInfo.Type.create(dataFlowUrn.getOrchestratorEntity()));
+    jobInfo.setCustomProperties(jobTypeProperties(job));
+    String description = getDescription(job);
+    if (description != null) {
+      jobInfo.setDescription(description);
+    }
+    // No created time: a JobEvent is sent whenever the job definition is (re)declared, so its
+    // eventTime is not when the job was created, and patching it would move that time forward on
+    // every event.
+    datahubJob.setJobInfo(jobInfo);
+    datahubJob.setJobUrn(new DataJobUrn(dataFlowUrn, jobNames.urnName));
+
+    processJobInputs(datahubJob, event.getInputs(), job, event.getEventTime(), datahubConf);
+    processJobOutputs(datahubJob, event.getOutputs(), job, event.getEventTime(), datahubConf);
+
+    return datahubJob;
+  }
+
+  /**
+   * Converts an OpenLineage {@code DatasetEvent} — dataset metadata with neither a run nor a job —
+   * into dataset aspects. This is how the spec describes a table that nobody just wrote: a catalog
+   * crawler, or dbt emitting model metadata.
+   */
+  public static List<MetadataChangeProposal> convertDatasetEventToMcps(
+      OpenLineage.DatasetEvent event, DatahubOpenlineageConfig datahubConf) throws IOException {
+    if (event.getDataset() == null) {
+      throw new IllegalArgumentException("OpenLineage DatasetEvent carries no dataset");
+    }
+    OpenLineage.StaticDataset dataset = event.getDataset();
+    Optional<DatasetUrn> datasetUrn = convertOpenlineageDatasetToDatasetUrn(dataset, datahubConf);
+    if (!datasetUrn.isPresent()) {
+      throw new IllegalArgumentException(
+          "Unable to derive a dataset URN from namespace '"
+              + dataset.getNamespace()
+              + "' and name '"
+              + dataset.getName()
+              + "'");
+    }
+
+    DatahubDataset.DatahubDatasetBuilder builder = DatahubDataset.builder();
+    builder.urn(datasetUrn.get());
+    // Not gated on materializeDataset, unlike the run and job paths. That flag decides whether a
+    // dataset is created as a side effect of lineage; a DatasetEvent's facets are its whole
+    // payload, so gating them would accept the event and store nothing. The dataset key and status
+    // writes stay gated in DatahubJob.datasetOnlyMcps.
+    builder.schemaMetadata(getSchemaMetadata(dataset, datahubConf));
+    builder.tags(getDatasetTags(dataset));
+    builder.ownership(getDatasetOwnership(dataset));
+    builder.properties(getDatasetProperties(dataset));
+    builder.documentation(getDatasetDocumentation(dataset, event.getEventTime()));
+    DatasetProfile profile = getDatasetProfile(dataset, event.getEventTime());
+    if (profile != null) {
+      builder.profile(profile);
+    }
+    Operation operation = getOperation(dataset, event.getEventTime());
+    if (operation != null) {
+      builder.operation(operation);
+    }
+
+    return DatahubJob.datasetOnlyMcps(builder.build(), datahubConf);
   }
 
   public static SchemaMetadata getSchemaMetadata(
