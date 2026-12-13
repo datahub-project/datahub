@@ -1,7 +1,6 @@
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from enum import Enum
 from typing import (
     Annotated,
     Dict,
@@ -32,12 +31,13 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 from datahub.ingestion.source.vertexai.vertexai_pipeline_tree import TaskRun
 from datahub.metadata.schema_classes import EdgeClass, MLHyperParamClass, MLMetricClass
 from datahub.metadata.urns import DataFlowUrn, DataJobUrn, MlModelUrn
+from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
 
-class ArtifactRefKind(str, Enum):
+class ArtifactRefKind(StrEnum):
     MODEL = "MODEL"
     VERTEX_DATASET = "VERTEX_DATASET"
     EXTERNAL = "EXTERNAL"
@@ -69,13 +69,13 @@ class ArtifactRef:
     dataset: Optional[VertexDatasetRef] = None
 
 
-class StepKind(str, Enum):
+class StepKind(StrEnum):
     LEAF = "LEAF"
     IMPORTER = "IMPORTER"
     WRAPPER = "WRAPPER"
 
 
-class RefRole(str, Enum):
+class RefRole(StrEnum):
     INPUT = "INPUT"
     OUTPUT = "OUTPUT"
 
