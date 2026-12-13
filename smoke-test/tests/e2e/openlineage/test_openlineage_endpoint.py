@@ -214,28 +214,36 @@ def _job_urn(namespace: str, job_name: str) -> str:
 
 
 @with_test_retry()
-def _runs_total(auth_session, job_urn: str) -> int:
+def _instances_total(auth_session, job_urn: str) -> int:
+    """Counts every DataProcessInstance that points at the job through its InstanceOf edge.
+    dataJob.runs would miss an instance written without a run event, since it only lists
+    instances whose search document has hasRunEvents set."""
     response = execute_graphql(
         auth_session,
-        """query dataJobRuns($urn: String!) {
-             dataJob(urn: $urn) { urn runs(start: 0, count: 10) { total } }
+        """query dataJobInstances($urn: String!) {
+             dataJob(urn: $urn) {
+               urn
+               relationships(
+                 input: { types: ["InstanceOf"], direction: INCOMING, start: 0, count: 10 }
+               ) { total }
+             }
            }""",
         variables={"urn": job_urn},
     )
     # execute_graphql returns the whole GraphQL envelope, not just its "data" member.
     data_job = response["data"]["dataJob"]
     assert data_job is not None, f"DataJob {job_urn} was not created"
-    return data_job["runs"]["total"]
+    return data_job["relationships"]["total"]
 
 
 @with_test_retry()
 def _assert_run_counts(auth_session, namespace: str) -> None:
     """Both assertions live inside one retry: the DataJob can be readable before its
     DataProcessInstance is, which would make the control look like a pass for the wrong reason."""
-    assert _runs_total(auth_session, _job_urn(namespace, "static_job")) == 0, (
+    assert _instances_total(auth_session, _job_urn(namespace, "static_job")) == 0, (
         "a JobEvent carries no run, so its DataJob must have no DataProcessInstance"
     )
-    assert _runs_total(auth_session, _job_urn(namespace, "run_job")) == 1, (
+    assert _instances_total(auth_session, _job_urn(namespace, "run_job")) == 1, (
         "the RunEvent control must produce exactly one DataProcessInstance"
     )
 
