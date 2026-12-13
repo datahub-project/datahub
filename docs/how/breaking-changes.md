@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### MySQL and MariaDB: stored procedure lineage for tables in other databases gets corrected URNs ([#22184](https://github.com/datahub-project/datahub/pull/22184))
+
+**Affected:** MySQL and MariaDB ingestion with `include_stored_procedures: true`, for procedures whose body
+reads or writes a table qualified with a database name, such as `other_db.my_table`.
+
+**Before:** the lineage pointed at a dataset named with the procedure's own database in front, such as
+`my_db.other_db.my_table`. No source emits that dataset, so the link was broken.
+
+**After:** the lineage points at `other_db.my_table`, the dataset the table is ingested as. On the first run
+after upgrading, the procedure's lineage edges move from the old name to the new one.
+
+**Action:** No change is needed. If you saved lineage queries or assertions that used the old names, update them.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

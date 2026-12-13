@@ -81,7 +81,9 @@ def test_source_resolves_database_qualified_tables(
     )
     procedure = make_procedure("load_tgt", CROSS_DB_PROCEDURE)
 
-    workunits = list(source._process_procedures([procedure], "db_a", "db_a"))
+    workunits = list(
+        source._process_procedures([procedure], db_name="db_a", schema="db_a")
+    )
 
     platform = source.platform
     io = single_aspect(workunits, DataJobInputOutputClass)
