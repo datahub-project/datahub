@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Set, Tuple
 
 from pytest import Config
 
+from datahub.ingestion.sink.file import write_metadata_file
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     TASK_RUN_FAILED_JOB_RECORDS,
     TASK_RUN_JOB_SEPARATOR,
@@ -112,14 +113,27 @@ def test_no_edge_names_an_unwritten_urn(tmp_path: Path) -> None:
     assert not named - written - _known_job_records(mcps)
 
 
-def test_model_links_world_golden(pytestconfig: Config, tmp_path: Path) -> None:
-    sink = str(tmp_path / "vertexai_model_links_mcps.json")
+LINK_ASPECTS = {
+    "dataProcessInstanceInput",
+    "dataProcessInstanceOutput",
+    "mlModelProperties",
+    "mlModelGroupProperties",
+}
 
-    run_model_links_world(sink)
+
+def test_model_links_world_golden(pytestconfig: Config, tmp_path: Path) -> None:
+    sink = tmp_path / "vertexai_model_links_mcps.json"
+    run_model_links_world(str(sink))
+    # Only the link aspects: the two other Vertex AI goldens pin the rest of what this world writes.
+    output = tmp_path / "vertexai_model_links_only.json"
+    mcps = json.loads(sink.read_text())
+    write_metadata_file(
+        output, [m for m in mcps if m.get("aspectName") in LINK_ASPECTS]
+    )
 
     mce_helpers.check_golden_file(
         pytestconfig=pytestconfig,
-        output_path=sink,
+        output_path=output,
         golden_path=pytestconfig.rootpath
         / "tests/integration/vertexai/vertexai_model_links_golden.json",
     )

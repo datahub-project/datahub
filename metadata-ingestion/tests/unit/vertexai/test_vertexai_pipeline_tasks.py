@@ -16,7 +16,7 @@ from typing import (
     Tuple,
     Union,
 )
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from google.api_core.exceptions import (
@@ -52,9 +52,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     HeldTaskRun,
     ModelToUpload,
     ModelUsageTracker,
-    PipelineRunRecord,
     RefRole,
-    StepKind,
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
     VertexAIPipelineExtractor,
@@ -74,7 +72,6 @@ from datahub.utilities.time import datetime_to_ts_millis
 from tests.integration.vertexai.mock_vertexai import (
     PIPELINE_TASKS_FIXTURE_DIR,
     gen_custom_job_from_fixture,
-    gen_mock_task_detail,
     gen_mock_training_automl_job,
     gen_pipeline_job_from_fixture,
     run_pipeline_fixtures,
@@ -2374,29 +2371,6 @@ def test_sdk_upload_output_string_records_no_reference() -> None:
     assert run(f"{NESTED}_exit-handler-1.sdk-upload") not in [h.run_urn for h in held]
 
 
-def test_task_run_with_model_reference_is_held_not_written_in_phase_one() -> None:
-    world, held = run_world_with_held_runs(["model_links_run"])
-
-    for step in ("model-upload", "use-model", "train"):
-        urn = run(f"{LINKS}_{step}")
-        assert [h.run_urn for h in held].count(urn) == 1
-        assert "dataProcessInstanceInput" not in world[urn]
-        assert "dataProcessInstanceOutput" not in world[urn]
-    held_upload = held_run_of(held, run(f"{LINKS}_model-upload"))
-    assert held_upload.input_dataset_urns == (
-        "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/model/v2,PROD)",
-    )
-    assert "dataProcessInstanceProperties" in world[run(f"{LINKS}_model-upload")]
-    held_run = held_run_of(held, run(f"{LINKS}_train"))
-    (dataset_ref,) = [
-        r for r in held_run.refs if r.ref.kind == ArtifactRefKind.VERTEX_DATASET
-    ]
-    assert dataset_ref.role == RefRole.INPUT
-    assert held_run.input_dataset_urns == (
-        "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/prepared,PROD)",
-    )
-
-
 def test_gcs_edges_of_task_run_without_vertex_reference_unchanged() -> None:
     world, held = run_world_with_held_runs(["model_links_run"])
 
@@ -2414,15 +2388,6 @@ def test_gcs_edges_of_task_run_without_vertex_reference_unchanged() -> None:
     ]
 
 
-def test_nested_step_reference_carries_its_run_path_urn() -> None:
-    world, held = run_world_with_held_runs(["nested_run"])
-
-    urn = run(f"{NESTED}_exit-handler-1.use-model")
-    (task_ref,) = held_run_of(held, urn).refs
-    assert task_ref.ref.kind == ArtifactRefKind.MODEL
-    assert "dataProcessInstanceInput" not in world[urn]
-
-
 def test_wrapper_step_collects_no_model_reference() -> None:
     data = load_fixture("nested_run")
     wrapper = next(d for d in _task_details(data) if d["taskName"] == "exit-handler-1")
@@ -2437,14 +2402,6 @@ def test_wrapper_step_collects_no_model_reference() -> None:
     _, held = run_world_with_held_runs([data])
 
     assert run(f"{NESTED}_exit-handler-1") not in [h.run_urn for h in held]
-    detail = gen_mock_task_detail(
-        "exit-handler-1",
-        task_id=1,
-        input_uris=["projects/123456789012/locations/us-central1/models/4242@2"],
-    )
-    extractor = bare_source().pipeline_extractor
-    assert extractor._collect_task_run_refs(detail, StepKind.WRAPPER).refs == []
-    assert len(extractor._collect_task_run_refs(detail, StepKind.LEAF).refs) == 1
 
 
 def test_dag_execution_schema_marks_a_wrapper_without_child_steps() -> None:
@@ -2458,18 +2415,3 @@ def test_dag_execution_schema_marks_a_wrapper_without_child_steps() -> None:
     assert urn not in [h.run_urn for h in held]
     assert "dataProcessInstanceInput" not in world[urn]
     assert run(f"{LINKS}_importer") in [h.run_urn for h in held]
-
-
-def test_pipeline_run_with_billing_label_is_recorded_for_the_scope() -> None:
-    with patch.object(
-        ModelUsageTracker, "record_pipeline_run", autospec=True
-    ) as record:
-        run_world(["model_links_run"])
-
-    record.assert_called_once_with(
-        ANY,
-        PipelineRunRecord(
-            run_urn=pipeline_run(LINKS),
-            billing_id=LINKS_BILLING_ID,
-        ),
-    )

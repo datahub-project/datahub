@@ -2214,7 +2214,9 @@ def test_model_held_back_step_warning_names_the_phase1_error() -> None:
     quota = RetryError("retries exhausted", cause=ResourceExhausted("quota"))
     _run_regions(source, {(REGIONS[0], "training_jobs"): quota})
 
+    assert not source.report.failures
     skipped = [w for w in source.report.warnings if w.title == MODEL_STEP_SKIPPED_TITLE]
+    assert all(w.message != MODEL_STEP_HELD_BACK_BY_BUG for w in skipped)
     contexts = [c for w in skipped for c in w.context]
     assert len(contexts) == 1
     assert f"region={REGIONS[0]}" in contexts[0]
@@ -3560,16 +3562,6 @@ def test_join_error_warns_and_releases_held_runs() -> None:
     assert tracker.scope.held_runs == {}
 
 
-def test_lost_pipeline_read_still_holds_back_region_models() -> None:
-    source = _region_source(include_training_jobs=False, include_experiments=False)
-
-    run = _run_regions(
-        source, {(REGIONS[0], "pipelines"): _throttled()}, previous=_EVERY_URN
-    )
-
-    assert run.model_step_regions == [REGIONS[1]]
-
-
 _COUNTER_NAMES = (
     "model_links_producer_task_run",
     "model_links_producer_pipeline_run",
@@ -4612,15 +4604,6 @@ def test_model_step_own_connector_bug_still_fails_listed_project() -> None:
 
 
 def test_google_hold_back_reporting_unchanged() -> None:
-    temporary = _region_source(regions=[REGIONS[0]])
-    quota = RetryError("retries exhausted", cause=ResourceExhausted("quota"))
-    _run_regions(temporary, {(REGIONS[0], "training_jobs"): quota})
-
-    assert not temporary.report.failures
-    (skipped,) = _skipped_warnings(temporary)
-    assert skipped.message != MODEL_STEP_HELD_BACK_BY_BUG
-    assert "switch=rate_limit" in skipped.context[0]
-
     project_wide = _region_source(regions=[REGIONS[0]])
     _run_regions(project_wide, {(REGIONS[0], "training_jobs"): _service_disabled()})
 

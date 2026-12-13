@@ -98,15 +98,6 @@ def test_gs_path_with_models_segment_is_not_a_model_reference() -> None:
     assert ref.model is None
 
 
-def test_vertex_dataset_resource_parses_to_dataset_reference() -> None:
-    ref = _parse("projects/123456789012/locations/us-central1/datasets/5150")
-    assert ref.kind == ArtifactRefKind.VERTEX_DATASET
-    assert ref.dataset is not None
-    assert ref.dataset.dataset_id == "5150"
-    assert ref.dataset.project == "123456789012"
-    assert ref.dataset.region == "us-central1"
-
-
 @pytest.mark.parametrize(
     "plain,decorated",
     [

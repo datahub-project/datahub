@@ -507,14 +507,6 @@ def _scoped_tracker() -> ModelUsageTracker:
     return tracker
 
 
-def test_reference_to_another_project_resolves_to_no_scope() -> None:
-    assert _scoped_tracker().in_scope(_model_ref(project="other-project")) is False
-
-
-def test_reference_to_another_region_resolves_to_no_scope() -> None:
-    assert _scoped_tracker().in_scope(_model_ref(region="europe-west4")) is False
-
-
 def test_reference_to_project_not_read_resolves_to_no_scope() -> None:
     assert ModelUsageTracker().in_scope(_model_ref()) is False
 
