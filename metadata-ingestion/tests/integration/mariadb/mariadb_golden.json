@@ -1244,6 +1244,26 @@
 },
 {
     "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),publish_customer_spend)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "name": "publish_customer_spend",
+            "type": {
+                "string": "Stored Procedure"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1713078003288,
+        "runId": "mariadb-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
     "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),refresh_customer_analytics)",
     "changeType": "UPSERT",
     "aspectName": "dataJobInfo",
@@ -1258,6 +1278,63 @@
     },
     "systemMetadata": {
         "lastObserved": 1713074400704,
+        "runId": "mariadb-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),publish_customer_spend)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Stored Procedure"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1713078003288,
+        "runId": "mariadb-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),publish_customer_spend)",
+    "changeType": "UPSERT",
+    "aspectName": "dataTransformLogic",
+    "aspect": {
+        "json": {
+            "transforms": [
+                {
+                    "queryStatement": {
+                        "value": "BEGIN\n    INSERT INTO reporting_db.customer_spend (customer_id, full_name, total_spent)\n    SELECT\n        s.customer_id,\n        c.full_name,\n        s.total_spent\n    FROM test_db.customer_order_summary s\n    JOIN processed_customers c ON c.customer_id = s.customer_id;\nEND",
+                        "language": "SQL"
+                    }
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1713078003288,
+        "runId": "mariadb-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),publish_customer_spend)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:f9edc529121d2bf7a032dc8c7525010a"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1713078003288,
         "runId": "mariadb-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1321,6 +1398,66 @@
 },
 {
     "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),publish_customer_spend)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [
+                "urn:li:dataset:(urn:li:dataPlatform:mariadb,test_db.customer_order_summary,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:mariadb,test_db.processed_customers,PROD)"
+            ],
+            "outputDatasets": [
+                "urn:li:dataset:(urn:li:dataPlatform:mariadb,reporting_db.customer_spend,PROD)"
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mariadb,test_db.customer_order_summary,PROD),customer_id)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mariadb,reporting_db.customer_spend,PROD),customer_id)"
+                    ],
+                    "transformOperation": "COPY: `s`.`customer_id` AS `customer_id`",
+                    "confidenceScore": 0.4
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mariadb,test_db.processed_customers,PROD),full_name)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mariadb,reporting_db.customer_spend,PROD),full_name)"
+                    ],
+                    "transformOperation": "COPY: `c`.`full_name` AS `full_name`",
+                    "confidenceScore": 0.4
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mariadb,test_db.customer_order_summary,PROD),total_spent)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mariadb,reporting_db.customer_spend,PROD),total_spent)"
+                    ],
+                    "transformOperation": "COPY: `s`.`total_spent` AS `total_spent`",
+                    "confidenceScore": 0.4
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1713078003288,
+        "runId": "mariadb-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
     "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),refresh_customer_analytics)",
     "changeType": "UPSERT",
     "aspectName": "dataJobInputOutput",
@@ -1336,6 +1473,27 @@
     },
     "systemMetadata": {
         "lastObserved": 1713074400704,
+        "runId": "mariadb-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),publish_customer_spend)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:f9edc529121d2bf7a032dc8c7525010a",
+                    "urn": "urn:li:container:f9edc529121d2bf7a032dc8c7525010a"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1713078003289,
         "runId": "mariadb-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1421,6 +1579,22 @@
     },
     "systemMetadata": {
         "lastObserved": 1713074400705,
+        "runId": "mariadb-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(mariadb,test_db.stored_procedures,PROD),publish_customer_spend)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1713078003292,
         "runId": "mariadb-test",
         "lastRunId": "no-run-id-provided"
     }
