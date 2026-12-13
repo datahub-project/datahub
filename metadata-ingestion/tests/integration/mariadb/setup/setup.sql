@@ -37,6 +37,14 @@ CREATE TABLE customer_order_summary (
     FOREIGN KEY (customer_id) REFERENCES raw_customer_data(id)
 );
 
+-- A second database, written to by a procedure that lives in test_db
+CREATE DATABASE IF NOT EXISTS reporting_db;
+CREATE TABLE reporting_db.customer_spend (
+    customer_id INT,
+    full_name VARCHAR(100),
+    total_spent DECIMAL(10, 2)
+);
+
 -- Insert sample data
 INSERT INTO raw_customer_data (name, email) VALUES
     ('John Doe', 'john@example.com'),
@@ -100,6 +108,28 @@ BEGIN
 
     -- Then generate order summaries for customers with orders over $100
     CALL generate_order_summaries(100.00);
+END //
+
+-- Called across databases by publish_customer_spend
+CREATE PROCEDURE reporting_db.log_publish_run()
+BEGIN
+    SELECT COUNT(*) FROM reporting_db.customer_spend;
+END //
+
+-- Procedure 4: Publish to another database. Mixes a reference qualified with another
+-- database, one qualified with its own database, and an unqualified one, then calls
+-- a procedure in the other database.
+CREATE PROCEDURE publish_customer_spend()
+BEGIN
+    INSERT INTO reporting_db.customer_spend (customer_id, full_name, total_spent)
+    SELECT
+        s.customer_id,
+        c.full_name,
+        s.total_spent
+    FROM test_db.customer_order_summary s
+    JOIN processed_customers c ON c.customer_id = s.customer_id;
+
+    CALL reporting_db.log_publish_run();
 END //
 
 DELIMITER ;

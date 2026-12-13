@@ -374,7 +374,9 @@ def parse_procedure_code(
     Args:
         schema_resolver: Schema resolver for table lookups
         default_db: Default database context
-        default_schema: Default schema context
+        default_schema: Default schema context. ``None`` marks a two-tier source
+            (MySQL/MariaDB), where ``default_db`` is the only namespace and a
+            qualifier on a table or CALL names a database.
         code: Stored procedure SQL code
         is_temp_table: Callback to check if a table is temporary
         raise_: Whether to raise on parse failures
@@ -441,13 +443,22 @@ def parse_procedure_code(
             is_temp_table=is_temp_table,
         )
 
+        # sqlglot reads the qualifier of `db_b.tgt` as a schema, so on a two-tier
+        # source a default_db would be prepended as a catalog (`db_a.db_b.tgt`),
+        # a dataset no source emits. Pass the database in the schema slot
+        # instead, as view and usage lineage for these sources already do.
+        if default_schema is None:
+            table_default_db, table_default_schema = None, default_db
+        else:
+            table_default_db, table_default_schema = default_db, default_schema
+
         # Add each DML statement as a separate ObservedQuery
         # All share the same session_id to enable temp table resolution
         for query in dml_statements:
             aggregator.add_observed_query(
                 observed=ObservedQuery(
-                    default_db=default_db,
-                    default_schema=default_schema,
+                    default_db=table_default_db,
+                    default_schema=table_default_schema,
                     query=query,
                     session_id=session_id,
                 )
