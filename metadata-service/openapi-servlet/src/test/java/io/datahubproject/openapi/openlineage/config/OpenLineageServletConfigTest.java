@@ -432,6 +432,7 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
         "datahub.openlineage.env=PROD",
         "datahub.openlineage.connections[snowflake\\://my-account].platform-instance=my_instance",
         "datahub.openlineage.connections[snowflake\\://my-account].env=DEV",
+        "datahub.openlineage.connections[postgres\\://my-host\\:5432].env= my_env ",
         "datahub.openlineage.path-specs.s3[0].alias=events",
         "datahub.openlineage.path-specs.s3[0].platform=s3",
         "datahub.openlineage.path-specs.s3[0].path-spec-list=s3\\://my-bucket/{table}",
@@ -453,6 +454,18 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
     }
 
     @Test
+    public void testCustomConnectionEnvIsKept() {
+      ConnectionInstanceDetail detail =
+          mappingConfig
+              .getDatahubConfig()
+              .getConnectionInstanceMap()
+              .get("postgres://my-host:5432");
+      assertNotNull(detail);
+      // Canonicalized like the global env: trimmed and upper-cased, not dropped.
+      assertEquals(detail.getEnvName(), Optional.of("MY_ENV"));
+    }
+
+    @Test
     public void testPathSpecsBindAndReachConverterConfig() {
       List<PathSpec> specs = mappingConfig.getDatahubConfig().getPathSpecs().get("s3");
       assertNotNull(specs, "path specs should bind under their platform key");
@@ -470,7 +483,7 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
   @TestPropertySource(
       properties = {
         "datahub.openlineage.env=PROD",
-        "datahub.openlineage.connections[postgres\\://my-host\\:5432].env=NOT_A_FABRIC_TYPE",
+        "datahub.openlineage.connections[postgres\\://my-host\\:5432].env=not-an-env!",
         "datahub.openlineage.path-specs.s3[0].path-spec-list=s3\\://my-bucket/{table}",
         "datahub.openlineage.path-specs.s3[0].env=NOT_A_FABRIC_TYPE"
       })
@@ -486,7 +499,7 @@ public class OpenLineageServletConfigTest extends AbstractTestNGSpringContextTes
               .getConnectionInstanceMap()
               .get("postgres://my-host:5432");
       assertNotNull(detail);
-      assertEquals(detail.getEnv(), Optional.empty());
+      assertEquals(detail.getEnvName(), Optional.empty());
     }
 
     @Test

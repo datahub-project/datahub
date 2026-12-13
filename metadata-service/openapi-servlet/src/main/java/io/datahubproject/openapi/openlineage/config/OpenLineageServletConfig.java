@@ -145,8 +145,9 @@ public class OpenLineageServletConfig {
 
   /**
    * Translates the bound connection properties into {@code ConnectionInstanceDetail}. {@code env}
-   * is parsed to a {@link FabricType} here so an invalid value is reported once, at startup, rather
-   * than being dropped silently for every dataset during URN construction.
+   * is canonicalized here, as the global env and the Spark agent's connections are: a built-in
+   * FabricType or a well-formed custom environment id is kept, and a malformed value is reported
+   * once, at startup, rather than being dropped silently for every dataset during URN construction.
    */
   private static Map<String, ConnectionInstanceDetail> toConnectionInstanceMap(
       Map<String, DatahubOpenlineageProperties.ConnectionProperties> configured) {
@@ -156,11 +157,10 @@ public class OpenLineageServletConfig {
     }
     configured.forEach(
         (key, connection) -> {
-          Optional<FabricType> env = Optional.empty();
-          if (connection.getEnv() != null && !connection.getEnv().isEmpty()) {
-            try {
-              env = Optional.of(FabricType.valueOf(connection.getEnv().toUpperCase(Locale.ROOT)));
-            } catch (IllegalArgumentException e) {
+          Optional<String> env = Optional.empty();
+          if (connection.getEnv() != null && !connection.getEnv().isBlank()) {
+            env = FabricTypeNames.canonical(connection.getEnv());
+            if (env.isEmpty()) {
               log.warn(
                   "Invalid env '{}' for OpenLineage connection '{}'; falling back to the global env.",
                   connection.getEnv(),
@@ -171,7 +171,7 @@ public class OpenLineageServletConfig {
               key,
               ConnectionInstanceDetail.builder()
                   .platformInstance(Optional.ofNullable(connection.getPlatformInstance()))
-                  .env(env)
+                  .envName(env)
                   .build());
         });
     return connections;
