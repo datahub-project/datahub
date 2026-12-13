@@ -327,6 +327,13 @@ import {
 import { MYSQL_HOST_PORT, MYSQL_PASSWORD, MYSQL_USERNAME } from '@app/ingestV2/source/builder/RecipeForm/mysql';
 import { NOTION_API_KEY, NOTION_PAGE_IDS } from '@app/ingestV2/source/builder/RecipeForm/notion';
 import {
+    OCEANBASE,
+    OCEANBASE_DATABASE,
+    OCEANBASE_HOST_PORT,
+    OCEANBASE_PASSWORD,
+    OCEANBASE_USERNAME,
+} from '@app/ingestV2/source/builder/RecipeForm/oceanbase';
+import {
     ODCS_AWS_ACCESS_KEY_ID,
     ODCS_AWS_REGION,
     ODCS_AWS_SECRET_ACCESS_KEY,
@@ -881,6 +888,18 @@ export const RECIPE_FIELDS: RecipeFields = {
     },
     [TIDB]: {
         fields: [TIDB_HOST_PORT, TIDB_USERNAME, TIDB_PASSWORD, TIDB_DATABASE],
+        filterFields: [SCHEMA_ALLOW, SCHEMA_DENY, TABLE_ALLOW, TABLE_DENY, VIEW_ALLOW, VIEW_DENY],
+        advancedFields: [
+            INCLUDE_TABLES,
+            INCLUDE_VIEWS,
+            TABLE_PROFILING_ENABLED,
+            COLUMN_PROFILING_ENABLED,
+            STATEFUL_INGESTION_ENABLED,
+        ],
+        filterSectionTooltip: 'Include or exclude specific Schemas, Tables and Views from ingestion.',
+    },
+    [OCEANBASE]: {
+        fields: [OCEANBASE_HOST_PORT, OCEANBASE_USERNAME, OCEANBASE_PASSWORD, OCEANBASE_DATABASE],
         filterFields: [SCHEMA_ALLOW, SCHEMA_DENY, TABLE_ALLOW, TABLE_DENY, VIEW_ALLOW, VIEW_DENY],
         advancedFields: [
             INCLUDE_TABLES,

@@ -1,0 +1,15 @@
+run_id: oceanbase-all-databases-test
+
+source:
+  type: oceanbase
+  config:
+    username: root@test
+    password: datahub
+    host_port: "localhost:${OCEANBASE_PORT}"
+    # No `database`: every user database in the tenant is ingested, and the
+    # engine's own databases (oceanbase, mysql, information_schema) are skipped.
+
+sink:
+  type: file
+  config:
+    filename: "./oceanbase_all_databases_mces.json"

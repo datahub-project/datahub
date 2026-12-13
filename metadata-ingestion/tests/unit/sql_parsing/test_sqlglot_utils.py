@@ -68,10 +68,10 @@ def test_is_dialect_instance():
 
 
 def test_mysql_compatible_dialects():
-    # TiDB and MariaDB speak the MySQL wire protocol; they must resolve to the
-    # MySQL dialect, otherwise sqlglot raises "Unknown dialect" and view/query
-    # lineage parsing silently produces nothing.
-    for platform in ["mysql", "mariadb", "tidb"]:
+    # TiDB, MariaDB and OceanBase speak the MySQL wire protocol; they must resolve
+    # to the MySQL dialect, otherwise sqlglot raises "Unknown dialect" and
+    # view/query lineage parsing silently produces nothing.
+    for platform in ["mysql", "mariadb", "tidb", "oceanbase"]:
         assert is_dialect_instance(get_dialect(platform), "mysql")
 
 

@@ -70,6 +70,7 @@
     "sources.neo4j.description": "Neo4jからノードとリレーションシップをインポートします。",
     "sources.nifi.description": "Apache NiFiからプロセスグループ、プロセッサ、Lineageをインポートします。",
     "sources.notion.description": "Notionからページをドキュメントとしてインポートします。",
+    "sources.oceanbase.description": "OceanBaseからテーブル、ビュー、データベース、Schema、統計情報をインポートします。",
     "sources.okta.description": "Oktaからユーザーとグループをインポートします。",
     "sources.omni.description": "OmniからDashboard、Chart、Lineageをインポートします。",
     "sources.openapi.description": "OpenAPI（Swagger）仕様からAPIエンドポイントとそのSchemaをインポートします。",

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 84.51 81.76">
+<defs>
+    <style>
+      .cls-1 {
+        fill: url(#oceanbase-gradient-2);
+      }
+      .cls-2 {
+        fill: url(#oceanbase-gradient-1);
+      }
+      .cls-3 {
+        fill: url(#oceanbase-gradient-3);
+      }
+    </style>
+    <linearGradient id="oceanbase-gradient-1" x1=".77" y1="34.3" x2="69.31" y2="-23.21" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0096fe"/>
+      <stop offset=".11" stop-color="#0896fe"/>
+      <stop offset=".27" stop-color="#2197fe"/>
+      <stop offset=".48" stop-color="#4999fe"/>
+      <stop offset=".72" stop-color="#809bfe"/>
+      <stop offset=".99" stop-color="#c49ffe"/>
+    </linearGradient>
+    <linearGradient id="oceanbase-gradient-2" x1="42.77" y1="81.84" x2="83.74" y2="47.46" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0096fe"/>
+      <stop offset=".11" stop-color="#0896fe"/>
+      <stop offset=".27" stop-color="#2197fe"/>
+      <stop offset=".49" stop-color="#4999fe"/>
+      <stop offset=".73" stop-color="#809bfe"/>
+      <stop offset="1" stop-color="#c49ffe"/>
+    </linearGradient>
+    <linearGradient id="oceanbase-gradient-3" x1="4.68" y1="72.41" x2="79.84" y2="9.35" xlink:href="#oceanbase-gradient-2"/>
+  </defs><g>
+    <path class="cls-2" d="M42.26.85v16.87c0,.47-.24.9-.64,1.15-12.03,7.48-25.56,12.78-40.03,15.35-.83.15-1.59-.49-1.59-1.33v-16.17c0-.65.46-1.2,1.1-1.33C15.4,12.56,28.85,7.32,40.98.12c.56-.33,1.27.07,1.27.73Z"/>
+    <path class="cls-1" d="M84.51,48.88v16.17c0,.65-.46,1.2-1.1,1.33-14.31,2.82-27.75,8.06-39.89,15.26-.56.33-1.27-.07-1.27-.73v-16.87c0-.47.24-.9.64-1.15,12.03-7.48,25.56-12.78,40.03-15.35.83-.15,1.59.49,1.59,1.33Z"/>
+    <path class="cls-3" d="M84.51,15.41v22.6c0,.66-.48,1.23-1.13,1.33-35.44,5.77-46.77,27.74-82,28.35-.76.01-1.37-.6-1.37-1.35v-22.6c0-.66.48-1.23,1.13-1.33,35.44-5.77,46.77-27.74,82-28.35.76-.01,1.38.6,1.38,1.35Z"/>
+  </g>
+</svg>

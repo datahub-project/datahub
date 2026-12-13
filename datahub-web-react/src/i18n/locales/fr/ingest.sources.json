@@ -70,6 +70,7 @@
     "sources.neo4j.description": "Importer les Nodes et Relationships depuis Neo4j.",
     "sources.nifi.description": "Importer les Process Groups, les Processors et le lineage depuis Apache NiFi.",
     "sources.notion.description": "Importer les pages depuis Notion sous forme de Documents.",
+    "sources.oceanbase.description": "Importer les Tables, Views, Databases, Schemas et les statistiques depuis OceanBase.",
     "sources.okta.description": "Importer les Users et Groups depuis Okta.",
     "sources.omni.description": "Importer les Dashboards, Charts et le lineage depuis Omni.",
     "sources.openapi.description": "Importer les endpoints d'API et leurs schémas depuis une spécification OpenAPI (Swagger).",

@@ -28,6 +28,7 @@ from datahub.ingestion.source.sql.doris.doris_source import DorisConfig
 from datahub.ingestion.source.sql.hive.hive_metastore_config import HiveMetastore
 from datahub.ingestion.source.sql.mssql.source import SQLServerConfig
 from datahub.ingestion.source.sql.mysql import MySQLConfig
+from datahub.ingestion.source.sql.oceanbase import OceanBaseConfig
 from datahub.ingestion.source.sql.postgres import PostgresConfig
 from datahub.ingestion.source.sql.sql_config import (
     ProbeEngineSettings,
@@ -275,6 +276,12 @@ _CREDS = {"username": "u", "password": "p"}
             False,
         ),
         (
+            lambda: OceanBaseConfig(host_port="h:2881", **_CREDS),
+            ["program_name"],
+            True,
+            False,
+        ),
+        (
             lambda: DorisConfig(host_port="h:9030", **_CREDS),
             ["program_name"],
             False,
@@ -305,6 +312,7 @@ _CREDS = {"username": "u", "password": "p"}
         "mysql",
         "mariadb",
         "tidb",
+        "oceanbase",
         "doris",
         "mssql",
         "hive-metastore-on-mysql",

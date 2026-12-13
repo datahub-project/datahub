@@ -70,6 +70,7 @@
     "sources.neo4j.description": "從 Neo4j 匯入節點與關聯。",
     "sources.nifi.description": "從 Apache NiFi 匯入處理程序群組、處理器與資料血緣。",
     "sources.notion.description": "從 Notion 匯入頁面並轉為文件。",
+    "sources.oceanbase.description": "從 OceanBase 匯入資料表、檢視表、資料庫、結構描述與統計資料。",
     "sources.okta.description": "從 Okta 匯入使用者與群組。",
     "sources.omni.description": "從 Omni 匯入儀表板、圖表與資料血緣。",
     "sources.openapi.description": "從 OpenAPI（Swagger）規格匯入 API 端點及其結構描述。",

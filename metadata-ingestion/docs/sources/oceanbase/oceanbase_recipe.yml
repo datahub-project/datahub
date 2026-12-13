@@ -1,0 +1,21 @@
+source:
+  type: oceanbase
+  config:
+    # Coordinates
+    host_port: localhost:2881
+    database: dbname
+
+    # Credentials
+    # Through OBProxy, name the tenant: user@tenant or user@tenant#cluster
+    username: root@my_tenant
+    password: example
+
+    # If you need to use TLS with OceanBase:
+    # options:
+    #   connect_args:
+    #     ssl_ca: "path_to/server-ca.pem"
+    #     ssl_cert: "path_to/client-cert.pem"
+    #     ssl_key: "path_to/client-key.pem"
+
+
+# sink configs

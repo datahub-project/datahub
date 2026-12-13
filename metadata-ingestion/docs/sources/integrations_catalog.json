@@ -532,6 +532,15 @@
       "Status Aspect"
     ]
   },
+  "oceanbase": {
+    "platform_type": "Database",
+    "connection_type": "Pull",
+    "description": "OceanBase is a distributed SQL database with a MySQL-compatible mode and an Oracle-compatible mode.",
+    "img_path": "img/logos/platforms/oceanbase.svg",
+    "extra_features": [
+      "Status Aspect"
+    ]
+  },
   "tidb": {
     "platform_type": "Database",
     "connection_type": "Pull",

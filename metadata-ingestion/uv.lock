@@ -1321,6 +1321,16 @@ notion = [
     { name = "unstructured", extra = ["md"] },
     { name = "unstructured-ingest", extra = ["notion"] },
 ]
+oceanbase = [
+    { name = "boto3" },
+    { name = "botocore" },
+    { name = "cachetools" },
+    { name = "greenlet" },
+    { name = "pymysql", extra = ["rsa"] },
+    { name = "sqlalchemy" },
+    { name = "sqlglot", extra = ["c"] },
+    { name = "sqlparse" },
+]
 odcs = [
     { name = "boto3" },
     { name = "botocore" },
@@ -1795,6 +1805,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'mariadb'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'mysql'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'notion'", specifier = ">=1.35.0,<2.0.0" },
+    { name = "boto3", marker = "extra == 'oceanbase'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'odcs'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'postgres'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'quicksight'", specifier = ">=1.35.0,<2.0.0" },
@@ -1834,6 +1845,7 @@ requires-dist = [
     { name = "botocore", marker = "extra == 'mariadb'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'mysql'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'notion'", specifier = "!=1.23.0,<2.0.0" },
+    { name = "botocore", marker = "extra == 'oceanbase'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'odcs'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'postgres'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'quicksight'", specifier = "!=1.23.0,<2.0.0" },
@@ -1889,6 +1901,7 @@ requires-dist = [
     { name = "cachetools", marker = "extra == 'mssql'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'mssql-odbc'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'mysql'", specifier = "<6.0.0" },
+    { name = "cachetools", marker = "extra == 'oceanbase'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'oracle'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'postgres'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'presto'", specifier = "<6.0.0" },
@@ -2172,6 +2185,7 @@ requires-dist = [
     { name = "greenlet", marker = "extra == 'mssql'", specifier = "<4.0.0" },
     { name = "greenlet", marker = "extra == 'mssql-odbc'", specifier = "<4.0.0" },
     { name = "greenlet", marker = "extra == 'mysql'", specifier = "<4.0.0" },
+    { name = "greenlet", marker = "extra == 'oceanbase'", specifier = "<4.0.0" },
     { name = "greenlet", marker = "extra == 'oracle'", specifier = "<4.0.0" },
     { name = "greenlet", marker = "extra == 'postgres'", specifier = "<4.0.0" },
     { name = "greenlet", marker = "extra == 'presto'", specifier = "<4.0.0" },
@@ -2498,6 +2512,7 @@ requires-dist = [
     { name = "pymysql", extras = ["rsa"], marker = "extra == 'integration-tests'", specifier = ">=1.0.2,<2.0.0" },
     { name = "pymysql", extras = ["rsa"], marker = "extra == 'mariadb'", specifier = ">=1.0.2,<2.0.0" },
     { name = "pymysql", extras = ["rsa"], marker = "extra == 'mysql'", specifier = ">=1.0.2,<2.0.0" },
+    { name = "pymysql", extras = ["rsa"], marker = "extra == 'oceanbase'", specifier = ">=1.0.2,<2.0.0" },
     { name = "pymysql", extras = ["rsa"], marker = "extra == 'presto-on-hive'", specifier = ">=1.0.2,<2.0.0" },
     { name = "pymysql", extras = ["rsa"], marker = "extra == 'tidb'", specifier = ">=1.0.2,<2.0.0" },
     { name = "pyodbc", marker = "extra == 'all'", specifier = ">=4.0,<6.0.0" },
@@ -2707,6 +2722,7 @@ requires-dist = [
     { name = "sqlalchemy", marker = "extra == 'mssql'", specifier = ">=2.0.0,<2.1" },
     { name = "sqlalchemy", marker = "extra == 'mssql-odbc'", specifier = ">=2.0.0,<2.1" },
     { name = "sqlalchemy", marker = "extra == 'mysql'", specifier = ">=2.0.0,<2.1" },
+    { name = "sqlalchemy", marker = "extra == 'oceanbase'", specifier = ">=2.0.0,<2.1" },
     { name = "sqlalchemy", marker = "extra == 'oracle'", specifier = ">=2.0.0,<2.1" },
     { name = "sqlalchemy", marker = "extra == 'postgres'", specifier = ">=2.0.0,<2.1" },
     { name = "sqlalchemy", marker = "extra == 'presto'", specifier = ">=2.0.0,<2.1" },
@@ -2798,6 +2814,7 @@ requires-dist = [
     { name = "sqlglot", extras = ["c"], marker = "extra == 'mssql'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'mssql-odbc'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'mysql'", specifier = "==30.22.0" },
+    { name = "sqlglot", extras = ["c"], marker = "extra == 'oceanbase'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'oracle'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'postgres'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'powerbi'", specifier = "==30.22.0" },
@@ -2856,6 +2873,7 @@ requires-dist = [
     { name = "sqlparse", marker = "extra == 'mssql'", specifier = ">=0.6.1,<1.0.0" },
     { name = "sqlparse", marker = "extra == 'mssql-odbc'", specifier = ">=0.6.1,<1.0.0" },
     { name = "sqlparse", marker = "extra == 'mysql'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'oceanbase'", specifier = ">=0.6.1,<1.0.0" },
     { name = "sqlparse", marker = "extra == 'oracle'", specifier = ">=0.6.1,<1.0.0" },
     { name = "sqlparse", marker = "extra == 'postgres'", specifier = ">=0.6.1,<1.0.0" },
     { name = "sqlparse", marker = "extra == 'powerbi'", specifier = ">=0.6.1,<1.0.0" },
@@ -3069,7 +3087,7 @@ requires-dist = [
     { name = "zstd", marker = "extra == 'docs'", specifier = "<1.5.6.8" },
     { name = "zstd", marker = "extra == 'integration-tests'", specifier = "<1.5.6.8" },
 ]
-provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
+provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "oceanbase", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
 
 [[package]]
 name = "adlfs"
