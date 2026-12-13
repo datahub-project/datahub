@@ -1,15 +1,16 @@
 import { useEffect } from 'react';
 
-import { LineageEntity, NodeContext, useIgnoreSchemaFieldStatus } from '@app/lineageV3/common';
+import { LineageEntity, NodeContext, supportsCombineSiblings, useIgnoreSchemaFieldStatus } from '@app/lineageV3/common';
 import { useGetLineageTimeParams } from '@app/lineageV3/utils/useGetLineageTimeParams';
 
 import { EntityType, LineageDirection } from '@types';
 
 /**
  * Resets the lineage node context whenever the home node or the lineage time range changes, and
- * clears fetched edges whenever `showGhostEntities` changes, since ghost entities affect which
- * edges are considered fetched. Initializers whose member query does not take the time params are
- * remounted on a time-range change (see LineageExplorer) so their members are fetched again.
+ * clears fetched edges whenever `showGhostEntities` or `combineSiblings` changes, since ghost entities affect
+ * which edges are considered fetched, and combined siblings need their members' neighbors fetched.
+ * Initializers whose member query does not take the time params are remounted on a time-range change
+ * (see LineageExplorer) so their members are fetched again.
  */
 export default function useResetLineageGraph(
     context: NodeContext,
@@ -17,7 +18,10 @@ export default function useResetLineageGraph(
     type: EntityType,
     makeInitialNode: () => LineageEntity,
 ) {
-    const { nodes, adjacencyList, edges, setNodeVersion, setDisplayVersion, showGhostEntities } = context;
+    const { nodes, adjacencyList, edges, setNodeVersion, setDisplayVersion, showGhostEntities, combineSiblings } =
+        context;
+    // Graphs that never combine siblings must not reset when the setting, which is shared by all of them, changes
+    const isCombiningSiblings = combineSiblings && supportsCombineSiblings(type);
     const ignoreSchemaFieldStatus = useIgnoreSchemaFieldStatus();
     const { startTimeMillis, endTimeMillis } = useGetLineageTimeParams();
 
@@ -48,5 +52,5 @@ export default function useResetLineageGraph(
             });
             setDisplayVersion([0, []]);
         }
-    }, [showGhostEntities, skipForSchemaField, nodes, adjacencyList, edges, setDisplayVersion]);
+    }, [showGhostEntities, isCombiningSiblings, skipForSchemaField, nodes, adjacencyList, edges, setDisplayVersion]);
 }

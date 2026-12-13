@@ -281,6 +281,10 @@ export default class EntityRegistry {
             inputFields: genericEntityProperties.inputFields ?? undefined,
             canEditLineage: genericEntityProperties.privileges?.canEditLineage ?? undefined,
             lineageSiblingIcon: genericEntityProperties?.lineageSiblingIcon,
+            siblingUrns: genericEntityProperties.siblingsSearch?.searchResults
+                ?.filter((result) => result.entity.type === EntityType.Dataset)
+                .map((result) => result.entity.urn),
+            isPrimarySibling: genericEntityProperties.siblings?.isPrimary ?? undefined,
             structuredProperties: genericEntityProperties.structuredProperties ?? undefined,
             versionProperties: genericEntityProperties.versionProperties ?? undefined,
             genericEntityProperties,

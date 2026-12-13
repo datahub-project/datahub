@@ -19,6 +19,8 @@
     "controls.contractView.label": "Poistu koko näytöstä",
     "controls.expandView.label": "Koko näyttö",
     "controls.filter.label": "Suodata",
+    "controls.filters.combineSiblings.description": "Näyttää sisardatasetit, kuten dbt-mallin ja sen varastotaulun, yhtenä solmuna.",
+    "controls.filters.combineSiblings.label": "Yhdistä sisardatasetit",
     "controls.filters.description": "Piilota tai näytä kohteita kaaviossa.",
     "controls.filters.hideProcessInstances.label": "Piilota prosessi-instanssit",
     "controls.filters.hideProcessInstances.tooltip": "Piilottaa ajot. Ei piilota kotisolmua.",

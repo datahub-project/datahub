@@ -19,6 +19,8 @@
     "controls.contractView.label": "Vollbild beenden",
     "controls.expandView.label": "Vollbild",
     "controls.filter.label": "Filtern",
+    "controls.filters.combineSiblings.description": "Zeigt Geschwister-Datasets, etwa ein dbt-Modell und seine Warehouse-Tabelle, als einen Knoten an.",
+    "controls.filters.combineSiblings.label": "Geschwister-Datasets zusammenführen",
     "controls.filters.description": "Assets im Graphen aus- oder einblenden.",
     "controls.filters.hideProcessInstances.label": "Process Instances ausblenden",
     "controls.filters.hideProcessInstances.tooltip": "Task-Runs ausblenden. Der Home-Knoten wird nicht ausgeblendet.",

@@ -6,6 +6,7 @@ import {
     LineageToggles,
     NodeContext,
 } from '@app/lineageV3/common';
+import { SiblingRepresentatives } from '@app/lineageV3/useComputeGraph/combineSiblings';
 import hideNodes, { HideNodesConfig } from '@app/lineageV3/useComputeGraph/filterNodes';
 import getDisplayedNodes from '@app/lineageV3/useComputeGraph/getDisplayedNodes';
 import orderNodes from '@app/lineageV3/useComputeGraph/orderNodes';
@@ -27,6 +28,8 @@ interface Options {
     /** If false, lineage filter nodes are not included in the displayed nodes;
      * their state is still returned via `lineageFilters`. Defaults to true. */
     createFilterNodes?: boolean;
+    /** Draws each group of sibling datasets as its representative alone. */
+    siblingRepresentatives?: SiblingRepresentatives;
 }
 
 export interface LineageGraph {
@@ -67,7 +70,14 @@ export default function computeLineageGraph(
     context: Pick<NodeContext, GraphStoreFields | LineageToggles | 'rootType'>,
     entityRegistry: EntityRegistry,
     ignoreSchemaFieldStatus: boolean,
-    { nodeFilter, transformDisplayedNodes, compareNodes, seedNodes, createFilterNodes }: Options = {},
+    {
+        nodeFilter,
+        transformDisplayedNodes,
+        compareNodes,
+        seedNodes,
+        createFilterNodes,
+        siblingRepresentatives,
+    }: Options = {},
 ): LineageGraph {
     const { nodes, edges, adjacencyList, rootType, hideTransformations, showDataProcessInstances, showGhostEntities } =
         context;
@@ -98,6 +108,7 @@ export default function computeLineageGraph(
         hideDataProcessInstances: !showDataProcessInstances,
         hideGhostEntities: !showGhostEntities,
         ignoreSchemaFieldStatus,
+        siblingRepresentatives,
     };
     const newGraphStore = { ...hideNodes(urn, rootType, entityRegistry, config, graphStore, nodeFilter), rootType };
     console.debug(newGraphStore);
@@ -106,7 +117,8 @@ export default function computeLineageGraph(
         seedNodes,
         createFilterNodes,
     });
-    const rootNode = nodes.get(urn);
+    // From the displayed graph, as combining siblings replaces the home node with a copy that has every member's icon
+    const rootNode = newGraphStore.nodes.get(urn) ?? nodes.get(urn);
     const finalDisplayedNodes = transformDisplayedNodes ? transformDisplayedNodes(displayedNodes) : displayedNodes;
 
     const orderIndices = {
