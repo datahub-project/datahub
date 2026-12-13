@@ -657,7 +657,7 @@ This applies only when `include_pipelines` is on (the default).
 
 **Action:** none.
 
-### Vertex AI pipeline task runs link to the model versions they make and use
+### Vertex AI pipeline task runs link to the model versions they make and use ([#22182](https://github.com/datahub-project/datahub/pull/22182))
 
 This applies only when `include_pipelines` is on (the default). The model links also need the models of the project to be ingested.
 
