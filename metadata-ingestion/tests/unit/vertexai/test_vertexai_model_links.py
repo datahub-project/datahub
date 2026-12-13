@@ -1,27 +1,90 @@
-from typing import Any, Dict, List, Optional, Set, Tuple, cast
+import json
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import (
+    Any,
+    Callable,
+    ContextManager,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    NoReturn,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    cast,
+)
 from unittest.mock import MagicMock, patch
 
 import google.cloud.aiplatform as aiplatform
 import pytest
-from google.api_core.exceptions import NotFound, RetryError, ServiceUnavailable
+from google.api_core.exceptions import (
+    NotFound,
+    PermissionDenied,
+    RetryError,
+    ServiceUnavailable,
+)
+from google.cloud.aiplatform_v1.types import PipelineTaskDetail
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source import Source
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.vertexai.vertexai import VertexAISource
+from datahub.ingestion.source.vertexai.vertexai_builder import VertexAIURIParser
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     LINKS_LOST_ON_STOP,
+    REFUSALS_BEFORE_STOP,
     DetailCalls,
 )
+from datahub.ingestion.source.vertexai.vertexai_model_extractor import (
+    VertexAIModelExtractor,
+)
+from datahub.ingestion.source.vertexai.vertexai_models import (
+    HeldTaskRun,
+    ModelUsageTracker,
+    PipelineRunRecord,
+    PipelineTaskArtifacts,
+    ProducerPick,
+    RefRole,
+    ScopeLinks,
+    StepKind,
+    TaskRunRef,
+    WrittenVersion,
+)
+from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
+    VertexAIPipelineExtractor,
+)
+from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
+from datahub.ingestion.source.vertexai.vertexai_scope import DetailReader, DetailResult
+from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
+    VertexAITrainingExtractor,
+)
+from datahub.metadata.schema_classes import (
+    DataProcessInstanceInputClass,
+    MLModelGroupPropertiesClass,
+    MLModelPropertiesClass,
+)
 from tests.integration.vertexai.mock_vertexai import (
+    PIPELINE_TASKS_FIXTURE_DIR,
     gen_mock_dataset,
+    gen_mock_links_model,
     gen_mock_model,
     gen_mock_model_version,
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
+    run_model_links_world,
 )
 
 _TRAINING_MODULE = "datahub.ingestion.source.vertexai.vertexai_training_extractor"
 _MODEL_MODULE = "datahub.ingestion.source.vertexai.vertexai_model_extractor"
+
+
+def _throttled() -> RetryError:
+    return RetryError("retries exhausted", cause=ServiceUnavailable("busy"))
 
 
 def test_only_a_stopped_pipeline_lookup_holds_back_the_models() -> None:
@@ -33,7 +96,7 @@ def test_only_a_stopped_pipeline_lookup_holds_back_the_models() -> None:
     assert {DetailCalls.PIPELINE_LOOKUP} == LINKS_LOST_ON_STOP
 
 
-def _source() -> VertexAISource:
+def _source(**overrides: object) -> VertexAISource:
     source = VertexAISource(
         ctx=PipelineContext(run_id="model-links"),
         config=VertexAIConfig.model_validate(
@@ -46,6 +109,7 @@ def _source() -> VertexAISource:
                 "include_experiments": False,
                 "use_ml_metadata_for_lineage": False,
                 "extract_execution_metrics": False,
+                **overrides,
             }
         ),
     )
@@ -112,7 +176,7 @@ def _run(case: str, lookup_stopped: bool) -> Tuple[Dict[str, Any], Set[str]]:
     def model_list(cls: type, *_args: object, **_kw: object) -> List[Any]:
         return listed_models if cls is aiplatform.Model else []
 
-    stop = RetryError("retries exhausted", cause=ServiceUnavailable("busy"))
+    stop = _throttled()
     with (
         patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=training_list),
         patch(
@@ -178,3 +242,2942 @@ def test_experiment_links_do_not_reach_written_model_entities() -> None:
     # read must then hold the models back (LINKS_LOST_ON_STOP and the ledger's
     # hold-back), or rebuild the links, or a throttle will erase them.
     assert written not in source.model_usage_tracker.relationships
+
+
+PROJECT = "my-project"
+BILLING_ID = "1000000000000000100"
+PIPELINE_RUN = (
+    f"urn:li:dataProcessInstance:{PROJECT}.pipeline_run.links-pipe-20261201100000"
+)
+UPLOAD_RUN = f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.links-pipe-20261201100000_model-upload"
+MODELS = "projects/123456789012/locations/us-central1/models/4242"
+VERSION_CREATED = 1_000_000
+# Wide enough to hold the create time the offline world gives its versions.
+WORLD_WINDOW = (0, 4_000_000_000_000)
+
+
+def _version_urn(version_id: str) -> str:
+    return f"urn:li:mlModel:(urn:li:dataPlatform:vertexai,{PROJECT}.model.4242_{version_id},PROD)"
+
+
+def _version(
+    version_id: str,
+    aliases: Tuple[str, ...] = (),
+    billing_id: Optional[str] = None,
+    create_millis: Optional[int] = VERSION_CREATED,
+) -> WrittenVersion:
+    return WrittenVersion(
+        urn=_version_urn(version_id),
+        model_id="4242",
+        version_id=version_id,
+        aliases=aliases,
+        billing_id=billing_id,
+        create_millis=create_millis,
+    )
+
+
+def _held(
+    name: str,
+    output_uri: str,
+    *,
+    pipeline_run_urn: str = PIPELINE_RUN,
+    window: Tuple[Optional[int], Optional[int]] = (0, 2_000_000),
+    typed: bool = True,
+    role: RefRole = RefRole.OUTPUT,
+) -> HeldTaskRun:
+    return HeldTaskRun(
+        run_urn=f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.run_{name}",
+        pipeline_run_urn=pipeline_run_urn,
+        start_millis=window[0],
+        end_millis=window[1],
+        input_dataset_urns=(),
+        output_dataset_urns=(),
+        refs=(
+            TaskRunRef(
+                ref=VertexAIURIParser(env="PROD").parse_artifact_ref(output_uri),
+                role=role,
+                typed_model_output=typed,
+            ),
+        ),
+    )
+
+
+def _record(
+    tracker: ModelUsageTracker,
+    versions: Iterable[WrittenVersion],
+    held: Iterable[HeldTaskRun],
+    runs: Iterable[PipelineRunRecord],
+) -> None:
+    tracker.learn_project_number("123456789012")
+    for version in versions:
+        tracker.record_written_version(version)
+    for run in held:
+        tracker.hold_task_run(run)
+    for record in runs:
+        tracker.record_pipeline_run(record)
+
+
+def _tracker(
+    versions: Iterable[WrittenVersion],
+    held: Iterable[HeldTaskRun] = (),
+    runs: Iterable[PipelineRunRecord] = (),
+) -> ModelUsageTracker:
+    tracker = ModelUsageTracker()
+    tracker.start_scope(PROJECT, "us-central1")
+    _record(tracker, versions, held, runs)
+    return tracker
+
+
+def _run_record() -> PipelineRunRecord:
+    return PipelineRunRecord(run_urn=PIPELINE_RUN, billing_id=BILLING_ID)
+
+
+@pytest.mark.parametrize(
+    "billing_id,output_uri,window,picked",
+    [
+        pytest.param(
+            BILLING_ID,
+            f"{MODELS}@2",
+            (None, None),
+            True,
+            id="test_upload_component_typed_output_with_billing_label_is_producer",
+        ),
+        pytest.param(
+            None,
+            f"{MODELS}@2",
+            (0, 2_000_000),
+            True,
+            id="test_other_component_typed_output_passing_time_check_is_producer",
+        ),
+        pytest.param(
+            None,
+            f"{MODELS}@2",
+            (VERSION_CREATED + 1, VERSION_CREATED + 2),
+            False,
+            id="test_cached_step_output_fails_time_check_and_is_not_producer",
+        ),
+        pytest.param(
+            None,
+            "projects/123456789012/locations/europe-west4/models/4242@2",
+            (0, 2_000_000),
+            False,
+            id="test_producer_link_only_for_version_written_in_scope",
+        ),
+    ],
+)
+def test_producer_is_picked_only_for_a_typed_output_in_scope_and_time(
+    billing_id: Optional[str],
+    output_uri: str,
+    window: Tuple[Optional[int], Optional[int]],
+    picked: bool,
+) -> None:
+    version = _version("2", billing_id=billing_id)
+    held = _held("model-upload", output_uri, window=window)
+    tracker = _tracker([version], [held], [_run_record()] if billing_id else [])
+
+    pick = tracker.pick_producer(version)
+
+    assert pick.producer_urn == (held.run_urn if picked else None)
+
+
+def test_two_candidate_steps_tie_broken_by_time_else_pipeline_run_fallback() -> None:
+    version = _version("2", billing_id=BILLING_ID)
+    inside = _held("a", f"{MODELS}@2")
+    outside = _held("b", f"{MODELS}@2", window=(VERSION_CREATED + 1, 3_000_000))
+    both_inside = _held("c", f"{MODELS}@2")
+
+    tie_broken = _tracker([version], [inside, outside], [_run_record()])
+    assert tie_broken.pick_producer(version).producer_urn == inside.run_urn
+
+    unresolved = _tracker([version], [inside, both_inside], [_run_record()])
+    pick = unresolved.pick_producer(version)
+    assert pick.producer_urn == PIPELINE_RUN
+
+
+def test_typed_producer_output_with_alias_resolves_to_alias_holder() -> None:
+    champion = _version("2", aliases=("champion",))
+    other = _version("1", aliases=("default",))
+    held = _held("model-upload", f"{MODELS}@champion")
+    tracker = _tracker([other, champion], [held])
+
+    assert tracker.pick_producer(champion).producer_urn == held.run_urn
+    assert tracker.pick_producer(other).producer_urn is None
+
+
+def test_label_naming_unread_run_gives_no_producer_and_is_counted() -> None:
+    source = _links_source()
+    # The labelled run is not in `pipeline_runs`: it was not read, or it was kept.
+    _write_models(source, [_links_model(["3"])])
+
+    assert source.report.model_producer_run_not_read == 1
+    assert source.report.model_versions_without_producer == 0
+    pick = source.model_usage_tracker.pick_producer(
+        source.model_usage_tracker.scope.written_versions[("4242", "3")]
+    )
+    assert pick.reason == "run_not_read"
+    assert pick.producer_urn is None
+
+
+def test_sdk_uploaded_version_without_label_and_no_typed_output_gets_no_producer() -> (
+    None
+):
+    version = _version("1")
+    tracker = _tracker([version], [_held("model-upload", f"{MODELS}@2")])
+    assert tracker.pick_producer(version).producer_urn is None
+
+    source = _links_source()
+    _write_models(source, [_links_model(["1"])])
+    assert source.report.model_versions_without_producer == 1
+
+
+class _UnscannableRuns(Dict[str, HeldTaskRun]):
+    """Held runs that fail a scan, which the labelled path must not need."""
+
+    def values(self) -> NoReturn:
+        raise AssertionError("pick_producer scanned every held run")
+
+    def items(self) -> NoReturn:
+        raise AssertionError("pick_producer scanned every held run")
+
+    def keys(self) -> NoReturn:
+        raise AssertionError("pick_producer scanned every held run")
+
+    def __iter__(self) -> NoReturn:
+        raise AssertionError("pick_producer scanned every held run")
+
+
+def _pick_counting_resolves(
+    tracker: ModelUsageTracker, version: WrittenVersion
+) -> Tuple[ProducerPick, int]:
+    with patch.object(
+        ModelUsageTracker,
+        "resolve_model_ref",
+        autospec=True,
+        side_effect=ModelUsageTracker.resolve_model_ref,
+    ) as resolve:
+        pick = tracker.pick_producer(version)
+    assert pick.producer_urn is not None
+    return pick, resolve.call_count
+
+
+@pytest.mark.parametrize(
+    "billing_id,other_uri,other_pipeline_run,unscannable",
+    [
+        pytest.param(
+            BILLING_ID,
+            f"{MODELS}@2",
+            f"{PIPELINE_RUN}-other",
+            True,
+            id="test_pick_producer_reads_only_runs_of_the_labelled_pipeline_run",
+        ),
+        pytest.param(
+            None,
+            "projects/123456789012/locations/us-central1/models/9999@1",
+            PIPELINE_RUN,
+            False,
+            id="test_pick_producer_reads_only_runs_naming_the_versions_model",
+        ),
+    ],
+)
+def test_pick_producer_reads_only_the_runs_that_can_name_the_version(
+    billing_id: Optional[str],
+    other_uri: str,
+    other_pipeline_run: str,
+    unscannable: bool,
+) -> None:
+    version = _version("2", billing_id=billing_id)
+    mine = _held("mine", f"{MODELS}@2")
+    others = [
+        _held(f"other-{i}", other_uri, pipeline_run_urn=other_pipeline_run)
+        for i in range(50)
+    ]
+    tracker = _tracker(
+        [version], [*others, mine], [_run_record()] if billing_id else []
+    )
+    if unscannable:
+        tracker.scope.held_runs = _UnscannableRuns(tracker.scope.held_runs)
+
+    pick, resolve_calls = _pick_counting_resolves(tracker, version)
+
+    assert pick.producer_urn == mine.run_urn
+    assert resolve_calls <= 2
+
+
+def _links_source(**overrides: object) -> VertexAISource:
+    source = _source(**{"include_pipelines": True, **overrides})
+    source._current_project_id = PROJECT
+    source.model_usage_tracker.start_scope(PROJECT, "us-central1")
+    return source
+
+
+def _links_model(version_ids: List[str]) -> Any:
+    """Model 4242 of the offline world, listing only these versions."""
+    model = gen_mock_links_model()
+    registry = model.versioning_registry
+    listed = registry.client.list_model_versions.return_value
+    registry.client.list_model_versions.return_value = [
+        proto for proto in listed if proto.version_id in version_ids
+    ]
+    return model
+
+
+def _write_models(source: VertexAISource, models: List[Any]) -> List[MetadataWorkUnit]:
+    def model_list(cls: type, *_args: object, **_kw: object) -> List[Any]:
+        return models if cls is aiplatform.Model else []
+
+    with patch(f"{_MODEL_MODULE}.rate_limited_gapic_list", side_effect=model_list):
+        return list(source.model_extractor.get_model_workunits())
+
+
+def _properties(
+    workunits: Iterable[MetadataWorkUnit],
+) -> Dict[str, MLModelPropertiesClass]:
+    found: Dict[str, MLModelPropertiesClass] = {}
+    for wu in workunits:
+        aspect = getattr(wu.metadata, "aspect", None)
+        if isinstance(aspect, MLModelPropertiesClass):
+            found[wu.get_urn()] = aspect
+    return found
+
+
+def test_automl_job_stays_producer_when_pipeline_step_outputs_same_version() -> None:
+    source = _links_source()
+    automl = "urn:li:dataProcessInstance:my-project.automl-job"
+    tracker = source.model_usage_tracker
+    tracker.track_model_training_job(_version_urn("1"), automl)
+    held = _held("model-upload", f"{MODELS}@1", window=WORLD_WINDOW)
+    tracker.hold_task_run(held)
+
+    written = _properties(_write_models(source, [_links_model(["1"])]))
+
+    assert written[_version_urn("1")].trainingJobs == [automl]
+    # The step is still recorded as the version's producer, so it gets the output.
+    assert tracker.scope.producers == {_version_urn("1"): held.run_urn}
+
+
+def test_pipeline_run_producer_is_counted_when_an_automl_job_is_the_training_job() -> (
+    None
+):
+    source = _links_source()
+    automl = "urn:li:dataProcessInstance:my-project.automl-job"
+    tracker = source.model_usage_tracker
+    tracker.record_pipeline_run(_run_record())
+    tracker.track_model_training_job(_version_urn("2"), automl)
+
+    written = _properties(_write_models(source, [_links_model(["2"])]))
+
+    assert written[_version_urn("2")].trainingJobs == [automl]
+    assert tracker.scope.producers == {_version_urn("2"): PIPELINE_RUN}
+    assert source.report.model_links_producer_pipeline_run == 1
+
+
+def test_list_versions_keeps_labels_from_raw_message() -> None:
+    source = _links_source()
+
+    _write_models(source, [_links_model(["1", "2"])])
+
+    written = source.model_usage_tracker.scope.written_versions
+    assert written[("4242", "2")].billing_id == BILLING_ID
+    assert written[("4242", "1")].billing_id is None
+    assert written[("4242", "2")].aliases == ("champion",)
+
+
+def test_version_denied_by_model_name_pattern_is_not_recorded_written() -> None:
+    source = _links_source(model_name_pattern={"deny": ["my-model"]})
+
+    _write_models(source, [_links_model(["1", "2", "3"])])
+
+    assert not source.model_usage_tracker.scope.written_versions
+
+
+def test_version_past_max_models_is_not_recorded_written() -> None:
+    source = _links_source(max_models=1)
+    other = gen_mock_model(1)
+
+    _write_models(source, [_links_model(["1"]), other])
+
+    written = source.model_usage_tracker.scope.written_versions
+    assert ("4242", "1") in written
+    assert (other.name, "1") not in written
+
+
+def test_versions_not_read_for_kept_model_are_not_recorded_written() -> None:
+    source = _links_source()
+    model = _links_model(["1", "2"])
+    model.versioning_registry.client.list_model_versions.side_effect = _throttled()
+
+    _write_models(source, [model])
+
+    scope = source.model_usage_tracker.scope
+    assert "4242" in scope.kept_model_ids
+    assert not scope.written_versions
+
+
+def test_pipeline_tracked_version_gets_no_lineage_only_properties_write() -> None:
+    source = _links_source()
+    held = _held("model-upload", f"{MODELS}@2")
+    source.model_usage_tracker.hold_task_run(held)
+    source.model_usage_tracker.record_pipeline_run(_run_record())
+
+    _write_models(source, [_links_model(["2", "3"])])
+
+    versions = {_version_urn("2"), _version_urn("3")}
+    pending = {
+        wu.get_urn() for wu in source.model_extractor.emit_pending_lineage_updates()
+    }
+    assert not versions & pending
+    assert versions <= source.model_usage_tracker.skipped_lineage_urns
+
+
+RUN_ID = "links-pipe-20261201100000"
+ROOT_TASK_ID = "-1000000000000000101"
+REST = "https://us-central1-aiplatform.googleapis.com/v1"
+DATASETS = "projects/123456789012/locations/us-central1/datasets/5150"
+DATASET_URN = (
+    f"urn:li:dataset:(urn:li:dataPlatform:vertexai,{PROJECT}.dataset.5150,PROD)"
+)
+GCS_PREPARED = "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/prepared,PROD)"
+GCS_MODEL = "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/model/v2,PROD)"
+# Holds the create time the offline world gives its versions.
+VERSION_WINDOW = ("2022-03-21T15:59:00Z", "2022-03-21T16:01:00Z")
+SECOND_JOB = "automl-second"
+LATE_WINDOW = ("2026-12-01T10:07:00Z", "2026-12-01T10:08:30Z")
+# Ends before the version create time of the offline world.
+AFTER_END_WINDOW = ("2021-12-01T10:00:00Z", "2021-12-01T10:05:00Z")
+DAG_EXECUTION = "system.DagExecution"
+IMPORTER_EXECUTION = "system.ImporterExecution"
+EMPTY_SCOPE = ScopeLinks(project_id="", region="")
+
+
+def _task_run(path: str) -> str:
+    return f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.{RUN_ID}_{path}"
+
+
+TRAIN_RUN = _task_run("train")
+IMPORTER_RUN = _task_run("importer")
+USE_RUN = _task_run("use-model")
+INPUT_ASPECT = "dataProcessInstanceInput"
+OUTPUT_ASPECT = "dataProcessInstanceOutput"
+
+
+@dataclass
+class LinksWorld:
+    mcps: List[Dict[str, Any]]
+    report: VertexAISourceReport
+    left_in_tracker: ScopeLinks
+
+
+def _run_links_world(
+    directory: Path, overrides: Optional[Dict[str, object]] = None, **kwargs: Any
+) -> LinksWorld:
+    sink = directory / "mcps.json"
+    left: List[ScopeLinks] = []
+
+    def capture(source: Source) -> None:
+        assert isinstance(source, VertexAISource)
+        left.append(source.model_usage_tracker.scope)
+
+    report = run_model_links_world(str(sink), overrides, after_run=capture, **kwargs)
+    return LinksWorld(json.loads(sink.read_text()), report, left[0])
+
+
+def _indexes(world: LinksWorld, urn: str, aspect: str) -> List[int]:
+    return [
+        index
+        for index, mcp in enumerate(world.mcps)
+        if mcp["entityUrn"] == urn and mcp["aspectName"] == aspect
+    ]
+
+
+def _edges(world: LinksWorld, urn: str, aspect: str, edge_field: str) -> List[str]:
+    return [
+        edge["destinationUrn"]
+        for index in _indexes(world, urn, aspect)
+        for edge in world.mcps[index]["aspect"]["json"].get(edge_field, [])
+    ]
+
+
+def _inputs(world: LinksWorld, urn: str) -> List[str]:
+    return _edges(world, urn, INPUT_ASPECT, "inputEdges")
+
+
+def _outputs(world: LinksWorld, urn: str) -> List[str]:
+    return _edges(world, urn, OUTPUT_ASPECT, "outputEdges")
+
+
+def _last_model_properties(world: LinksWorld) -> int:
+    indexes = [
+        index
+        for index, mcp in enumerate(world.mcps)
+        if mcp["aspectName"] == "mlModelProperties"
+    ]
+    assert indexes, "the model step wrote no version"
+    return max(indexes)
+
+
+def _training_jobs(world: LinksWorld, urn: str) -> List[List[str]]:
+    return [
+        mcp["aspect"]["json"].get("trainingJobs", [])
+        for mcp in world.mcps
+        if mcp["entityUrn"] == urn and mcp["aspectName"] == "mlModelProperties"
+    ]
+
+
+def _downstream_jobs(world: LinksWorld, aspect: str) -> List[str]:
+    found = [mcp["aspect"]["json"] for mcp in world.mcps if mcp["aspectName"] == aspect]
+    assert found
+    return [job for props in found for job in props.get("downstreamJobs", [])]
+
+
+def _detail(
+    run: Dict[str, Any],
+    name: str,
+    *,
+    parent_id: str = ROOT_TASK_ID,
+    unique_name: Optional[str] = None,
+    inputs: Sequence[str] = (),
+    outputs: Sequence[str] = (),
+    typed_outputs: Sequence[str] = (),
+    window: Tuple[str, str] = LATE_WINDOW,
+    execution: Optional[Dict[str, Any]] = None,
+    state: int = 3,
+) -> str:
+    details = run["jobDetail"]["taskDetails"]
+    task_id = str(2_000_000_000_000_000_000 + len(details))
+    entry: Dict[str, Any] = {
+        "createTime": window[0],
+        "endTime": window[1],
+        "execution": execution or {"state": 3},
+        "parentTaskId": parent_id,
+        "pipelineTaskStatus": [{"state": state, "updateTime": window[1]}],
+        "startTime": window[0],
+        "state": state,
+        "taskId": task_id,
+        "taskName": name,
+        "taskUniqueName": unique_name or name,
+    }
+    if inputs:
+        entry["inputs"] = {
+            f"in{i}": {"artifacts": [{"schemaTitle": "system.Artifact", "uri": uri}]}
+            for i, uri in enumerate(inputs)
+        }
+    produced: Dict[str, Any] = {
+        f"out{i}": {"artifacts": [{"schemaTitle": "system.Artifact", "uri": uri}]}
+        for i, uri in enumerate(outputs)
+    }
+    for i, uri in enumerate(typed_outputs):
+        produced[f"model{i}"] = {
+            "artifacts": [
+                {
+                    "metadata": {"resourceName": uri},
+                    "schemaTitle": "google.VertexModel",
+                    "uri": uri,
+                }
+            ]
+        }
+    if produced:
+        entry["outputs"] = produced
+    details.append(entry)
+    return task_id
+
+
+def _step_spec(name: str, **extra: Any) -> Dict[str, Any]:
+    return {
+        "componentRef": {"name": f"comp-{name}"},
+        "taskInfo": {"name": name},
+        **extra,
+    }
+
+
+def _leaf(run: Dict[str, Any], name: str, **kwargs: Any) -> None:
+    run["pipelineSpec"]["root"]["dag"]["tasks"][name] = _step_spec(name)
+    _detail(run, name, **kwargs)
+
+
+def _task(run: Dict[str, Any], name: str) -> Dict[str, Any]:
+    return next(d for d in run["jobDetail"]["taskDetails"] if d["taskName"] == name)
+
+
+def _set_output_schema(run: Dict[str, Any], name: str, schema: str) -> None:
+    for entry in _task(run, name)["outputs"].values():
+        for artifact in entry["artifacts"]:
+            artifact["schemaTitle"] = schema
+
+
+def _into_version_window(run: Dict[str, Any], name: str) -> None:
+    detail = _task(run, name)
+    detail["createTime"] = detail["startTime"] = VERSION_WINDOW[0]
+    detail["endTime"] = VERSION_WINDOW[1]
+
+
+def _edit_uploads(run: Dict[str, Any]) -> None:
+    _into_version_window(run, "model-upload")
+    _leaf(run, "late-upload", typed_outputs=[f"{MODELS}@2"])
+    _leaf(
+        run,
+        "cached-upload",
+        typed_outputs=[f"{MODELS}@2"],
+        execution={"state": 5},
+        state=8,
+    )
+
+
+def _edit_sdk_train(run: Dict[str, Any]) -> None:
+    _leaf(run, "sdk-train", typed_outputs=[f"{MODELS}@1"], window=VERSION_WINDOW)
+
+
+def _edit_two_sdk_trains(run: Dict[str, Any]) -> None:
+    for name in ("sdk-train-a", "sdk-train-b"):
+        _leaf(run, name, typed_outputs=[f"{MODELS}@1"], window=VERSION_WINDOW)
+
+
+_FORMS: List[Tuple[str, str, str]] = [
+    (
+        "form-1",
+        f"{REST}/projects/{PROJECT}/locations/us-central1/models/4242@champion",
+        "2",
+    ),
+    ("form-2", f"{REST}/{MODELS}@2", "2"),
+    ("form-3", MODELS, "1"),
+    ("form-4", f"projects/{PROJECT}/locations/us-central1/models/4242", "1"),
+    (
+        "form-5",
+        "https://console.cloud.google.com/vertex-ai/models/locations/us-central1"
+        f"/models/4242?project={PROJECT}",
+        "1",
+    ),
+    ("form-6", f"{REST}/projects/{PROJECT}/locations/us-central1/models/4242", "1"),
+    ("form-7", f"{REST}/projects/{PROJECT}/locations/us-central1/models/4242@2", "2"),
+    ("form-8", f"{REST}/{MODELS}", "1"),
+    ("form-9", f"{REST}/{MODELS}@champion", "2"),
+    ("form-10", f"projects/{PROJECT}/locations/us-central1/models/4242@2", "2"),
+    ("form-11", f"projects/{PROJECT}/locations/us-central1/models/4242@champion", "2"),
+    ("form-12", f"{MODELS}@2", "2"),
+    ("form-13", f"{MODELS}@champion", "2"),
+    ("form-14", f"{MODELS}@default", "1"),
+]
+HELD_RUNS = (
+    TRAIN_RUN,
+    UPLOAD_RUN,
+    IMPORTER_RUN,
+    USE_RUN,
+    *(_task_run(name) for name, _, _ in _FORMS),
+)
+# The model references of the held runs: the upload's output, the importer's
+# output, the `use-model` input and the written forms.
+MODEL_REFS = 3 + len(_FORMS)
+
+
+def _edit_misses(run: Dict[str, Any]) -> None:
+    for name, uri in (
+        ("miss-alias", f"projects/{PROJECT}/locations/us-central1/models/4242@nope"),
+        (
+            "miss-other-project",
+            "projects/other-project/locations/us-central1/models/4242@2",
+        ),
+        (
+            "miss-other-region",
+            f"projects/{PROJECT}/locations/europe-west4/models/4242@champion",
+        ),
+        ("miss-pinned", f"projects/{PROJECT}/locations/us-central1/models/4242@9"),
+        ("miss-dataset", "projects/123456789012/locations/europe-west4/datasets/5150"),
+        ("not-a-model", "projects/123456789012/locations/us-central1/endpoints/77"),
+        ("unparseable", "projects/123456789012/locations/us-central1/models"),
+    ):
+        _leaf(run, name, inputs=[uri])
+    _leaf(
+        run,
+        "untyped-unresolved",
+        outputs=[f"{MODELS}@3"],
+        window=AFTER_END_WINDOW,
+    )
+
+
+def _edit_shapes(run: Dict[str, Any]) -> None:
+    uri = f"{REST}/projects/{PROJECT}/locations/us-central1/models/4242@champion"
+    root_tasks = run["pipelineSpec"]["root"]["dag"]["tasks"]
+    components = run["pipelineSpec"]["components"]
+    root_tasks["exit-handler-1"] = _step_spec("exit-handler-1")
+    components["comp-exit-handler-1"] = {
+        "dag": {"tasks": {"use-model": _step_spec("use-model")}}
+    }
+    wrapper = _detail(
+        run,
+        "exit-handler-1",
+        execution={"schemaTitle": DAG_EXECUTION, "state": 3},
+        inputs=[uri],
+    )
+    _detail(
+        run,
+        "use-model",
+        parent_id=wrapper,
+        unique_name="exit-handler-1.use-model",
+        inputs=[uri],
+    )
+    root_tasks["for-loop-2"] = _step_spec(
+        "for-loop-2",
+        parameterIterator={"itemInput": "item", "items": {"raw": "[1, 2]"}},
+    )
+    components["comp-for-loop-2"] = {
+        "dag": {"tasks": {"evaluate": _step_spec("evaluate")}}
+    }
+    loop = _detail(run, "for-loop-2")
+    worker = _detail(run, "for-loop-2-worker-0", parent_id=loop)
+    _detail(
+        run,
+        "evaluate",
+        parent_id=worker,
+        unique_name="for-loop-2.for-loop-2-worker-0.evaluate",
+        inputs=[f"{MODELS}@2"],
+    )
+    _leaf(run, "export-dataset", outputs=[DATASETS])
+
+
+@pytest.fixture(scope="module")
+def base(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(tmp_path_factory.mktemp("base"))
+
+
+@pytest.fixture(scope="module")
+def uploads(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(tmp_path_factory.mktemp("uploads"), edit_run=_edit_uploads)
+
+
+@pytest.fixture(scope="module")
+def sdk_train(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(
+        tmp_path_factory.mktemp("sdk_train"), edit_run=_edit_sdk_train
+    )
+
+
+@pytest.fixture(scope="module")
+def misses(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(tmp_path_factory.mktemp("misses"), edit_run=_edit_misses)
+
+
+@pytest.fixture(scope="module")
+def shapes(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(tmp_path_factory.mktemp("shapes"), edit_run=_edit_shapes)
+
+
+@pytest.fixture(scope="module")
+def no_training(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(
+        tmp_path_factory.mktemp("no_training"), {"include_training_jobs": False}
+    )
+
+
+@pytest.fixture(scope="module")
+def models_off(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(
+        tmp_path_factory.mktemp("models_off"), {"include_models": False}
+    )
+
+
+@pytest.fixture(scope="module")
+def held_back(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(
+        tmp_path_factory.mktemp("held_back"), stopped_second_run=True
+    )
+
+
+def _faulted(
+    tmp_path_factory: pytest.TempPathFactory,
+    patcher: ContextManager[object],
+    overrides: Optional[Dict[str, object]] = None,
+    **kwargs: Any,
+) -> LinksWorld:
+    with patcher:
+        return _run_links_world(tmp_path_factory.mktemp("faulted"), overrides, **kwargs)
+
+
+def _fault(owner: Any, attr: str, error: Exception) -> ContextManager[object]:
+    return patch.object(owner, attr, side_effect=error)
+
+
+_JOB_STATUS = f"{_TRAINING_MODULE}.get_job_result_status"
+
+
+@pytest.fixture(scope="module")
+def model_list_lost(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAIModelExtractor, "_list_models", PermissionDenied("denied")),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def model_step_lost(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    # Not a lookup of a pipeline task, so nothing holds the model step back; the
+    # model list itself is lost to a temporary error.
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAIModelExtractor, "_list_models", _throttled()),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def dataset_list_lost(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAITrainingExtractor, "_list_datasets", PermissionDenied("denied")),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def kept_job(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        patch(_JOB_STATUS, side_effect=_throttled()),
+        allow_failures=True,
+    )
+
+
+def _stopped_second_job(job: Any) -> Any:
+    if job.name == SECOND_JOB:
+        raise _throttled()
+    return None
+
+
+@pytest.fixture(scope="module")
+def dataset_list_stopped(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAITrainingExtractor, "_list_datasets", _throttled()),
+        edit_run=_edit_unlisted_dataset,
+        allow_failures=True,
+    )
+
+
+UNLISTED_DATASET_RUN = _task_run("unlisted-dataset")
+
+
+def _edit_unlisted_dataset(run: Dict[str, Any]) -> None:
+    # No training job names this dataset, so only the lost list can hold the run.
+    _leaf(
+        run,
+        "unlisted-dataset",
+        inputs=["projects/123456789012/locations/us-central1/datasets/9999"],
+    )
+
+
+OTHER_REGION_DATASET_RUN = _task_run("other-region-dataset")
+
+
+def _edit_other_region_dataset(run: Dict[str, Any]) -> None:
+    # The same dataset ID as the kept job's, in a region this ingestion does not read.
+    _leaf(
+        run,
+        "other-region-dataset",
+        inputs=["projects/123456789012/locations/europe-west4/datasets/5150"],
+    )
+
+
+@pytest.fixture(scope="module")
+def kept_job_other_region_dataset(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        patch(_JOB_STATUS, side_effect=_throttled()),
+        edit_run=_edit_other_region_dataset,
+        allow_failures=True,
+    )
+
+
+_MODEL_STEP_OFF: Dict[str, object] = {
+    "include_models": False,
+    "include_evaluations": False,
+}
+
+
+@pytest.fixture(scope="module")
+def job_list_stopped_models_off(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAITrainingExtractor, "get_workunits", _throttled()),
+        _MODEL_STEP_OFF,
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def job_list_stopped_after_a_job(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    read_jobs = VertexAITrainingExtractor.get_workunits
+
+    def list_stops_after_the_first_job(
+        extractor: VertexAITrainingExtractor,
+    ) -> Iterator[MetadataWorkUnit]:
+        yield from read_jobs(extractor)
+        raise _throttled()
+
+    return _faulted(
+        tmp_path_factory,
+        patch.object(
+            VertexAITrainingExtractor, "get_workunits", list_stops_after_the_first_job
+        ),
+        _MODEL_STEP_OFF,
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def job_list_lost_models_off(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAITrainingExtractor, "get_workunits", PermissionDenied("denied")),
+        _MODEL_STEP_OFF,
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_model_step(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAIModelExtractor, "_list_models", RuntimeError("bug")),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_job_list(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAITrainingExtractor, "get_workunits", RuntimeError("bug")),
+        _MODEL_STEP_OFF,
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_pipeline_list(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAIPipelineExtractor, "get_workunits", RuntimeError("bug")),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def pipeline_list_stopped(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAIPipelineExtractor, "get_workunits", _throttled()),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_dataset_list(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAITrainingExtractor, "_list_datasets", RuntimeError("bug")),
+        edit_run=_edit_unlisted_dataset,
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_task_detail_lookup(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    def lookup_with_a_bug(
+        extractor: VertexAIPipelineExtractor, pipeline: Any
+    ) -> DetailResult[Any]:
+        def read() -> Any:
+            raise RuntimeError("bug")
+
+        return extractor._read_detail(
+            DetailCalls.PIPELINE_LOOKUP, read, item=pipeline.name
+        )
+
+    return _faulted(
+        tmp_path_factory,
+        patch.object(
+            VertexAIPipelineExtractor, "_read_pipeline_task_details", lookup_with_a_bug
+        ),
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_pipeline_build(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(
+            VertexAIPipelineExtractor, "_get_pipeline_metadata", RuntimeError("bug")
+        ),
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_task_artifacts(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(
+            VertexAIPipelineExtractor, "_collect_task_run_refs", RuntimeError("bug")
+        ),
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_automl_config(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        patch(f"{_TRAINING_MODULE}.AutoMLJobConfig", side_effect=ValueError("bug")),
+        edit_run=_edit_unlisted_dataset,
+    )
+
+
+def _pipeline_list_ending_with(error: Exception) -> Any:
+    read_runs = VertexAIPipelineExtractor.get_workunits
+
+    def list_that_fails_after_the_runs(
+        extractor: VertexAIPipelineExtractor,
+    ) -> Iterator[MetadataWorkUnit]:
+        yield from read_runs(extractor)
+        raise error
+
+    return list_that_fails_after_the_runs
+
+
+@pytest.fixture(scope="module")
+def connector_bug_in_pipeline_list_after_runs(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        patch.object(
+            VertexAIPipelineExtractor,
+            "get_workunits",
+            _pipeline_list_ending_with(RuntimeError("bug")),
+        ),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def pipeline_list_stopped_after_runs(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        patch.object(
+            VertexAIPipelineExtractor,
+            "get_workunits",
+            _pipeline_list_ending_with(_throttled()),
+        ),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def connector_bug_after_a_google_loss_on_the_same_read(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    read_artifacts = VertexAIPipelineExtractor._collect_task_run_refs
+    seen_google_loss: List[str] = []
+
+    def artifacts_lost_twice(
+        extractor: VertexAIPipelineExtractor, task_detail: Any, step_kind: Any
+    ) -> Any:
+        # The first step's read is refused by Google, then the producer step's has a bug.
+        if task_detail.task_name == "model-upload":
+            raise RuntimeError("bug")
+        if not seen_google_loss:
+            seen_google_loss.append(task_detail.task_name)
+            raise NotFound("gone")
+        return read_artifacts(extractor, task_detail, step_kind)
+
+    world = _faulted(
+        tmp_path_factory,
+        patch.object(
+            VertexAIPipelineExtractor, "_collect_task_run_refs", artifacts_lost_twice
+        ),
+        allow_failures=True,
+    )
+    assert seen_google_loss
+    return world
+
+
+@pytest.fixture(scope="module")
+def job_list_stopped_models_on(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAITrainingExtractor, "get_workunits", _throttled()),
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def kept_job_models_off(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        patch(_JOB_STATUS, side_effect=_throttled()),
+        {"include_models": False},
+        allow_failures=True,
+    )
+
+
+def _edit_dataset_and_model(run: Dict[str, Any]) -> None:
+    _leaf(run, "dataset-and-model", inputs=[DATASETS, f"{MODELS}@2"])
+
+
+@pytest.fixture(scope="module")
+def kept_job_with_model_user(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory,
+        patch(_JOB_STATUS, side_effect=_throttled()),
+        edit_run=_edit_dataset_and_model,
+        allow_failures=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def kept_and_written_dataset(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    second = _renamed(gen_mock_training_automl_job(), SECOND_JOB)
+    cast(MagicMock, second.to_dict).return_value = {
+        "inputDataConfig": {"datasetId": "5150"}
+    }
+    return _faulted(
+        tmp_path_factory,
+        patch(_JOB_STATUS, _stopped_second_job),
+        extra_training_jobs=[second],
+        allow_failures=True,
+    )
+
+
+def _versions_fail_with(error: Exception) -> ContextManager[object]:
+    def failing_versions() -> Any:
+        model = gen_mock_links_model()
+        model.versioning_registry.client.list_model_versions.side_effect = error
+        return model
+
+    return patch(
+        "tests.integration.vertexai.mock_vertexai.gen_mock_links_model",
+        side_effect=failing_versions,
+    )
+
+
+@pytest.fixture(scope="module")
+def kept_model(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _faulted(
+        tmp_path_factory, _versions_fail_with(_throttled()), allow_failures=True
+    )
+
+
+@pytest.fixture(scope="module")
+def error_after_phase_one(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LinksWorld:
+    # Phase 1 catches its own errors, so this one reaches the project's handler
+    # with the pipeline run's task runs held.
+    return _faulted(
+        tmp_path_factory,
+        _fault(VertexAISource, "_keep_lost_phase1", RuntimeError("broke")),
+        allow_failures=True,
+    )
+
+
+def test_world_automl_version_has_job_and_is_not_counted_without_producer(
+    base: LinksWorld,
+) -> None:
+    (jobs,) = _training_jobs(base, _version_urn("1"))
+    assert [job.rsplit(".", 1)[-1] for job in jobs] == ["mock_auto_automl_tabular_job"]
+    assert base.report.model_versions_without_producer == 0
+
+
+def test_version_trainingjobs_names_task_run_producer(base: LinksWorld) -> None:
+    assert _training_jobs(base, _version_urn("2")) == [[UPLOAD_RUN]]
+
+
+def test_version_trainingjobs_names_pipeline_run_on_fallback(
+    base: LinksWorld,
+) -> None:
+    assert _training_jobs(base, _version_urn("3")) == [[PIPELINE_RUN]]
+
+
+def test_model_group_trainingjobs_gets_no_pipeline_run_entry(
+    base: LinksWorld,
+) -> None:
+    groups = [
+        mcp["aspect"]["json"]
+        for mcp in base.mcps
+        if mcp["aspectName"] == "mlModelGroupProperties"
+    ]
+    assert groups
+    for props in groups:
+        for job in props.get("trainingJobs", []):
+            assert "pipeline_task_run" not in job and "pipeline_run" not in job
+
+
+MODEL_GROUP = f"urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,{PROJECT}.model_group.4242,PROD)"
+EUROPE_MODELS = "projects/123456789012/locations/europe-west4/models/4242"
+
+
+def _training_jobs_per_write(
+    workunits: Iterable[MetadataWorkUnit],
+) -> Dict[str, List[Optional[List[str]]]]:
+    written: Dict[str, List[Optional[List[str]]]] = {}
+    for wu in workunits:
+        aspect = getattr(wu.metadata, "aspect", None)
+        if isinstance(aspect, (MLModelPropertiesClass, MLModelGroupPropertiesClass)):
+            written.setdefault(wu.get_urn(), []).append(aspect.trainingJobs)
+    return written
+
+
+def test_model_listed_twice_keeps_pipeline_producer_off_the_group() -> None:
+    source = _links_source()
+    step = _held("model-upload", f"{MODELS}@1", window=WORLD_WINDOW)
+    source.model_usage_tracker.hold_task_run(step)
+    model = _links_model(["1"])
+
+    written = _training_jobs_per_write(_write_models(source, [model, model]))
+
+    assert written[MODEL_GROUP] == [None, None]
+    assert written[_version_urn("1")] == [[step.run_urn], [step.run_urn]]
+
+
+def test_version_whose_producer_is_its_pipeline_run_counts_once_when_listed_twice() -> (
+    None
+):
+    source = _links_source()
+    source.model_usage_tracker.record_pipeline_run(_run_record())
+    model = _links_model(["2"])
+
+    _write_models(source, [model, model])
+
+    assert source.model_usage_tracker.scope.producers == {
+        _version_urn("2"): PIPELINE_RUN
+    }
+    assert source.report.model_links_producer_pipeline_run == 1
+
+
+def test_same_model_id_in_two_regions_keeps_each_regions_own_producer() -> None:
+    source = _links_source()
+    tracker = source.model_usage_tracker
+    first_step = _held("first-upload", f"{MODELS}@1", window=WORLD_WINDOW)
+    tracker.hold_task_run(first_step)
+    first = _training_jobs_per_write(_write_models(source, [_links_model(["1"])]))
+
+    # Model URNs carry no region, so the other region's model has the same URN.
+    source._current_region = "europe-west4"
+    source.model_extractor.reset_regional_caches()
+    tracker.start_scope(PROJECT, "europe-west4")
+    other_model = _links_model(["1"])
+    other_model.resource_name = EUROPE_MODELS
+    other_step = _held("other-upload", f"{EUROPE_MODELS}@1", window=WORLD_WINDOW)
+    tracker.hold_task_run(other_step)
+    other = _training_jobs_per_write(_write_models(source, [other_model]))
+
+    assert first[_version_urn("1")] == [[first_step.run_urn]]
+    assert other[_version_urn("1")] == [[other_step.run_urn]]
+    assert first[MODEL_GROUP] == other[MODEL_GROUP] == [None]
+    assert tracker.scope.producers == {_version_urn("1"): other_step.run_urn}
+
+
+def test_written_version_without_producer_counts_once(
+    no_training: LinksWorld,
+) -> None:
+    assert no_training.report.model_versions_without_producer == 1
+
+
+def test_held_run_and_pipeline_run_edges_written_once_after_model_step(
+    base: LinksWorld,
+) -> None:
+    last_model = _last_model_properties(base)
+    for run in HELD_RUNS:
+        written = _indexes(base, run, INPUT_ASPECT)
+        assert len(written) == 1
+        assert written[0] > last_model
+    for urn in (UPLOAD_RUN, PIPELINE_RUN):
+        written = _indexes(base, urn, OUTPUT_ASPECT)
+        assert len(written) == 1
+        assert written[0] > last_model
+    assert not _outputs(base, TRAIN_RUN)
+    assert _outputs(base, UPLOAD_RUN) == [_version_urn("2")]
+    assert _outputs(base, PIPELINE_RUN) == [_version_urn("3")]
+
+
+def test_held_run_external_dataset_edges_written_with_model_edges(
+    base: LinksWorld,
+) -> None:
+    assert sorted(_inputs(base, TRAIN_RUN)) == sorted([GCS_PREPARED, DATASET_URN])
+    assert _inputs(base, UPLOAD_RUN) == [GCS_MODEL]
+
+
+def test_pipeline_step_gets_outputedges_when_automl_job_is_producer(
+    sdk_train: LinksWorld,
+) -> None:
+    version = _version_urn("1")
+    assert _outputs(sdk_train, _task_run("sdk-train")) == [version]
+    trained_by = _training_jobs(sdk_train, version)
+    assert [job.rsplit(".", 1)[-1] for job in trained_by[0]] == [
+        "mock_auto_automl_tabular_job"
+    ]
+
+
+def test_leaf_step_input_links_to_resolved_version(base: LinksWorld) -> None:
+    assert _inputs(base, USE_RUN) == [_version_urn("2")]
+
+
+def test_importer_output_links_as_use(base: LinksWorld) -> None:
+    assert _inputs(base, IMPORTER_RUN) == [_version_urn("2")]
+    assert not _outputs(base, IMPORTER_RUN)
+
+
+def _edit_importer_typed_output(run: Dict[str, Any]) -> None:
+    _into_version_window(run, "importer")
+    _set_output_schema(run, "importer", "google.VertexModel")
+    # Pinned: an alias holder made while the step ran is not linked.
+    for entry in _task(run, "importer")["outputs"].values():
+        for artifact in entry["artifacts"]:
+            artifact["uri"] = artifact["uri"].replace("@champion", "@2")
+
+
+def test_importer_typed_output_created_while_it_ran_is_a_use(tmp_path: Path) -> None:
+    world = _run_links_world(tmp_path, edit_run=_edit_importer_typed_output)
+
+    version = _version_urn("2")
+    assert _outputs(world, UPLOAD_RUN) == [version]
+    assert _inputs(world, IMPORTER_RUN) == [version]
+    assert not _outputs(world, IMPORTER_RUN)
+
+
+IMPORTED_DATASET_RUN = _task_run("import-dataset")
+
+
+def _edit_importer_dataset_output(run: Dict[str, Any]) -> None:
+    _leaf(
+        run,
+        "import-dataset",
+        outputs=[DATASETS],
+        execution={"schemaTitle": IMPORTER_EXECUTION, "state": 3},
+    )
+
+
+def test_importer_vertex_dataset_output_is_an_input(tmp_path: Path) -> None:
+    world = _run_links_world(tmp_path, edit_run=_edit_importer_dataset_output)
+
+    assert DATASET_URN in {mcp["entityUrn"] for mcp in world.mcps}
+    assert _inputs(world, IMPORTED_DATASET_RUN) == [DATASET_URN]
+    assert not _outputs(world, IMPORTED_DATASET_RUN)
+
+
+def test_held_peak_is_one_scope_not_the_total(tmp_path: Path) -> None:
+    world = _run_links_world(tmp_path, {"regions": ["us-central1", "us-east1"]})
+
+    assert world.report.model_links_task_runs_held == 2 * len(HELD_RUNS)
+    assert world.report.model_links_task_runs_held_peak == len(HELD_RUNS)
+
+
+def test_held_peak_keeps_the_largest_scope() -> None:
+    report = VertexAISourceReport()
+    report.report_model_links_task_runs_held_peak(3)
+    report.report_model_links_task_runs_held_peak(2)
+
+    assert report.model_links_task_runs_held_peak == 3
+
+
+def test_typed_output_not_picked_as_producer_becomes_input_edge(
+    uploads: LinksWorld,
+) -> None:
+    version = _version_urn("2")
+    assert _outputs(uploads, UPLOAD_RUN) == [version]
+    late = _task_run("late-upload")
+    assert _inputs(uploads, late) == [version]
+    assert version not in _outputs(uploads, late)
+
+
+def test_cached_task_run_links_as_user_of_earlier_version(uploads: LinksWorld) -> None:
+    cached = _task_run("cached-upload")
+    assert _inputs(uploads, cached) == [_version_urn("2")]
+    assert not _outputs(uploads, cached)
+
+
+def test_unversioned_reference_links_to_default_holder(base: LinksWorld) -> None:
+    assert _inputs(base, _task_run("form-4")) == [_version_urn("1")]
+
+
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        pytest.param(
+            f"projects/{PROJECT}/locations/europe-west4/models/4242@champion",
+            id="test_alias_resolution_only_within_scope",
+        ),
+        pytest.param(
+            "projects/other-project/locations/us-central1/models/4242@2",
+            id="test_model_in_another_project_counts_model_not_written",
+        ),
+        pytest.param(
+            f"projects/{PROJECT}/locations/europe-west4/models/4242@2",
+            id="test_model_in_another_region_counts_model_not_written",
+        ),
+    ],
+)
+def test_model_outside_the_scope_links_nothing_and_counts_not_written(
+    tmp_path: Path, elsewhere: str
+) -> None:
+    world = _run_links_world(
+        tmp_path, edit_run=lambda run: _leaf(run, "elsewhere", inputs=[elsewhere])
+    )
+
+    assert not _inputs(world, _task_run("elsewhere"))
+    assert world.report.model_refs_not_written_this_run == 1
+
+
+@pytest.mark.parametrize("name,uri,version", _FORMS)
+def test_every_written_reference_form_links_to_one_version(
+    base: LinksWorld, name: str, uri: str, version: str
+) -> None:
+    assert _inputs(base, _task_run(name)) == [_version_urn(version)]
+
+
+def test_reference_forms_are_consumers_never_producers(base: LinksWorld) -> None:
+    form_runs = {_task_run(name) for name, _, _ in _FORMS}
+    producers = {
+        job
+        for mcp in base.mcps
+        if mcp["aspectName"] == "mlModelProperties"
+        for job in mcp["aspect"]["json"].get("trainingJobs", [])
+    }
+
+    assert not form_runs & producers
+    assert not any(_outputs(base, run) for run in form_runs)
+
+
+def test_consumer_link_only_for_version_written_in_scope(misses: LinksWorld) -> None:
+    pinned = _task_run("miss-pinned")
+    assert len(_indexes(misses, pinned, INPUT_ASPECT)) == 1
+    assert not _inputs(misses, pinned)
+    assert len(_indexes(misses, pinned, OUTPUT_ASPECT)) == 1
+    assert not _outputs(misses, pinned)
+
+
+def test_nested_task_run_links_with_run_path_urn(shapes: LinksWorld) -> None:
+    assert _inputs(shapes, _task_run("exit-handler-1.use-model")) == [_version_urn("2")]
+    assert not _indexes(shapes, _task_run("exit-handler-1"), INPUT_ASPECT)
+
+
+def test_loop_pass_task_run_links_with_run_path_urn(shapes: LinksWorld) -> None:
+    run = _task_run("for-loop-2.for-loop-2-worker-0.evaluate")
+    assert _inputs(shapes, run) == [_version_urn("2")]
+
+
+@pytest.mark.parametrize(
+    "aspect",
+    [
+        pytest.param(
+            "mlModelProperties",
+            id="test_no_version_downstreamjobs_holds_pipeline_task_run",
+        ),
+        pytest.param(
+            "mlModelGroupProperties",
+            id="test_no_model_group_downstreamjobs_holds_pipeline_task_run",
+        ),
+    ],
+)
+def test_no_downstreamjobs_holds_a_pipeline_task_run(
+    base: LinksWorld, aspect: str
+) -> None:
+    assert not [
+        job for job in _downstream_jobs(base, aspect) if "pipeline_task_run" in job
+    ]
+
+
+def test_task_output_vertex_dataset_links_when_written_this_run(
+    shapes: LinksWorld,
+) -> None:
+    assert _outputs(shapes, _task_run("export-dataset")) == [DATASET_URN]
+
+
+def test_include_training_jobs_off_counts_vertex_dataset_reference(
+    no_training: LinksWorld,
+) -> None:
+    assert DATASET_URN not in _inputs(no_training, TRAIN_RUN)
+    assert no_training.report.vertex_dataset_refs_not_written_this_run == 1
+
+
+def _assert_run_keeps_stored_aspects(world: LinksWorld, run: str) -> None:
+    assert not _indexes(world, run, INPUT_ASPECT)
+    assert not _indexes(world, run, OUTPUT_ASPECT)
+    # Only the runs that reference the kept dataset are held back.
+    assert _indexes(world, USE_RUN, INPUT_ASPECT)
+
+
+@pytest.mark.parametrize(
+    "fixture,runs,not_written,linked",
+    [
+        pytest.param(
+            "kept_job",
+            [TRAIN_RUN],
+            1,
+            0,
+            id="test_run_using_dataset_of_kept_job_keeps_stored_aspects",
+        ),
+        pytest.param(
+            "kept_job_models_off",
+            [TRAIN_RUN],
+            1,
+            None,
+            id="test_kept_dataset_keeps_run_with_models_off",
+        ),
+        pytest.param(
+            "dataset_list_stopped",
+            [TRAIN_RUN, UNLISTED_DATASET_RUN],
+            2,
+            None,
+            id="test_run_using_dataset_keeps_stored_aspects_when_dataset_list_stopped",
+        ),
+        pytest.param(
+            "job_list_stopped_models_off",
+            [TRAIN_RUN],
+            1,
+            None,
+            id="test_run_using_dataset_keeps_stored_aspects_when_job_list_stopped",
+        ),
+        pytest.param(
+            "connector_bug_in_job_list",
+            [TRAIN_RUN],
+            1,
+            None,
+            id="test_connector_bug_in_job_list_keeps_dataset_links",
+        ),
+        pytest.param(
+            "connector_bug_in_dataset_list",
+            [TRAIN_RUN, UNLISTED_DATASET_RUN],
+            2,
+            None,
+            id="test_connector_bug_in_dataset_list_keeps_dataset_links",
+        ),
+        pytest.param(
+            "connector_bug_in_automl_config",
+            [TRAIN_RUN, UNLISTED_DATASET_RUN],
+            None,
+            None,
+            id="test_connector_bug_in_automl_config_keeps_dataset_links",
+        ),
+    ],
+)
+def test_run_using_a_dataset_that_may_be_incomplete_keeps_stored_aspects(
+    request: pytest.FixtureRequest,
+    fixture: str,
+    runs: List[str],
+    not_written: Optional[int],
+    linked: Optional[int],
+) -> None:
+    world = request.getfixturevalue(fixture)
+    for run in runs:
+        _assert_run_keeps_stored_aspects(world, run)
+    if not_written is not None:
+        assert world.report.vertex_dataset_refs_not_written_this_run == not_written
+    if linked is not None:
+        assert world.report.vertex_dataset_refs_linked == linked
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        pytest.param(
+            "dataset_list_lost",
+            id="test_run_using_dataset_written_without_link_when_dataset_list_lost_for_good",
+        ),
+        pytest.param(
+            "job_list_lost_models_off",
+            id="test_run_using_dataset_written_without_link_when_job_list_lost_for_good",
+        ),
+    ],
+)
+def test_run_using_dataset_written_without_link_when_a_list_is_lost_for_good(
+    request: pytest.FixtureRequest, fixture: str
+) -> None:
+    world = request.getfixturevalue(fixture)
+    assert _indexes(world, TRAIN_RUN, INPUT_ASPECT)
+    assert DATASET_URN not in _inputs(world, TRAIN_RUN)
+    assert world.report.vertex_dataset_refs_not_written_this_run == 1
+
+
+def test_kept_dataset_still_writes_pipeline_run_output(
+    kept_job: LinksWorld, dataset_list_stopped: LinksWorld
+) -> None:
+    # Only a kept model leaves a pipeline run's fallback output unwritten.
+    for world in (kept_job, dataset_list_stopped):
+        assert _outputs(world, PIPELINE_RUN) == [_version_urn("3")]
+
+
+def test_kept_dataset_in_another_region_does_not_keep_run(
+    kept_job_other_region_dataset: LinksWorld,
+) -> None:
+    world = kept_job_other_region_dataset
+    assert _indexes(world, OTHER_REGION_DATASET_RUN, INPUT_ASPECT)
+    assert DATASET_URN not in _inputs(world, OTHER_REGION_DATASET_RUN)
+    # The train run's reference is kept; this one is written and counted.
+    _assert_run_keeps_stored_aspects(world, TRAIN_RUN)
+    assert world.report.vertex_dataset_refs_not_written_this_run == 2
+
+
+def test_dataset_written_before_job_list_stopped_links_normally(
+    job_list_stopped_after_a_job: LinksWorld,
+) -> None:
+    world = job_list_stopped_after_a_job
+    assert DATASET_URN in {mcp["entityUrn"] for mcp in world.mcps}
+    assert DATASET_URN in _inputs(world, TRAIN_RUN)
+    assert world.report.vertex_dataset_refs_linked == 1
+    assert world.report.vertex_dataset_refs_not_written_this_run == 0
+
+
+def test_connector_bug_in_model_step_keeps_held_runs(
+    connector_bug_in_model_step: LinksWorld,
+) -> None:
+    _assert_held_runs_unwritten(connector_bug_in_model_step)
+    assert connector_bug_in_model_step.left_in_tracker == EMPTY_SCOPE
+    assert connector_bug_in_model_step.report.model_refs_not_written_this_run == (
+        MODEL_REFS
+    )
+
+
+def test_connector_bug_in_pipeline_list_holds_model_step_back(
+    connector_bug_in_pipeline_list: LinksWorld, pipeline_list_stopped: LinksWorld
+) -> None:
+    world = connector_bug_in_pipeline_list
+    # A written version would replace its stored producer link.
+    assert not [mcp for mcp in world.mcps if mcp["aspectName"] == "mlModelProperties"]
+    assert world.left_in_tracker == EMPTY_SCOPE
+    assert (
+        world.report.model_refs_not_written_this_run
+        == pipeline_list_stopped.report.model_refs_not_written_this_run
+    )
+    assert (
+        world.report.vertex_dataset_refs_not_written_this_run
+        == pipeline_list_stopped.report.vertex_dataset_refs_not_written_this_run
+    )
+
+
+def _assert_model_step_held_back(world: LinksWorld) -> None:
+    # A written version would replace its stored producer link, and a written
+    # pipeline run output would replace its stored versions.
+    assert not [mcp for mcp in world.mcps if mcp["aspectName"] == "mlModelProperties"]
+    assert not _indexes(world, PIPELINE_RUN, OUTPUT_ASPECT)
+    assert world.left_in_tracker == EMPTY_SCOPE
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        pytest.param(
+            "connector_bug_in_task_detail_lookup",
+            id="test_connector_bug_in_task_detail_lookup_holds_model_step_back",
+        ),
+        pytest.param(
+            "connector_bug_in_pipeline_build",
+            id="test_connector_bug_in_pipeline_build_holds_model_step_back",
+        ),
+        pytest.param(
+            "connector_bug_in_task_artifacts",
+            id="test_connector_bug_in_task_artifacts_holds_model_step_back",
+        ),
+        pytest.param(
+            "connector_bug_after_a_google_loss_on_the_same_read",
+            id="test_connector_bug_after_a_google_loss_on_the_same_read_holds_model_step_back",
+        ),
+    ],
+)
+def test_connector_bug_holds_model_step_back(
+    request: pytest.FixtureRequest, fixture: str
+) -> None:
+    _assert_model_step_held_back(request.getfixturevalue(fixture))
+
+
+def test_connector_bug_in_pipeline_list_after_runs_matches_a_temporary_stop(
+    connector_bug_in_pipeline_list_after_runs: LinksWorld,
+    pipeline_list_stopped_after_runs: LinksWorld,
+) -> None:
+    world = connector_bug_in_pipeline_list_after_runs
+    _assert_model_step_held_back(world)
+    _assert_held_runs_unwritten(world)
+    stopped = pipeline_list_stopped_after_runs.report
+    assert world.report.model_refs_not_written_this_run == (
+        stopped.model_refs_not_written_this_run
+    )
+    assert world.report.model_refs_not_written_this_run > 0
+    assert world.report.vertex_dataset_refs_not_written_this_run == (
+        stopped.vertex_dataset_refs_not_written_this_run
+    )
+    assert world.report.model_links_task_runs_held == stopped.model_links_task_runs_held
+
+
+def test_job_list_stopped_with_models_on_holds_runs_back(
+    job_list_stopped_models_on: LinksWorld,
+) -> None:
+    _assert_held_runs_unwritten(job_list_stopped_models_on)
+    assert (
+        job_list_stopped_models_on.report.vertex_dataset_refs_not_written_this_run == 1
+    )
+
+
+def test_dataset_kept_and_written_links_normally(
+    kept_and_written_dataset: LinksWorld,
+) -> None:
+    urns = {mcp["entityUrn"] for mcp in kept_and_written_dataset.mcps}
+    # The premise: the second job was kept, and the dataset was written anyway.
+    assert any("mock_auto_automl_tabular_job" in urn for urn in urns)
+    assert not any(SECOND_JOB in urn for urn in urns)
+    assert DATASET_URN in urns
+    assert DATASET_URN in _inputs(kept_and_written_dataset, TRAIN_RUN)
+    assert kept_and_written_dataset.report.vertex_dataset_refs_linked == 1
+
+
+def test_kept_dataset_holds_back_the_runs_model_link_too(
+    kept_job_with_model_user: LinksWorld,
+) -> None:
+    run = _task_run("dataset-and-model")
+    _assert_run_keeps_stored_aspects(kept_job_with_model_user, run)
+    assert _indexes(kept_job_with_model_user, _version_urn("2"), "mlModelProperties"), (
+        "the model version is written in this ingestion"
+    )
+    assert kept_job_with_model_user.report.model_refs_not_written_this_run == 1
+    assert kept_job_with_model_user.report.vertex_dataset_refs_not_written_this_run == 2
+
+
+def test_include_models_off_counts_every_reference_and_writes_after_phase_one(
+    models_off: LinksWorld,
+) -> None:
+    train_inputs = _indexes(models_off, TRAIN_RUN, INPUT_ASPECT)
+    dataset_written = _indexes(models_off, DATASET_URN, "datasetProperties")
+    assert len(train_inputs) == 1 and dataset_written
+    assert train_inputs[0] > max(dataset_written)
+    assert DATASET_URN in _inputs(models_off, TRAIN_RUN)
+    assert not _inputs(models_off, USE_RUN)
+    assert not _outputs(models_off, UPLOAD_RUN)
+    assert not _outputs(models_off, PIPELINE_RUN)
+    assert models_off.report.model_refs_not_written_this_run == MODEL_REFS
+
+
+def _assert_held_runs_unwritten(world: LinksWorld) -> None:
+    for run in HELD_RUNS:
+        # The run itself is written; only its edges wait for a good run.
+        assert _indexes(world, run, "dataProcessInstanceProperties")
+        assert not _indexes(world, run, INPUT_ASPECT)
+        assert not _indexes(world, run, OUTPUT_ASPECT)
+    assert not _indexes(world, PIPELINE_RUN, OUTPUT_ASPECT)
+
+
+def test_held_records_released_when_an_error_ends_the_project(
+    error_after_phase_one: LinksWorld,
+) -> None:
+    _assert_held_runs_unwritten(error_after_phase_one)
+    assert error_after_phase_one.report.model_links_task_runs_held == len(HELD_RUNS)
+    assert error_after_phase_one.left_in_tracker == EMPTY_SCOPE
+
+
+def test_model_step_held_back_writes_nothing_for_held_runs(
+    held_back: LinksWorld,
+) -> None:
+    _assert_held_runs_unwritten(held_back)
+    assert not [
+        mcp for mcp in held_back.mcps if mcp["aspectName"] == "mlModelProperties"
+    ]
+    assert held_back.left_in_tracker == EMPTY_SCOPE
+    assert held_back.report.model_links_user == 0
+    assert held_back.report.model_links_task_runs_held == len(HELD_RUNS)
+    assert held_back.report.model_refs_not_written_this_run == MODEL_REFS
+    assert held_back.report.vertex_dataset_refs_not_written_this_run == 1
+
+
+def test_model_step_lost_for_now_writes_nothing_for_held_runs(
+    model_step_lost: LinksWorld,
+) -> None:
+    _assert_held_runs_unwritten(model_step_lost)
+    assert model_step_lost.left_in_tracker == EMPTY_SCOPE
+    assert model_step_lost.report.model_links_task_runs_held == len(HELD_RUNS)
+    assert model_step_lost.report.model_refs_not_written_this_run == MODEL_REFS
+    assert model_step_lost.report.vertex_dataset_refs_not_written_this_run == 1
+
+
+def test_held_run_aspects_written_empty_when_model_edge_disappears(
+    misses: LinksWorld,
+) -> None:
+    # No version holds the alias, so the stored edge to the version is replaced.
+    run = _task_run("miss-alias")
+    assert len(_indexes(misses, run, INPUT_ASPECT)) == 1
+    assert len(_indexes(misses, run, OUTPUT_ASPECT)) == 1
+    assert not _inputs(misses, run)
+    assert not _outputs(misses, run)
+
+
+def test_kept_model_leaves_referencing_runs_unwritten(kept_model: LinksWorld) -> None:
+    for run in (USE_RUN, UPLOAD_RUN, IMPORTER_RUN):
+        assert not _indexes(kept_model, run, INPUT_ASPECT)
+        assert not _indexes(kept_model, run, OUTPUT_ASPECT)
+    assert DATASET_URN in _inputs(kept_model, TRAIN_RUN)
+    assert kept_model.report.model_refs_not_written_this_run == MODEL_REFS
+    assert kept_model.report.vertex_dataset_refs_not_written_this_run == 0
+
+
+def test_model_list_lasting_error_writes_held_aspects_without_model_edges(
+    model_list_lost: LinksWorld,
+) -> None:
+    assert sorted(_inputs(model_list_lost, TRAIN_RUN)) == sorted(
+        [GCS_PREPARED, DATASET_URN]
+    )
+    assert _inputs(model_list_lost, UPLOAD_RUN) == [GCS_MODEL]
+    for run in HELD_RUNS:
+        assert len(_indexes(model_list_lost, run, INPUT_ASPECT)) == 1
+        assert len(_indexes(model_list_lost, run, OUTPUT_ASPECT)) == 1
+    assert not _inputs(model_list_lost, USE_RUN)
+    assert not _outputs(model_list_lost, UPLOAD_RUN)
+    assert model_list_lost.report.model_refs_not_written_this_run == MODEL_REFS
+
+
+def test_task_details_lost_to_a_lasting_error_fall_back_to_pipeline_run(
+    tmp_path: Path,
+) -> None:
+    read_detail = DetailReader.__call__
+
+    def lookup_not_found(
+        reader: DetailReader,
+        call_kind: str,
+        read: Callable[[], object],
+        item: Optional[str] = None,
+    ) -> DetailResult[object]:
+        def not_found() -> object:
+            raise NotFound("job gone")
+
+        return read_detail(
+            reader,
+            call_kind,
+            not_found if call_kind == DetailCalls.PIPELINE_LOOKUP else read,
+            item,
+        )
+
+    with patch.object(DetailReader, "__call__", lookup_not_found):
+        world = _run_links_world(tmp_path, {"include_training_jobs": False})
+
+    assert not [mcp for mcp in world.mcps if mcp["entityUrn"] == UPLOAD_RUN]
+    assert sorted(_outputs(world, PIPELINE_RUN)) == sorted(
+        [_version_urn("2"), _version_urn("3")]
+    )
+    assert world.report.model_links_producer_pipeline_run == 2
+    assert world.report.model_versions_without_producer == 1
+    assert world.report.model_producer_run_not_read == 0
+
+
+def test_never_started_step_gets_no_edge_and_fallback_may_apply(
+    tmp_path: Path,
+) -> None:
+    def not_started(run: Dict[str, Any]) -> None:
+        upload = _task(run, "model-upload")
+        upload["state"] = 1
+        del upload["startTime"]
+
+    world = _run_links_world(tmp_path, edit_run=not_started)
+
+    assert not [mcp for mcp in world.mcps if mcp["entityUrn"] == UPLOAD_RUN]
+    assert sorted(_outputs(world, PIPELINE_RUN)) == sorted(
+        [_version_urn("2"), _version_urn("3")]
+    )
+    assert _inputs(world, USE_RUN) == [_version_urn("2")]
+    assert world.report.model_links_producer_pipeline_run == 2
+
+
+def test_task_runs_held_counted_when_join_is_skipped(tmp_path: Path) -> None:
+    with patch.object(
+        VertexAISource, "_join_model_links", side_effect=lambda *_a, **_k: iter(())
+    ):
+        world = _run_links_world(tmp_path)
+
+    assert world.report.model_links_task_runs_held == len(HELD_RUNS)
+
+
+def test_a_pipeline_run_listed_twice_is_held_once_and_the_last_read_wins(
+    tmp_path: Path,
+) -> None:
+    # The listing is ordered by update time, so a run that updates while it is read
+    # comes back on two pages, the second copy being the newer read.
+    repeated = json.loads(
+        (PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text()
+    )
+    (use,) = [
+        artifact
+        for entry in _task(repeated, "use-model")["inputs"].values()
+        for artifact in entry["artifacts"]
+    ]
+    use["uri"] = use["uri"].replace("@champion", "@3")
+
+    world = _run_links_world(tmp_path, extra_runs=[repeated])
+
+    assert _training_jobs(world, _version_urn("2")) == [[UPLOAD_RUN]]
+    assert _version_urn("2") not in _inputs(world, UPLOAD_RUN)
+    assert _inputs(world, USE_RUN) == [_version_urn("3")]
+    assert world.report.model_links_task_runs_held == len(HELD_RUNS)
+    assert world.report.model_links_task_runs_held_peak == len(HELD_RUNS)
+
+
+def _name_artifacts_by_metadata_only(run: Dict[str, Any]) -> None:
+    for step, side in (("model-upload", "outputs"), ("use-model", "inputs")):
+        for entry in _task(run, step)[side].values():
+            for artifact in entry["artifacts"]:
+                artifact.setdefault("metadata", {}).setdefault(
+                    "resourceName", artifact["uri"]
+                )
+                artifact["uri"] = ""
+
+
+def _aspects_of(world: LinksWorld) -> List[Tuple[str, str, str]]:
+    return sorted(
+        (m["entityUrn"], m["aspectName"], json.dumps(m["aspect"], sort_keys=True))
+        for m in world.mcps
+    )
+
+
+def test_artifact_without_uri_is_read_by_its_metadata_resource_name(
+    base: LinksWorld, tmp_path: Path
+) -> None:
+    world = _run_links_world(tmp_path, edit_run=_name_artifacts_by_metadata_only)
+
+    assert _outputs(world, UPLOAD_RUN) == [_version_urn("2")]
+    assert _inputs(world, USE_RUN) == [_version_urn("2")]
+    # Sorted: the phase 1 reads run in threads, so the order of the stream varies.
+    assert _aspects_of(world) == _aspects_of(base)
+
+
+def test_artifact_with_neither_uri_nor_resource_name_links_and_counts_nothing(
+    base: LinksWorld, tmp_path: Path
+) -> None:
+    # A guard: such an artifact was already skipped before it could be read by metadata.
+    world = _run_links_world(
+        tmp_path, edit_run=lambda run: _leaf(run, "unnamed", inputs=[""])
+    )
+
+    assert not _inputs(world, _task_run("unnamed"))
+    assert (
+        world.report.artifact_refs_not_a_model == base.report.artifact_refs_not_a_model
+    )
+    assert (
+        world.report.artifact_refs_unparseable == base.report.artifact_refs_unparseable
+    )
+
+
+def test_connector_bug_building_a_dataset_leaves_it_unlinked(tmp_path: Path) -> None:
+    with patch(f"{_TRAINING_MODULE}.DatasetCustomProperties", side_effect=ValueError):
+        world = _run_links_world(tmp_path, allow_failures=True)
+
+    assert DATASET_URN not in {mcp["entityUrn"] for mcp in world.mcps}
+    # The read is lost to the bug, so the train run keeps its stored aspects.
+    _assert_run_keeps_stored_aspects(world, TRAIN_RUN)
+    assert world.report.vertex_dataset_refs_not_written_this_run == 1
+
+
+BQ_RESOURCE_PATH = "projects/my-proj/datasets/my_ds/tables/my_table"
+BQ_URL = f"https://www.googleapis.com/bigquery/v2/{BQ_RESOURCE_PATH}"
+BQ_TABLE = "urn:li:dataset:(urn:li:dataPlatform:bigquery,my-proj.my_ds.my_table,PROD)"
+BQ_RUN = _task_run("bq-reader")
+
+
+@pytest.mark.parametrize("uri", [BQ_RESOURCE_PATH, BQ_URL])
+def test_bigquery_table_artifact_is_external_and_linked_as_input(
+    tmp_path: Path, uri: str
+) -> None:
+    def edit(run: Dict[str, Any]) -> None:
+        _leaf(run, "bq-reader", inputs=[uri])
+
+    world = _run_links_world(tmp_path, edit_run=edit)
+
+    assert _inputs(world, BQ_RUN) == [BQ_TABLE]
+
+
+def test_a_kept_model_does_not_keep_a_run_naming_another_regions_model(
+    tmp_path: Path,
+) -> None:
+    def edit(run: Dict[str, Any]) -> None:
+        # The same model ID as the kept one, in a region this ingestion does not read.
+        _leaf(
+            run,
+            "elsewhere",
+            inputs=["projects/123456789012/locations/europe-west4/models/4242@2"],
+        )
+
+    with _versions_fail_with(_throttled()):
+        world = _run_links_world(tmp_path, edit_run=edit, allow_failures=True)
+
+    # The model is kept: the run naming it in this region keeps its stored aspects.
+    assert not _indexes(world, USE_RUN, INPUT_ASPECT)
+    assert _indexes(world, _task_run("elsewhere"), INPUT_ASPECT)
+    assert not _inputs(world, _task_run("elsewhere"))
+
+
+EXTRA_FILE = "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/extra.csv,PROD)"
+READER_RUN = _task_run("reader")
+
+
+def _add_reader(run: Dict[str, Any]) -> None:
+    _leaf(run, "reader", inputs=["gs://my-bucket/data/extra.csv", f"{MODELS}@2"])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [PermissionDenied("denied"), NotFound("gone")],
+    ids=["refused", "not_found"],
+)
+def test_runs_using_a_model_whose_version_list_is_lost_for_good_are_written_without_it(
+    tmp_path: Path, error: Exception
+) -> None:
+    refs: List[TaskRunRef] = []
+    collect = VertexAIPipelineExtractor._collect_task_run_refs
+
+    def record(
+        extractor: VertexAIPipelineExtractor,
+        task_detail: PipelineTaskDetail,
+        step_kind: StepKind,
+    ) -> PipelineTaskArtifacts:
+        result = collect(extractor, task_detail, step_kind)
+        refs.extend(
+            held
+            for held in result.refs
+            if held.ref.model is not None and held.ref.model.model_id == "4242"
+        )
+        return result
+
+    with (
+        _versions_fail_with(error),
+        patch.object(
+            VertexAIPipelineExtractor,
+            "_collect_task_run_refs",
+            autospec=True,
+            side_effect=record,
+        ),
+    ):
+        world = _run_links_world(tmp_path, edit_run=_add_reader, allow_failures=True)
+
+    # The model link is gone and the aspect is written, so a stored link is replaced.
+    assert _indexes(world, USE_RUN, INPUT_ASPECT)
+    assert not _inputs(world, USE_RUN)
+    assert _inputs(world, READER_RUN) == [EXTRA_FILE]
+    assert refs
+    report = world.report
+    assert report.model_refs_version_list_lost == len(refs)
+    assert report.model_refs_not_written_this_run == 0
+    assert not (
+        report.model_links_user
+        or report.model_links_producer_task_run
+        or report.model_refs_alias_not_held
+        or report.model_refs_alias_newer_than_step
+        or report.model_refs_untyped_output_unresolved
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_throttled(), ValueError("bug")],
+    ids=["temporary", "connector_bug"],
+)
+def test_guard_runs_using_a_model_lost_for_now_keep_their_stored_aspects(
+    tmp_path: Path, error: Exception
+) -> None:
+    with _versions_fail_with(error):
+        world = _run_links_world(tmp_path, edit_run=_add_reader, allow_failures=True)
+
+    assert not _indexes(world, USE_RUN, INPUT_ASPECT)
+    assert not _indexes(world, READER_RUN, INPUT_ASPECT)
+    assert world.report.model_refs_version_list_lost == 0
+
+
+_REFUSED = "no aiplatform.models.list"
+
+
+def _listed_model(number: int, error: Exception) -> Any:
+    model = gen_mock_model(number)
+    assert isinstance(model, MagicMock)
+    model.name = f"m{number:02d}"
+    model.resource_name = (
+        f"projects/123456789012/locations/us-central1/models/{model.name}"
+    )
+    model.versioning_registry.client.list_model_versions.side_effect = error
+    return model
+
+
+def _reader_of(model: Any) -> HeldTaskRun:
+    reader = _held(
+        f"reads-{model.name}",
+        f"projects/123456789012/locations/us-central1/models/{model.name}@1",
+        typed=False,
+        role=RefRole.INPUT,
+    )
+    return replace(reader, input_dataset_urns=(EXTRA_FILE,))
+
+
+def _join_written_edges(
+    source: VertexAISource, runs: List[HeldTaskRun], *, write: bool = True
+) -> Dict[str, List[str]]:
+    """The input edges of each run the join wrote, the runs it kept left out."""
+    for run in runs:
+        source.model_usage_tracker.hold_task_run(run)
+    written: Dict[str, List[str]] = {}
+    for wu in source.pipeline_extractor.gen_held_task_run_aspects(
+        source.model_usage_tracker.scope, write=write, datasets_lost_for_now=False
+    ):
+        aspect = getattr(wu.metadata, "aspect", None)
+        if isinstance(aspect, DataProcessInstanceInputClass):
+            written[wu.get_urn()] = [e.destinationUrn for e in aspect.inputEdges or []]
+    return written
+
+
+def test_refusal_stop_keeps_the_models_it_skipped_for_good() -> None:
+    assert REFUSALS_BEFORE_STOP == 25
+    source = _links_source()
+    models = [_listed_model(n, PermissionDenied(_REFUSED)) for n in range(1, 31)]
+    refused_by_own_call, skipped_by_stop = models[0], models[-1]
+    runs = [_reader_of(refused_by_own_call), _reader_of(skipped_by_stop)]
+
+    _write_models(source, models)
+    written = _join_written_edges(source, runs)
+
+    assert (
+        skipped_by_stop.versioning_registry.client.list_model_versions.call_count == 0
+    )
+    assert written == {run.run_urn: [EXTRA_FILE] for run in runs}
+    assert source.report.model_refs_version_list_lost == 2
+    assert source.report.model_refs_not_written_this_run == 0
+
+
+def test_temporary_error_before_the_refusal_stop_keeps_the_later_models_for_now() -> (
+    None
+):
+    source = _links_source()
+    models = [
+        *(_listed_model(n, PermissionDenied(_REFUSED)) for n in range(1, 11)),
+        _listed_model(11, _throttled()),
+        *(_listed_model(n, PermissionDenied(_REFUSED)) for n in range(12, 31)),
+    ]
+    refused_before, skipped_after = models[0], models[-1]
+    runs = [_reader_of(refused_before), _reader_of(skipped_after)]
+
+    _write_models(source, models)
+    written = _join_written_edges(source, runs)
+
+    assert written == {runs[0].run_urn: [EXTRA_FILE]}
+    assert source.report.model_refs_version_list_lost == 1
+    assert source.report.model_refs_not_written_this_run == 1
+
+
+def test_run_using_a_model_lost_for_good_and_one_kept_for_now_keeps_stored_aspects() -> (
+    None
+):
+    source = _links_source()
+    refused = _listed_model(1, PermissionDenied(_REFUSED))
+    throttled = _listed_model(2, _throttled())
+    both = replace(
+        _reader_of(refused), refs=_reader_of(refused).refs + _reader_of(throttled).refs
+    )
+
+    _write_models(source, [refused, throttled])
+    written = _join_written_edges(source, [both])
+
+    assert written == {}
+    assert source.report.model_refs_not_written_this_run == 2
+    assert source.report.model_refs_version_list_lost == 0
+
+
+def test_run_using_a_model_lost_for_good_keeps_stored_aspects_when_the_model_step_is_lost() -> (
+    None
+):
+    source = _links_source()
+    refused = _listed_model(1, PermissionDenied(_REFUSED))
+
+    _write_models(source, [refused])
+    written = _join_written_edges(source, [_reader_of(refused)], write=False)
+
+    assert written == {}
+    assert source.report.model_refs_not_written_this_run == 1
+    assert source.report.model_refs_version_list_lost == 0
+
+
+def _failing_listing_of_4242(error: Optional[Exception]) -> Any:
+    model = _links_model(["2"])
+    model.versioning_registry.client.list_model_versions.side_effect = error
+    return model
+
+
+def test_model_refused_then_written_in_one_scope_links_the_written_version() -> None:
+    source = _links_source()
+    refused = _failing_listing_of_4242(PermissionDenied(_REFUSED))
+    reader = replace(
+        _held("reads-4242", f"{MODELS}@2", typed=False, role=RefRole.INPUT),
+        input_dataset_urns=(EXTRA_FILE,),
+    )
+
+    _write_models(source, [refused, _links_model(["2"])])
+    written = _join_written_edges(source, [reader])
+
+    assert sorted(written[reader.run_urn]) == sorted([EXTRA_FILE, _version_urn("2")])
+    assert source.report.model_refs_version_list_lost == 0
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (ValueError("bug"), PermissionDenied(_REFUSED)),
+        (None, PermissionDenied(_REFUSED)),
+        (PermissionDenied(_REFUSED), ValueError("bug")),
+        (PermissionDenied(_REFUSED), _throttled()),
+    ],
+    ids=[
+        "bug_then_refusal",
+        "written_then_refusal",
+        "refusal_then_bug",
+        "refusal_then_temporary",
+    ],
+)
+def test_model_settled_before_a_refusal_is_not_made_lost_by_it(
+    first: Optional[Exception], second: Exception
+) -> None:
+    source = _links_source()
+    models = [_failing_listing_of_4242(first), _failing_listing_of_4242(second)]
+    reader = replace(
+        _held("reads-4242", f"{MODELS}@2", typed=False, role=RefRole.INPUT),
+        input_dataset_urns=(EXTRA_FILE,),
+    )
+
+    _write_models(source, models)
+    written = _join_written_edges(source, [reader])
+
+    assert written == {}
+    assert source.report.model_refs_not_written_this_run == 1
+    assert source.report.model_refs_version_list_lost == 0
+
+
+def test_another_regions_model_with_the_id_of_a_lost_model_is_not_lost_here() -> None:
+    source = _links_source()
+    refused = _listed_model(1, PermissionDenied(_REFUSED))
+    elsewhere = replace(
+        _held(
+            "reads-elsewhere",
+            f"projects/123456789012/locations/europe-west4/models/{refused.name}@1",
+            typed=False,
+            role=RefRole.INPUT,
+        ),
+        input_dataset_urns=(EXTRA_FILE,),
+    )
+
+    _write_models(source, [refused])
+    written = _join_written_edges(source, [elsewhere])
+
+    assert written == {elsewhere.run_urn: [EXTRA_FILE]}
+    assert source.report.model_refs_not_written_this_run == 1
+    assert source.report.model_refs_version_list_lost == 0
+
+
+def _name_only_by_metadata(run: Dict[str, Any], step: str, name: object) -> None:
+    _leaf(run, step, inputs=[""])
+    (artifact,) = [
+        artifact
+        for entry in _task(run, step)["inputs"].values()
+        for artifact in entry["artifacts"]
+    ]
+    artifact["metadata"] = {"resourceName": name}
+
+
+@pytest.mark.parametrize(
+    "name,table",
+    [
+        ("gs://my-bucket/data/extra.csv", EXTRA_FILE),
+        (BQ_RESOURCE_PATH, BQ_TABLE),
+    ],
+    ids=["cloud_storage", "bigquery"],
+)
+def test_external_dataset_named_only_by_its_metadata_resource_name_is_an_input(
+    tmp_path: Path, name: str, table: str
+) -> None:
+    world = _run_links_world(
+        tmp_path, edit_run=lambda run: _name_only_by_metadata(run, "external", name)
+    )
+
+    assert _inputs(world, _task_run("external")) == [table]
+
+
+def test_artifact_with_a_resource_name_that_is_not_text_holds_and_counts_nothing(
+    base: LinksWorld, tmp_path: Path
+) -> None:
+    world = _run_links_world(
+        tmp_path, edit_run=lambda run: _name_only_by_metadata(run, "numeric", 123)
+    )
+
+    assert not _inputs(world, _task_run("numeric"))
+    assert (
+        world.report.model_links_task_runs_held
+        == base.report.model_links_task_runs_held
+    )
+    assert (
+        world.report.artifact_refs_unparseable == base.report.artifact_refs_unparseable
+    )
+    assert (
+        world.report.artifact_refs_not_a_model == base.report.artifact_refs_not_a_model
+    )
+
+
+def test_a_version_does_not_reuse_the_billing_label_of_another_region() -> None:
+    source = _links_source()
+    _write_models(source, [_links_model(["2"])])
+    assert source.model_usage_tracker.scope.written_versions[
+        ("4242", "2")
+    ].billing_id == (BILLING_ID)
+
+    # Region B has a model with the same ID and a version with the same number, and
+    # no label.
+    source.model_extractor.reset_regional_caches()
+    source.model_usage_tracker.start_scope(PROJECT, "europe-west4")
+    unlabelled = _links_model(["2"])
+    unlabelled.versioning_registry.client.list_model_versions.return_value[
+        0
+    ].labels = {}
+    _write_models(source, [unlabelled])
+
+    written = source.model_usage_tracker.scope.written_versions
+    assert written[("4242", "2")].billing_id is None
+
+
+@pytest.mark.parametrize(
+    "billing_id,expected",
+    [
+        pytest.param(None, (None, "no_label_no_candidate"), id="unlabelled"),
+        pytest.param(BILLING_ID, (PIPELINE_RUN, None), id="labelled"),
+    ],
+)
+def test_a_step_that_only_uses_a_version_is_never_its_producer(
+    billing_id: Optional[str], expected: Tuple[Optional[str], Optional[str]]
+) -> None:
+    version = _version("2", billing_id=billing_id)
+    user = _held("use-model", f"{MODELS}@2", typed=False, role=RefRole.INPUT)
+    tracker = _tracker([version], [user], [_run_record()] if billing_id else [])
+
+    pick = tracker.pick_producer(version)
+
+    assert (pick.producer_urn, pick.reason) == expected
+
+
+def test_base_world_counters_and_release(base: LinksWorld) -> None:
+    report = base.report
+    assert report.model_links_producer_task_run == 1
+    assert report.model_links_producer_pipeline_run == 1
+    assert report.model_links_user == 2 + len(_FORMS)
+    assert report.model_links_task_runs_held == len(HELD_RUNS)
+    assert DATASET_URN in _inputs(base, TRAIN_RUN)
+    assert report.vertex_dataset_refs_linked == 1
+    assert base.left_in_tracker == EMPTY_SCOPE
+
+
+def test_misses_world_counts_each_reference_under_its_reason(
+    misses: LinksWorld,
+) -> None:
+    report = misses.report
+    assert report.model_refs_not_written_this_run == 3
+    assert report.model_refs_alias_not_held == 1
+    assert report.vertex_dataset_refs_not_written_this_run == 1
+    assert report.artifact_refs_not_a_model == 1
+    assert report.artifact_refs_unparseable == 1
+    assert report.model_refs_untyped_output_unresolved == 1
+    step = _task_run("untyped-unresolved")
+    assert not _inputs(misses, step) and not _outputs(misses, step)
+
+
+def test_pipeline_run_listed_twice_counts_its_unusable_references_once(
+    misses: LinksWorld, tmp_path: Path
+) -> None:
+    repeated = json.loads(
+        (PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text()
+    )
+    _edit_misses(repeated)
+
+    world = _run_links_world(tmp_path, edit_run=_edit_misses, extra_runs=[repeated])
+
+    assert misses.report.artifact_refs_not_a_model == 1
+    assert world.report.artifact_refs_not_a_model == 1
+    assert world.report.artifact_refs_unparseable == 1
+
+
+def test_only_runs_with_an_unusable_reference_are_recorded_as_counted(
+    base: LinksWorld, tmp_path: Path
+) -> None:
+    recorded: List[Set[str]] = []
+    count = VertexAIPipelineExtractor._count_unusable_refs
+
+    def record(
+        extractor: VertexAIPipelineExtractor, dpi_urn: str, refs: List[TaskRunRef]
+    ) -> None:
+        count(extractor, dpi_urn, refs)
+        recorded.append(extractor.model_usage_tracker.scope.counted_task_runs)
+
+    def listed_twice(
+        edit: Callable[[Dict[str, Any]], None],
+        name: str,
+        edit_again: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> VertexAISourceReport:
+        (tmp_path / name).mkdir()
+        again = json.loads(
+            (PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text()
+        )
+        (edit_again or edit)(again)
+        with patch.object(
+            VertexAIPipelineExtractor,
+            "_count_unusable_refs",
+            autospec=True,
+            side_effect=record,
+        ):
+            return _run_links_world(
+                tmp_path / name, edit_run=edit, extra_runs=[again]
+            ).report
+
+    clean = listed_twice(lambda run: None, "clean")
+    assert recorded and not any(recorded)
+    assert clean.artifact_refs_not_a_model == base.report.artifact_refs_not_a_model
+    assert clean.artifact_refs_unparseable == base.report.artifact_refs_unparseable
+
+    misses = listed_twice(_edit_misses, "misses")
+    assert recorded[-1] == {_task_run("not-a-model"), _task_run("unparseable")}
+    assert misses.artifact_refs_not_a_model == 1
+    assert misses.artifact_refs_unparseable == 1
+
+    # The same step's first read names nothing unusable and its second read does:
+    # it is counted from the second read.
+    later = listed_twice(
+        lambda run: _leaf(run, "not-a-model", inputs=["gs://my-bucket/data/extra.csv"]),
+        "later",
+        edit_again=lambda run: _leaf(
+            run,
+            "not-a-model",
+            inputs=["projects/123456789012/locations/us-central1/endpoints/77"],
+        ),
+    )
+    assert recorded[-1] == {_task_run("not-a-model")}
+    assert later.artifact_refs_not_a_model == 1
+
+
+def test_pipeline_kept_after_a_connector_error_counts_none_of_its_references(
+    tmp_path: Path,
+) -> None:
+    # Raised after the task runs' artifacts were read, so the pipeline is kept.
+    with _fault(
+        VertexAIPipelineExtractor, "_get_pipeline_tasks_metadata", RuntimeError("bug")
+    ):
+        world = _run_links_world(tmp_path, edit_run=_edit_misses, allow_failures=True)
+
+    assert not [mcp for mcp in world.mcps if "pipeline_task_run" in mcp["entityUrn"]]
+    assert world.report.artifact_refs_not_a_model == 0
+    assert world.report.artifact_refs_unparseable == 0
+    assert world.report.model_refs_not_written_this_run == 0
+
+
+def test_include_pipelines_off_counts_no_producer_outcome(tmp_path: Path) -> None:
+    world = _run_links_world(
+        tmp_path, {"include_pipelines": False, "include_training_jobs": False}
+    )
+
+    assert world.report.model_producer_run_not_read == 0
+    assert world.report.model_versions_without_producer == 0
+    assert world.report.model_producer_ambiguous == 0
+
+
+def test_counter_producer_ambiguous(tmp_path: Path) -> None:
+    world = _run_links_world(
+        tmp_path, {"include_training_jobs": False}, edit_run=_edit_two_sdk_trains
+    )
+
+    assert world.report.model_producer_ambiguous == 1
+    assert world.report.model_versions_without_producer == 0
+
+
+@dataclass
+class JoinedRuns:
+    source: VertexAISource
+    edges: Dict[Tuple[str, str], List[str]]
+
+    def inputs(self, run: HeldTaskRun) -> List[str]:
+        return self.edges.get((run.run_urn, "inputEdges"), [])
+
+    def outputs(self, run: HeldTaskRun) -> List[str]:
+        return self.edges.get((run.run_urn, "outputEdges"), [])
+
+
+def _join_held(
+    versions: Iterable[WrittenVersion],
+    held: Iterable[HeldTaskRun],
+    runs: Iterable[PipelineRunRecord] = (),
+) -> JoinedRuns:
+    """Joins held runs as the region loop does: the producers the model step picks,
+    then the aspects of the held runs."""
+    source = _links_source()
+    tracker = source.model_usage_tracker
+    written = list(versions)
+    _record(tracker, written, held, runs)
+    for version in written:
+        pick = tracker.pick_producer(version)
+        if pick.producer_urn is not None:
+            tracker.scope.producers[version.urn] = pick.producer_urn
+    edges: Dict[Tuple[str, str], List[str]] = {}
+    for wu in source.pipeline_extractor.gen_held_task_run_aspects(
+        tracker.scope, write=True, datasets_lost_for_now=False
+    ):
+        aspect = getattr(wu.metadata, "aspect", None)
+        for edge_field in ("inputEdges", "outputEdges"):
+            for edge in getattr(aspect, edge_field, None) or []:
+                edges.setdefault((wu.get_urn(), edge_field), []).append(
+                    edge.destinationUrn
+                )
+    return JoinedRuns(source=source, edges=edges)
+
+
+def test_untyped_output_created_in_step_run_is_producer(tmp_path: Path) -> None:
+    version = _version_urn("1")
+    world = _run_links_world(
+        tmp_path,
+        {"include_training_jobs": False},
+        edit_run=lambda run: _leaf(
+            run, "sdk-train", outputs=[f"{MODELS}@1"], window=VERSION_WINDOW
+        ),
+    )
+
+    step = _task_run("sdk-train")
+    assert _outputs(world, step) == [version]
+    trained_by = _training_jobs(world, version)
+    assert trained_by == [[step]]
+    assert world.report.model_links_producer_task_run == 2
+
+
+def test_untyped_output_created_before_step_is_use(
+    base: LinksWorld, tmp_path: Path
+) -> None:
+    world = _run_links_world(
+        tmp_path,
+        edit_run=lambda run: _leaf(run, "reader", outputs=[f"{MODELS}@1"]),
+    )
+
+    step = _task_run("reader")
+    assert _inputs(world, step) == [_version_urn("1")]
+    assert not _outputs(world, step)
+    assert world.report.model_links_user == base.report.model_links_user + 1
+    assert world.report.model_refs_untyped_output_unresolved == 0
+
+
+@pytest.mark.parametrize(
+    "create_millis,window",
+    [
+        pytest.param(None, (0, 2_000_000), id="no_create_time"),
+        pytest.param(VERSION_CREATED, (None, 2_000_000), id="no_step_start"),
+        pytest.param(
+            VERSION_CREATED + 10, (0, VERSION_CREATED), id="created_after_end"
+        ),
+    ],
+)
+def test_untyped_output_unresolved_is_counted(
+    create_millis: Optional[int], window: Tuple[Optional[int], int]
+) -> None:
+    version = _version("1", create_millis=create_millis)
+    step = _held("step", f"{MODELS}@1", window=window, typed=False)
+
+    joined = _join_held([version], [step])
+
+    assert not joined.inputs(step) and not joined.outputs(step)
+    assert joined.source.report.model_refs_untyped_output_unresolved == 1
+    assert joined.source.report.model_links_user == 0
+    assert joined.source.report.model_links_producer_task_run == 0
+
+
+def test_versionless_reference_counts_by_the_side_it_is_on() -> None:
+    uri = f"{MODELS}@nope"
+    version = _version("1")
+    output = _held("writer", uri, typed=False)
+    reader = _held("reader", uri, typed=False, role=RefRole.INPUT)
+
+    written = _join_held([version], [output]).source.report
+    assert written.model_refs_untyped_output_unresolved == 1
+    assert written.model_refs_alias_not_held == 0
+
+    read = _join_held([version], [reader]).source.report
+    assert read.model_refs_alias_not_held == 1
+    assert read.model_refs_untyped_output_unresolved == 0
+
+
+def test_untyped_output_label_naming_other_run_vetoes_producer() -> None:
+    other_run = f"urn:li:dataProcessInstance:{PROJECT}.pipeline_run.other-pipe"
+    version = _version("1", billing_id="999")
+    step = _held("step", f"{MODELS}@1", typed=False)
+    records = [
+        _run_record(),
+        PipelineRunRecord(run_urn=other_run, billing_id="999"),
+    ]
+
+    joined = _join_held([version], [step], records)
+
+    pick = joined.source.model_usage_tracker.pick_producer(version)
+    assert pick.producer_urn == other_run
+    assert not joined.outputs(step)
+    assert joined.source.report.model_refs_untyped_output_unresolved == 1
+
+
+def test_typed_output_wins_over_untyped_for_same_version() -> None:
+    version = _version("2", billing_id=BILLING_ID)
+    typed = _held(
+        "model-upload", f"{MODELS}@2", window=(VERSION_CREATED + 1, 3_000_000)
+    )
+    untyped = _held("sdk-step", f"{MODELS}@2", typed=False)
+
+    labelled = _join_held([version], [typed, untyped], [_run_record()])
+    assert labelled.outputs(typed) == [version.urn]
+    assert not labelled.outputs(untyped)
+    assert labelled.source.report.model_refs_untyped_output_unresolved == 1
+
+    # Without a label, a typed output that passes the time check still wins.
+    timed_typed = _held("model-upload", f"{MODELS}@2")
+    unlabelled = _join_held([_version("2")], [timed_typed, untyped])
+    assert unlabelled.outputs(timed_typed) == [version.urn]
+    assert not unlabelled.outputs(untyped)
+
+
+def _edit_nested_untyped_output(run: Dict[str, Any]) -> None:
+    root_tasks = run["pipelineSpec"]["root"]["dag"]["tasks"]
+    root_tasks["exit-handler-1"] = _step_spec("exit-handler-1")
+    run["pipelineSpec"]["components"]["comp-exit-handler-1"] = {
+        "dag": {"tasks": {"nested-writer": _step_spec("nested-writer")}}
+    }
+    wrapper = _detail(
+        run,
+        "exit-handler-1",
+        execution={"schemaTitle": DAG_EXECUTION, "state": 3},
+    )
+    _detail(
+        run,
+        "nested-writer",
+        parent_id=wrapper,
+        unique_name="exit-handler-1.nested-writer",
+        outputs=[f"{MODELS}@3"],
+        window=AFTER_END_WINDOW,
+    )
+
+
+def test_nested_step_untyped_output_counts_without_link(tmp_path: Path) -> None:
+    world = _run_links_world(tmp_path, edit_run=_edit_nested_untyped_output)
+
+    nested = _task_run("exit-handler-1.nested-writer")
+    assert len(_indexes(world, nested, INPUT_ASPECT)) == 1
+    assert not _inputs(world, nested) and not _outputs(world, nested)
+    assert world.report.model_refs_untyped_output_unresolved == 1
+
+
+def test_pipeline_run_no_longer_fallback_gets_empty_output(tmp_path: Path) -> None:
+    # Version 3 now has a task-run producer, so the labelled run is nobody's fallback.
+    world = _run_links_world(
+        tmp_path,
+        edit_run=lambda run: _leaf(
+            run, "upload-3", typed_outputs=[f"{MODELS}@3"], window=VERSION_WINDOW
+        ),
+    )
+
+    written = _indexes(world, PIPELINE_RUN, OUTPUT_ASPECT)
+    assert len(written) == 1
+    assert world.mcps[written[0]]["aspect"]["json"].get("outputEdges", []) == []
+    assert _outputs(world, _task_run("upload-3")) == [_version_urn("3")]
+    assert world.report.model_links_producer_pipeline_run == 0
+
+
+def test_unread_pipeline_run_gets_no_output_write(tmp_path: Path) -> None:
+    def relabel(run: Dict[str, Any]) -> None:
+        run["labels"] = {"vertex-ai-pipelines-run-billing-id": "1000000000000000999"}
+
+    world = _run_links_world(tmp_path, edit_run=relabel)
+
+    assert _indexes(world, PIPELINE_RUN, "dataProcessInstanceProperties")
+    assert not _indexes(world, PIPELINE_RUN, OUTPUT_ASPECT)
+    assert world.report.model_producer_run_not_read == 2
+
+
+def test_pipeline_run_output_kept_when_scope_kept_a_model(tmp_path: Path) -> None:
+    # A kept model's versions are not read, so the labelled run may still have
+    # produced one of them; its stored output edge to that version must survive.
+    kept = gen_mock_model(2)
+    assert isinstance(kept, MagicMock)
+    kept.name = "4343"
+    kept.resource_name = "projects/123456789012/locations/us-central1/models/4343"
+    kept.versioning_registry.client.list_model_versions.side_effect = _throttled()
+    list_models = VertexAIModelExtractor._list_models
+
+    # Listed after model 4242, so the stop on its versions keeps only this model.
+    def with_kept_model(extractor: VertexAIModelExtractor) -> List[Any]:
+        return [*list_models(extractor), kept]
+
+    with patch.object(VertexAIModelExtractor, "_list_models", new=with_kept_model):
+        world = _run_links_world(tmp_path, allow_failures=True)
+
+    assert not [
+        mcp
+        for mcp in world.mcps
+        if "4343" in mcp["entityUrn"] and mcp["aspectName"] == "mlModelProperties"
+    ]
+    assert not _indexes(world, PIPELINE_RUN, OUTPUT_ASPECT)
+    assert _outputs(world, UPLOAD_RUN) == [_version_urn("2")]
+    assert _training_jobs(world, _version_urn("3")) == [[PIPELINE_RUN]]
+    # Counted by the model step, so it holds although no pipeline run output is written.
+    assert world.report.model_links_producer_pipeline_run == 1
+
+
+OTHER_WRITER = (
+    f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run."
+    "other-pipe-20261201100000_other-writer"
+)
+
+
+def _other_run(typed_output: str = f"{MODELS}@2") -> Dict[str, Any]:
+    run = _root_only_run()
+    run["name"] = run["name"].replace("links-pipe", "other-pipe")
+    run["displayName"] = "other-pipe"
+    run["labels"] = {"vertex-ai-pipelines-run-billing-id": "1000000000000000200"}
+    (root,) = run["jobDetail"]["taskDetails"]
+    root["taskName"] = root["taskUniqueName"] = "other-pipe-20261201100000"
+    _leaf(run, "other-writer", typed_outputs=[typed_output])
+    return run
+
+
+def test_label_scopes_typed_wins_to_labelled_run(tmp_path: Path) -> None:
+    def untyped_upload(run: Dict[str, Any]) -> None:
+        _into_version_window(run, "model-upload")
+        _set_output_schema(run, "model-upload", "system.Model")
+
+    world = _run_links_world(
+        tmp_path, edit_run=untyped_upload, extra_runs=[_other_run()]
+    )
+
+    version = _version_urn("2")
+    trained_by = _training_jobs(world, version)
+    assert trained_by == [[UPLOAD_RUN]]
+    assert _outputs(world, UPLOAD_RUN) == [version]
+    assert _inputs(world, OTHER_WRITER) == [version]
+    assert not _outputs(world, OTHER_WRITER)
+
+
+def test_unlabelled_untyped_maker_beats_typed_pass_through_failing_time_check(
+    tmp_path: Path,
+) -> None:
+    # Version 1 carries no label; the later run's typed output only passes it on.
+    world = _run_links_world(
+        tmp_path,
+        {"include_training_jobs": False},
+        edit_run=lambda run: _leaf(
+            run, "sdk-train", outputs=[f"{MODELS}@1"], window=VERSION_WINDOW
+        ),
+        extra_runs=[_other_run(typed_output=f"{MODELS}@1")],
+    )
+
+    version = _version_urn("1")
+    maker = _task_run("sdk-train")
+    assert _training_jobs(world, version) == [[maker]]
+    assert _outputs(world, maker) == [version]
+    assert _inputs(world, OTHER_WRITER) == [version]
+    assert not _outputs(world, OTHER_WRITER)
+
+
+def test_duplicate_listing_with_an_unlabelled_version_keeps_one_producer(
+    tmp_path: Path,
+) -> None:
+    run = json.loads((PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text())
+    _leaf(run, "sdk-train", typed_outputs=[f"{MODELS}@1"], window=VERSION_WINDOW)
+
+    world = _run_links_world(
+        tmp_path,
+        {"include_training_jobs": False},
+        edit_run=lambda base: base.update(run),
+        extra_runs=[run],
+    )
+
+    maker = _task_run("sdk-train")
+    assert _training_jobs(world, _version_urn("1")) == [[maker]]
+    assert _outputs(world, maker) == [_version_urn("1")]
+    assert world.report.model_producer_ambiguous == 0
+
+
+UPLOAD_PIPE_A = "upload-pipe-20261211222550"
+UPLOAD_PIPE_B = "upload-pipe-20261211223200"
+REUSE_PIPE = "reuse-pipe-20261211224000"
+UPLOAD_A = f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.{UPLOAD_PIPE_A}_model-upload"
+IMPORTER_A = (
+    f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.{UPLOAD_PIPE_A}_importer"
+)
+UPLOAD_B = f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.{UPLOAD_PIPE_B}_model-upload"
+REUSE = f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.{REUSE_PIPE}_reuse"
+
+
+def _model_inputs(world: LinksWorld, urn: str) -> List[str]:
+    return [u for u in _inputs(world, urn) if u.startswith("urn:li:mlModel:")]
+
+
+def _alias_moved_by_uploads(versions: List[Any]) -> None:
+    # Version 1 predates the first upload run; each upload made its version and took
+    # `default`, so version 3 holds it now.
+    created = {"1": "22:00:00", "2": "22:27:00", "3": "22:33:00"}
+    labels = {"2": "1000000000000000200", "3": "1000000000000000300"}
+    for proto in versions:
+        proto.version_create_time = datetime.fromisoformat(
+            f"2026-12-11T{created[proto.version_id]}+00:00"
+        )
+        proto.version_aliases = ["default"] if proto.version_id == "3" else []
+        proto.labels = (
+            {"vertex-ai-pipelines-run-billing-id": labels[proto.version_id]}
+            if proto.version_id in labels
+            else {}
+        )
+
+
+def _root_only_run() -> Dict[str, Any]:
+    run = json.loads((PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text())
+    run["jobDetail"]["taskDetails"] = [
+        d for d in run["jobDetail"]["taskDetails"] if d["parentTaskId"] == "0"
+    ]
+    run["pipelineSpec"]["root"]["dag"]["tasks"] = {}
+    return run
+
+
+def _reuse_run() -> Dict[str, Any]:
+    """A run that starts after version 3 was made, with one step that reads the bare model."""
+    run = _root_only_run()
+    run["name"] = run["name"].replace("links-pipe-20261201100000", REUSE_PIPE)
+    (root,) = run["jobDetail"]["taskDetails"]
+    root["taskName"] = root["taskUniqueName"] = REUSE_PIPE
+    _leaf(
+        run,
+        "reuse",
+        parent_id=root["taskId"],
+        inputs=[MODELS],
+        window=("2026-12-11T22:40:00Z", "2026-12-11T22:41:00Z"),
+    )
+    return run
+
+
+@pytest.fixture(scope="module")
+def upload_runs(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(
+        tmp_path_factory.mktemp("upload_runs"),
+        edit_run=lambda base: base.update(_root_only_run()),
+        extra_runs=[
+            json.loads(
+                (PIPELINE_TASKS_FIXTURE_DIR / f"model_upload_run_{k}.json").read_text()
+            )
+            for k in ("a", "b")
+        ]
+        + [_reuse_run()],
+        edit_versions=_alias_moved_by_uploads,
+    )
+
+
+def test_upload_step_parent_resolving_to_its_own_version_is_not_linked(
+    upload_runs: LinksWorld,
+) -> None:
+    version = _version_urn("3")
+
+    assert version not in _inputs(upload_runs, UPLOAD_B)
+    assert _outputs(upload_runs, UPLOAD_B) == [version]
+    assert _training_jobs(upload_runs, version) == [[UPLOAD_B]]
+    # The parent model of both upload steps and the importer that reads it, in each run.
+    assert upload_runs.report.model_refs_alias_newer_than_step == 4
+
+
+def test_older_step_does_not_link_a_version_made_after_it_started(
+    upload_runs: LinksWorld,
+) -> None:
+    for step in (IMPORTER_A, UPLOAD_A):
+        assert _indexes(upload_runs, step, INPUT_ASPECT)
+        assert _model_inputs(upload_runs, step) == []
+    assert _outputs(upload_runs, UPLOAD_A) == [_version_urn("2")]
+
+
+def test_step_started_after_the_alias_holder_was_made_links_it(
+    upload_runs: LinksWorld,
+) -> None:
+    assert _inputs(upload_runs, REUSE) == [_version_urn("3")]
+
+
+# The offline model's versions are created at 16:00:00 on 21 March 2022.
+BEFORE_VERSIONS = ("2022-03-21T15:58:00Z", "2022-03-21T15:59:30Z")
+AT_VERSIONS = ("2022-03-21T16:00:00Z", "2022-03-21T16:00:30Z")
+
+
+def _edit_alias_uses(run: Dict[str, Any]) -> None:
+    _leaf(run, "alias-boundary", inputs=[MODELS], window=AT_VERSIONS)
+    _leaf(run, "alias-newer", inputs=[f"{MODELS}@champion"], window=BEFORE_VERSIONS)
+    _leaf(
+        run,
+        "alias-newer-typed-output",
+        typed_outputs=[f"{MODELS}@champion"],
+        window=BEFORE_VERSIONS,
+    )
+    _leaf(run, "alias-older", inputs=[f"{MODELS}@champion"])
+
+
+@pytest.fixture(scope="module")
+def alias_uses(tmp_path_factory: pytest.TempPathFactory) -> LinksWorld:
+    return _run_links_world(
+        tmp_path_factory.mktemp("alias_uses"), edit_run=_edit_alias_uses
+    )
+
+
+@pytest.mark.parametrize(
+    ("step", "linked"),
+    [
+        pytest.param("alias-boundary", [], id="created_exactly_when_the_step_started"),
+        pytest.param("alias-newer", [], id="named_alias_with_a_newer_holder"),
+        pytest.param(
+            "alias-newer-typed-output", [], id="typed_output_not_the_producer"
+        ),
+        pytest.param(
+            "alias-older", [_version_urn("2")], id="named_alias_with_an_older_holder"
+        ),
+    ],
+)
+def test_alias_use_links_only_a_version_made_before_the_step_started(
+    alias_uses: LinksWorld, step: str, linked: List[str]
+) -> None:
+    run = _task_run(step)
+
+    assert _indexes(alias_uses, run, INPUT_ASPECT)
+    assert _model_inputs(alias_uses, run) == linked
+    assert not [u for u in _outputs(alias_uses, run) if u.startswith("urn:li:mlModel:")]
+
+
+def test_alias_uses_that_link_nothing_are_counted(alias_uses: LinksWorld) -> None:
+    # The boundary step, the newer named alias and the typed output.
+    assert alias_uses.report.model_refs_alias_newer_than_step == 3
+
+
+@pytest.mark.parametrize(
+    ("create_millis", "window"),
+    [
+        pytest.param(None, (0, 2_000_000), id="version_without_a_create_time"),
+        pytest.param(
+            VERSION_CREATED, (None, 2_000_000), id="step_without_a_start_time"
+        ),
+    ],
+)
+def test_alias_use_with_a_time_missing_links_nothing(
+    create_millis: Optional[int], window: Tuple[Optional[int], Optional[int]]
+) -> None:
+    use = _held("use", MODELS, window=window, typed=False, role=RefRole.INPUT)
+
+    joined = _join_held(
+        [_version("1", ("default",), create_millis=create_millis)], [use]
+    )
+
+    assert joined.inputs(use) == []
+    assert joined.source.report.model_refs_alias_newer_than_step == 1

@@ -657,6 +657,17 @@ This applies only when `include_pipelines` is on (the default).
 
 **Action:** none.
 
+### Vertex AI pipeline task runs link to the model versions they make and use
+
+This applies only when `include_pipelines` is on (the default). The model links also need the models of the project to be ingested.
+
+One exception applies whatever `include_pipelines` says: when an AutoML job config cannot be parsed, the project's Vertex AI datasets are kept for that run.
+
+- A pipeline task run now links to the model versions it produced and the model versions it used. A version shows the task run that produced it as its source run, unless an AutoML training job already names it as its output: that job stays its source run, and the producing step still lists the version as an output. A reference by alias, `default` or no version counts as a use only when the version it resolves to was created before the step started. Links to a Vertex AI dataset are made only for datasets the same ingestion wrote. A model or dataset in another project or region is not linked.
+- The model-side "used by" links (`downstreamJobs`) that earlier versions wrote from pipelines are removed. They named task runs that were never written, and a producer was listed as a user. A model version or model group loses them the next time the ingestion writes it.
+
+**Action:** none. Expect new links on pipeline task runs and model versions. Read the model links of a task run from its lineage, not from the "used by" list of a model version or model group.
+
 ### Hard delete also removes the assertions that check a deleted dataset
 
 Hard-deleting a dataset or data job now also hard-deletes the assertions that check only it, with

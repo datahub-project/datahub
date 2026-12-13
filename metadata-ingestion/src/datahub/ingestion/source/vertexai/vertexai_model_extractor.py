@@ -5,7 +5,7 @@ from dataclasses import replace
 from functools import partial
 from numbers import Real
 from operator import attrgetter
-from typing import Callable, Dict, Iterable, List, Optional, Union
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from google.cloud.aiplatform import Endpoint, ModelEvaluation
 from google.cloud.aiplatform.models import Model, VersionInfo
@@ -25,6 +25,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     CREATE_TIME_FIELD,
     EVALUATIONS_KEPT_PROJECT_WIDE,
     ORDER_BY_UPDATE_TIME_DESC,
+    PIPELINE_BILLING_LABEL,
     VERSION_SORT_ID_PADDING,
     DetailCalls,
     MLModelType,
@@ -39,7 +40,9 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ModelGroupKey,
     ModelMetadata,
     ModelUsageTracker,
+    WrittenVersion,
     YieldCommonAspectsProtocol,
+    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import (
@@ -120,11 +123,14 @@ class VertexAIModelExtractor:
 
         self.endpoints: Optional[Dict[str, List[Endpoint]]] = None
         self._models_cache: Optional[List[Model]] = None
+        # The version listing keeps the billing-id label, which VersionInfo has no field for.
+        self._billing_ids: Dict[Tuple[str, str], str] = {}
 
     def reset_regional_caches(self) -> None:
         """Clear the cached models and endpoints, which are region-specific."""
         self._models_cache = None
         self.endpoints = None
+        self._billing_ids = {}
 
     def _list_versions(self, model: Model) -> List[VersionInfo]:
         registry = model.versioning_registry
@@ -132,18 +138,24 @@ class VertexAIModelExtractor:
         pager = rate_limited_paged_call(
             registry.client.list_model_versions, request, self.rate_limiter
         )
-        return [
-            VersionInfo(
-                version_id=m.version_id,
-                version_create_time=m.version_create_time,
-                version_update_time=m.version_update_time,
-                model_display_name=m.display_name,
-                model_resource_name=model.resource_name,
-                version_aliases=m.version_aliases,
-                version_description=m.version_description,
+        versions: List[VersionInfo] = []
+        for m in pager:
+            if isinstance(m.labels, Mapping) and m.labels.get(PIPELINE_BILLING_LABEL):
+                self._billing_ids[(model.name, m.version_id)] = m.labels[
+                    PIPELINE_BILLING_LABEL
+                ]
+            versions.append(
+                VersionInfo(
+                    version_id=m.version_id,
+                    version_create_time=m.version_create_time,
+                    version_update_time=m.version_update_time,
+                    model_display_name=m.display_name,
+                    model_resource_name=model.resource_name,
+                    version_aliases=m.version_aliases,
+                    version_description=m.version_description,
+                )
             )
-            for m in pager
-        ]
+        return versions
 
     def _read_versions(self, model: Model) -> DetailResult[List[VersionInfo]]:
         return self._read_detail(
@@ -161,7 +173,7 @@ class VertexAIModelExtractor:
             )
         return self._models_cache
 
-    def _keep_model(self, model: Model) -> None:
+    def _keep_model(self, model: Model, *, lost_for_good: bool) -> None:
         """Keeps a model's earlier versions, its group and the deployments that
         serve it, and bars lineage-only writes for them: a model group and a
         model version are replaced in full."""
@@ -174,6 +186,18 @@ class VertexAIModelExtractor:
         for deployment_urn in self._build_endpoint_urns(self._search_endpoint(model)):
             self._carry.keep_urn(deployment_urn)
         self.model_usage_tracker.skip_pending_lineage_of_model(model_name, group_urn)
+        scope = self.model_usage_tracker.scope
+        # A model listed twice keeps its first outcome if that was a write or a keep
+        # for now, so a later refusal cannot make it lost.
+        settled = model.name in scope.written_model_ids or (
+            model.name in scope.kept_model_ids
+            and model.name not in scope.lost_model_ids
+        )
+        scope.kept_model_ids.add(model.name)
+        if lost_for_good and not settled:
+            scope.lost_model_ids.add(model.name)
+        else:
+            scope.lost_model_ids.discard(model.name)
 
     def get_model_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("Fetching Models from Vertex AI")
@@ -186,6 +210,9 @@ class VertexAIModelExtractor:
         registered_models = self._list_models()
         total_versions = 0
         for model_idx, model in enumerate(registered_models, start=1):
+            self.model_usage_tracker.learn_project_number(
+                project_number_from_resource_name(model.resource_name)
+            )
             if last_checkpoint_millis:
                 model_update_millis = int(model.update_time.timestamp() * 1000)
                 if model_update_millis <= last_checkpoint_millis:
@@ -232,11 +259,14 @@ class VertexAIModelExtractor:
         """The model's versions, or None when its stored versions and group stay
         as they were: without the versions, or the deployments each version
         lists, they cannot be written."""
+        lost_for_good = False
         if self._stopped.any_transient(self._get_scope(), _MODEL_KEEP_CALLS):
             self.report.report_item_kept_after_stop()
             versions = None
         else:
-            versions = self._read_versions(model).value
+            read = self._read_versions(model)
+            versions = read.value
+            lost_for_good = read.lost_for_good
             if versions:
                 self._load_endpoints()
         # A throttled endpoint stops the rest, so the deployments are partial.
@@ -246,7 +276,7 @@ class VertexAIModelExtractor:
                 self._get_scope(), [DetailCalls.ENDPOINT_LIST]
             )
         ):
-            self._keep_model(model)
+            self._keep_model(model, lost_for_good=lost_for_good)
             return None
         return versions
 
@@ -710,11 +740,6 @@ class VertexAIModelExtractor:
             model_version, model_name=model_name
         )
 
-        if model.resource_name:
-            self.model_usage_tracker.resolve_and_track_resource(
-                model.resource_name, model_urn, model_group_urn
-            )
-
         if not training_job_urn:
             training_job_urn = self.model_usage_tracker.get_model_training_job(
                 model_urn
@@ -733,6 +758,10 @@ class VertexAIModelExtractor:
             self.model_usage_tracker.track_model_group_training_job(
                 model_group_urn, kept_job_urn
             )
+
+        training_job_urn = self._link_producer(
+            model, model_version, model_urn, training_job_urn
+        )
 
         yield self._create_ml_model_properties_aspect(
             model,
@@ -768,6 +797,56 @@ class VertexAIModelExtractor:
             yield self._create_training_data_aspect(model_urn, training_data_urns)
 
         self.model_usage_tracker.mark_emitted(model_urn)
+
+    def _link_producer(
+        self,
+        model: Model,
+        model_version: VersionInfo,
+        model_urn: str,
+        training_job_urn: Optional[str],
+    ) -> Optional[str]:
+        """Records the written version and the pipeline step or run that made it.
+
+        The model group is left alone: a daily pipeline would add an entry a day to it.
+        """
+        tracker = self.model_usage_tracker
+        version_id = str(model_version.version_id)
+        create_time = model_version.version_create_time
+        version = WrittenVersion(
+            urn=model_urn,
+            model_id=model.name,
+            version_id=version_id,
+            aliases=tuple(model_version.version_aliases or ()),
+            billing_id=self._billing_ids.get((model.name, version_id)),
+            create_millis=datetime_to_ts_millis(create_time) if create_time else None,
+        )
+        tracker.record_written_version(version)
+        if not self.config.include_pipelines:
+            return training_job_urn
+        pick = tracker.pick_producer(version)
+        if pick.producer_urn is not None:
+            pipeline_run = tracker.scope.pipeline_runs.get(version.billing_id or "")
+            if (
+                pipeline_run is not None
+                and pipeline_run.run_urn == pick.producer_urn
+                and tracker.scope.producers.get(model_urn) != pick.producer_urn
+            ):
+                self.report.report_model_links_producer_pipeline_run()
+            # Recorded even when an AutoML job stays the producer: the step still
+            # gets the version as an output.
+            tracker.scope.producers[model_urn] = pick.producer_urn
+            tracker.skip_pending_lineage([model_urn])
+            # Never tracked as a training job: that map is shared by every region,
+            # and a later write of this version would read it back as its own.
+            return training_job_urn or pick.producer_urn
+        elif training_job_urn is None:
+            if pick.reason == "run_not_read":
+                self.report.report_model_producer_run_not_read()
+            elif pick.reason == "ambiguous":
+                self.report.report_model_producer_ambiguous()
+            else:
+                self.report.report_model_versions_without_producer()
+        return training_job_urn
 
     def _get_version_set_urn(self, model: Model) -> VersionSetUrn:
         # Include project_id via format_model_name so models with the same numeric ID

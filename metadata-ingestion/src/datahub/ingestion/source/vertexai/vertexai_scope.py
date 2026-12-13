@@ -67,7 +67,6 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     UNSCOPED_KEPT_TITLE,
     UNSCOPED_REMOVED,
     UNSCOPED_REMOVED_TITLE,
-    DetailCalls,
     ResourceCategory,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
@@ -217,6 +216,8 @@ class StoppedScopes:
         self._worked: Set[Scope] = set()
         self._refusals: Dict[Scope, int] = {}
         self._first_losses: Dict[Scope, Tuple[ErrorKind, Optional[Exception]]] = {}
+        # A Google loss recorded first must not hide an error of ours on the same read.
+        self._bugs: Dict[Scope, Exception] = {}
         self._lock = threading.Lock()
         self._rate_limit_enabled = rate_limit_enabled
 
@@ -237,6 +238,8 @@ class StoppedScopes:
             traceback.clear_frames(exc.__traceback__)
         with self._lock:
             self._first_losses.setdefault(scope, (kind, exc))
+            if exc is not None and not is_google_error(exc):
+                self._bugs.setdefault(scope, exc)
 
     def refused(self, scope: Scope, exc: Exception) -> None:
         self.lost(scope, ErrorKind.REFUSED, exc)
@@ -255,6 +258,12 @@ class StoppedScopes:
     def stop_error(self, scope: Scope) -> Optional[Exception]:
         stop = self._stopped.get(scope)
         return stop[1] if stop else None
+
+    def lost_to_bug(self, scope: Scope) -> Optional[Exception]:
+        """The first error that is not Google's lost in the read, even when a
+        Google loss of the read was recorded before it."""
+        with self._lock:
+            return self._bugs.get(scope)
 
     def lost_in(
         self, project: str
@@ -304,6 +313,9 @@ def with_switch(context: str, switch: Optional[str]) -> str:
 class DetailResult(Generic[T]):
     value: Optional[T]
     keep_previous: bool
+    # No value because Google answers the same way on every run: a refusal, or
+    # another lasting error of its, here or in the stop that skipped the read.
+    lost_for_good: bool = False
 
 
 def _warn_item_lasting(
@@ -627,7 +639,14 @@ class DetailReader:
             # A call on a whole list, with no item, is not an item kept.
             if keep_previous and item is not None:
                 self.report.report_item_kept_after_stop()
-            return DetailResult(value=None, keep_previous=keep_previous)
+            stop_error = self.stopped.stop_error(stop_scope)
+            return DetailResult(
+                value=None,
+                keep_previous=keep_previous,
+                lost_for_good=not keep_previous
+                and stop_error is not None
+                and is_google_error(stop_error),
+            )
         try:
             value = read()
         except Exception as e:
@@ -643,8 +662,6 @@ class DetailReader:
                     context=context,
                     exc=e,
                 )
-                if call_kind == DetailCalls.PIPELINE_LOOKUP:
-                    self.report.report_pipeline_links_elsewhere(context)
                 return DetailResult(value=None, keep_previous=True)
             if kind is ErrorKind.REFUSED:
                 self.stopped.refused(stop_scope, e)
@@ -657,7 +674,9 @@ class DetailReader:
             else:
                 _warn_item_lasting(self.report, context, e)
                 self.stopped.lost(stop_scope, kind, e)
-            return DetailResult(value=None, keep_previous=False)
+            return DetailResult(
+                value=None, keep_previous=False, lost_for_good=is_google_error(e)
+            )
         self.stopped.worked(stop_scope)
         return DetailResult(value=value, keep_previous=False)
 

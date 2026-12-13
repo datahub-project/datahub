@@ -41,6 +41,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     TrainingJobMetadata,
     TrainingJobURNsAndEdges,
     YieldCommonAspectsProtocol,
+    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_result_type_utils import (
@@ -326,6 +327,7 @@ class VertexAITrainingExtractor:
         )
         if dataset_id:
             self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset_id))
+            self.model_usage_tracker.scope.kept_dataset_ids.add(dataset_id)
         self._track_listed_output_model(job, job_config, dataset_id)
 
     def _track_listed_output_model(
@@ -650,6 +652,11 @@ class VertexAITrainingExtractor:
 
         if ds:
             dataset_urn = self.urn_builder.make_dataset_urn(ds.name)
+            # A task artifact may name the project by its number, which the model
+            # step learns only when it lists a model.
+            self.model_usage_tracker.learn_project_number(
+                project_number_from_resource_name(ds.resource_name)
+            )
 
             dataset_props = DatasetPropertiesClass(
                 name=ds.display_name,
@@ -671,6 +678,9 @@ class VertexAITrainingExtractor:
                 entityUrn=dataset_urn,
                 aspect=dataset_props,
             ).as_workunit()
+            # Marked once its properties are built, so a task run links only to a
+            # dataset this run writes.
+            self.model_usage_tracker.scope.written_dataset_ids.add(ds.name)
 
             yield from self._yield_common_aspects(
                 entity_urn=dataset_urn,
@@ -703,7 +713,7 @@ class VertexAITrainingExtractor:
             scope = self._get_scope()
             self.report.warning(
                 title="AutoML job config could not be parsed",
-                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them.",
+                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them. The project's Vertex AI datasets are kept for this run.",
                 context=scope_context(replace(scope, item=job.name), e),
                 exc=e,
             )
@@ -712,6 +722,9 @@ class VertexAITrainingExtractor:
                 ErrorKind.ITEM_LASTING,
                 e,
             )
+            # Which dataset the job names is unknown, and the datasets of the run
+            # are no longer all the project's, so none may be removed as stale.
+            self._carry.keep_kind(scope.project, [ResourceKinds.DATASET])
             return None
 
     def _look_up_output_model(

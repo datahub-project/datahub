@@ -16,7 +16,7 @@ from typing import (
     Tuple,
     Union,
 )
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from google.api_core.exceptions import (
@@ -47,8 +47,14 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    ArtifactRefKind,
     AutoMLJobConfig,
+    HeldTaskRun,
     ModelToUpload,
+    ModelUsageTracker,
+    PipelineRunRecord,
+    RefRole,
+    StepKind,
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
     VertexAIPipelineExtractor,
@@ -68,6 +74,7 @@ from datahub.utilities.time import datetime_to_ts_millis
 from tests.integration.vertexai.mock_vertexai import (
     PIPELINE_TASKS_FIXTURE_DIR,
     gen_custom_job_from_fixture,
+    gen_mock_task_detail,
     gen_mock_training_automl_job,
     gen_pipeline_job_from_fixture,
     run_pipeline_fixtures,
@@ -79,6 +86,8 @@ CACHE1 = "demo-cache-20261123155235"
 FAIL = "demo-failure-20261123155239"
 CANCEL = "demo-cancel-20261123155241"
 CACHE2 = "demo-cache-20261123160226"
+LINKS = "links-pipe-20261201100000"
+LINKS_BILLING_ID = "1000000000000000100"
 EXTRACTOR = "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor"
 
 WorldAspects = Dict[str, Dict[str, List[Dict[str, Any]]]]
@@ -2304,3 +2313,163 @@ def test_task_lineage_skips_runs_with_lost_details() -> None:
         world = run_world(["loop_run"])
     assert datajob_urns(world, "loop-pipe")
     assert not lineage_patches(world)
+
+
+def run_world_with_held_runs(
+    fixtures: Sequence[Fixture],
+) -> Tuple[WorldAspects, List[HeldTaskRun]]:
+    held: List[HeldTaskRun] = []
+    with patch.object(
+        ModelUsageTracker,
+        "hold_task_run",
+        autospec=True,
+        side_effect=lambda _tracker, held_run: held.append(held_run),
+    ):
+        world = run_world(fixtures)
+    return world, held
+
+
+def held_run_of(held: List[HeldTaskRun], run_urn: str) -> HeldTaskRun:
+    (held_run,) = [h for h in held if h.run_urn == run_urn]
+    return held_run
+
+
+def test_leaf_step_input_collects_a_use_reference_with_the_written_run_urn() -> None:
+    _, held = run_world_with_held_runs(["model_links_run"])
+
+    held_run = held_run_of(held, run(f"{LINKS}_use-model"))
+
+    assert held_run.pipeline_run_urn == pipeline_run(LINKS)
+    (task_ref,) = held_run.refs
+    assert task_ref.role == RefRole.INPUT
+    assert task_ref.ref.kind == ArtifactRefKind.MODEL
+    assert task_ref.ref.model is not None
+    assert task_ref.ref.model.alias == "champion"
+    assert not task_ref.typed_model_output
+
+
+def test_importer_output_is_recorded_as_a_use_never_a_producer_candidate() -> None:
+    _, held = run_world_with_held_runs(["model_links_run"])
+
+    importer = held_run_of(held, run(f"{LINKS}_importer"))
+    upload = held_run_of(held, run(f"{LINKS}_model-upload"))
+
+    (importer_ref,) = importer.refs
+    assert importer_ref.role == RefRole.INPUT
+    assert importer_ref.ref.kind == ArtifactRefKind.MODEL
+    assert importer_ref.typed_model_output is False
+    (upload_ref,) = [r for r in upload.refs if r.role == RefRole.OUTPUT]
+    assert upload_ref.typed_model_output is True
+
+
+def test_sdk_upload_output_string_records_no_reference() -> None:
+    data = load_fixture("nested_run")
+    sdk_upload = next(d for d in _task_details(data) if d["taskName"] == "sdk-upload")
+    sdk_upload["execution"]["metadata"] = {
+        "output:Output": "projects/123456789012/locations/us-central1/models/4242@3"
+    }
+
+    _, held = run_world_with_held_runs([data])
+
+    assert run(f"{NESTED}_exit-handler-1.sdk-upload") not in [h.run_urn for h in held]
+
+
+def test_task_run_with_model_reference_is_held_not_written_in_phase_one() -> None:
+    world, held = run_world_with_held_runs(["model_links_run"])
+
+    for step in ("model-upload", "use-model", "train"):
+        urn = run(f"{LINKS}_{step}")
+        assert [h.run_urn for h in held].count(urn) == 1
+        assert "dataProcessInstanceInput" not in world[urn]
+        assert "dataProcessInstanceOutput" not in world[urn]
+    held_upload = held_run_of(held, run(f"{LINKS}_model-upload"))
+    assert held_upload.input_dataset_urns == (
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/model/v2,PROD)",
+    )
+    assert "dataProcessInstanceProperties" in world[run(f"{LINKS}_model-upload")]
+    held_run = held_run_of(held, run(f"{LINKS}_train"))
+    (dataset_ref,) = [
+        r for r in held_run.refs if r.ref.kind == ArtifactRefKind.VERTEX_DATASET
+    ]
+    assert dataset_ref.role == RefRole.INPUT
+    assert held_run.input_dataset_urns == (
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/prepared,PROD)",
+    )
+
+
+def test_gcs_edges_of_task_run_without_vertex_reference_unchanged() -> None:
+    world, held = run_world_with_held_runs(["model_links_run"])
+
+    urn = run(f"{LINKS}_preprocess")
+    assert urn not in [h.run_urn for h in held]
+    assert world[urn]["dataProcessInstanceInput"] == [
+        {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/train.csv,PROD)"
+                }
+            ],
+        }
+    ]
+
+
+def test_nested_step_reference_carries_its_run_path_urn() -> None:
+    world, held = run_world_with_held_runs(["nested_run"])
+
+    urn = run(f"{NESTED}_exit-handler-1.use-model")
+    (task_ref,) = held_run_of(held, urn).refs
+    assert task_ref.ref.kind == ArtifactRefKind.MODEL
+    assert "dataProcessInstanceInput" not in world[urn]
+
+
+def test_wrapper_step_collects_no_model_reference() -> None:
+    data = load_fixture("nested_run")
+    wrapper = next(d for d in _task_details(data) if d["taskName"] == "exit-handler-1")
+    wrapper["inputs"] = {
+        "model": {
+            "artifacts": [
+                {"uri": "projects/123456789012/locations/us-central1/models/4242@2"}
+            ]
+        }
+    }
+
+    _, held = run_world_with_held_runs([data])
+
+    assert run(f"{NESTED}_exit-handler-1") not in [h.run_urn for h in held]
+    detail = gen_mock_task_detail(
+        "exit-handler-1",
+        task_id=1,
+        input_uris=["projects/123456789012/locations/us-central1/models/4242@2"],
+    )
+    extractor = bare_source().pipeline_extractor
+    assert extractor._collect_task_run_refs(detail, StepKind.WRAPPER).refs == []
+    assert len(extractor._collect_task_run_refs(detail, StepKind.LEAF).refs) == 1
+
+
+def test_dag_execution_schema_marks_a_wrapper_without_child_steps() -> None:
+    data = load_fixture("model_links_run")
+    use_model = next(d for d in _task_details(data) if d["taskName"] == "use-model")
+    use_model["execution"]["schemaTitle"] = "system.DagExecution"
+
+    world, held = run_world_with_held_runs([data])
+
+    urn = run(f"{LINKS}_use-model")
+    assert urn not in [h.run_urn for h in held]
+    assert "dataProcessInstanceInput" not in world[urn]
+    assert run(f"{LINKS}_importer") in [h.run_urn for h in held]
+
+
+def test_pipeline_run_with_billing_label_is_recorded_for_the_scope() -> None:
+    with patch.object(
+        ModelUsageTracker, "record_pipeline_run", autospec=True
+    ) as record:
+        run_world(["model_links_run"])
+
+    record.assert_called_once_with(
+        ANY,
+        PipelineRunRecord(
+            run_urn=pipeline_run(LINKS),
+            billing_id=LINKS_BILLING_ID,
+        ),
+    )
