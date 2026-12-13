@@ -6,16 +6,18 @@ database-qualified reference in the body must resolve to that 2-part name and ne
 gain the procedure's own database as an extra leading part.
 """
 
+from typing import Type
+
 import pytest
 
-from datahub.emitter.mcp_builder import DatabaseKey
-from datahub.ingestion.source.sql.stored_procedures.base import (
-    generate_procedure_workunits,
-)
+from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.sql.mariadb import MariaDBSource
+from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.stored_procedures.lineage import parse_procedure_code
-from datahub.ingestion.source.sql.stored_procedures.models import BaseProcedure
 from datahub.metadata.schema_classes import DataJobInputOutputClass
 from datahub.sql_parsing.schema_resolver import SchemaResolver
+from tests.unit.conftest import single_aspect
+from tests.unit.sql_test_helpers import make_procedure
 
 CROSS_DB_PROCEDURE = """
 BEGIN
@@ -69,39 +71,56 @@ def test_call_edge_is_unchanged_alongside_table_lineage() -> None:
     assert result.outputDatasets == [_dataset_urn("mariadb", "db_b.tgt")]
 
 
-def test_two_tier_source_emits_two_part_urns_end_to_end() -> None:
-    """A two-tier source has no schema key, which is what makes `default_schema` None."""
-    procedure = BaseProcedure(
-        name="load_tgt",
-        procedure_definition=CROSS_DB_PROCEDURE,
-        created=None,
-        last_altered=None,
-        comment=None,
-        argument_signature=None,
-        return_type=None,
-        language="SQL",
-        extra_properties=None,
+@pytest.mark.parametrize("source_class", [MySQLSource, MariaDBSource])
+def test_source_resolves_database_qualified_tables(
+    source_class: Type[MySQLSource],
+) -> None:
+    """Goes through the source, which is what decides to pass ``default_schema=None``."""
+    source = source_class(
+        MySQLConfig(host_port="localhost:3306"), PipelineContext(run_id="test")
     )
+    procedure = make_procedure("load_tgt", CROSS_DB_PROCEDURE)
 
-    workunits = list(
-        generate_procedure_workunits(
-            procedure=procedure,
-            database_key=DatabaseKey(platform="mariadb", database="db_a", env="PROD"),
-            schema_key=None,
-            schema_resolver=SchemaResolver(platform="mariadb", env="PROD"),
-        )
-    )
+    workunits = list(source._process_procedures([procedure], "db_a", "db_a"))
 
-    input_outputs = [
-        aspect
-        for aspect in (
-            wu.get_aspect_of_type(DataJobInputOutputClass) for wu in workunits
-        )
-        if aspect is not None
+    platform = source.platform
+    io = single_aspect(workunits, DataJobInputOutputClass)
+    assert sorted(io.inputDatasets) == [
+        _dataset_urn(platform, "db_a.other"),
+        _dataset_urn(platform, "db_a.src"),
     ]
-    assert len(input_outputs) == 1
-    assert input_outputs[0].outputDatasets == [_dataset_urn("mariadb", "db_b.tgt")]
-    assert _dataset_urn("mariadb", "db_a.src") in input_outputs[0].inputDatasets
+    assert io.outputDatasets == [_dataset_urn(platform, "db_b.tgt")]
+
+
+def test_unqualified_names_stay_in_the_procedures_own_database() -> None:
+    result = parse_procedure_code(
+        schema_resolver=SchemaResolver(platform="mariadb", env="PROD"),
+        default_db="db_a",
+        default_schema=None,
+        code="""
+        BEGIN
+          INSERT INTO local_tgt (id) SELECT id FROM src;
+          INSERT INTO db_b.tgt (id) SELECT id FROM db_c.src2;
+          CALL helper();
+          CALL db_b.helper2();
+        END
+        """,
+        is_temp_table=lambda _: False,
+    )
+
+    assert result is not None
+    assert sorted(result.inputDatasets) == [
+        _dataset_urn("mariadb", "db_a.src"),
+        _dataset_urn("mariadb", "db_c.src2"),
+    ]
+    assert sorted(result.outputDatasets) == [
+        _dataset_urn("mariadb", "db_a.local_tgt"),
+        _dataset_urn("mariadb", "db_b.tgt"),
+    ]
+    assert result.inputDatajobs == [
+        "urn:li:dataJob:(urn:li:dataFlow:(mariadb,db_a.stored_procedures,PROD),helper)",
+        "urn:li:dataJob:(urn:li:dataFlow:(mariadb,db_b.stored_procedures,PROD),helper2)",
+    ]
 
 
 def test_column_lineage_resolves_against_known_two_part_tables() -> None:

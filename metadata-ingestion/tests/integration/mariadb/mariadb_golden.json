@@ -1310,7 +1310,7 @@
             "transforms": [
                 {
                     "queryStatement": {
-                        "value": "BEGIN\n    INSERT INTO reporting_db.customer_spend (customer_id, full_name, total_spent)\n    SELECT\n        s.customer_id,\n        c.full_name,\n        s.total_spent\n    FROM test_db.customer_order_summary s\n    JOIN processed_customers c ON c.customer_id = s.customer_id;\nEND",
+                        "value": "BEGIN\n    INSERT INTO reporting_db.customer_spend (customer_id, full_name, total_spent)\n    SELECT\n        s.customer_id,\n        c.full_name,\n        s.total_spent\n    FROM test_db.customer_order_summary s\n    JOIN processed_customers c ON c.customer_id = s.customer_id;\n\n    CALL reporting_db.log_publish_run();\nEND",
                         "language": "SQL"
                     }
                 }
@@ -1409,6 +1409,9 @@
             ],
             "outputDatasets": [
                 "urn:li:dataset:(urn:li:dataPlatform:mariadb,reporting_db.customer_spend,PROD)"
+            ],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(mariadb,reporting_db.stored_procedures,PROD),log_publish_run)"
             ],
             "fineGrainedLineages": [
                 {

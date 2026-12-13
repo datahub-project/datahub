@@ -110,8 +110,15 @@ BEGIN
     CALL generate_order_summaries(100.00);
 END //
 
+-- Called across databases by publish_customer_spend
+CREATE PROCEDURE reporting_db.log_publish_run()
+BEGIN
+    SELECT COUNT(*) FROM reporting_db.customer_spend;
+END //
+
 -- Procedure 4: Publish to another database. Mixes a reference qualified with another
--- database, one qualified with its own database, and an unqualified one.
+-- database, one qualified with its own database, and an unqualified one, then calls
+-- a procedure in the other database.
 CREATE PROCEDURE publish_customer_spend()
 BEGIN
     INSERT INTO reporting_db.customer_spend (customer_id, full_name, total_spent)
@@ -121,6 +128,8 @@ BEGIN
         s.total_spent
     FROM test_db.customer_order_summary s
     JOIN processed_customers c ON c.customer_id = s.customer_id;
+
+    CALL reporting_db.log_publish_run();
 END //
 
 DELIMITER ;
