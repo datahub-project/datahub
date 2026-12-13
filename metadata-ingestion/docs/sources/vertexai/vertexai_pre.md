@@ -73,6 +73,8 @@ The connector only reads. It never creates, updates or adds to a resource in Goo
 | `aiplatform.pipelineJobs.list`                         | Allows a user to view and list all pipeline jobs in a project                         |
 | `aiplatform.pipelineJobs.get`                          | Allows a user to view details of a specific pipeline job                              |
 
+The connector also reads the model links that DataHub already stores, so the token the recipe uses for DataHub (`datahub_api`, or the `datahub-rest` sink) needs read access to DataHub. A `datahub-kafka` sink needs `rest_fallback` or `datahub_api` for this. See Lineage for what happens without it.
+
 :::note ML Metadata Permissions
 
 ML Metadata extraction is enabled by default. All the permissions above are in `roles/aiplatform.viewer`. If the service account lacks the ML Metadata permissions, training jobs are written without the details below and the report warns. Experiments cannot be read at all without them, so for a project listed in `project_ids` the run fails, after writing everything else, until the permissions are granted or `include_experiments: false` is set. What each setting controls:

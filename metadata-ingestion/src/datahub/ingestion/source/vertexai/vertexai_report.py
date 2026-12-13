@@ -28,6 +28,9 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     backing_jobs_skipped_task_not_found: int = 0
     pipeline_lineage_patches_sent: int = 0
     pipeline_lineage_links_sent: int = 0
+    # Lineage-only updates not written: DataHub stores nothing to add them to, or
+    # there is no connection to read it with.
+    lineage_only_writes_skipped: int = 0
     # One per call kind, project and region that waited out a 429, keyed as the
     # report's contexts name them; at most one wait each.
     quota_retry_waits: Dict[str, int] = field(default_factory=dict)
@@ -82,6 +85,10 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         with _COUNTER_LOCK:
             self.pipeline_lineage_patches_sent += patches
             self.pipeline_lineage_links_sent += links
+
+    def report_lineage_only_write_skipped(self) -> None:
+        with _COUNTER_LOCK:
+            self.lineage_only_writes_skipped += 1
 
     def report_lost_read(self, project: str, context: str, temporary: bool) -> None:
         loss = "temporary" if temporary else "lasting"

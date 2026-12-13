@@ -447,7 +447,6 @@ class VertexAISource(StatefulIngestionSourceBase):
             uri_parser=self.uri_parser,
             get_project_id_fn=self._get_project_id,
             yield_common_aspects_fn=self._yield_common_aspects,
-            gen_ml_model_mcps_fn=self._gen_ml_model_mcps,
             get_job_lineage_from_ml_metadata_fn=self._get_job_lineage_from_ml_metadata,
             get_scope_fn=self._current_scope,
             platform=self.platform,
@@ -476,7 +475,13 @@ class VertexAISource(StatefulIngestionSourceBase):
             carry_forward=self._carry,
             rate_limiter=self._rate_limiter,
             quota_budget=self._quota_budget,
+            graph=self.ctx.graph,
+            sink_type=self._sink_type(),
         )
+
+    def _sink_type(self) -> Optional[str]:
+        config = self.ctx.pipeline_config
+        return config.sink.type if config is not None and config.sink else None
 
     def get_report(self) -> VertexAISourceReport:
         return self.report

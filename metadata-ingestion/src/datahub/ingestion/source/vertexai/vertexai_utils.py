@@ -12,6 +12,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
     Type,
     TypeVar,
@@ -265,6 +266,11 @@ def list_model_versions(
         )
         for m in pager
     ]
+
+
+def merge_links(stored: Optional[Sequence[str]], new: Sequence[str]) -> List[str]:
+    """The stored links in their order, then this run's links not stored yet."""
+    return list(dict.fromkeys([*(stored or ()), *new]))
 
 
 def log_progress(

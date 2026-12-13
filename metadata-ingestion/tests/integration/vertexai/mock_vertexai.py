@@ -2,10 +2,21 @@ import contextlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Type, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+)
 from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
 import google.cloud.aiplatform as aiplatform
+import requests
 from google.cloud.aiplatform import (
     AutoMLTabularTrainingJob,
     CustomJob,
@@ -30,6 +41,7 @@ from google.cloud.aiplatform_v1.types import (
     PipelineState,
 )
 
+from datahub._codegen.aspect import _Aspect
 from datahub.ingestion.api.source import Source
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
@@ -37,6 +49,8 @@ from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     _ExecutionArtifacts,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
+from datahub.metadata.schema_classes import SystemMetadataClass
+from tests.test_helpers.graph_helpers import MockDataHubGraph
 
 PIPELINE_TASKS_FIXTURE_DIR = Path(__file__).parent / "pipeline_tasks"
 _EXTRACTOR_MODULES = [
@@ -145,6 +159,43 @@ def run_read_patches() -> List[Any]:
             ),
         ),
     ]
+
+
+def datahub_http_error(status: int) -> requests.exceptions.HTTPError:
+    """What get_entities raises when DataHub answers with `status`."""
+    response = requests.Response()
+    response.status_code = status
+    return requests.exceptions.HTTPError(response=response)
+
+
+class StoredAspectsGraph(MockDataHubGraph):
+    """A DataHub that holds `entity_graph` and records each batched read; a read
+    raises `read_error` when set."""
+
+    def __init__(
+        self, entity_graph: Optional[Dict[str, Dict[str, Any]]] = None
+    ) -> None:
+        super().__init__(entity_graph)
+        self.reads: List[Tuple[str, List[str]]] = []
+        self.read_error: Optional[Exception] = None
+
+    def get_config(self) -> Dict[str, Any]:
+        return {}
+
+    def test_connection(self) -> None:
+        return None
+
+    def get_entities(
+        self,
+        entity_name: str,
+        urns: List[str],
+        aspects: Optional[List[str]] = None,
+        with_system_metadata: bool = False,
+    ) -> Dict[str, Dict[str, Tuple[_Aspect, Optional[SystemMetadataClass]]]]:
+        self.reads.append((entity_name, list(urns)))
+        if self.read_error is not None:
+            raise self.read_error
+        return super().get_entities(entity_name, urns, aspects, with_system_metadata)
 
 
 def gen_mock_models(num: int = 2) -> List[Model]:
