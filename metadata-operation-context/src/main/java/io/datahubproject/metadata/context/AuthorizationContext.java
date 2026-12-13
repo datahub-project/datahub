@@ -258,7 +258,7 @@ public class AuthorizationContext implements ContextInterface {
    * @return
    */
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     return Optional.empty();
   }
 }

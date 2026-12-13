@@ -1,5 +1,7 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_MAPPING_FIELD;
+
 import com.datahub.context.OperationFingerprint;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.annotations.VisibleForTesting;
@@ -8,6 +10,9 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.RankingFieldMappings;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.RankingFields;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.SignalRescoreCompiler;
 import com.linkedin.search.template.SearchTemplateDefaultRoute;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateProperties;
@@ -93,6 +98,10 @@ public final class SearchTemplateChecks {
           SearchTemplateContextVariables.SYNONYM_QUERIES,
           SearchTemplateContextVariables.SYNONYMS,
           SearchTemplateContextVariables.EXACT_SYNONYMS);
+
+  /** A numeric property field for the write-time engine-stage count; its name adds no clause. */
+  private static final String SAMPLE_NUMBER_FIELD =
+      STRUCTURED_PROPERTY_MAPPING_FIELD + ".sampleNumber";
 
   private SearchTemplateChecks() {}
 
@@ -192,6 +201,7 @@ public final class SearchTemplateChecks {
         true,
         merged.isKnnInherited() && SearchTemplateCapabilities.keywordRerank(merged),
         compose(merged),
+        merged,
         maxLeafClauses,
         maxRoutes,
         maxRoutePatternLength,
@@ -425,6 +435,7 @@ public final class SearchTemplateChecks {
         false,
         false,
         properties,
+        null,
         maxLeafClauses,
         maxRoutes,
         maxRoutePatternLength,
@@ -438,12 +449,14 @@ public final class SearchTemplateChecks {
 
   /**
    * {@code merged} is true for the parent chain merged into one template. Rules that span sections
-   * a child can inherit separately run only then.
+   * a child can inherit separately run only then. {@code mergedTemplate} is that template, whose
+   * engine stage counts toward the leaf limit; null for one aspect.
    */
   private static void run(
       boolean merged,
       boolean knnInherited,
       @Nonnull SearchTemplateProperties properties,
+      @Nullable MergedSearchTemplate mergedTemplate,
       int maxLeafClauses,
       int maxRoutes,
       int maxRoutePatternLength,
@@ -458,6 +471,7 @@ public final class SearchTemplateChecks {
           merged,
           knnInherited,
           properties,
+          mergedTemplate,
           maxLeafClauses,
           maxRoutes,
           maxRoutePatternLength,
@@ -478,6 +492,7 @@ public final class SearchTemplateChecks {
       boolean merged,
       boolean knnInherited,
       @Nonnull SearchTemplateProperties properties,
+      @Nullable MergedSearchTemplate mergedTemplate,
       int maxLeafClauses,
       int maxRoutes,
       int maxRoutePatternLength,
@@ -544,11 +559,19 @@ public final class SearchTemplateChecks {
         merged ? SearchTemplateWordLists.values(properties) : Map.of();
     Sections sections =
         new Sections(query, clauses, functionScore, rescore, knn, aggregations, sort);
-    Sections searched = renderSections(sections, fragments, sample(source, parameters, lists));
+    Map<String, Object> sampleContext = sample(source, parameters, lists);
+    Sections searched = renderSections(sections, fragments, sampleContext);
     if (properties.getDialect() != SearchTemplateDialect.ELASTICSEARCH) {
       return;
     }
-    checkRendered(searched, knnInherited, merged, properties, maxLeafClauses, "");
+    checkRendered(
+        searched,
+        knnInherited,
+        merged,
+        properties,
+        maxLeafClauses,
+        engineStageLeaves(mergedTemplate, sampleContext, searched.rescore(), maxRankingWindow),
+        "");
     // A search reads the knn settings and blend from knn rendered with the bare sample, so only
     // that render checks them; the forbidden-clause check renders knn as the other sections.
     String bareKnn = render(knn, sample(source, Map.of(), lists));
@@ -565,15 +588,59 @@ public final class SearchTemplateChecks {
               .wildcardMinimumLength();
       for (Map<String, Object> oneWord :
           oneWordContexts(source, parameters, lists, wildcardMinimumLength)) {
+        Sections rendered = renderSections(sections, fragments, oneWord);
         checkRendered(
-            renderSections(sections, fragments, oneWord),
+            rendered,
             knnInherited,
             merged,
             properties,
             maxLeafClauses,
+            engineStageLeaves(mergedTemplate, oneWord, rendered.rescore(), maxRankingWindow),
             " for a one-word query");
       }
     }
+  }
+
+  /**
+   * The leaf clauses the merged engine stage adds for one render context, compiled as a search
+   * compiles it, so a template whose query and engine stage together exceed the limit is rejected
+   * when it is written. A structured-property signal, and every number or date field, counts as if
+   * it were mapped. A raw rescore runs instead of the engine stage, and a stage this build cannot
+   * run adds nothing, since selection rejects it. A vector rung never attaches the engine stage, so
+   * it adds nothing there either. A search counts the clauses again, for its own query.
+   */
+  private static int engineStageLeaves(
+      @Nullable MergedSearchTemplate merged,
+      @Nonnull Map<String, Object> context,
+      @Nullable String renderedRescore,
+      int maxRankingWindow) {
+    if (merged == null
+        || renderedRescore != null
+        || merged.getRanking() == null
+        || !merged.getRanking().hasRescore()
+        || SearchTemplateCapabilities.admitsVectorHits(merged)
+        || SignalRescoreCompiler.unsupported(merged.getRanking().getRescore()) != null) {
+      return 0;
+    }
+    SignalRescoreCompiler.Compiled compiled =
+        new SignalRescoreCompiler(maxRankingWindow)
+            .compile(
+                merged,
+                context,
+                sampleRankingFields(context),
+                RankingFieldMappings.allMapped(property -> SAMPLE_NUMBER_FIELD));
+    return compiled == null ? 0 : compiled.leafClauses();
+  }
+
+  /** The name fields of the render context, as a search reads them for the name signals. */
+  @Nonnull
+  private static RankingFields sampleRankingFields(@Nonnull Map<String, Object> context) {
+    return new RankingFields(
+        List.of(String.valueOf(context.get(SearchTemplateContextVariables.NAME_TEXT))),
+        List.of(String.valueOf(context.get(SearchTemplateContextVariables.QUALIFIED_NAME_TEXT))),
+        String.valueOf(context.get(SearchTemplateContextVariables.NAME_KEYWORD)),
+        String.valueOf(context.get(SearchTemplateContextVariables.QUALIFIED_NAME_KEYWORD)),
+        String.valueOf(context.get(SearchTemplateContextVariables.ID_KEYWORD)));
   }
 
   /** The sections of a template that render with the Mustache context. */
@@ -693,7 +760,11 @@ public final class SearchTemplateChecks {
    * keywordRerank knn, which keeps keyword order on a sorted search so an existing sorted child
    * stays writable. The clauses minimum is judged only on the merged template, which every write
    * checks before commit, since one aspect can take its should clauses from the body, parameters or
-   * fragments it inherits. {@code shape} names the context in a message, empty for the sample.
+   * fragments it inherits. {@code engineStageLeaves} are the clauses the merged engine stage adds
+   * to the query for this context. {@code shape} names the context in a message, empty for the
+   * sample. A raw rescore beside a sort that renders clauses is rejected. Across a chain the one
+   * nearer the served template drops the other unless the sort is only {@code _score} descending,
+   * so on a merged template a raw rescore beside any other sort comes from one template.
    */
   private static void checkRendered(
       @Nonnull Sections rendered,
@@ -701,6 +772,7 @@ public final class SearchTemplateChecks {
       boolean merged,
       @Nonnull SearchTemplateProperties properties,
       int maxLeafClauses,
+      int engineStageLeaves,
       @Nonnull String shape) {
     rejectForbidden(rendered.query(), "query");
     rejectForbidden(rendered.clauses(), "clauses");
@@ -719,9 +791,14 @@ public final class SearchTemplateChecks {
           "Search template rescore cannot be combined with functionScore.boost_mode replace"
               + shape);
     }
-    if (rendered.rescore() != null && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0) {
+    // A sort of only _score descending keeps relevance order, so the rescore runs beside it, as the
+    // loader and the request path treat it.
+    if (rendered.rescore() != null
+        && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0
+        && !SearchTemplatePolicyChecks.scoreOnlySort(rendered.sort())) {
       throw new SearchTemplateException(
-          "Search template rescore cannot be combined with sort" + shape);
+          "Search template rescore cannot be combined with a sort other than _score descending"
+              + shape);
     }
     if (rendered.knn() != null
         && !knnInherited
@@ -751,6 +828,7 @@ public final class SearchTemplateChecks {
     }
     int leaves = composedLeaves(composed, rendered.functionScore());
     leaves += SearchTemplateJson.rescoreLeaves(rendered.rescore());
+    leaves += engineStageLeaves;
     if (leaves > maxLeafClauses) {
       throw new SearchTemplateException(
           "Search template has "

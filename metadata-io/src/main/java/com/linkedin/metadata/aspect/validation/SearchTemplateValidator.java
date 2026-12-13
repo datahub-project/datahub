@@ -22,6 +22,7 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.config.search.SearchConfiguration;
+import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.entity.GenericScrollIterator;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.filter.Condition;
@@ -83,6 +84,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
   private final int maxLeafClauses;
   private final int maxRoutes;
   private final int maxRoutePatternLength;
+  private final int maxRankingSignals;
+  private final int maxRankingWindow;
   @Nonnull private final List<EntitySpec> entitySpecs;
   @Nonnull private final SearchTemplateComponentRegistry registry;
 
@@ -113,6 +116,17 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     this.maxRoutes = configured ? searchConfiguration.getV3().getTemplates().getMaxRoutes() : 0;
     this.maxRoutePatternLength =
         configured ? searchConfiguration.getV3().getTemplates().getMaxRoutePatternLength() : 0;
+    // An unset or non-positive ranking cap does not limit a write.
+    SearchTemplateConfiguration templates =
+        configured ? searchConfiguration.getV3().getTemplates() : null;
+    this.maxRankingSignals =
+        templates != null && templates.getMaxRankingSignals() > 0
+            ? templates.getMaxRankingSignals()
+            : Integer.MAX_VALUE;
+    this.maxRankingWindow =
+        templates != null && templates.getMaxRankingWindow() > 0
+            ? templates.getMaxRankingWindow()
+            : Integer.MAX_VALUE;
   }
 
   @Override
@@ -234,6 +248,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         maxLeafClauses,
         maxRoutes,
         maxRoutePatternLength,
+        maxRankingSignals,
+        maxRankingWindow,
         operationContext,
         retrieverContext.getAspectRetriever(),
         entitySpecs.isEmpty() ? null : entitySpecs,
@@ -335,7 +351,7 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         deleted,
         loader.maxParentDepth());
     MergedSearchTemplate merged =
-        loader.preview(
+        loader.previewWrite(
             operationContext,
             retrieverContext.getAspectRetriever(),
             urn.toString(),
@@ -408,9 +424,12 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
           throw new SearchTemplateException(problem);
         }
         // A body that loops a list renders a clause per word, so a parent that grows the list can
-        // push the child past the clause cap. The merged render checks run again for a child that
-        // reads a list, and block only a break this write causes.
-        if (SearchTemplateWordLists.readsLists(merged)) {
+        // push the child past the clause cap. A parent can also grow the engine stage a child
+        // patches, past the ranking signal cap or, with the clauses that stage adds, past the
+        // clause
+        // cap. The merged render checks run again for a child that reads a list or has an engine
+        // stage, and block only a break this write causes.
+        if (SearchTemplateWordLists.readsLists(merged) || hasEngineStage(merged)) {
           try {
             checkMerged(operationContext, merged, retrieverContext);
           } catch (SearchTemplateException e) {
@@ -426,6 +445,12 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       revalidateChildren(
           operationContext, child, overrides, deleted, retrieverContext, visited, depth + 1);
     }
+  }
+
+  private static boolean hasEngineStage(@Nonnull MergedSearchTemplate merged) {
+    return merged.getRescore() != null
+        || (merged.getRanking() != null
+            && !SearchTemplateLoader.emptyRescore(merged.getRanking().getRescore()));
   }
 
   /**
@@ -481,6 +506,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         maxLeafClauses,
         maxRoutes,
         maxRoutePatternLength,
+        maxRankingSignals,
+        maxRankingWindow,
         operationContext,
         retrieverContext.getAspectRetriever(),
         entitySpecs.isEmpty() ? null : entitySpecs,
