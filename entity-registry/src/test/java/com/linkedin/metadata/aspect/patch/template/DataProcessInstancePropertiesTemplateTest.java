@@ -87,4 +87,24 @@ public class DataProcessInstancePropertiesTemplateTest {
     assertEquals(result.getCustomProperties().get("state"), "COMPLETE");
     assertEquals(result.getCreated().getTime().longValue(), 2000L);
   }
+
+  @Test
+  public void testRemoveCustomPropertyKeepsTheOthers() throws Exception {
+    DataProcessInstanceProperties existing =
+        new DataProcessInstanceProperties()
+            .setName("my_run")
+            .setCreated(new AuditStamp().setTime(1000L).setActor(ACTOR))
+            .setCustomProperties(
+                new StringMap(Map.of("nominalStartTime", "2024-03-01T00:00Z", "state", "START")));
+
+    DataProcessInstanceProperties result =
+        template.applyPatch(
+            existing,
+            toJsonPatch(
+                new DataProcessInstancePropertiesPatchBuilder().removeCustomProperty("state")));
+
+    assertEquals(
+        result.getCustomProperties(),
+        new StringMap(Map.of("nominalStartTime", "2024-03-01T00:00Z")));
+  }
 }

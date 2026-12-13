@@ -6,6 +6,7 @@ import static com.linkedin.metadata.Constants.DATA_PROCESS_INSTANCE_RELATIONSHIP
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.Edge;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -25,6 +26,8 @@ import jakarta.json.JsonPatch;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.testng.annotations.Test;
 
 public class DataProcessInstanceRunAspectTemplatesTest {
@@ -88,6 +91,56 @@ public class DataProcessInstanceRunAspectTemplatesTest {
         template.applyPatch(
             created, toJsonPatch(new DataProcessInstanceOutputPatchBuilder().removeOutput(ORDERS)));
     assertEquals(removed.getOutputs(), new UrnArray(List.of(EVENTS)));
+  }
+
+  @Test
+  public void testInputsAndInputEdgesAreMergedAndRemoved() throws Exception {
+    DataProcessInstanceInputTemplate template = new DataProcessInstanceInputTemplate();
+    DataProcessInstanceInput created =
+        template.applyPatch(
+            template.getDefault(),
+            toJsonPatch(
+                new DataProcessInstanceInputPatchBuilder()
+                    .addInput(EVENTS)
+                    .addInput(ORDERS)
+                    .addInputEdge(EVENTS)));
+    DataProcessInstanceInput merged =
+        template.applyPatch(
+            created, toJsonPatch(new DataProcessInstanceInputPatchBuilder().addInputEdge(ORDERS)));
+    assertEquals(
+        merged.getInputEdges().stream().map(Edge::getDestinationUrn).collect(Collectors.toSet()),
+        Set.of(EVENTS, ORDERS));
+
+    DataProcessInstanceInput removed =
+        template.applyPatch(
+            merged,
+            toJsonPatch(
+                new DataProcessInstanceInputPatchBuilder()
+                    .removeInput(ORDERS)
+                    .removeInputEdge(ORDERS)));
+    assertEquals(removed.getInputs(), new UrnArray(List.of(EVENTS)));
+    assertEquals(removed.getInputEdges().size(), 1);
+    assertEquals(removed.getInputEdges().get(0).getDestinationUrn(), EVENTS);
+  }
+
+  @Test
+  public void testOutputEdgesAreAddedAndRemoved() throws Exception {
+    DataProcessInstanceOutputTemplate template = new DataProcessInstanceOutputTemplate();
+    DataProcessInstanceOutput created =
+        template.applyPatch(
+            template.getDefault(),
+            toJsonPatch(
+                new DataProcessInstanceOutputPatchBuilder()
+                    .addOutputEdge(EVENTS)
+                    .addOutputEdge(ORDERS)));
+    assertEquals(created.getOutputEdges().size(), 2);
+
+    DataProcessInstanceOutput removed =
+        template.applyPatch(
+            created,
+            toJsonPatch(new DataProcessInstanceOutputPatchBuilder().removeOutputEdge(EVENTS)));
+    assertEquals(removed.getOutputEdges().size(), 1);
+    assertEquals(removed.getOutputEdges().get(0).getDestinationUrn(), ORDERS);
   }
 
   @Test
