@@ -43,6 +43,8 @@ import com.linkedin.dataset.Upstream;
 import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
+import com.linkedin.metadata.aspect.patch.builder.DataFlowInfoPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DataJobInfoPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataJobInputOutputPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceInputPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.DataProcessInstanceOutputPatchBuilder;
@@ -111,6 +113,13 @@ public class DatahubJob {
   DataProcessInstanceRelationships dataProcessInstanceRelationships;
   Urn dataProcessInstanceUrn;
 
+  /**
+   * Write DataFlowInfo and DataJobInfo as field-level patches rather than whole aspects. A JobEvent
+   * knows only a job's name, type and jobType facet; upserting from it would erase the flow
+   * description and the run-derived properties a RunEvent stored for the same job.
+   */
+  boolean patchInfoAspects;
+
   final Set<DatahubDataset> inSet = new TreeSet<>(new DataSetComparator());
   final Set<DatahubDataset> outSet = new TreeSet<>(new DataSetComparator());
   final Set<DataJobUrn> parentJobs = new TreeSet<>(new DataJobUrnComparator());
@@ -133,12 +142,37 @@ public class DatahubJob {
             b.entityType(DATASET_ENTITY_TYPE).entityUrn(datasetUrn).upsert().aspect(datasetAspect));
   }
 
+  /**
+   * Emits the aspects for a single dataset with no job or run attached — the OpenLineage {@code
+   * DatasetEvent} path. Mirrors what {@link #processUpstreams} does per dataset, minus the lineage
+   * edges, which need a job to hang from.
+   */
+  public static List<MetadataChangeProposal> datasetOnlyMcps(
+      DatahubDataset dataset, DatahubOpenlineageConfig config) throws IOException {
+    DatahubJob shell = DatahubJob.builder().build();
+    List<MetadataChangeProposal> mcps = new ArrayList<>();
+    if (config.isMaterializeDataset()) {
+      mcps.add(shell.eventFormatter.convert(materializeDataset(dataset.getUrn())));
+      shell.generateStatus(dataset.getUrn(), DATASET_ENTITY_TYPE, mcps);
+    }
+    if (dataset.getSchemaMetadata() != null && config.isIncludeSchemaMetadata()) {
+      shell.addAspectToMcps(
+          dataset.getUrn(), DATASET_ENTITY_TYPE, dataset.getSchemaMetadata(), mcps);
+    }
+    shell.addDatasetFacetAspects(dataset, mcps);
+    return mcps;
+  }
+
   public List<MetadataChangeProposal> toMcps(DatahubOpenlineageConfig config) throws IOException {
     List<MetadataChangeProposal> mcps = new ArrayList<>();
 
     // Generate and add DataFlow Aspect
     log.debug("Generating MCPs for job: {}", jobUrn);
-    addAspectToMcps(flowUrn, DATA_FLOW_ENTITY_TYPE, dataFlowInfo, mcps);
+    if (patchInfoAspects) {
+      mcps.add(dataFlowInfoPatch());
+    } else {
+      addAspectToMcps(flowUrn, DATA_FLOW_ENTITY_TYPE, dataFlowInfo, mcps);
+    }
     generateStatus(flowUrn, DATA_FLOW_ENTITY_TYPE, mcps);
 
     // Generate and add PlatformInstance Aspect
@@ -167,7 +201,11 @@ public class DatahubJob {
     }
     log.debug("Setting custom properties for job: {}", jobUrn);
     jobInfo.setCustomProperties(customProperties);
-    addAspectToMcps(jobUrn, DATAJOB_ENTITY_TYPE, jobInfo, mcps);
+    if (patchInfoAspects) {
+      mcps.add(dataJobInfoPatch());
+    } else {
+      addAspectToMcps(jobUrn, DATAJOB_ENTITY_TYPE, jobInfo, mcps);
+    }
     generateStatus(jobUrn, DATAJOB_ENTITY_TYPE, mcps);
 
     // Generate and add tags Aspect. Airflow DAG tags stay on the DataFlow (backward compatible);
@@ -203,11 +241,51 @@ public class DatahubJob {
     // Generate and add DataJobInputOutput Aspect
     generateDataJobInputOutputMcp(inputEdges, outputEdges, config, mcps);
 
-    // Generate and add DataProcessInstance Aspect
-    generateDataProcessInstanceMcp(inputUrnArray, outputUrnArray, config, mcps);
+    // Generate and add DataProcessInstance Aspect. JobEvents carry no run, so there is no
+    // process instance to describe.
+    if (dataProcessInstanceUrn != null) {
+      generateDataProcessInstanceMcp(inputUrnArray, outputUrnArray, config, mcps);
+    }
 
     log.debug("Mcp generation finished for urn {}", jobUrn);
     return mcps;
+  }
+
+  /**
+   * Name is always written because it is required: when the patch creates the aspect, the template
+   * starts from an empty record and the result must still validate. Optional fields are only
+   * written when present, so an absent one never clears what another event stored.
+   */
+  private MetadataChangeProposal dataFlowInfoPatch() {
+    DataFlowInfoPatchBuilder builder =
+        new DataFlowInfoPatchBuilder().urn(flowUrn).setName(dataFlowInfo.getName());
+    if (dataFlowInfo.getDescription() != null) {
+      builder.setDescription(dataFlowInfo.getDescription());
+    }
+    if (dataFlowInfo.getCustomProperties() != null) {
+      dataFlowInfo.getCustomProperties().forEach(builder::addCustomProperty);
+    }
+    return builder.build();
+  }
+
+  /** Same contract as {@link #dataFlowInfoPatch()}; DataJobInfo also requires a type. */
+  private MetadataChangeProposal dataJobInfoPatch() {
+    DataJobInfoPatchBuilder builder =
+        new DataJobInfoPatchBuilder()
+            .urn(jobUrn)
+            .setName(jobInfo.getName())
+            .setType(jobInfo.getType().getString())
+            .setFlowUrn(jobInfo.getFlowUrn());
+    if (jobInfo.getDescription() != null) {
+      builder.setDescription(jobInfo.getDescription());
+    }
+    if (jobInfo.getCreated() != null) {
+      builder.setCreated(jobInfo.getCreated());
+    }
+    if (jobInfo.getCustomProperties() != null) {
+      jobInfo.getCustomProperties().forEach(builder::addCustomProperty);
+    }
+    return builder.build();
   }
 
   private FineGrainedLineageArray mergeFinegrainedLineages() {
