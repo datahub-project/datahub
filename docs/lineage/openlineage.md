@@ -157,16 +157,16 @@ log, because it is the producer reporting that its own lineage output is incompl
 OpenLineage 2.0 defines 38 standard facets. DataHub reads 26 of them. A producer can send the
 remaining 12 without error, but nothing is stored:
 
-| OpenLineage facet                                | Level   | Why                                                                       |
-| ------------------------------------------------ | ------- | ------------------------------------------------------------------------- |
-| `dataSource`                                     | Dataset | The dataset namespace carries the same information and drives the URN     |
-| `catalog`                                        | Dataset | Iceberg identity resolves through `symlinks` instead                      |
-| `dataQualityAssertions`                          | Dataset | Maps to DataHub's `Assertion` entity, not to an aspect                    |
-| `hierarchy`, `inputStatistics`, `subset`         | Dataset | No DataHub equivalent                                                     |
-| `sourceCode`                                     | Job     | The job's source text. `sourceCodeLocation`, which links to it, is stored |
-| `tags`                                           | Run     | Job-level and dataset-level `tags` are stored; run-level tags are not     |
-| `environmentVariables`                           | Run     | Holds credentials in practice, so it needs redaction before storage       |
-| `executionParameters`, `jobDependencies`, `test` | Run     | No DataHub equivalent                                                     |
+| OpenLineage facet                                | Level   | Why                                                                                |
+| ------------------------------------------------ | ------- | ---------------------------------------------------------------------------------- |
+| `dataSource`                                     | Dataset | The dataset namespace carries the same information and drives the URN              |
+| `catalog`                                        | Dataset | Iceberg identity resolves through `symlinks` instead                               |
+| `dataQualityAssertions`                          | Dataset | Would map to DataHub's `Assertion` entity rather than an aspect; not converted yet |
+| `hierarchy`, `inputStatistics`, `subset`         | Dataset | No DataHub equivalent                                                              |
+| `sourceCode`                                     | Job     | The job's source text. `sourceCodeLocation`, which links to it, is stored          |
+| `tags`                                           | Run     | Job-level and dataset-level `tags` are stored; run-level tags are not              |
+| `environmentVariables`                           | Run     | Holds credentials in practice, so it needs redaction before storage                |
+| `executionParameters`, `jobDependencies`, `test` | Run     | No DataHub equivalent                                                              |
 
 Non-standard vendor facets are stored only where a mapping exists. The Airflow facets and the
 Spark facets — `spark_properties`, `spark_jobDetails`, `spark_version`, `spark.logicalPlan` and
