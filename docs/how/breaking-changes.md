@@ -59,15 +59,20 @@ Pattern datasets an earlier run created are then soft-deleted only with stateful
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
 
-### Azure Blob Storage: wildcards inside a folder name match like S3 ([#22230](https://github.com/datahub-project/datahub/pull/22230))
+### S3, GCS and Azure Blob Storage: a wildcard inside a folder name matches whole folder names ([#22230](https://github.com/datahub-project/datahub/pull/22230))
 
-In Azure Blob Storage path specs, a wildcard that covers only part of a folder name now
-matches the folder names that fit it, as it already did for S3. For example, `data/ev*/`
-matches `data/events/` and `data/evals/`, and `data/*_raw/` matches `data/sales_raw/`.
-Before, `data/ev*/` read the folder `data/ev/`, and `data/*_raw/` found nothing.
+When a wildcard covers only part of a folder name in a path spec, such as `data/ev*ts/`
+or `data/{dept}_raw/`, it now matches the folder names that fit it: `data/*_raw/` matches
+`data/sales_raw/`, and `data/ev*/` matches `data/events/` and `data/evals/`.
 
-**Action:** None for most recipes. If a path spec used `name*` to mean the single folder
-`name`, change it to `name/*`.
+Before, S3 and GCS treated the rest of the folder name as a nested folder, so
+`data/*_raw/` looked for `data/sales/_raw/`. Azure Blob Storage read `data/ev*/` as the
+single folder `data/ev/` and found nothing for `data/*_raw/`. A folder whose own name
+contains `*` is no longer expanded again.
+
+**Action:** None for most recipes. If a path spec relied on the old nesting, such as
+`data/*_raw/` to mean `data/<folder>/_raw/`, write it as `data/*/_raw/`. On Azure Blob
+Storage, if `name*` was meant as the single folder `name`, change it to `name/*`.
 
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
