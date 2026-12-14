@@ -41,14 +41,19 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlParsingAggregator,
 )
+from datahub.sql_parsing.sql_parsing_common import (
+    PLATFORMS_WITH_CASE_SENSITIVE_TABLES,
+)
 from datahub.sql_parsing.sqlglot_utils import get_query_fingerprint
 
 logger = logging.getLogger(__name__)
 
 
 def _casefold_pair(
-    db: Optional[str], schema: Optional[str]
+    db: Optional[str], schema: Optional[str], *, case_sensitive: bool
 ) -> Tuple[Optional[str], Optional[str]]:
+    if case_sensitive:
+        return db, schema
     return (
         db.lower() if db is not None else None,
         schema.lower() if schema is not None else None,
@@ -273,11 +278,20 @@ class SqlQueriesSource(Source):
         Identifiers are compared case-insensitively: platforms fold unquoted
         names to different cases (Snowflake upper, MSSQL lower) and DataHub
         URNs are lower-cased for most platforms, so case alone must not split
-        one Query into two.
+        one Query into two. On platforms whose names are case-sensitive
+        (BigQuery, DB2) `Sales` and `sales` are different datasets, so case is
+        kept there or their lineage would collapse onto one Query.
         """
-        row_defaults = _casefold_pair(default_db, default_schema)
+        case_sensitive = (
+            self.config.platform.lower() in PLATFORMS_WITH_CASE_SENSITIVE_TABLES
+        )
+        row_defaults = _casefold_pair(
+            default_db, default_schema, case_sensitive=case_sensitive
+        )
         if row_defaults == _casefold_pair(
-            self.config.default_db, self.config.default_schema
+            self.config.default_db,
+            self.config.default_schema,
+            case_sensitive=case_sensitive,
         ):
             return None
         return get_query_fingerprint(

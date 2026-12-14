@@ -68,7 +68,7 @@ def query_file_with(tmp_path):
 def _make_source(pipeline_context, path, **config_overrides):
     """Create a SqlQueriesSource with sensible defaults."""
     config = SqlQueriesSourceConfig(
-        query_file=path, platform="snowflake", **config_overrides
+        query_file=path, **{"platform": "snowflake", **config_overrides}
     )
     return SqlQueriesSource(pipeline_context, config)
 
@@ -780,6 +780,25 @@ class TestSqlQueriesSource:
         assert upper.query_hash is None
         a_upper = observed_for(QueryEntry(query="SELECT 1 FROM t", default_db="DB_A"))
         assert a_upper.query_hash == a.query_hash
+
+    def test_per_row_defaults_keep_case_on_case_sensitive_platform(
+        self, pipeline_context, query_file_with
+    ):
+        source = _make_source(
+            pipeline_context, query_file_with([]), platform="bigquery"
+        )
+        source.aggregator.add_observed_query = Mock()
+
+        def query_hash(entry):
+            source.aggregator.add_observed_query.reset_mock()
+            source._add_query_to_aggregator(entry)
+            return source.aggregator.add_observed_query.call_args.args[0].query_hash
+
+        # BigQuery datasets `Sales` and `sales` are distinct, so the same SQL
+        # resolved against each must not share a Query and overwrite lineage.
+        upper = query_hash(QueryEntry(query="SELECT 1 FROM t", default_db="Sales"))
+        lower = query_hash(QueryEntry(query="SELECT 1 FROM t", default_db="sales"))
+        assert upper and lower and upper != lower
 
     def test_per_row_defaults_resolve_unqualified_tables(
         self, pipeline_context, query_file_with
