@@ -40,7 +40,12 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
     _Aspect,
 )
-from datahub.metadata.urns import MetricUrn, SchemaFieldUrn, SemanticModelUrn
+from datahub.metadata.urns import (
+    DatasetUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+    SemanticModelUrn,
+)
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
@@ -256,6 +261,9 @@ class DbtSemanticModelMapper:
         self.meta_processor = meta_processor
         self.compiled_owner_extraction_pattern = compiled_owner_extraction_pattern
         self.report = report
+        # Casefolded names of the metrics node_name_pattern filtered out; set
+        # per emit().
+        self.filtered_metric_keys: Set[str] = set()
         self.project_name = project_name
         self.platform_instance = platform_instance
         self.path = self._build_path(platform_instance, project_name)
@@ -285,13 +293,25 @@ class DbtSemanticModelMapper:
         *,
         semantic_model_nodes: List[DBTNode],
         metric_definitions: List[DBTMetric],
+        filtered_semantic_model_nodes: Optional[List[DBTNode]] = None,
+        filtered_metric_names: Optional[Set[str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         """Emit the semantic-model layer.
 
         Deliberately takes no view of the rest of the manifest: the dataset
         this layer annotates, and its lineage to the dbt model it sits on, are
         already emitted by the ordinary dbt path.
+
+        `filtered_semantic_model_nodes` are the semantic models
+        `node_name_pattern` filtered out. They are neither annotated nor part
+        of the semanticModel, but a metric built on one keeps its lineage to
+        it, as any other dbt node keeps its lineage to a filtered upstream.
+        `filtered_metric_names` are the metrics it filtered out: none is
+        emitted, including from a `create_metric` measure of the same name.
         """
+        self.filtered_metric_keys = {
+            name.casefold() for name in filtered_metric_names or set()
+        }
         models = self._prepare(semantic_model_nodes)
         if not models:
             if semantic_model_nodes or metric_definitions:
@@ -306,7 +326,9 @@ class DbtSemanticModelMapper:
             return
 
         relationships = self._relationships(models)
-        metrics = self._metrics(models, metric_definitions)
+        metrics = self._metrics(
+            models, metric_definitions, filtered_semantic_model_nodes or []
+        )
 
         model = SemanticModel(
             platform=DBT_PLATFORM,
@@ -868,7 +890,11 @@ class DbtSemanticModelMapper:
             (path for path in prepared.fields if path.casefold() == folded), None
         )
 
-    def _index_measures(self, models: List[_PreparedModel]) -> _MeasureIndex:
+    def _index_measures(
+        self,
+        models: List[_PreparedModel],
+        filtered_nodes: List[DBTNode],
+    ) -> _MeasureIndex:
         """Index measures by name so top-level metrics can resolve their inputs.
 
         Measure names are unique per semantic model but not across a project,
@@ -901,7 +927,43 @@ class DbtSemanticModelMapper:
                     )
                     continue
                 index.by_name[key] = location
+        self._index_filtered_measures(index, filtered_nodes)
         return index
+
+    def _index_filtered_measures(
+        self, index: _MeasureIndex, filtered_nodes: List[DBTNode]
+    ) -> None:
+        """Index the measures of semantic models node_name_pattern filtered out.
+
+        Only so a metric built on one keeps its lineage to it: the model is not
+        annotated, so nothing about it is reported here. A measure name an
+        allowed model also declares resolves to the allowed one.
+        """
+        for node in filtered_nodes:
+            definition = node.semantic_model_def
+            if definition is None:
+                continue
+            dataset_urn = str(
+                DatasetUrn.create_from_ids(
+                    platform_id=DBT_PLATFORM,
+                    table_name=self._dataset_name(node),
+                    platform_instance=self.platform_instance,
+                    env=self.config.env,
+                )
+            )
+            index.dataset_urn_by_dbt_name[node.dbt_name] = dataset_urn
+            by_measure = index.by_model.setdefault(node.dbt_name, {})
+            for measure in definition.measures:
+                if not measure.name or not measure.name.strip():
+                    continue
+                key = measure.name.casefold()
+                location = _MeasureLocation(
+                    dataset_urn=dataset_urn,
+                    field_path=self._column_path(measure.name),
+                    expression=self._measure_expression(measure, node.name),
+                )
+                by_measure.setdefault(key, location)
+                index.by_name.setdefault(key, location)
 
     def _metrics_from_measures(
         self, models: List[_PreparedModel], index: _MeasureIndex
@@ -914,6 +976,10 @@ class DbtSemanticModelMapper:
                 if not measure.create_metric:
                     continue
                 key = measure.name.casefold()
+                if key in self.filtered_metric_keys:
+                    # dbt writes a top-level metric for this measure, and
+                    # node_name_pattern filtered that one out.
+                    continue
                 if key in metrics:
                     self.report.warning(
                         title="Duplicate dbt metric name",
@@ -930,7 +996,10 @@ class DbtSemanticModelMapper:
         return metrics
 
     def _metrics(
-        self, models: List[_PreparedModel], metric_definitions: List[DBTMetric]
+        self,
+        models: List[_PreparedModel],
+        metric_definitions: List[DBTMetric],
+        filtered_semantic_model_nodes: List[DBTNode],
     ) -> List[Metric]:
         """Build metrics from `create_metric` measures and `metrics:` entries.
 
@@ -939,7 +1008,7 @@ class DbtSemanticModelMapper:
         therefore one logical metric: the top-level definition wins, since it
         carries a label, description, type and derivation.
         """
-        index = self._index_measures(models)
+        index = self._index_measures(models, filtered_semantic_model_nodes)
         metrics = self._metrics_from_measures(models, index)
         self.report.num_metrics_from_measures += len(metrics)
         accepted = self._accepted_metric_definitions(metric_definitions, set(metrics))
@@ -1478,8 +1547,9 @@ class DbtSemanticModelMapper:
             elif self._locate_measure(metric_definition, index, name) is not None:
                 if name not in resolved.measure_names:
                     resolved.measure_names.append(name)
-            elif folded in skipped_keys:
-                # Not emitted this run, and already reported as skipped.
+            elif folded in skipped_keys or folded in self.filtered_metric_keys:
+                # Not emitted this run: already reported as skipped, or
+                # filtered out by node_name_pattern.
                 continue
             else:
                 # derivedFrom is indexed as lineage, so a wrong edge is worse

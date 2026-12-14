@@ -1,4 +1,5 @@
 import dataclasses
+import pathlib
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, TypedDict, Union
@@ -63,6 +64,7 @@ from datahub.metadata.schema_classes import (
     AssertionTypeClass,
     AuditStampClass,
     CustomAssertionInfoClass,
+    DashboardInfoClass,
     DatasetAssertionScopeClass,
     GlobalTagsClass,
     GlossaryTermsClass,
@@ -5885,3 +5887,40 @@ def test_dbt_node_owner_list_gets_the_extraction_pattern_per_owner() -> None:
     owners = source._aggregate_owners(node, None)
 
     assert [o.owner for o in owners] == ["urn:li:corpuser:alice", "urn:li:corpuser:bob"]
+
+
+def test_node_name_pattern_filters_exposures_and_keeps_their_edges() -> None:
+    fixtures = pathlib.Path(__file__).parents[2] / "integration" / "dbt"
+    source = DBTCoreSource(
+        DBTCoreConfig(
+            manifest_path=str(fixtures / "dbt_manifest.json"),
+            catalog_path=str(fixtures / "dbt_catalog.json"),
+            sources_path=str(fixtures / "dbt_sources.json"),
+            target_platform="postgres",
+            write_semantics="OVERRIDE",
+            node_name_pattern={
+                "deny": [
+                    r"exposure\.sample_dbt\.payments_ml_model",
+                    r"model\.sample_dbt\.customer_details",
+                ]
+            },
+        ),
+        PipelineContext(run_id="test-run-id"),
+    )
+    infos = [
+        wu.metadata.aspect
+        for wu in source.get_workunits()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, DashboardInfoClass)
+    ]
+
+    assert [info.customProperties["dbt_unique_id"] for info in infos] == [
+        "exposure.sample_dbt.customer_dashboard"
+    ]
+    assert "exposure.sample_dbt.payments_ml_model" in source.report.nodes_filtered
+    assert source.report.num_exposures_emitted == 1
+    # Its upstream model is filtered too, but the edge to it stays.
+    assert (
+        "urn:li:dataset:(urn:li:dataPlatform:dbt,pagila.dbt_postgres.customer_details,PROD)"
+        in (infos[0].datasets or [])
+    )

@@ -509,6 +509,10 @@ class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionRepor
     # num_metrics_from_measures + num_metrics_from_manifest ==
     #   num_metrics_emitted + num_metrics_dropped.
     num_metrics_dropped: int = 0
+    # Filtered out by node_name_pattern before any metric is built, so outside
+    # the invariant above.
+    num_metrics_filtered: int = 0
+    metrics_filtered: LossyList[str] = field(default_factory=LossyList)
     num_semantic_model_datasets_dropped: int = 0
     semantic_models_skipped: LossyList[str] = field(default_factory=LossyList)
     semantic_model_relationships_unresolved: LossyList[str] = field(
@@ -828,7 +832,12 @@ class DBTCommonConfig(
     )
     node_name_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
-        description="regex patterns for dbt model names to filter in ingestion.",
+        description="Regex patterns for the dbt nodes to ingest, matched against "
+        "the dbt unique id, such as `model.my_project.my_model`. Also matches "
+        "semantic models (`semantic_model.<package>.<name>`), metrics "
+        "(`metric.<package>.<name>`) and exposures (`exposure.<package>.<name>`). "
+        "Filtering a node never removes what depends on it, and their lineage "
+        "still points at the filtered node.",
     )
     materialized_node_pattern: MaterializedNodePatternConfig = Field(
         default=MaterializedNodePatternConfig(),
@@ -3914,7 +3923,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
 
         yield from self.create_contract_mcps(non_test_nodes, test_nodes, all_nodes_map)
 
-        exposures = project.exposures
+        exposures = self._filter_exposures(project.exposures)
         if self.config.entities_enabled.can_emit_exposures and exposures:
             self.report.num_exposures_emitted += len(exposures)
             for e in exposures:
@@ -3930,7 +3939,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             semantic_model_nodes = [
                 node for node in non_test_nodes if node.is_semantic_model()
             ]
-            parsed_metrics = project.metrics
+            parsed_metrics, filtered_metrics = self._filter_metrics(project.metrics)
             # Resolving the gate probes the server, so only do it once there is
             # something for it to gate.
             if (
@@ -3938,8 +3947,21 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                 or parsed_metrics.metrics
                 or parsed_metrics.unreadable
             ) and self._emit_semantic_model_entities():
+                # Counted only on a run that would have emitted them.
+                self.report.num_metrics_filtered += len(filtered_metrics)
+                for unique_id in sorted(filtered_metrics):
+                    self.report.metrics_filtered.append(unique_id)
+                emitted = {node.dbt_name for node in semantic_model_nodes}
                 yield from self._create_semantic_model_workunits(
-                    project, semantic_model_nodes
+                    project,
+                    semantic_model_nodes,
+                    parsed_metrics,
+                    filtered_metric_names=set(filtered_metrics.values()),
+                    filtered_semantic_model_nodes=[
+                        node
+                        for node in all_nodes
+                        if node.is_semantic_model() and node.dbt_name not in emitted
+                    ],
                 )
 
     def _emit_semantic_model_entities(self) -> bool:
@@ -4016,6 +4038,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         self,
         project: DBTProject,
         semantic_model_nodes: List[DBTNode],
+        parsed_metrics: DBTMetricsParse,
+        filtered_metric_names: Set[str],
+        filtered_semantic_model_nodes: List[DBTNode],
     ) -> Iterable[MetadataWorkUnit]:
         """Emit the semanticModel/metric layer over the datasets already emitted.
 
@@ -4027,7 +4052,6 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         semanticModelProperties plus schemaField-anchored
         semanticFieldAnnotation aspects.
         """
-        parsed_metrics = project.metrics
         for unique_id, cause in parsed_metrics.unreadable:
             # Reported here rather than at parse time: this is the first point
             # at which the metric would actually have been emitted.
@@ -4077,7 +4101,46 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         yield from mapper.emit(
             semantic_model_nodes=semantic_model_nodes,
             metric_definitions=parsed_metrics.metrics,
+            filtered_semantic_model_nodes=filtered_semantic_model_nodes,
+            filtered_metric_names=filtered_metric_names,
         )
+
+    def _filter_metrics(
+        self, parsed: DBTMetricsParse
+    ) -> Tuple[DBTMetricsParse, Dict[str, str]]:
+        """Apply node_name_pattern to metrics by unique id.
+
+        The one place it is applied, so dbt Core and dbt Cloud agree. Returns
+        the metrics to keep, and the filtered ones as unique id -> name: the
+        mapper needs the names so it does not rebuild a filtered metric from a
+        `create_metric` measure of the same name.
+        """
+        pattern = self.config.node_name_pattern
+        filtered: Dict[str, str] = {}
+        metrics: List[DBTMetric] = []
+        for metric in parsed.metrics:
+            if pattern.allowed(metric.unique_id):
+                metrics.append(metric)
+            else:
+                filtered[metric.unique_id] = metric.name
+        unreadable: List[Tuple[str, Exception]] = []
+        for unique_id, cause in parsed.unreadable:
+            if pattern.allowed(unique_id):
+                unreadable.append((unique_id, cause))
+            else:
+                # Its name is unknown; dbt's is the last part of the unique id.
+                filtered[unique_id] = unique_id.rsplit(".", 1)[-1]
+        return DBTMetricsParse(metrics=metrics, unreadable=unreadable), filtered
+
+    def _filter_exposures(self, exposures: List[DBTExposure]) -> List[DBTExposure]:
+        """Apply node_name_pattern to exposures by unique id."""
+        allowed: List[DBTExposure] = []
+        for exposure in exposures:
+            if self.config.node_name_pattern.allowed(exposure.unique_id):
+                allowed.append(exposure)
+            else:
+                self.report.nodes_filtered.append(exposure.unique_id)
+        return allowed
 
     def _is_allowed_node(self, node: DBTNode) -> bool:
         """

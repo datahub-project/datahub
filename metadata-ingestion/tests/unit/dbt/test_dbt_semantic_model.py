@@ -1783,7 +1783,15 @@ def test_patch_keeps_server_owners_tags_and_terms_on_metrics(
         catalog_generated_at=None,
         manifest_generated_at=None,
     )
-    workunits = list(source._create_semantic_model_workunits(project, [node]))
+    workunits = list(
+        source._create_semantic_model_workunits(
+            project,
+            [node],
+            project.metrics,
+            filtered_metric_names=set(),
+            filtered_semantic_model_nodes=[],
+        )
+    )
 
     ownership = _metric_aspect(workunits, OwnershipClass)
     tags = _metric_aspect(workunits, GlobalTagsClass)
@@ -2359,8 +2367,9 @@ def test_node_name_pattern_denies_a_top_level_metric() -> None:
         workunits
     )
     assert _sample_metric_urn("payment_count") in _emitted_metric_urns(workunits)
-    # A filtered metric is not one the mapper saw, so it is not counted as read
-    # from the manifest (and therefore neither emitted nor dropped).
+    assert report.num_metrics_filtered == 1
+    assert list(report.metrics_filtered) == ["metric.sample_dbt.large_payment_amount"]
+    # Never built, so neither read from the manifest nor emitted nor dropped.
     assert report.num_metrics_from_manifest == 4
     assert report.num_metrics_dropped == 0
     assert _reconciles(report)
@@ -2378,21 +2387,83 @@ def test_node_name_pattern_denies_a_metric_that_echoes_a_create_metric_measure()
     )
 
     assert _sample_metric_urn("payment_amount") not in _emitted_metric_urns(workunits)
+    assert report.num_metrics_filtered == 1
+    assert report.num_metrics_from_measures == 0
     assert _reconciles(report)
 
 
-def test_node_name_pattern_drops_metrics_on_a_filtered_semantic_model() -> None:
-    """A metric whose only semantic model is filtered out is filtered with it.
+def test_a_metric_built_on_a_filtered_metric_keeps_no_edge_and_no_warning() -> None:
+    workunits, report = _run_sample_project(
+        {"deny": [r"metric\.sample_dbt\.payment_amount"]}
+    )
 
-    Encodes the proposed rule: today such a metric is emitted with no
-    upstream at all, counted in num_metrics_without_upstreams.
-    """
+    rels = dict(_aspects(workunits, MetricRelationshipsClass))
+    assert (
+        _destinations(rels[_sample_metric_urn("discounted_payments")].derivedFrom) == []
+    )
+    assert not [
+        w
+        for w in report.warnings
+        if w.title == "dbt metric references an unknown metric"
+    ]
+
+
+def test_metrics_on_a_filtered_semantic_model_keep_their_lineage_to_it() -> None:
+    """As any dbt node keeps its lineage to a filtered upstream."""
     workunits, report = _run_sample_project(
         {"deny": [r"semantic_model\.sample_dbt\.payments"]}
     )
+    payments = "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
 
-    # Every metric in the fixture is built on `payments`, directly or through
-    # another metric.
-    assert _emitted_metric_urns(workunits) == set()
+    assert len(_emitted_metric_urns(workunits)) == 5
+    upstreams = dict(_aspects(workunits, MetricUpstreamsClass))
+    for name in ("payment_amount", "payment_count", "large_payment_amount"):
+        assert _destinations(upstreams[_sample_metric_urn(name)].datasetUpstreams) == [
+            payments
+        ]
+    assert _destinations(
+        upstreams[_sample_metric_urn("payment_amount")].fieldUpstreams
+    ) == [f"urn:li:schemaField:({payments},payment_amount)"]
     assert report.num_metrics_without_upstreams == 0
+    # The filtered semantic model itself is still not annotated.
+    annotated = {urn for urn, _ in _aspects(workunits, SemanticModelPropertiesClass)}
+    assert payments not in annotated
+    assert report.num_metrics_filtered == 0
     assert _reconciles(report)
+
+
+def test_metric_column_lineage_reaches_a_filtered_semantic_model() -> None:
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.order_count": {
+                "name": "order_count",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "depends_on": {"nodes": ["semantic_model.jaffle_shop.orders"]},
+            }
+        }
+    )
+    mapper = _mapper()
+    workunits = list(
+        mapper.emit(
+            semantic_model_nodes=[customers],
+            metric_definitions=metrics,
+            filtered_semantic_model_nodes=[orders],
+        )
+    )
+
+    metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_count)"
+    upstreams = dict(_aspects(workunits, MetricUpstreamsClass))
+    assert _destinations(upstreams[metric].datasetUpstreams) == [
+        orders.get_urn("dbt", "PROD", None)
+    ]
+    assert _field_upstreams(workunits)[metric] == [_field(orders, "order_count")]
+    # The filtered model is neither annotated nor rebuilt as create_metric
+    # metrics, and nothing about it is reported.
+    annotated = {urn for urn, _ in _aspects(workunits, SemanticModelPropertiesClass)}
+    assert annotated == {customers.get_urn("dbt", "PROD", None)}
+    assert _emitted_metric_urns(workunits) == {metric}
+    assert not mapper.report.warnings
+    assert _reconciles(mapper.report)
