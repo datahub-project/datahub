@@ -193,6 +193,7 @@ class ItemsMixin(OnPremBinaryMixin):
                     unmapped_file_stores=previous.unmapped_file_stores,
                     read_unmapped_file_urns=previous.read_unmapped_file_urns,
                     read_graph_named_urns=previous.read_graph_named_urns,
+                    dataset_store_tables=previous.dataset_store_tables,
                     field_names=previous.field_names,
                 ),
             )
@@ -237,6 +238,7 @@ class ItemsMixin(OnPremBinaryMixin):
                 unmapped_file_stores=kept.unmapped_file_stores,
                 read_unmapped_file_urns=previous.read_unmapped_file_urns,
                 read_graph_named_urns=previous.read_graph_named_urns,
+                dataset_store_tables=previous.dataset_store_tables,
                 field_names=previous.field_names,
             ),
         )
@@ -353,6 +355,15 @@ class ItemsMixin(OnPremBinaryMixin):
         script_table_urns = {
             self._gen_qlik_dataset_urn(table.identifier) for table in script_tables
         }
+        self._link_graph_tables_to_script_tables(
+            app,
+            {
+                self._gen_qlik_dataset_urn(table.identifier)
+                for table in script_tables
+                # Mapping tables never reach the data model.
+                if not table.mapping
+            },
+        )
         self._register_app_tables(app)
         for table in app.lineage_tables:
             matched = matched_script_tables.get(table.qri)

@@ -4739,6 +4739,81 @@ def _schema_column_names(workunits: List[Any]) -> List[str]:
     return names
 
 
+@pytest.mark.parametrize("include_non_current", [False, True])
+def test_glue_iceberg_non_current_columns(include_non_current: bool) -> None:
+    config: Dict[str, Any] = {
+        "aws_region": "us-west-2",
+        "extract_transforms": False,
+        "extract_column_parameters": True,
+        "use_s3_bucket_tags": False,
+        "use_s3_object_tags": False,
+        "profiling": {"enabled": True},
+    }
+    if include_non_current:
+        config["include_non_current_iceberg_columns"] = True
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-iceberg-test"),
+        config=GlueSourceConfig.model_validate(config),
+    )
+    table = {
+        "Name": "events",
+        "DatabaseName": "test_db",
+        "CatalogId": "123456789012",
+        "Parameters": {"table_type": "ICEBERG"},
+        "StorageDescriptor": {
+            "Columns": [
+                {
+                    "Name": "current_col",
+                    "Type": "string",
+                    "Parameters": {"iceberg.field.current": "true"},
+                },
+                {
+                    "Name": "dropped_col",
+                    "Type": "string",
+                    "Parameters": {"iceberg.field.current": "FaLsE"},
+                },
+                {"Name": "unmarked_col", "Type": "string"},
+            ]
+        },
+        "PartitionKeys": [
+            {
+                "Name": "dt",
+                "Type": "string",
+                "Parameters": {"iceberg.field.current": "false"},
+            }
+        ],
+    }
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:glue,test_db.events,PROD)"
+    with patch.object(source, "glue_client") as glue_client:
+        glue_client.get_table.return_value = {"Table": {**table, "PartitionKeys": []}}
+        workunits = list(source._extract_record(dataset_urn, table, "test_db.events"))
+    expected_schema = ["current_col", "unmarked_col", "dt"]
+    expected_parameter_columns = {"current_col", "dt"}
+    if include_non_current:
+        expected_schema.insert(1, "dropped_col")
+        expected_parameter_columns.add("dropped_col")
+    assert _schema_column_names(workunits) == expected_schema
+    assert source.report.num_non_current_iceberg_columns_skipped == (
+        0 if include_non_current else 1
+    )
+    assert {
+        wu.get_urn()
+        for wu in workunits
+        if wu.get_aspect_of_type(models.StructuredPropertiesClass) is not None
+    } == {
+        make_schema_field_urn(dataset_urn, f"[version=2.0].[type=string].{name}")
+        for name in expected_parameter_columns
+    }
+    profile = next(
+        profile
+        for wu in workunits
+        if (profile := wu.get_aspect_of_type(models.DatasetProfileClass)) is not None
+    )
+    assert [field.fieldPath for field in profile.fieldProfiles or []] == (
+        ["current_col", "dropped_col"] if include_non_current else ["current_col"]
+    )
+
+
 def _presto_view_text(payload: Any) -> str:
     encoded = base64.b64encode(json.dumps(payload).encode()).decode()
     return f"/* Presto View: {encoded} */"

@@ -5869,3 +5869,19 @@ def test_dbt_cloud_test_result_without_execution_time_is_not_emitted() -> None:
         if w.title == "dbt Cloud test results without an execution time not emitted"
     ]
     assert list(warning.context) == [test_node["uniqueId"]]
+
+
+def test_dbt_node_owner_list_gets_the_extraction_pattern_per_owner() -> None:
+    # The pattern used to run on the list itself and raise a TypeError.
+    config = DBTCoreConfig(
+        **{
+            **create_base_dbt_config(),
+            "owner_extraction_pattern": r"^team:(?P<owner>.+)$",
+        }
+    )
+    source = DBTCoreSource(config, PipelineContext(run_id="test-run-id"))
+    node = dataclasses.replace(_make_sql_model_node(), owner=["team:alice", "bob"])
+
+    owners = source._aggregate_owners(node, None)
+
+    assert [o.owner for o in owners] == ["urn:li:corpuser:alice", "urn:li:corpuser:bob"]

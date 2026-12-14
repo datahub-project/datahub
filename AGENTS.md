@@ -91,8 +91,8 @@ Format and lint through the Gradle tasks below, not by calling prettier or eslin
 
 If you see CI failures like:
 
-- `markdown_format / markdown_format_check (pull_request)` - Use `./gradlew :datahub-web-react:mdPrettierWrite`
-- `graphql_prettier_check` - Use `./gradlew :datahub-web-react:graphqlPrettierWrite`
+- `lint / markdown_format_check (pull_request)` - Use `./gradlew :datahub-web-react:mdPrettierWrite`
+- `lint / datahub-web-react-lint` (step "Check GraphQL prettier") - Use `./gradlew :datahub-web-react:graphqlPrettierWrite`
 - `spotless-check` - Use `./gradlew spotlessApply`
 - Python linting failures - Use `./gradlew :metadata-ingestion:lintFix`, then `./gradlew :metadata-ingestion:lint` to confirm (mypy errors need a manual fix)
 
@@ -143,7 +143,7 @@ DataHub is a **schema-first, event-driven metadata platform** with three core la
 - `packages/datahub-core-mcp-tools/`: DataHub Core's MCP tools; its `AGENTS.md` says what goes
   there and what goes in `datahub-agent-context/`
 
-Most of the non-frontend modules are written in Java. The modules written in Python are:
+Most backend modules use Java. Python projects include:
 
 - `metadata-ingestion/`
 - `datahub-actions/`
@@ -151,8 +151,8 @@ Most of the non-frontend modules are written in Java. The modules written in Pyt
 - `metadata-ingestion-modules/gx-plugin/`
 - `metadata-ingestion-modules/dagster-plugin/`
 - `metadata-ingestion-modules/prefect-plugin/`
-
-Each Python module has a gradle setup similar to `metadata-ingestion/` (documented above)
+- `datahub-agent-context/`, `packages/datahub-core-mcp-tools/`, `packages/datahub-ai-service/`
+- `smoke-test/`, `metadata-service/iceberg-catalog/`
 
 ### Metadata Model Concepts
 
@@ -472,7 +472,7 @@ Use `scripts/dev/datahub-dev.sh` for **ALL** environment operations.
 
 ### `datahub-dev` CLI Tool
 
-A stdlib-only Python CLI for agent-driven development. No venv needed — runs with system `python3`.
+The wrapper runs the CLI with `uv run --python 3.11 --no-project`. No venv setup needed.
 
 **Always use the shell wrapper as the entry point:**
 
@@ -481,7 +481,7 @@ scripts/dev/datahub-dev.sh <command>
 ```
 
 Run `scripts/dev/datahub-dev.sh --help` to see all available subcommands (`start`, `stop`, `suspend`,
-`setup`, `frontend`, `docs`, `status`, `wait`, `rebuild`, `test`, `flag list/get`, `env`,
+`setup`, `frontend`, `docs`, `status`, `logs`, `wait`, `rebuild`, `test`, `flag list/get`, `env`,
 `sync-flags`, `reset`, `nuke`, `instances list/clean/repair`, `indices list/drop/prune`, `shell-env`).
 
 ### Local mode, remote runners, recovery
