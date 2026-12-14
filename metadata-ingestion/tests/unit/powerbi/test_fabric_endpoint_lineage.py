@@ -564,3 +564,101 @@ def test_swapped_endpoint_keeps_source_column_lineage_of_a_renamed_field() -> No
             [f"urn:li:schemaField:({_onelake_urn(WAREHOUSE_ID)},CLAIM_ID)"],
         )
     ]
+
+
+def _query_m(source: str) -> str:
+    return f"let\n    Source = {source}\nin\n    Source"
+
+
+ODBC_CONNECT = (
+    "driver={{ODBC Driver 18 for SQL Server}};server={server};dsn=fabric_endpoint"
+)
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        pytest.param(f"tcp:{ENDPOINT_HOST},1433", id="tcp_prefix_and_port"),
+        pytest.param(f"{ENDPOINT_HOST.upper()}:1433", id="upper_case_and_port"),
+    ],
+)
+def test_connection_string_server_forms_resolve_by_display_name(server: str) -> None:
+    """The host check and the workspace host match both see the bare host,
+    so a display-name lookup still works with the workspace host known."""
+    mapper = _mapper()
+    workspace = _workspace(_lakehouse_with_endpoint())
+    workspace.fabric_sql_endpoint_hosts = {ENDPOINT_HOST}
+
+    lineage = _lineage(mapper, workspace, _m_query(server, "Claims_Lakehouse"))
+
+    assert lineage["upstreams"] == [_onelake_urn(LAKEHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
+def test_value_native_query_over_endpoint_is_swapped() -> None:
+    mapper = _mapper()
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _query_m(
+            f'Value.NativeQuery(Sql.Database("{ENDPOINT_HOST}", "Claims_Warehouse"),'
+            ' "SELECT claim_id FROM dbo.claims", null, [EnableFolding=true])'
+        ),
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    report = _report(mapper)
+    assert report.fabric_endpoint_references_resolved == 1
+    assert report.warnings == []
+
+
+def test_odbc_query_over_endpoint_is_swapped() -> None:
+    mapper = _mapper()
+    connect = ODBC_CONNECT.format(server=f"tcp:{ENDPOINT_HOST},1433")
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _query_m(
+            f'Odbc.Query("{connect}", '
+            '"SELECT claim_id FROM Claims_Warehouse.dbo.claims")'
+        ),
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
+def test_odbc_navigation_over_endpoint_is_swapped() -> None:
+    mapper = _mapper()
+    connect = ODBC_CONNECT.format(server=ENDPOINT_HOST)
+    expression = (
+        "let\n"
+        f'    Source = Odbc.DataSource("{connect}", [HierarchicalNavigation=true]),\n'
+        '    db = Source{[Name="Claims_Warehouse",Kind="Database"]}[Data],\n'
+        '    sch = db{[Name="dbo",Kind="Schema"]}[Data],\n'
+        '    tbl = sch{[Name="claims",Kind="Table"]}[Data]\n'
+        "in\n"
+        "    tbl"
+    )
+
+    lineage = _lineage(mapper, _workspace([_warehouse()]), expression)
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
+def test_odbc_over_plain_sql_server_is_untouched() -> None:
+    mapper = _mapper()
+    connect = ODBC_CONNECT.format(server="tcp:sql.example.com,1433")
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _query_m(
+            f'Odbc.Query("{connect}", "SELECT claim_id FROM claims_db.dbo.claims")'
+        ),
+    )
+
+    assert lineage["upstreams"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,claims_db.dbo.claims,PROD)"
+    ]
+    assert _report(mapper).fabric_endpoint_references_resolved == 0

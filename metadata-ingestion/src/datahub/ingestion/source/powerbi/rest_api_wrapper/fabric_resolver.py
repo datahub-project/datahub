@@ -95,12 +95,21 @@ _CONNECTION_STRING_SERVER_KEYS = frozenset(
 _TCP_PREFIX = "tcp:"
 
 
+def fabric_sql_endpoint_host(server: Optional[str]) -> Optional[str]:
+    """The lowercased endpoint host when `server` names a Fabric SQL
+    analytics endpoint, in any form a connection takes (bare host,
+    ``tcp:<host>,1433``, ``<host>:1433``); None otherwise, including for an
+    unresolved server parameter (None / empty), so such a query falls
+    through to the generic MSSQL handling unannounced."""
+    host = endpoint_host_from_connection_string(server)
+    if host is None:
+        return None
+    host = host.lower()
+    return host if _FABRIC_SQL_ENDPOINT_HOST_RE.fullmatch(host) else None
+
+
 def is_fabric_sql_endpoint_host(server: Optional[str]) -> bool:
-    """False for an unresolved server parameter (None / empty), so such a
-    query falls through to the generic MSSQL handling unannounced."""
-    if not server:
-        return False
-    return bool(_FABRIC_SQL_ENDPOINT_HOST_RE.fullmatch(server.strip().lower()))
+    return fabric_sql_endpoint_host(server) is not None
 
 
 def endpoint_host_from_connection_string(raw: Any) -> Optional[str]:
