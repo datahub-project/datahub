@@ -2,6 +2,7 @@ package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import com.datahub.context.OperationFingerprint;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
@@ -18,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.opensearch.index.query.QueryBuilder;
@@ -42,6 +44,53 @@ public final class SearchTemplateChecks {
           SearchTemplateViewer.DOMAINS,
           SearchTemplateViewer.DOMAIN_LIST,
           SearchTemplateContextVariables.FLAGS);
+
+  // A body that reads one of these renders differently for a one-word query
+  private static final Pattern ONE_WORD_KEYS =
+      Pattern.compile(
+          "\\{\\{[#^&]?\\s*("
+              + SearchTemplateContextVariables.NAME_ONLY
+              + "|"
+              + SearchTemplateContextVariables.HAS_LIGHT_FIELDS
+              + "|"
+              + SearchTemplateContextVariables.LIGHT_FIELDS_JSON
+              + ")\\s*}}");
+
+  /**
+   * For each kind of one-word query, a real query with the fewest flags that kind can have and one
+   * with the most; {@link #oneWordContexts} lists the flags and the kinds.
+   */
+  @VisibleForTesting
+  static final List<String> FEWEST_FLAGS = List.of("", "a", "a1", "a1!", "a1b2", "a1b2!");
+
+  @VisibleForTesting
+  static final List<String> MOST_FLAGS =
+      List.of("a.b.c.d-e_f", "a1-b_c_d_e", "a1.b.c.d-e_f", "a1b2c3-d_e_f_g", "a1b2c3.d.e.f-g_h");
+
+  /** The variables a search fills from the query text, all empty for a blank query. */
+  private static final List<String> QUERY_TEXT_KEYS =
+      List.of(
+          SearchTemplateContextVariables.QUERY,
+          SearchTemplateContextVariables.RAW,
+          SearchTemplateContextVariables.ESCAPED,
+          SearchTemplateContextVariables.NORMALIZED,
+          SearchTemplateContextVariables.NORMALIZED_KEYWORD,
+          SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+          SearchTemplateContextVariables.UNQUOTED_QUERY,
+          SearchTemplateContextVariables.UNQUOTED,
+          SearchTemplateContextVariables.FUZZY_QUERY,
+          SearchTemplateContextVariables.FUZZY,
+          SearchTemplateContextVariables.BROAD_QUERY,
+          SearchTemplateContextVariables.LIGHT_QUERY_TEXT,
+          SearchTemplateContextVariables.SHORTENED,
+          SearchTemplateContextVariables.LAST_SEGMENT,
+          SearchTemplateContextVariables.NORMALIZED_LAST_SEGMENT);
+
+  private static final List<String> SYNONYM_KEYS =
+      List.of(
+          SearchTemplateContextVariables.SYNONYM_QUERIES,
+          SearchTemplateContextVariables.SYNONYMS,
+          SearchTemplateContextVariables.EXACT_SYNONYMS);
 
   private SearchTemplateChecks() {}
 
@@ -482,80 +531,215 @@ public final class SearchTemplateChecks {
             nullToEmpty(sort),
             String.join("\n", fragments.values()));
     rejectUnescaped(query, clauses, functionScore, rescore, knn, aggregations, sort, fragments);
-    Map<String, Object> searched =
-        spliced(
-            sample(source, properties.hasParameters() ? properties.getParameters() : Map.of()),
-            fragments);
-    String renderedQuery = render(query, searched);
-    String renderedClauses = render(clauses, searched);
-    String renderedFunctionScore = render(functionScore, searched);
-    String renderedRescore = render(rescore, searched);
-    // A search reads the knn settings and blend from knn rendered with the bare sample, so they
-    // are checked that way; its forbidden-clause check renders knn as the other sections.
-    String renderedKnn = render(knn, sample(source, Map.of()));
-    String renderedAggregations = render(aggregations, searched);
-    String renderedSort = render(sort, searched);
+    Map<String, String> parameters =
+        properties.hasParameters() ? properties.getParameters() : Map.of();
+    Sections sections =
+        new Sections(query, clauses, functionScore, rescore, knn, aggregations, sort);
+    Sections searched = renderSections(sections, fragments, sample(source, parameters));
     if (properties.getDialect() != SearchTemplateDialect.ELASTICSEARCH) {
       return;
     }
-    rejectForbidden(renderedQuery, "query");
-    rejectForbidden(renderedClauses, "clauses");
-    rejectForbidden(renderedFunctionScore, "functionScore");
-    rejectForbidden(renderedRescore, "rescore");
-    rejectForbidden(render(knn, searched), "knn");
-    rejectForbidden(renderedAggregations, "aggregations");
-    rejectForbidden(renderedSort, "sort");
-    if (SearchTemplateJson.isTopLevelFunctionScore(renderedQuery)) {
-      throw new SearchTemplateException(
-          "Search template query cannot be a top-level function_score");
-    }
-    if (renderedRescore != null && SearchTemplateJson.boostModeReplace(renderedFunctionScore)) {
-      throw new SearchTemplateException(
-          "Search template rescore cannot be combined with functionScore.boost_mode replace");
-    }
-    if (renderedRescore != null && SearchTemplateJson.sortClauseCount(renderedSort) > 0) {
-      throw new SearchTemplateException("Search template rescore cannot be combined with sort");
-    }
-    if (renderedKnn != null) {
+    checkRendered(searched, knnInherited, merged, properties, maxLeafClauses, "");
+    // A search reads the knn settings and blend from knn rendered with the bare sample, so only
+    // that render checks them; the forbidden-clause check renders knn as the other sections.
+    String bareKnn = render(knn, sample(source, Map.of()));
+    if (bareKnn != null) {
       checkKnn(
-          renderedKnn,
+          bareKnn,
           properties.hasRetrieval() ? properties.getRetrieval() : null,
           merged || properties.hasRetrieval());
     }
-    // A template that inherits a keywordRerank knn and adds a sort keeps keyword order on a sorted
-    // search, so an existing sorted child stays writable. Any other knn with a sort is rejected.
-    if (renderedKnn != null
-        && !knnInherited
-        && SearchTemplateJson.sortClauseCount(renderedSort) > 0) {
+    if (ONE_WORD_KEYS.matcher(source).find()) {
+      int wildcardMinimumLength =
+          SearchTemplateNormalizationPolicy.resolve(
+                  properties.hasNormalization() ? properties.getNormalization() : null)
+              .wildcardMinimumLength();
+      for (Map<String, Object> oneWord :
+          oneWordContexts(source, parameters, wildcardMinimumLength)) {
+        checkRendered(
+            renderSections(sections, fragments, oneWord),
+            knnInherited,
+            merged,
+            properties,
+            maxLeafClauses,
+            " for a one-word query");
+      }
+    }
+  }
+
+  /** The sections of a template that render with the Mustache context. */
+  private record Sections(
+      @Nullable String query,
+      @Nullable String clauses,
+      @Nullable String functionScore,
+      @Nullable String rescore,
+      @Nullable String knn,
+      @Nullable String aggregations,
+      @Nullable String sort) {}
+
+  /** Renders the fragments, then every section with them, as a search splices them in. */
+  @Nonnull
+  private static Sections renderSections(
+      @Nonnull Sections sections,
+      @Nonnull Map<String, String> fragments,
+      @Nonnull Map<String, Object> context) {
+    Map<String, Object> searched = spliced(context, fragments);
+    return new Sections(
+        render(sections.query(), searched),
+        render(sections.clauses(), searched),
+        render(sections.functionScore(), searched),
+        render(sections.rescore(), searched),
+        render(sections.knn(), searched),
+        render(sections.aggregations(), searched),
+        render(sections.sort(), searched));
+  }
+
+  /**
+   * The sample renders nameOnly false, the multi-word branch, with light fields, which a one-word
+   * query has none of, so a body that reads either is also checked as real one-word queries render
+   * it, each context set from the shape of one query by the code a search uses, so it holds no mix
+   * of flags that no query has.
+   *
+   * <p>The flags that differ between one-word queries: {@code multiWord}, {@code letterDigitParts}
+   * and {@code flags.alphanumericSplit}, which a word has when it splits at a letter/digit
+   * boundary; {@code longQuery} and {@code longPhrase}, when it splits into four parts or more;
+   * {@code flags.exactNameLetterDigit}, when a split word holds only letters, digits, underscores
+   * and hyphens and does not start with a hyphen; {@code dotted}, {@code fullyQualifiedName},
+   * {@code fqnParts}, {@code deepPath} and {@code spacelessDotted} by its dots; {@code
+   * longExactName}, {@code operatorEscaped}, {@code spacelessIdentifier} and {@code
+   * wholeIdentifier} by its delimiters, operators and digits; {@code wildcardTerm} by its length;
+   * and {@code synonyms} and {@code exactSynonyms}, which come from the synonym files, so any word
+   * can have them or not.
+   *
+   * <p>The split flags take five combinations: no split, a split into two or three parts or into
+   * four or more, each an exact name or not, as {@code a}, {@code a1}, {@code a1!}, {@code a1b2}
+   * and {@code a1b2!}. Those words have the fewest other flags their kind can have, and no
+   * synonyms; the empty query, from a blank search, is checked with them, since even one character
+   * has {@code wildcardTerm} when the template's minimum is one. {@code a.b.c.d-e_f}, {@code
+   * a1-b_c_d_e}, {@code a1.b.c.d-e_f}, {@code a1b2c3-d_e_f_g} and {@code a1b2c3.d.e.f-g_h} have the
+   * most, with synonyms: every other flag, except the dots an exact name cannot hold. Trailing
+   * letters, which change no other flag, lengthen them to the template's {@code
+   * wildcardMinimumLength}, so they have {@code wildcardTerm}. So every flag is checked both ways
+   * for each kind. A branch on two other flags one way each, such as {@code dotted} without {@code
+   * operatorEscaped}, is not checked, and the sample checks none either.
+   */
+  @Nonnull
+  private static List<Map<String, Object>> oneWordContexts(
+      @Nonnull String source, @Nonnull Map<String, String> parameters, int wildcardMinimumLength) {
+    Map<String, Object> sample = sample(source, Map.of());
+    List<Map<String, Object>> contexts = new ArrayList<>();
+    for (String word : FEWEST_FLAGS) {
+      contexts.add(
+          oneWordContext(sample, SearchTemplateQueryShape.of(word, wildcardMinimumLength), false));
+    }
+    for (String word : MOST_FLAGS) {
+      String lengthened = word + "z".repeat(Math.max(0, wildcardMinimumLength - word.length()));
+      contexts.add(
+          oneWordContext(
+              sample, SearchTemplateQueryShape.of(lengthened, wildcardMinimumLength), true));
+    }
+    // A search puts the template's parameters over the values it computes from the query's shape.
+    contexts.forEach(context -> putParameters(context, parameters));
+    return contexts;
+  }
+
+  @VisibleForTesting
+  @Nonnull
+  static Map<String, Object> oneWordContext(
+      @Nonnull Map<String, Object> sample,
+      @Nonnull SearchTemplateQueryShape shape,
+      boolean synonyms) {
+    Map<String, Object> context = new LinkedHashMap<>(sample);
+    shape.putContext(context, SearchTemplateNormalizationPolicy.MAX_SYNONYM_CAP, null);
+    // A blank query fills every query-text variable with nothing, so a section that tests the
+    // text renders as that search renders it, and no context pairs blank-query flags with text.
+    if (shape.raw.isEmpty()) {
+      QUERY_TEXT_KEYS.forEach(key -> context.put(key, ""));
+    }
+    for (String key : SYNONYM_KEYS) {
+      if (synonyms) {
+        context.put(key, sample.get(key));
+      } else {
+        context.remove(key);
+      }
+    }
+    context.put(SearchTemplateContextVariables.FLAGS, shape.flags());
+    return context;
+  }
+
+  /**
+   * The checks on the sections as one context renders them, run for the sample and for each
+   * one-word context, since a search renders every section from one context. A knn the render keeps
+   * cannot be combined with a sort that renders clauses, unless the template inherits a
+   * keywordRerank knn, which keeps keyword order on a sorted search so an existing sorted child
+   * stays writable. The clauses minimum is judged only on the merged template, which every write
+   * checks before commit, since one aspect can take its should clauses from the body, parameters or
+   * fragments it inherits. {@code shape} names the context in a message, empty for the sample.
+   */
+  private static void checkRendered(
+      @Nonnull Sections rendered,
+      boolean knnInherited,
+      boolean merged,
+      @Nonnull SearchTemplateProperties properties,
+      int maxLeafClauses,
+      @Nonnull String shape) {
+    rejectForbidden(rendered.query(), "query");
+    rejectForbidden(rendered.clauses(), "clauses");
+    rejectForbidden(rendered.functionScore(), "functionScore");
+    rejectForbidden(rendered.rescore(), "rescore");
+    rejectForbidden(rendered.knn(), "knn");
+    rejectForbidden(rendered.aggregations(), "aggregations");
+    rejectForbidden(rendered.sort(), "sort");
+    if (SearchTemplateJson.isTopLevelFunctionScore(rendered.query())) {
       throw new SearchTemplateException(
-          "Search template knn cannot be combined with a sort that renders clauses at write time."
-              + " A sort that renders empty here is accepted: a query it orders keeps that order"
+          "Search template query cannot be a top-level function_score" + shape);
+    }
+    if (rendered.rescore() != null
+        && SearchTemplateJson.boostModeReplace(rendered.functionScore())) {
+      throw new SearchTemplateException(
+          "Search template rescore cannot be combined with functionScore.boost_mode replace"
+              + shape);
+    }
+    if (rendered.rescore() != null && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0) {
+      throw new SearchTemplateException(
+          "Search template rescore cannot be combined with sort" + shape);
+    }
+    if (rendered.knn() != null
+        && !knnInherited
+        && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0) {
+      throw new SearchTemplateException(
+          "Search template knn cannot be combined with a sort that renders clauses at write time"
+              + shape
+              + ". A sort that renders empty here is accepted: a query it orders keeps that order"
               + " and is not reranked");
     }
-    if (renderedQuery != null) {
-      SearchTemplateJson.parseQuery(renderedQuery);
+    if (rendered.query() != null) {
+      SearchTemplateJson.parseQuery(rendered.query());
     }
-    if (renderedAggregations != null) {
-      SearchTemplateJson.parseAggregations(renderedAggregations);
+    if (rendered.aggregations() != null) {
+      SearchTemplateJson.parseAggregations(rendered.aggregations());
     }
-    if (renderedSort != null) {
-      SearchTemplateJson.parseSort(renderedSort);
+    if (rendered.sort() != null) {
+      SearchTemplateJson.parseSort(rendered.sort());
     }
-    if (renderedClauses != null) {
-      rejectUnknownClausesKeys(renderedClauses);
+    if (rendered.clauses() != null) {
+      rejectUnknownClausesKeys(rendered.clauses());
     }
-    QueryBuilder composed = composedQuery(renderedQuery, renderedClauses);
-    // One aspect can take its should clauses from the body, parameters or fragments it inherits,
-    // so only the merged check, which every write runs before commit, judges the minimum.
-    if (renderedClauses != null && merged) {
-      rejectUnmatchableMinimum(composed, renderedClauses);
-      rejectPropertyWrapperMinimum(properties, renderedQuery, renderedClauses);
+    QueryBuilder composed = composedQuery(rendered.query(), rendered.clauses());
+    if (rendered.clauses() != null && merged) {
+      rejectUnmatchableMinimum(composed, rendered.clauses());
+      rejectPropertyWrapperMinimum(properties, rendered.query(), rendered.clauses());
     }
-    int leaves = composedLeaves(composed, renderedFunctionScore);
-    leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
+    int leaves = composedLeaves(composed, rendered.functionScore());
+    leaves += SearchTemplateJson.rescoreLeaves(rendered.rescore());
     if (leaves > maxLeafClauses) {
       throw new SearchTemplateException(
-          "Search template has " + leaves + " leaf clauses and the limit is " + maxLeafClauses);
+          "Search template has "
+              + leaves
+              + " leaf clauses"
+              + shape
+              + " and the limit is "
+              + maxLeafClauses);
     }
   }
 

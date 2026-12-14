@@ -84,6 +84,9 @@ class Constant:
     SYNC_FREQUENCY = "sync_frequency"
     DESTINATION_ID = "destination_id"
     CONNECTING_USER_ID = "connecting_user_id"
+    # Per-connector row count before the max_*_lineage_per_connector cut.
+    TOTAL_TABLE_LINEAGE_ROWS = "total_table_lineage_rows"
+    TOTAL_COLUMN_LINEAGE_ROWS = "total_column_lineage_rows"
     # Job status constants
     SUCCESSFUL = "SUCCESSFUL"
     FAILURE_WITH_TASK = "FAILURE_WITH_TASK"
@@ -256,6 +259,11 @@ class FivetranSourceReport(StaleEntityRemovalSourceReport):
     # Duplicate (source_table, destination_table) rows whose column lineage was
     # merged into the first-seen pair's DataJob rather than dropped.
     num_duplicate_table_pairs_merged: int = 0
+    # Lineage entries read from the Fivetran log (log_database mode, or rest_api
+    # mode with a log configured) and left out by max_table_lineage_per_connector /
+    # max_column_lineage_per_connector, counted exactly.
+    num_table_lineage_entries_dropped_by_limit: int = 0
+    num_column_lineage_entries_dropped_by_limit: int = 0
     filtered_connectors: LossyList[str] = dataclasses.field(default_factory=LossyList)
     metadata_extraction_perf: MetadataExtractionPerfReport = dataclasses.field(
         default_factory=MetadataExtractionPerfReport

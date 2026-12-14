@@ -56,6 +56,11 @@ on:
         required: false
         type: string
         default: ""
+      lane:
+        description: "E2E Tests lane (docker or docker-free) sent as the lane property on failure events; empty outside a lane"
+        required: false
+        type: string
+        default: ""
       docker_login:
         description: "Whether DockerHub credentials are available (callers compute this from their secrets; the secrets context is not usable in step-level if)."
         required: false
@@ -122,7 +127,7 @@ jobs:
       # images that run built rather than look for a branch tag in the registry.
       - name: Set up Depot CLI
         if: ${{ !inputs.pull_from_registry && inputs.depot_build_id != '' }}
-        uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Pull images from depot
         if: ${{ !inputs.pull_from_registry && inputs.depot_build_id != '' }}
@@ -174,7 +179,7 @@ jobs:
         # be pulled anonymously as a fallback, and login-action with empty
         # credentials fails the job.
         if: ${{ (inputs.pull_from_registry || inputs.image_version_env != '') && inputs.docker_login == 'true' }}
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}
           password: ${{ secrets.ACRYL_DOCKER_PASSWORD }}
@@ -224,7 +229,7 @@ jobs:
 
       - name: Download Playwright P0 tier plan
         if: ${{ inputs.tier_plan_artifact != '' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.tier_plan_artifact }}
           path: e2e-test/ui/playwright/tier-plan
@@ -305,7 +310,7 @@ jobs:
           npx playwright test "${ARGS[@]}" --workers="$WORKERS_PER_SHARD"
 
       - name: Upload Playwright blob report
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: playwright-blob-report-${{ inputs.shard }}
@@ -313,7 +318,7 @@ jobs:
           retention-days: 1
 
       - name: Upload Playwright JUnit results
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: playwright-junit-${{ inputs.shard }}
@@ -331,6 +336,7 @@ jobs:
           GH_WORKFLOW: ${{ inputs.workflow_name || github.workflow }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          LANE: ${{ inputs.lane }}
           SHARD: ${{ inputs.shard }}
           SHARD_COUNT: ${{ inputs.shard_count }}
         run: |
@@ -350,7 +356,8 @@ jobs:
             --run-attempt "$GH_RUN_ATTEMPT" \
             --batch "$SHARD" \
             --batch-count "$SHARD_COUNT" \
-            --test-strategy "playwright"
+            --test-strategy "playwright" \
+            --lane "$LANE"
 
       - name: Store logs on failure
         if: failure()
@@ -362,7 +369,7 @@ jobs:
           source .github/scripts/docker_logs.sh
 
       - name: Upload Docker logs on failure
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: docker-logs-playwright-${{ inputs.shard }}
@@ -370,7 +377,7 @@ jobs:
           retention-days: 5
 
       - name: Upload Playwright traces and screenshots on failure
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: playwright-traces-${{ inputs.shard }}
@@ -389,7 +396,7 @@ jobs:
 
       - name: Upload test results to Codecov
         if: "!cancelled()"
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           report_type: test_results

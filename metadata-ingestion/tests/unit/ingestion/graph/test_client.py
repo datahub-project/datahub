@@ -13,6 +13,7 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.graph.client import _APPEND_MAX_ATTEMPTS, DataHubGraph
 from datahub.metadata.schema_classes import (
     AuditStampClass,
+    DatasetProfileClass,
     MetadataAttributionClass,
     MetadataChangeProposalClass,
     StructuredPropertiesClass,
@@ -612,3 +613,10 @@ class TestGetStructuredPropertiesWithVersion:
 
         with pytest.raises(HTTPError):
             graph._get_structured_properties_with_version(self._ENTITY)
+
+    def test_timeseries_aspect_is_rejected(self) -> None:
+        graph = self._graph_returning({"aspects": {}})
+
+        with pytest.raises(TypeError):
+            graph.get_aspect_with_version(self._ENTITY, DatasetProfileClass)
+        graph.get_entity_raw.assert_not_called()  # type: ignore[attr-defined]

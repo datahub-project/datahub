@@ -1,4 +1,5 @@
 import copy
+import functools
 import json
 import logging
 import re
@@ -15,6 +16,14 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
+from datahub.ingestion.source.unity.metric_view_spec import (
+    SOURCE_ALIAS,
+    SOURCE_KEY,
+    MetricViewJoin,
+    MetricViewSpec,
+    capped_display_name,
+    capped_synonyms,
+)
 from datahub.ingestion.source.unity.proxy_types import Table, TableReference
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.metadata.schema_classes import (
@@ -23,6 +32,7 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     DatasetLineageTypeClass,
     DialectClass,
+    ERModelRelationshipCardinalityClass,
     FineGrainedLineageClass,
     FineGrainedLineageDownstreamTypeClass,
     FineGrainedLineageUpstreamTypeClass,
@@ -32,7 +42,12 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
+from datahub.metadata.urns import (
+    DatasetUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+    SemanticModelUrn,
+)
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     AiContextInput,
@@ -42,22 +57,31 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
 PLATFORM = "databricks"
-
-# Databricks names the metric view's top-level `source` table `source` in join
-# predicates, and unqualified columns in dimension/measure expressions resolve
-# against it too.
-SOURCE_ALIAS = "source"
-_SOURCE_KEY = ""
 
 MEASURE_REF_RE = re.compile(
     r"\bMEASURE\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.IGNORECASE
 )
 
 _TIME_TYPE_PREFIXES = ("date", "timestamp")
+
+_JOIN_KEY_DESCRIPTION = (
+    "Join key of a metric view join; not a dimension of the metric view."
+)
+
+# YAML 1.1 join `cardinality`. `from` is the parent table and `to` the joined
+# one, so Databricks' many_to_one is N_ONE.
+_JOIN_CARDINALITIES = {
+    "many_to_one": ERModelRelationshipCardinalityClass.N_ONE,
+    "one_to_many": ERModelRelationshipCardinalityClass.ONE_N,
+}
+# Databricks documents many_to_one as the default when a join omits it.
+_DEFAULT_JOIN_CARDINALITY = ERModelRelationshipCardinalityClass.N_ONE
 
 _SQLGLOT_PARSE_ERRORS = (
     sqlglot.errors.SqlglotError,
@@ -68,10 +92,6 @@ _SQLGLOT_PARSE_ERRORS = (
 )
 
 SourceResolver = Callable[[str, Table], Optional[TableReference]]
-ExpressionColumnParser = Callable[
-    [str, Dict[str, TableReference], str],
-    Tuple[List[Tuple[TableReference, str]], Set[str]],
-]
 
 
 @dataclass(frozen=True)
@@ -93,15 +113,67 @@ class _LogicalTable:
     parent_key: Optional[str]
     raw_source: Optional[str]
     ref: Optional[TableReference]
-    join: Optional[Dict[str, Any]] = None
+    join: Optional[MetricViewJoin] = None
     # Upstreams from Unity Catalog table lineage, used when `ref` cannot be read
     # from the YAML (a subquery or a 1-part name).
     lineage_fallback: List[TableReference] = field(default_factory=list)
     fields: Dict[str, SemanticFieldInput] = field(default_factory=dict)
-    # Field path -> the expression it was declared with, used to match join keys
-    # onto an existing dimension rather than adding a duplicate field.
-    field_exprs: Dict[str, str] = field(default_factory=dict)
+    # Lowercased column name -> the fields whose expression is just that column,
+    # in YAML order. A measure reading the column points at all of them; a join
+    # key uses the first.
+    column_fields: Dict[str, List[str]] = field(default_factory=dict)
     lineages: List[FineGrainedLineageClass] = field(default_factory=list)
+
+
+@dataclass
+class _ExpressionIssues:
+    """Expression problems found while mapping one view, reported once per view."""
+
+    unresolved_qualifiers: Set[str] = field(default_factory=set)
+    # (field or measure name, parse error)
+    parse_failures: List[Tuple[str, Exception]] = field(default_factory=list)
+
+    def record(self, name: str, parsed: "_ParsedExpression") -> None:
+        self.unresolved_qualifiers.update(parsed.unknown_tables)
+        if parsed.parse_error is not None:
+            self.parse_failures.append((name, parsed.parse_error))
+
+
+@dataclass
+class _ParsedExpression:
+    # Keys of the logical tables the expression reads columns from.
+    keys: Set[str] = field(default_factory=set)
+    # (physical table, column) of each column read, for column-level lineage.
+    columns: List[Tuple[TableReference, str]] = field(default_factory=list)
+    # (logical table key, lowercased column) of each column read, to point a
+    # measure's column lineage at the logical dataset field exposing it.
+    key_columns: Set[Tuple[str, str]] = field(default_factory=set)
+    # Qualifiers that name neither `source`, a join, nor a struct column of one.
+    unknown_tables: Set[str] = field(default_factory=set)
+    # Lowercased column name when the whole expression is one column of a
+    # logical table (not a struct field of it).
+    bare_column: Optional[str] = None
+    parse_error: Optional[Exception] = None
+
+
+@dataclass(frozen=True)
+class _ViewIds:
+    """Identifiers of the entities one metric view maps to."""
+
+    model_path: str
+    model_urn: str
+    # Metrics are keyed `<model path>.<view>`, so measures of different views
+    # in one schema do not collide.
+    metric_path: str
+
+
+@dataclass(frozen=True)
+class _JoinPairs:
+    # (parent column, child column) per equality; None when the join cannot be
+    # read as a relationship.
+    pairs: Optional[List[Tuple[str, str]]]
+    # Set when `on` is not valid SQL, as opposed to valid but not usable.
+    parse_error: Optional[Exception] = None
 
 
 @dataclass(frozen=True)
@@ -136,17 +208,59 @@ class UnityMetricViewSemanticModelMapper:
         platform_instance: Optional[str],
         dataset_urn_builder: Callable[[TableReference], str],
         resolve_source: SourceResolver,
-        parse_expression_columns: ExpressionColumnParser,
     ) -> None:
         self.config = config
         self.report = report
         self.platform_instance = platform_instance
         self._dataset_urn = dataset_urn_builder
         self._resolve_source = resolve_source
-        self._parse_expression_columns = parse_expression_columns
         # The metric view's own dataset URN, which this mode does not emit, ->
         # what lineage pointing at it should point at instead.
         self._redirects: Dict[str, _ViewRedirect] = {}
+        # Report updates for the view being mapped, applied only once its
+        # entities are built, so a view that fails is not reported as mapped
+        # with gaps.
+        self._pending_reports: List[Callable[[], None]] = []
+
+    def register_logical_datasets(
+        self, view_ref: TableReference, spec: MetricViewSpec
+    ) -> None:
+        """Point lineage to this view at its logical datasets, before it is mapped.
+
+        Field-level redirects are only known once the view is mapped, so until
+        then column lineage from the view is dropped rather than misplaced.
+        """
+        aliases = [SOURCE_ALIAS] + [join.name for join in spec.joins]
+        self._redirects[self._dataset_urn(view_ref)] = _ViewRedirect(
+            dataset_urns=[self._logical_dataset_urn(view_ref, a) for a in aliases],
+            field_urns={},
+        )
+
+    def settle_unmapped_view(
+        self, view_ref: TableReference, kept_urns: Optional[List[str]]
+    ) -> None:
+        """Point lineage to a view that was not mapped at what still exists.
+
+        ``kept_urns`` are the URNs carried forward from the previous run, or
+        None when stale removal is off and they cannot be known. Then the
+        datasets registered from the view's YAML are kept, if it could be read.
+        Lineage to the view is dropped when no logical dataset is known to
+        exist: its own dataset URN is never emitted in this mode.
+        """
+        view_urn = self._dataset_urn(view_ref)
+        if kept_urns is None:
+            self._redirects.setdefault(
+                view_urn, _ViewRedirect(dataset_urns=[], field_urns={})
+            )
+            return
+        self._redirects[view_urn] = _ViewRedirect(
+            dataset_urns=sorted(
+                urn
+                for urn in kept_urns
+                if guess_entity_type(urn) == DatasetUrn.ENTITY_TYPE
+            ),
+            field_urns={},
+        )
 
     def logical_dataset_urns(self, view_ref: TableReference) -> Optional[List[str]]:
         redirect = self._redirects.get(self._dataset_urn(view_ref))
@@ -205,67 +319,55 @@ class UnityMetricViewSemanticModelMapper:
     def gen_workunits(
         self,
         table: Table,
-        spec: Dict[str, Any],
+        spec: MetricViewSpec,
         context: MetricViewEntityContext,
         table_lineage_upstreams: Optional[List[TableReference]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         view_ref = table.ref
-        model_path = self._model_path(view_ref)
-        model_urn = str(
-            SemanticModelUrn(platform=PLATFORM, path=model_path, id=view_ref.table)
-        )
+        ids = self._view_ids(view_ref)
         view_name = view_ref.qualified_table_name
+        self._pending_reports = []
 
-        shape_issues: List[str] = []
-        logical_tables = self._logical_tables(table, spec, shape_issues)
-        if shape_issues:
-            self.report.num_metric_view_joins_skipped += len(shape_issues)
-            self.report.warning(
-                title="Metric view YAML entries skipped",
-                message="Parts of the metric view's YAML could not be mapped, so "
-                "they are missing from the semantic model.",
-                context=f"{view_name}: {'; '.join(shape_issues)}",
+        logical_tables = self._logical_tables(table, spec)
+        if spec.shape_issues:
+            self._report_later(
+                lambda: self._report_shape_issues(spec, view_name),
             )
         self._attach_lineage_fallback(
             logical_tables, table_lineage_upstreams, view_name
         )
-        alias_map = {
-            key: lt.ref for key, lt in logical_tables.items() if lt.ref is not None
-        }
-        source_ref = logical_tables[_SOURCE_KEY].ref
-        if source_ref is not None:
-            alias_map[SOURCE_ALIAS] = source_ref
         dataset_urns = {
             key: self._logical_dataset_urn(view_ref, lt.alias)
             for key, lt in logical_tables.items()
         }
 
         column_types = {c.name.lower(): c.type_text for c in table.columns}
-        dimensions = _named_entries(spec, "dimensions")
-        measures = _named_entries(spec, "measures")
 
         multi_alias_dimensions: List[str] = []
-        for entry in dimensions:
+        expression_issues = _ExpressionIssues()
+        for entry in spec.dimensions:
             self._add_dimension(
                 entry,
                 logical_tables=logical_tables,
-                alias_map=alias_map,
                 dataset_urns=dataset_urns,
                 column_types=column_types,
                 view_name=view_name,
                 multi_alias_dimensions=multi_alias_dimensions,
+                expression_issues=expression_issues,
             )
+        # Taken before join keys are added as fields: a key can share a
+        # dimension's name on another table, and must not take its properties
+        # or its lineage redirect.
+        dimension_homes: Dict[str, str] = {
+            field_path: key
+            for key, lt in logical_tables.items()
+            for field_path in lt.fields
+        }
         if multi_alias_dimensions:
-            self.report.num_metric_view_dimensions_on_source_multi_alias += len(
-                multi_alias_dimensions
-            )
-            self.report.info(
-                title="Metric view dimension reads several joined tables",
-                message="A dimension whose expression reads columns from more than "
-                "one of the metric view's tables was placed on the `source` logical "
-                "dataset, the grain the metric view is computed at. Its column-level "
-                "lineage still points at every column it reads.",
-                context=f"{view_name}: {sorted(multi_alias_dimensions)}",
+            self._report_later(
+                lambda: self._report_multi_alias_dimensions(
+                    multi_alias_dimensions, view_name
+                )
             )
 
         relationships = self._relationships(
@@ -273,39 +375,45 @@ class UnityMetricViewSemanticModelMapper:
         )
 
         model_browse_path = context.parent_browse_path + [
-            BrowsePathEntryClass(id=view_ref.table, urn=model_urn)
+            BrowsePathEntryClass(id=view_ref.table, urn=ids.model_urn)
         ]
+        custom_properties = self._dataset_custom_properties(
+            spec, logical_tables, dimension_homes=dimension_homes
+        )
         datasets = [
             self._logical_dataset(
                 lt,
                 view_ref=view_ref,
-                model_urn=model_urn,
+                model_urn=ids.model_urn,
                 context=context,
                 browse_path=model_browse_path,
+                custom_properties=custom_properties[key],
             )
-            for lt in logical_tables.values()
+            for key, lt in logical_tables.items()
         ]
 
         metrics = self._metrics(
-            measures,
             spec=spec,
             table=table,
             logical_tables=logical_tables,
             dataset_urns=dataset_urns,
-            model_urn=model_urn,
-            model_path=model_path,
+            ids=ids,
             context=context,
             browse_path=model_browse_path,
             view_name=view_name,
+            expression_issues=expression_issues,
+        )
+        self._report_later(
+            lambda: self._report_expression_issues(view_name, expression_issues)
         )
 
         model = SemanticModel(
             platform=PLATFORM,
-            path=model_path,
+            path=ids.model_path,
             id=view_ref.table,
             platform_instance=self.platform_instance,
             name=view_ref.table,
-            description=_description(spec) or table.comment,
+            description=_description(spec.comment) or table.comment,
             created=table.created_at,
             last_modified=table.updated_at,
             native_definition=table.view_definition,
@@ -317,27 +425,98 @@ class UnityMetricViewSemanticModelMapper:
             extra_aspects=[BrowsePathsV2Class(path=context.parent_browse_path)],
         )
 
-        yield from model.as_workunits()
+        # Serialized before anything is reported or yielded: the SDK validates
+        # the model here, and a view that fails must leave no trace.
+        workunits: List[MetadataWorkUnit] = list(model.as_workunits())
         for dataset in datasets:
-            yield from dataset.as_workunits()
+            workunits.extend(dataset.as_workunits())
         for metric in metrics:
-            yield from metric.as_workunits()
+            workunits.extend(metric.as_workunits())
 
-        dimension_names = {entry["name"] for entry in dimensions}
         self._redirects[self._dataset_urn(view_ref)] = _ViewRedirect(
             dataset_urns=[str(ds.urn) for ds in datasets],
             field_urns={
                 field_path.lower(): make_schema_field_urn(dataset_urns[key], field_path)
-                for key, lt in logical_tables.items()
-                for field_path in lt.fields
-                if field_path in dimension_names
+                for field_path, key in dimension_homes.items()
             },
         )
+        for report_update in self._pending_reports:
+            report_update()
+        self._pending_reports = []
         self.report.semantic_models_emitted += 1
         self.report.semantic_model_datasets_emitted += len(datasets)
         self.report.metrics_emitted += len(metrics)
+        yield from workunits
 
-    def _model_path(self, view_ref: TableReference) -> str:
+    def _report_later(self, report_update: Callable[[], None]) -> None:
+        self._pending_reports.append(report_update)
+
+    def _report_shape_issues(self, spec: MetricViewSpec, view_name: str) -> None:
+        self.report.num_metric_view_joins_skipped += spec.skipped_joins
+        self.report.warning(
+            title="Metric view YAML entries skipped",
+            message="Parts of the metric view's YAML could not be mapped, so "
+            "they are missing from the semantic model.",
+            context=f"{view_name}: {'; '.join(spec.shape_issues)}",
+        )
+
+    def _report_multi_alias_dimensions(
+        self, dimensions: List[str], view_name: str
+    ) -> None:
+        self.report.num_metric_view_dimensions_on_source_multi_alias += len(dimensions)
+        self.report.info(
+            title="Metric view dimension reads several joined tables",
+            message="A dimension whose expression reads columns from more than "
+            "one of the metric view's tables was placed on the `source` logical "
+            "dataset, the grain the metric view is computed at. Its column-level "
+            "lineage still points at every column it reads.",
+            context=f"{view_name}: {sorted(dimensions)}",
+        )
+
+    def view_urn_matcher(self, view_ref: TableReference) -> Callable[[str], bool]:
+        """True for the URNs this mapper emits for one metric view.
+
+        Covers its semanticModel, its metrics, its logical datasets and their
+        fields, but not the view's own dataset, which belongs to the `Metric
+        View` path.
+        """
+        ids = self._view_ids(view_ref)
+        # Built the same way as the logical datasets, so platform_instance and
+        # env are part of the comparison.
+        probe = DatasetUrn.from_string(self._logical_dataset_urn(view_ref, "_"))
+        # `<view>.` with the instance; matched as a prefix, since a join name
+        # can itself contain dots.
+        dataset_prefix = probe.name[: -len("_")]
+
+        def is_logical_dataset(urn: str) -> bool:
+            dataset = DatasetUrn.from_string(urn)
+            return (
+                dataset.platform == probe.platform
+                and dataset.env == probe.env
+                and dataset.name.startswith(dataset_prefix)
+                and len(dataset.name) > len(dataset_prefix)
+            )
+
+        def matches(urn: str) -> bool:
+            entity_type = guess_entity_type(urn)
+            try:
+                if entity_type == SemanticModelUrn.ENTITY_TYPE:
+                    return urn == ids.model_urn
+                if entity_type == MetricUrn.ENTITY_TYPE:
+                    return MetricUrn.from_string(urn).path == ids.metric_path
+                if entity_type == DatasetUrn.ENTITY_TYPE:
+                    return is_logical_dataset(urn)
+                # Fields carry the semantic annotations and AI context, and are
+                # checkpointed like any other entity.
+                if entity_type == SchemaFieldUrn.ENTITY_TYPE:
+                    return is_logical_dataset(SchemaFieldUrn.from_string(urn).parent)
+            except InvalidUrnError:
+                return False
+            return False
+
+        return matches
+
+    def _view_ids(self, view_ref: TableReference) -> _ViewIds:
         # The semanticModel key has no platform_instance field, so the instance is
         # part of the path, as the Snowflake source does.
         parts = [
@@ -346,7 +525,14 @@ class UnityMetricViewSemanticModelMapper:
             view_ref.catalog,
             view_ref.schema,
         ]
-        return ".".join(part for part in parts if part)
+        model_path = ".".join(part for part in parts if part)
+        return _ViewIds(
+            model_path=model_path,
+            model_urn=str(
+                SemanticModelUrn(platform=PLATFORM, path=model_path, id=view_ref.table)
+            ),
+            metric_path=f"{model_path}.{view_ref.table}",
+        )
 
     def _logical_dataset_urn(self, view_ref: TableReference, alias: str) -> str:
         return make_dataset_urn_with_platform_instance(
@@ -363,63 +549,54 @@ class UnityMetricViewSemanticModelMapper:
         return f"{view_ref}.{alias}"
 
     def _logical_tables(
-        self, table: Table, spec: Dict[str, Any], shape_issues: List[str]
+        self, table: Table, spec: MetricViewSpec
     ) -> Dict[str, _LogicalTable]:
-        raw_source = spec.get("source")
-        source_str = raw_source if isinstance(raw_source, str) else None
-        if raw_source is not None and source_str is None:
-            shape_issues.append(
-                f"`source` is {type(raw_source).__name__}, expected str"
-            )
         tables: Dict[str, _LogicalTable] = {
-            _SOURCE_KEY: _LogicalTable(
+            SOURCE_KEY: _LogicalTable(
                 alias=SOURCE_ALIAS,
-                key=_SOURCE_KEY,
+                key=SOURCE_KEY,
                 parent_key=None,
-                raw_source=source_str,
-                ref=self._resolve_source(source_str, table) if source_str else None,
+                raw_source=spec.source,
+                ref=self._resolve_source(spec.source, table) if spec.source else None,
             )
         }
-        self._add_joins(table, spec.get("joins"), _SOURCE_KEY, tables, shape_issues)
-        return tables
-
-    def _add_joins(
-        self,
-        table: Table,
-        joins: object,
-        parent_key: str,
-        tables: Dict[str, _LogicalTable],
-        shape_issues: List[str],
-    ) -> None:
-        if joins is None:
-            return
-        if not isinstance(joins, list):
-            shape_issues.append(f"`joins` is {type(joins).__name__}, expected list")
-            return
-        for join in joins:
-            if not isinstance(join, dict):
-                shape_issues.append("join entry is not a mapping")
-                continue
-            name = join.get("name")
-            raw = join.get("source")
-            if not isinstance(name, str) or not name:
-                shape_issues.append("join has no name")
-                continue
-            key = name.lower()
-            if key in tables or key == SOURCE_ALIAS:
-                # A repeated name would merge two tables onto one logical dataset.
-                shape_issues.append(f"join name {name!r} is used twice")
-                continue
-            raw_source = raw if isinstance(raw, str) else None
-            tables[key] = _LogicalTable(
-                alias=name,
-                key=key,
-                parent_key=parent_key,
-                raw_source=raw_source,
-                ref=self._resolve_source(raw_source, table) if raw_source else None,
+        for join in spec.joins:
+            tables[join.key] = _LogicalTable(
+                alias=join.name,
+                key=join.key,
+                parent_key=join.parent_key,
+                raw_source=join.raw_source,
+                ref=(
+                    self._resolve_source(join.raw_source, table)
+                    if join.raw_source
+                    else None
+                ),
                 join=join,
             )
-            self._add_joins(table, join.get("joins"), key, tables, shape_issues)
+        return tables
+
+    @staticmethod
+    def _dataset_custom_properties(
+        spec: MetricViewSpec,
+        logical_tables: Dict[str, _LogicalTable],
+        *,
+        dimension_homes: Dict[str, str],
+    ) -> Dict[str, Dict[str, str]]:
+        """`metric_view.*` properties per logical table key.
+
+        A semantic model has no custom properties, so the view-level ones and
+        the measures' (measures are computed at the `source` grain) go on the
+        `source` dataset, and each dimension's on the dataset holding it.
+        """
+        per_field = spec.custom_properties.per_field
+        props: Dict[str, Dict[str, str]] = {key: {} for key in logical_tables}
+        root = props[SOURCE_KEY]
+        root.update(spec.custom_properties.spec_level)
+        for entry in spec.measures:
+            root.update(per_field.get(entry["name"].lower(), {}))
+        for field_path, key in dimension_homes.items():
+            props[key].update(per_field.get(field_path.lower(), {}))
+        return props
 
     def _attach_lineage_fallback(
         self,
@@ -440,38 +617,45 @@ class UnityMetricViewSemanticModelMapper:
         if len(unresolved) == 1 and remaining:
             unresolved[0].lineage_fallback = [remaining[k] for k in sorted(remaining)]
             return
-        self.report.num_metric_view_datasets_without_upstreams += len(unresolved)
-        self.report.warning(
-            title="Metric view table has no upstream lineage",
-            message="The YAML `source` of these metric view tables is a subquery "
-            "or a name that is not 2- or 3-part, and Unity Catalog table lineage "
-            "could not say which table each one reads, so their logical datasets "
-            "have no upstream lineage.",
-            context=f"{view_name}: {sorted(lt.alias for lt in unresolved)}",
-        )
+        aliases = sorted(lt.alias for lt in unresolved)
+
+        def report_missing_upstreams() -> None:
+            self.report.num_metric_view_datasets_without_upstreams += len(aliases)
+            self.report.warning(
+                title="Metric view table has no upstream lineage",
+                message="The YAML `source` of these metric view tables is a "
+                "subquery or a name that is not 2- or 3-part, and Unity Catalog "
+                "table lineage could not say which table each one reads, so their "
+                "logical datasets have no upstream lineage.",
+                context=f"{view_name}: {aliases}",
+            )
+
+        self._report_later(report_missing_upstreams)
 
     def _add_dimension(
         self,
         entry: Dict[str, Any],
         *,
         logical_tables: Dict[str, _LogicalTable],
-        alias_map: Dict[str, TableReference],
         dataset_urns: Dict[str, str],
         column_types: Dict[str, str],
         view_name: str,
         multi_alias_dimensions: List[str],
+        expression_issues: _ExpressionIssues,
     ) -> None:
         name: str = entry["name"]
         expr = entry.get("expr")
         expr_str = expr if isinstance(expr, str) else None
 
-        referenced = (
-            self._referenced_tables(expr_str, logical_tables) if expr_str else set()
-        )
+        parsed = _ParsedExpression()
+        if expr_str:
+            parsed = self._parse_expression(expr_str, logical_tables)
+            expression_issues.record(name, parsed)
+        referenced = parsed.keys
         if len(referenced) == 1:
             key = next(iter(referenced))
         else:
-            key = _SOURCE_KEY
+            key = SOURCE_KEY
             if len(referenced) > 1:
                 multi_alias_dimensions.append(name)
         target = logical_tables[key]
@@ -494,18 +678,16 @@ class UnityMetricViewSemanticModelMapper:
             is_time_dimension=native_type.lower().startswith(_TIME_TYPE_PREFIXES),
             ai_context=_ai_context(entry),
         )
-        if expr_str:
-            target.field_exprs[name] = expr_str
+        if parsed.bare_column is not None:
+            fields = target.column_fields.setdefault(parsed.bare_column, [])
+            fields.append(name)
 
-        if self.config.include_column_lineage and expr_str:
-            upstream_columns, _ = self._parse_expression_columns(
-                expr_str, alias_map, f"{view_name}:{name}"
-            )
+        if self.config.include_column_lineage:
             self._add_lineage(
                 target,
                 field_path=name,
                 downstream_dataset_urn=dataset_urns[key],
-                upstream_columns=upstream_columns,
+                upstream_columns=parsed.columns,
             )
 
     def _add_lineage(
@@ -530,24 +712,87 @@ class UnityMetricViewSemanticModelMapper:
             )
         )
 
-    def _referenced_tables(
+    def _report_expression_issues(
+        self, view_name: str, issues: _ExpressionIssues
+    ) -> None:
+        if issues.unresolved_qualifiers:
+            self.report.num_metric_view_unresolved_qualifiers += len(
+                issues.unresolved_qualifiers
+            )
+            self.report.warning(
+                title="Metric view expression references an unknown table",
+                message="An expression qualifies a column with a name that is not "
+                "`source` or one of the metric view's joins, so DataHub cannot tell "
+                "which table the column belongs to, and gives it no column-level "
+                "lineage. A struct field of an unqualified column reads the same "
+                "way; qualify it with its table (for example "
+                "`source.address.city`).",
+                context=f"{view_name}: qualifiers="
+                f"{sorted(issues.unresolved_qualifiers)!r}",
+            )
+        for name, error in issues.parse_failures:
+            self.report.num_metric_views_expr_parse_failures += 1
+            self.report.warning(
+                title="Metric view expression could not be parsed",
+                message="The expression is not valid SQL, so the tables it reads "
+                "are unknown. It is treated as reading `source`.",
+                context=f"{view_name}:{name}",
+                exc=error,
+            )
+
+    def _parse_expression(
         self, expr: str, logical_tables: Dict[str, _LogicalTable]
-    ) -> Set[str]:
-        """Keys of the logical tables an expression reads columns from.
+    ) -> _ParsedExpression:
+        """The logical tables and physical columns an expression reads.
 
         Unqualified columns read `source`. MEASURE(name) references are other
-        measures, not columns. Qualifiers that are not table names (e.g. a struct
-        field access) are ignored.
+        measures, not columns. A column qualified with a table and then a field
+        (`source.address.city`) is a struct field of that table's column.
         """
-        qualifiers = _column_qualifiers(MEASURE_REF_RE.sub("0", expr))
-        if qualifiers is None:
-            return set()
-        keys: Set[str] = set()
-        for qualifier in qualifiers:
-            key = _SOURCE_KEY if qualifier in (_SOURCE_KEY, SOURCE_ALIAS) else qualifier
-            if key in logical_tables:
-                keys.add(key)
-        return keys
+        try:
+            tree = sqlglot.parse_one(
+                MEASURE_REF_RE.sub("0", expr), dialect="databricks"
+            )
+        except _SQLGLOT_PARSE_ERRORS as e:
+            return _ParsedExpression(parse_error=e)
+        parsed = _ParsedExpression()
+        if tree is None:
+            return parsed
+        # Parsed rather than compared as text, so quoting and qualifying the
+        # column (`order_date`, source.`order_date`) are the same column.
+        if (
+            isinstance(tree, sqlglot_exp.Column)
+            and not tree.db
+            and not isinstance(tree.this, sqlglot_exp.Star)
+            and _table_key((tree.table or "").lower()) in logical_tables
+        ):
+            parsed.bare_column = tree.name.lower()
+        seen: Set[Tuple[str, str]] = set()
+        for column in tree.find_all(sqlglot_exp.Column):
+            qualifier = _table_key((column.table or "").lower())
+            parent = _table_key((column.db or "").lower())
+            if qualifier in logical_tables:
+                key, column_name = qualifier, column.name
+            elif column.db and parent in logical_tables:
+                key, column_name = parent, column.table
+            else:
+                parsed.unknown_tables.add(qualifier or parent)
+                continue
+            parsed.keys.add(key)
+            # `COUNT(source.*)` reads the table, not a column named `*`. A
+            # struct star (`source.address.*`) still reads its `address` column.
+            if qualifier in logical_tables and isinstance(
+                column.this, sqlglot_exp.Star
+            ):
+                continue
+            parsed.key_columns.add((key, column_name.lower()))
+            ref = logical_tables[key].ref
+            # A `source` that is a subquery or an unresolved name has no table
+            # to point column lineage at.
+            if ref is not None and (str(ref), column_name) not in seen:
+                seen.add((str(ref), column_name))
+                parsed.columns.append((ref, column_name))
+        return parsed
 
     def _relationships(
         self,
@@ -558,15 +803,33 @@ class UnityMetricViewSemanticModelMapper:
     ) -> List[SemanticModelRelationshipInput]:
         relationships: List[SemanticModelRelationshipInput] = []
         skipped: List[str] = []
+        unknown_cardinality: List[str] = []
         for child in logical_tables.values():
             if child.join is None or child.parent_key is None:
                 continue
             parent = logical_tables[child.parent_key]
-            pairs = self._join_column_pairs(parent, child)
+            join_pairs = self._join_column_pairs(parent, child)
             label = f"{parent.alias} -> {child.alias}"
+            if join_pairs.parse_error is not None:
+                self._report_later(
+                    functools.partial(
+                        self._report_join_parse_error,
+                        view_name,
+                        label,
+                        join_pairs.parse_error,
+                    )
+                )
+                continue
+            pairs = join_pairs.pairs
             if not pairs:
                 skipped.append(label)
                 continue
+            raw_cardinality = child.join.cardinality
+            cardinality: Optional[str] = _DEFAULT_JOIN_CARDINALITY
+            if raw_cardinality is not None:
+                cardinality = _JOIN_CARDINALITIES.get(raw_cardinality.strip().lower())
+                if cardinality is None:
+                    unknown_cardinality.append(f"{label}: {raw_cardinality}")
             relationships.append(
                 SemanticModelRelationshipInput(
                     from_alias=parent.alias,
@@ -580,63 +843,92 @@ class UnityMetricViewSemanticModelMapper:
                         for _, child_col in pairs
                     ],
                     name=f"{parent.alias}_to_{child.alias}",
+                    cardinality=cardinality,
                 )
             )
+        if unknown_cardinality:
+            self._report_later(
+                lambda: self._report_unknown_cardinality(view_name, unknown_cardinality)
+            )
         if skipped:
-            self.report.num_metric_view_relationships_skipped += len(skipped)
-            self.report.warning(
-                title="Metric view join not emitted as a relationship",
-                message="A join's `on` condition could not be read as equalities "
-                "between columns qualified with the two tables' names (for example "
-                "`source.customer_id = customer.id`), and it has no `using` list. "
-                "Unqualified columns do not say which table they belong to, so the "
-                "join was left out of the semantic model's relationships rather "
-                "than guessed. Lineage is not affected.",
-                context=f"{view_name}: {sorted(skipped)}",
+            self._report_later(
+                lambda: self._report_skipped_relationships(view_name, skipped)
             )
         return relationships
 
-    @staticmethod
-    def _join_column_pairs(
-        parent: _LogicalTable, child: _LogicalTable
-    ) -> Optional[List[Tuple[str, str]]]:
-        assert child.join is not None
-        using = child.join.get("using")
-        if isinstance(using, list) and using:
-            if all(isinstance(column, str) and column for column in using):
-                return [(column, column) for column in using]
-            return None
+    def _report_join_parse_error(
+        self, view_name: str, label: str, error: Exception
+    ) -> None:
+        self.report.num_metric_views_expr_parse_failures += 1
+        self.report.warning(
+            title="Metric view join condition could not be parsed",
+            message="A join's `on` condition is not valid SQL, so the join "
+            "was left out of the semantic model's relationships.",
+            context=f"{view_name}: {label}",
+            exc=error,
+        )
 
-        on = child.join.get("on")
-        if not isinstance(on, str) or not on.strip():
-            return None
+    def _report_unknown_cardinality(
+        self, view_name: str, unknown_cardinality: List[str]
+    ) -> None:
+        self.report.num_metric_view_unknown_join_cardinality += len(unknown_cardinality)
+        self.report.warning(
+            title="Unrecognized metric view join cardinality",
+            message="A join's `cardinality` is not `many_to_one` or "
+            "`one_to_many`, so its relationship is emitted without a "
+            "cardinality.",
+            context=f"{view_name}: {sorted(unknown_cardinality)}",
+        )
+
+    def _report_skipped_relationships(self, view_name: str, skipped: List[str]) -> None:
+        self.report.num_metric_view_relationships_skipped += len(skipped)
+        self.report.warning(
+            title="Metric view join not emitted as a relationship",
+            message="A join's `on` condition could not be read as equalities "
+            "between columns qualified with the two tables' names (for example "
+            "`source.customer_id = customer.id`), and it has no `using` list. "
+            "Unqualified columns do not say which table they belong to, so the "
+            "join was left out of the semantic model's relationships rather "
+            "than guessed. Lineage is not affected.",
+            context=f"{view_name}: {sorted(skipped)}",
+        )
+
+    @staticmethod
+    def _join_column_pairs(parent: _LogicalTable, child: _LogicalTable) -> _JoinPairs:
+        assert child.join is not None
+        if child.join.using:
+            return _JoinPairs(pairs=[(column, column) for column in child.join.using])
+
+        on = child.join.on
+        if on is None or not on.strip():
+            return _JoinPairs(pairs=None)
         try:
             tree = sqlglot.parse_one(on, dialect="databricks")
-        except _SQLGLOT_PARSE_ERRORS:
-            return None
+        except _SQLGLOT_PARSE_ERRORS as e:
+            return _JoinPairs(pairs=None, parse_error=e)
         if tree is None:
-            return None
+            return _JoinPairs(pairs=None)
 
         parent_qualifiers = {parent.key or SOURCE_ALIAS}
         child_qualifier = child.key
         pairs: List[Tuple[str, str]] = []
         for conjunct in tree.flatten() if isinstance(tree, sqlglot_exp.And) else [tree]:
             if not isinstance(conjunct, sqlglot_exp.EQ):
-                return None
+                return _JoinPairs(pairs=None)
             left, right = conjunct.left, conjunct.right
             if not (
                 isinstance(left, sqlglot_exp.Column)
                 and isinstance(right, sqlglot_exp.Column)
             ):
-                return None
+                return _JoinPairs(pairs=None)
             left_q, right_q = left.table.lower(), right.table.lower()
             if left_q in parent_qualifiers and right_q == child_qualifier:
                 pairs.append((left.name, right.name))
             elif right_q in parent_qualifiers and left_q == child_qualifier:
                 pairs.append((right.name, left.name))
             else:
-                return None
-        return pairs
+                return _JoinPairs(pairs=None)
+        return _JoinPairs(pairs=pairs)
 
     def _join_key_field(
         self,
@@ -645,24 +937,30 @@ class UnityMetricViewSemanticModelMapper:
         dataset_urns: Dict[str, str],
     ) -> str:
         """Field path for a join key, adding the key as a field when no dimension covers it."""
-        column_lower = column.lower()
-        qualified = f"{logical_table.key or SOURCE_ALIAS}.{column_lower}"
-        for field_path, expr in logical_table.field_exprs.items():
-            if expr.strip().lower() in (column_lower, qualified):
-                return field_path
+        existing = logical_table.column_fields.get(column.lower())
+        if existing:
+            return existing[0]
+        # A dimension may already carry the key's name while transforming
+        # another column. Reuse it rather than overwrite it with the raw key.
         for field_path in logical_table.fields:
-            if field_path.lower() == column_lower:
+            if field_path.lower() == column.lower():
                 return field_path
 
         # Join keys are columns of the logical table the YAML names in `on` /
-        # `using`, but are rarely declared as dimensions. The relationship needs a
-        # field on both sides, so add the key column itself.
+        # `using`, but are rarely declared as fields. The relationship needs a
+        # field on both sides, so add the key column itself. It is not a
+        # dimension: the metric view cannot be grouped by an undeclared column.
         logical_table.fields[column] = SemanticFieldInput(
             field_path=column,
             type="",
-            semantic_type=SemanticFieldTypeClass.DIMENSION,
+            semantic_type=SemanticFieldTypeClass.OTHER,
+            description=_JOIN_KEY_DESCRIPTION,
+            expression=DialectExpressionInput(
+                expression=f"{logical_table.alias}.{column}",
+                dialect=DialectClass.DATABRICKS,
+            ),
         )
-        logical_table.field_exprs[column] = column
+        logical_table.column_fields[column.lower()] = [column]
         if self.config.include_column_lineage and logical_table.ref is not None:
             self._add_lineage(
                 logical_table,
@@ -680,6 +978,7 @@ class UnityMetricViewSemanticModelMapper:
         model_urn: str,
         context: MetricViewEntityContext,
         browse_path: List[BrowsePathEntryClass],
+        custom_properties: Dict[str, str],
     ) -> SemanticModelDataset:
         upstream_refs = (
             [logical_table.ref]
@@ -699,14 +998,17 @@ class UnityMetricViewSemanticModelMapper:
                 fineGrainedLineages=logical_table.lineages or None,
             )
         # A subquery `source` has no table to point lineage at, so keep its SQL as
-        # the logical dataset's view definition instead.
+        # the logical dataset's view definition instead. An unresolved table name
+        # (e.g. a one-part `orders`) is not a query, so it is not kept.
         view_definition = (
             logical_table.raw_source
-            if logical_table.ref is None and logical_table.raw_source
+            if logical_table.ref is None
+            and logical_table.raw_source
+            and _is_query(logical_table.raw_source)
             else None
         )
         name = self._logical_dataset_name(view_ref, logical_table.alias)
-        return SemanticModelDataset(
+        dataset = SemanticModelDataset(
             platform=PLATFORM,
             name=name,
             semantic_model=model_urn,
@@ -723,32 +1025,58 @@ class UnityMetricViewSemanticModelMapper:
                 BrowsePathsV2Class(path=browse_path),
             ],
         )
+        # SemanticModelDataset does not take custom properties in its constructor.
+        if custom_properties:
+            dataset.set_custom_properties(custom_properties)
+        return dataset
+
+    def _measure_fields(
+        self,
+        key_columns: Set[Tuple[str, str]],
+        logical_tables: Dict[str, _LogicalTable],
+        dataset_urns: Dict[str, str],
+    ) -> Set[str]:
+        """schemaField URNs of the logical-dataset fields a measure reads.
+
+        A logical dataset only carries the view's dimensions and join keys, so a
+        column that neither exposes has no field to point at. It is counted, not
+        warned about: the measure's dataset upstream still covers it.
+        """
+        fields: Set[str] = set()
+        without_field = 0
+        for key, column in key_columns:
+            field_paths = logical_tables[key].column_fields.get(column)
+            if not field_paths:
+                without_field += 1
+            for field_path in field_paths or []:
+                fields.add(make_schema_field_urn(dataset_urns[key], field_path))
+        if without_field:
+            self._report_later(lambda: self._count_columns_without_field(without_field))
+        return fields
+
+    def _count_columns_without_field(self, count: int) -> None:
+        self.report.num_metric_view_measure_columns_without_field += count
 
     def _metrics(
         self,
-        measures: List[Dict[str, Any]],
         *,
-        spec: Dict[str, Any],
+        spec: MetricViewSpec,
         table: Table,
         logical_tables: Dict[str, _LogicalTable],
         dataset_urns: Dict[str, str],
-        model_urn: str,
-        model_path: str,
+        ids: _ViewIds,
         context: MetricViewEntityContext,
         browse_path: List[BrowsePathEntryClass],
         view_name: str,
+        expression_issues: _ExpressionIssues,
     ) -> List[Metric]:
-        view_filter = spec.get("filter")
         filter_str = (
-            view_filter.strip()
-            if isinstance(view_filter, str) and view_filter.strip()
-            else None
+            spec.filter.strip() if spec.filter and spec.filter.strip() else None
         )
-        metric_path = f"{model_path}.{table.ref.table}"
 
         metrics: Dict[str, Metric] = {}
         references: Dict[str, List[str]] = {}
-        for entry in measures:
+        for entry in spec.measures:
             name: str = entry["name"]
             key = name.lower()
             if key in metrics:
@@ -758,27 +1086,42 @@ class UnityMetricViewSemanticModelMapper:
             measure_refs = MEASURE_REF_RE.findall(expr_str) if expr_str else []
             references[key] = measure_refs
 
-            upstream_keys: Set[str] = set()
+            parsed = _ParsedExpression()
             if expr_str:
-                upstream_keys = self._referenced_tables(expr_str, logical_tables)
-                # A measure such as COUNT(1) reads no column but still aggregates
-                # the rows of `source`; one built only from other measures reads
-                # through them via derivedFrom instead.
-                if not upstream_keys and not measure_refs:
-                    upstream_keys = {_SOURCE_KEY}
+                parsed = self._parse_expression(expr_str, logical_tables)
+                expression_issues.record(name, parsed)
+            upstream_keys = parsed.keys
+            # A measure such as COUNT(1) reads no column but still aggregates
+            # the rows of `source`; one built only from other measures reads
+            # through them via derivedFrom instead. An expression that does
+            # not parse is assumed to read `source`, as its warning says.
+            if expr_str and (
+                parsed.parse_error is not None
+                or (not upstream_keys and not measure_refs)
+            ):
+                upstream_keys = {SOURCE_KEY}
+            # Unset, not [], when column lineage is off, as the logical datasets
+            # leave fineGrainedLineages unset. metricUpstreams is written whole
+            # either way, so DataHub ends up with no column edges in both cases.
+            upstream_fields = (
+                sorted(
+                    self._measure_fields(
+                        parsed.key_columns, logical_tables, dataset_urns
+                    )
+                )
+                if self.config.include_column_lineage
+                else None
+            )
 
-            display_name = entry.get("display_name")
+            # The source counted truncations when it built the view's properties.
+            display_name = capped_display_name(entry.get("display_name"), None)
             metrics[key] = Metric(
                 platform=PLATFORM,
-                path=metric_path,
+                path=ids.metric_path,
                 id=name,
-                semantic_model=model_urn,
+                semantic_model=ids.model_urn,
                 platform_instance=self.platform_instance,
-                name=(
-                    display_name
-                    if isinstance(display_name, str) and display_name.strip()
-                    else name
-                ),
+                name=display_name or name,
                 description=_entry_description(entry),
                 created=table.created_at,
                 last_modified=table.updated_at,
@@ -793,6 +1136,7 @@ class UnityMetricViewSemanticModelMapper:
                     else None
                 ),
                 upstream_datasets=sorted(dataset_urns[k] for k in upstream_keys),
+                upstream_fields=upstream_fields,
                 ai_context=_ai_context(entry),
                 owners=context.owners,
                 domain=context.domain_urn,
@@ -812,44 +1156,37 @@ class UnityMetricViewSemanticModelMapper:
                 [derived_from[urn].urn for urn in sorted(derived_from)]
             )
         if unresolved:
-            self.report.num_metric_view_unresolved_measure_refs += len(unresolved)
-            self.report.warning(
-                title="Unresolved MEASURE() reference in metric view",
-                message="A MEASURE() reference does not match any measure defined in "
-                "the same metric view, so no derivedFrom edge was emitted for it.",
-                context=f"{view_name}: refs={sorted(unresolved)!r}",
+            self._report_later(
+                lambda: self._report_unresolved_measure_refs(view_name, unresolved)
             )
         return list(metrics.values())
 
-
-def _named_entries(spec: Dict[str, Any], section: str) -> List[Dict[str, Any]]:
-    entries = spec.get(section)
-    if not isinstance(entries, list):
-        return []
-    return [
-        entry
-        for entry in entries
-        if isinstance(entry, dict)
-        and isinstance(entry.get("name"), str)
-        and entry["name"]
-    ]
+    def _report_unresolved_measure_refs(
+        self, view_name: str, unresolved: Set[str]
+    ) -> None:
+        self.report.num_metric_view_unresolved_measure_refs += len(unresolved)
+        self.report.warning(
+            title="Unresolved MEASURE() reference in metric view",
+            message="A MEASURE() reference does not match any measure defined in "
+            "the same metric view, so no derivedFrom edge was emitted for it.",
+            context=f"{view_name}: refs={sorted(unresolved)!r}",
+        )
 
 
-def _column_qualifiers(expr: str) -> Optional[Set[str]]:
+def _table_key(qualifier: str) -> str:
+    return SOURCE_KEY if qualifier in (SOURCE_KEY, SOURCE_ALIAS) else qualifier
+
+
+def _is_query(sql: str) -> bool:
     try:
-        tree = sqlglot.parse_one(expr, dialect="databricks")
+        tree = sqlglot.parse_one(sql, dialect="databricks")
     except _SQLGLOT_PARSE_ERRORS:
-        return None
-    if tree is None:
-        return None
-    return {
-        (column.table or "").lower() for column in tree.find_all(sqlglot_exp.Column)
-    }
+        return False
+    return isinstance(tree, sqlglot_exp.Query)
 
 
-def _description(spec: Dict[str, Any]) -> Optional[str]:
-    comment = spec.get("comment")
-    return comment if isinstance(comment, str) and comment.strip() else None
+def _description(comment: Optional[str]) -> Optional[str]:
+    return comment if comment is not None and comment.strip() else None
 
 
 def _entry_description(entry: Dict[str, Any]) -> Optional[str]:
@@ -859,10 +1196,7 @@ def _entry_description(entry: Dict[str, Any]) -> Optional[str]:
 
 
 def _ai_context(entry: Dict[str, Any]) -> Optional[AiContextInput]:
-    synonyms = entry.get("synonyms")
-    if not isinstance(synonyms, list):
-        return None
-    cleaned = [s.strip() for s in synonyms if isinstance(s, str) and s.strip()]
+    cleaned = [s.strip() for s in capped_synonyms(entry.get("synonyms"), None)]
     return AiContextInput(synonyms=cleaned) if cleaned else None
 
 

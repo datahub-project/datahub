@@ -29,7 +29,9 @@ from datahub.sdk._shared import (
     ParentContainerInputType,
     TagsInputType,
     TermsInputType,
+    parse_dataset_urn_input,
 )
+from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
@@ -45,6 +47,7 @@ class Chart(
     HasTags,
     HasTerms,
     HasDomain,
+    HasUpstreamMetrics,
     Entity,
 ):
     """Represents a chart in DataHub."""
@@ -82,6 +85,7 @@ class Chart(
         chart_type: Optional[Union[str, models.ChartTypeClass]] = None,
         access: Optional[str] = None,
         input_datasets: Optional[Sequence[Union[DatasetUrnOrStr, Dataset]]] = None,
+        upstream_metrics: Optional[UpstreamMetricsInputType] = None,
         # Standard aspects.
         parent_container: ParentContainerInputType | Unset = unset,
         subtype: Optional[str] = None,
@@ -123,6 +127,8 @@ class Chart(
         self._init_standard_aspects(
             parent_container, subtype, owners, links, tags, terms, domain
         )
+        if upstream_metrics is not None:
+            self.set_upstream_metrics(upstream_metrics)
 
     @classmethod
     def _new_from_graph(cls, urn: Urn, current_aspects: models.AspectBag) -> Self:
@@ -351,23 +357,24 @@ class Chart(
         self, input_datasets: Sequence[Union[DatasetUrnOrStr, Dataset]]
     ) -> None:
         """Set the input datasets of the chart."""
-        # Convert all inputs to strings
-        inputs = []
-        for input_dataset in input_datasets:
-            if isinstance(input_dataset, Dataset):
-                inputs.append(str(input_dataset.urn))
-            else:
-                inputs.append(str(input_dataset))
+        inputs = [
+            str(
+                input_dataset.urn
+                if isinstance(input_dataset, Dataset)
+                else parse_dataset_urn_input(input_dataset, input_name="input_datasets")
+            )
+            for input_dataset in input_datasets
+        ]
         self._ensure_chart_props().inputs = inputs
 
     def add_input_dataset(self, input_dataset: Union[DatasetUrnOrStr, Dataset]) -> None:
         """Add an input to the chart."""
         if isinstance(input_dataset, Dataset):
             input_dataset_urn = input_dataset.urn
-        elif isinstance(input_dataset, str):
-            input_dataset_urn = DatasetUrn.from_string(input_dataset)
-        else:  # isinstance(input_dataset, DatasetUrn)
-            input_dataset_urn = input_dataset
+        else:
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
 
         chart_props = self._ensure_chart_props()
         inputs = chart_props.inputs or []
@@ -379,8 +386,14 @@ class Chart(
         self, input_dataset: Union[DatasetUrnOrStr, Dataset]
     ) -> None:
         """Remove an input from the chart."""
+        if isinstance(input_dataset, Dataset):
+            input_dataset_urn = input_dataset.urn
+        else:
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
         chart_props = self._ensure_chart_props()
         inputs = chart_props.inputs or []
-        if input_dataset in inputs:
-            inputs.remove(str(input_dataset))
+        if str(input_dataset_urn) in inputs:
+            inputs.remove(str(input_dataset_urn))
             chart_props.inputs = inputs

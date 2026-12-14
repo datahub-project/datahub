@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Check out release scripts
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             .github/scripts
@@ -464,10 +464,10 @@ jobs:
 
       - name: Set up Depot CLI
         if: ${{ env.DOCKER_CACHE == 'DEPOT' && env.IMAGE_BUILD_MODULES != '' }}
-        uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Login to DockerHub
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.setup.outputs.docker-login == 'true' && env.IMAGE_BUILD_MODULES != '' }}
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}
@@ -525,7 +525,7 @@ jobs:
 
       - name: Save build Metadata
         if: ${{ needs.setup.outputs.publish == 'true' || needs.setup.outputs.pr-publish == 'true' }}
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-metadata-${{ needs.setup.outputs.tag }}
           path: |
@@ -759,7 +759,7 @@ jobs:
 
       - name: Upload batch plan
         if: ${{ steps.resolve-mode.outputs.mode != 'off' && steps.plan.outcome == 'success' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pytest-smoke-plan
           path: pytest-smoke-plan/pytest-smoke-plan.json
@@ -869,7 +869,7 @@ jobs:
 
       - name: Upload smart testing comment
         if: ${{ always() && hashFiles('smart-testing-comment/pytest-section.md') != '' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
           name: smart-testing-comment
@@ -923,19 +923,19 @@ jobs:
       actions: read
     steps:
       - name: Check out the comment renderer
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/smart-testing
 
       - name: Download pytest section
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           name: smart-testing-comment
           path: smart-testing-comment
 
       - name: Download Playwright tier plan
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           name: playwright-tier-plan
@@ -1009,10 +1009,10 @@ jobs:
 
       - name: Set up Depot CLI
         if: ${{ needs.setup.outputs.use_depot_cache == 'true' }}
-        uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Login to DockerHub
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.setup.outputs.docker-login == 'true' }}
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}
@@ -1119,7 +1119,7 @@ jobs:
 
       - name: Upload Java SDK V2 coverage to Codecov
         if: ${{ always() }}
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           directory: ./build/coverage-reports/metadata-integration/java/datahub-client/
@@ -1142,7 +1142,7 @@ jobs:
 
       - name: Upload test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           report_type: test_results
@@ -1156,7 +1156,7 @@ jobs:
           source .github/scripts/docker_logs.sh
 
       - name: Upload logs
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: docker-logs-java-integration
@@ -1199,7 +1199,7 @@ jobs:
             smoke-test/test-results/junit.stack-free.xml
 
       - name: Upload pytest logs
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: pytest-smoke-logs-stack-free
@@ -1239,7 +1239,7 @@ jobs:
 
       - name: Set up Depot CLI
         if: ${{ needs.setup.outputs.use_depot_cache == 'true' }}
-        uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Parse previous results for retry
         id: retry-check
@@ -1258,7 +1258,7 @@ jobs:
           gradle: ${{ needs.setup.outputs.use_depot_cache != 'true' && steps.retry-check.outputs.parse_result != 'all_passed' }}
 
       - name: Login to DockerHub
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.setup.outputs.docker-login == 'true' && steps.retry-check.outputs.parse_result != 'all_passed' }}
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}
@@ -1364,7 +1364,7 @@ jobs:
 
       - name: Download batch plan
         if: ${{ needs.smoke_test_matrix.outputs.batch_plan == 'true' && steps.retry-check.outputs.parse_result != 'all_passed' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pytest-smoke-plan
           path: pytest-smoke-plan
@@ -1429,7 +1429,7 @@ jobs:
           source .github/scripts/docker_logs.sh
 
       - name: Upload logs
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: docker-logs-pytests-${{ matrix.batch }}
@@ -1437,7 +1437,7 @@ jobs:
           retention-days: 5
 
       - name: Upload pytest logs
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: pytest-smoke-logs-pytests-${{ matrix.batch }}
@@ -1513,13 +1513,14 @@ jobs:
             --test-strategy "pytests" \
             --smart-mode "$SMART_MODE" \
             --smart-selection "$SMART_SELECTION" \
-            --smart-confidence "$SMART_CONFIDENCE"
+            --smart-confidence "$SMART_CONFIDENCE" \
+            --lane docker
 
           rm -rf "$TEMP_DIR"
 
       - name: Upload test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           report_type: test_results
@@ -1574,10 +1575,10 @@ jobs:
 
       - name: Set up Depot CLI
         if: ${{ needs.setup.outputs.use_depot_cache == 'true' }}
-        uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Login to DockerHub
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.setup.outputs.docker-login == 'true' }}
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}
@@ -1615,39 +1616,14 @@ jobs:
           # Per-service overrides for the images this PR cannot affect. Empty on a full build.
           printf '%s' "$IMAGE_VERSION_ENV" | tee -a "$GITHUB_ENV"
 
-      # GMS AI env vars are injected into the GMS container via
-      # DATAHUB_LOCAL_COMMON_ENV (read as an env_file by docker-compose.gms.yml).
-      # GMS reaches Ollama over the Docker bridge network; the CI runner reaches
-      # it via the mapped port at localhost:11434.
-      - name: Write GMS AI env file (local)
-        if: matrix.provider == 'local'
-        run: |
-          printf '%s\n' \
-            "EMBEDDING_PROVIDER_TYPE=local" \
-            "ELASTICSEARCH_SEMANTIC_SEARCH_ENABLED=true" \
-            "SEARCH_SERVICE_SEMANTIC_SEARCH_ENABLED=true" \
-            "LOCAL_EMBEDDING_ENDPOINT=http://ollama:11434/v1/embeddings" \
-            "LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL}" \
-            > /tmp/ai-gms.env
-
-      # The classical provider is lexical hashing, not semantic search; GMS refuses
-      # it without the explicit opt-in. system-update reads the same env file,
-      # which is what adds the hash_v1_2048 field to the V3 document index before
-      # GMS starts.
-      - name: Write GMS AI env file (classical)
-        if: matrix.provider == 'classical'
-        run: |
-          printf '%s\n' \
-            "EMBEDDING_PROVIDER_TYPE=classical" \
-            "CLASSICAL_EMBEDDING_ACKNOWLEDGE_LEXICAL_ONLY=true" \
-            "ELASTICSEARCH_SEMANTIC_SEARCH_ENABLED=true" \
-            "SEARCH_SERVICE_SEMANTIC_SEARCH_ENABLED=true" \
-            > /tmp/ai-gms.env
-
       # Boots the compose profile the smoke label selected (quickstart-consumers
       # when there is no label). That profile may or may not run separate MAE/MCE
       # containers. The local leg also activates quickstart-ai (Ollama); classical
       # embeds in-process and does not.
+      # Settings come from the leg's job layer (smoke-test/env/gen-ai).
+      # The matrix provider's file goes to every service through
+      # DATAHUB_LOCAL_COMMON_ENV. The CI runner reaches Ollama via the mapped port
+      # at localhost:11434.
       - name: Start DataHub (selected smoke profile, plus quickstart-ai on the local leg)
         run: |
           SIGNING_KEY=$(openssl rand -base64 32)
@@ -1666,6 +1642,8 @@ jobs:
               *) COMPOSE_PROFILES+=(--profile quickstart-ai) ;;
             esac
           fi
+          # Compose skips a missing job folder silently (required: false).
+          [[ -d smoke-test/env/gen-ai ]] || { echo "ERROR: job folder smoke-test/env/gen-ai does not exist" >&2; exit 1; }
 
           DATAHUB_VERSION=${{ needs.setup.outputs.tag }} \
           DATAHUB_TOKEN_SERVICE_SIGNING_KEY=${SIGNING_KEY} \
@@ -1675,13 +1653,12 @@ jobs:
           XPACK_SECURITY_ENABLED=plugins.security.disabled=true \
           ELASTICSEARCH_USE_SSL=false \
           USE_AWS_ELASTICSEARCH=true \
-          ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS=1 \
-          ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS=1 \
-          POLICY_CACHE_REFRESH_INTERVAL_SECONDS=10 \
+          DATAHUB_ENV_JOB_DIR=$(pwd)/smoke-test/env/gen-ai \
+          DATAHUB_ENV_MODE=ci \
           DATAHUB_TELEMETRY_ENABLED=false \
           DATAHUB_ACTIONS_IMAGE=acryldata/datahub-actions \
           DATAHUB_LOCAL_ACTIONS_ENV=$(pwd)/smoke-test/test_resources/actions/actions.env \
-          DATAHUB_LOCAL_COMMON_ENV=/tmp/ai-gms.env \
+          DATAHUB_LOCAL_COMMON_ENV=$(pwd)/smoke-test/env/gen-ai/providers/${{ matrix.provider }}.env \
           LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL} \
           docker compose \
             -p datahub \
@@ -1807,7 +1784,7 @@ jobs:
 
       - name: Upload Docker logs on failure
         if: failure()
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-logs-ai-${{ matrix.provider }}-${{ github.run_id }}
           path: docker_logs/${{ github.job }}-${{ matrix.provider }}/
@@ -1898,7 +1875,7 @@ jobs:
             --smart-tags "$SMART_TAGS" \
             --plan-out "$RUNNER_TEMP/playwright-tier-plan.json"
       - name: Upload Playwright P0 tier plan
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-tier-plan
           path: ${{ runner.temp }}/playwright-tier-plan.json
@@ -1980,6 +1957,7 @@ jobs:
       send_posthog_metrics: true
       # Keeps this lane's failure events apart from other lanes run under E2E Tests.
       workflow_name: "Docker Build, Scan, Test"
+      lane: docker
       # Opt in to 2 workers on first attempt; fall back to 1 on re-runs for stability.
       workers_per_shard: ${{ github.run_attempt > 1 && '1' || '2' }}
       # P0 or smart tier: each shard packs the plan's tests into a --test-list; empty runs every spec.
@@ -2009,10 +1987,10 @@ jobs:
     steps:
       - name: Set up Depot CLI
         if: ${{ needs.setup.outputs.use_depot_cache == 'true' }}
-        uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Login to DockerHub
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.setup.outputs.docker-login == 'true' }}
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}
@@ -2026,14 +2004,14 @@ jobs:
 
       - name: Download build Metadata
         if: ${{ needs.setup.outputs.publish == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-metadata-${{ needs.setup.outputs.tag }}
           path: ${{ github.workspace }}/build
 
       - name: Set up Docker Buildx
         if: ${{ needs.setup.outputs.use_depot_cache == 'true' && needs.setup.outputs.publish == 'true' }}
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Tag images with quickstart (coordinated floating tag)
         if: ${{ needs.setup.outputs.use_depot_cache == 'true' && needs.setup.outputs.publish == 'true' }}
@@ -2066,7 +2044,7 @@ jobs:
       ]
     if: ${{ needs.publish_images.result == 'success' && github.repository_owner == 'datahub-project' && needs.setup.outputs.repository_name == 'datahub' }}
     steps:
-      - uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           aws-access-key-id: ${{ secrets.AWS_SQS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SQS_ACCESS_KEY }}

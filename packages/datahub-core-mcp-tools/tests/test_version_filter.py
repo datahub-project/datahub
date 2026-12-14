@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -8,9 +8,15 @@ from datahub_core_mcp_tools.gms_server_info import GmsServerInfo
 from datahub_core_mcp_tools.mcp_server import ToolType, register_tool
 from datahub_core_mcp_tools.version_filter import (
     VersionFilterMiddleware,
+    is_feature_enabled,
     is_tool_available,
 )
-from datahub_core_mcp_tools.version_requirements import VersionRequirement, min_version
+from datahub_core_mcp_tools.version_requirements import (
+    GmsFeature,
+    VersionRequirement,
+    min_version,
+    requires_feature,
+)
 
 OSS_1_7 = GmsServerInfo(version="v1.7.0", server_env="core")
 OSS_DEV = GmsServerInfo(version="v0.0.0-dev", server_env="core")
@@ -88,3 +94,68 @@ async def test_servers_filter_independently() -> None:
     async with Client(old) as a, Client(new) as b:
         assert len(await a.list_tools()) == 2
         assert len(await b.list_tools()) == 3
+
+
+@pytest.mark.parametrize(
+    ("reported", "env", "enabled"),
+    [
+        (True, None, True),
+        (False, None, False),
+        # A GMS from before it reported the flag: off unless the service says so.
+        (None, None, False),
+        (None, "true", True),
+        # The service's own setting wins either way.
+        (False, "true", True),
+        (True, "false", False),
+    ],
+)
+def test_is_feature_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    reported: Optional[bool],
+    env: Optional[str],
+    enabled: bool,
+) -> None:
+    if env is None:
+        monkeypatch.delenv("ENTITY_VERSIONING_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("ENTITY_VERSIONING_ENABLED", env)
+    info = GmsServerInfo(
+        version="v1.10.0", server_env="core", entity_versioning_enabled=reported
+    )
+
+    assert is_feature_enabled(GmsFeature.ENTITY_VERSIONING, info) is enabled
+
+
+@requires_feature(GmsFeature.ENTITY_VERSIONING)
+def versioned() -> str:
+    """Needs entity versioning."""
+    return "ok"
+
+
+def _feature_server(info: Any) -> FastMCP:
+    mcp = FastMCP("t")
+    for fn in (versioned, unmarked):
+        register_tool(mcp, fn.__name__, fn, tool_type=ToolType.READ_ONLY)
+    mcp.add_middleware(VersionFilterMiddleware(info))
+    return mcp
+
+
+@pytest.mark.parametrize("reported", [True, False])
+async def test_lists_and_calls_feature_tools_only_while_gms_has_it_on(
+    monkeypatch: pytest.MonkeyPatch, reported: bool
+) -> None:
+    monkeypatch.delenv("ENTITY_VERSIONING_ENABLED", raising=False)
+    info = GmsServerInfo(
+        version="v1.10.0", server_env="core", entity_versioning_enabled=reported
+    )
+
+    async with Client(_feature_server(lambda: info)) as client:
+        names = {tool.name for tool in await client.list_tools()}
+        if reported:
+            assert (await client.call_tool("versioned")).data == "ok"
+        else:
+            with pytest.raises(ToolError, match="ENTITY_VERSIONING_ENABLED"):
+                await client.call_tool("versioned")
+
+    assert ("versioned" in names) is reported
+    assert "unmarked" in names

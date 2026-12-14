@@ -177,6 +177,7 @@ Commands:
   dataset       A group of commands to interact with the Dataset entity in DataHub.
   delete        Delete metadata from DataHub.
   docker        Helper commands for setting up and interacting with a local DataHub instance using Docker.
+  domain        A group of commands to interact with the Domain entity in DataHub.
   exists        A group of commands to check existence of entities in DataHub.
   forms         A group of commands to interact with forms in DataHub.
   get           A group of commands to get metadata from DataHub.
@@ -641,6 +642,20 @@ vendor-specific function, a comment or an optimizer hint — is refused with exi
 database sees it. A query the database rejects as the caller's mistake (SQLSTATE class 42, such
 as a misspelled column) also exits 2. The check narrows what a query can reach; the credential
 decides what each relation shows, so point the recipe at a read-only role.
+
+Snowflake also admits its two tag table functions, which read one object's tags without the up to
+two-hour lag of `ACCOUNT_USAGE.TAG_REFERENCES`. Unlike that view, they also return tags inherited
+from the schema or database; the `LEVEL` and `APPLY_METHOD` columns tell those apart. Call them as
+a table function, qualified with `<database>.information_schema` and given string literals only:
+the probe session may have no current database, so name one. The schema and function name stay
+unquoted; the database may be quoted, as a mixed-case one must be. `'table'` returns the table's tags,
+`'column'` one column's (`'my_db.my_schema.my_table.my_column'`), and
+`tag_references_all_columns` every column's:
+
+```shell
+datahub recipe probe run sql --recipe my_recipe.yml \
+  --query "SELECT tag_name, tag_value, column_name FROM TABLE(my_db.information_schema.tag_references_all_columns('my_db.my_schema.my_table', 'table'))"
+```
 
 **Checking what your filters would do.** `probe filter` judges names you already have, with no
 connection:
@@ -1328,6 +1343,84 @@ Use this to delete a Data Product from DataHub. Default to `--soft` which preser
 > datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week"
 # For Hard Delete see below:
 # > datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week" --hard
+```
+
+### domain (Domain Entity)
+
+The domain group of commands manages Domains and their hierarchy from YAML files or the command line.
+See the [Domains](./domains.md#managing-domains-as-yaml) page for the YAML format.
+
+```shell
+datahub domain --help
+Commands:
+  upsert*          Create a Domain, or change only the fields the YAML sets
+  update           Create a Domain, or replace its properties with the YAML's
+  add_owner        Add an owner to a Domain
+  delete           Delete a Domain and remove references to it.
+  get              Print a Domain from DataHub as JSON; optionally write a YAML copy.
+  remove_owner     Remove an owner from a Domain
+  set_description  Set the description of a Domain.
+  set_parent       Re-parent a Domain (or promote it to a top-level Domain).
+```
+
+`upsert`, `update` and `set_parent` refuse a parent that does not exist, a parent that is the domain itself or one of its descendants, and a name that another domain already uses under the same parent.
+
+#### upsert
+
+Creates the domain if it doesn't exist. On an existing domain, only the `display_name`, `description` and `parent_domain` the YAML sets are changed; the ones it leaves out are kept. `owners` and `institutional_memory`, when set, replace the domain's owners and links rather than being merged with them, and an empty list clears them.
+
+```shell
+> datahub domain upsert -f marketing.domain.yaml
+```
+
+#### update
+
+Creates the domain if it doesn't exist, or replaces its properties with the YAML's: a `description` or `parent_domain` the YAML leaves out is cleared. The name is kept unless the YAML sets `display_name`, and the domain's custom properties and creation time are kept. Owners and links are handled as in `upsert`.
+
+```shell
+> datahub domain update -f marketing.domain.yaml
+```
+
+#### get
+
+Prints a domain as JSON and, with `--to-file`, writes it as YAML.
+
+```shell
+> datahub domain get --urn urn:li:domain:marketing --to-file marketing.domain.yaml
+```
+
+#### set_description
+
+```shell
+> datahub domain set_description --urn marketing --description "Owns brand and campaign data"
+# Or read the description from a markdown file
+> datahub domain set_description --urn marketing --md-file ./marketing.md
+```
+
+#### set_parent
+
+Moves a domain under another one. Without `--parent`, the domain becomes a top-level domain.
+
+```shell
+> datahub domain set_parent --urn campaigns --parent marketing
+> datahub domain set_parent --urn campaigns
+```
+
+#### add_owner / remove_owner
+
+```shell
+> datahub domain add_owner --urn marketing --owner jdoe --owner-type BUSINESS_OWNER
+> datahub domain remove_owner --urn marketing urn:li:corpuser:jdoe
+```
+
+#### delete
+
+Hard-deletes a domain and removes references to it. Domains can't be soft-deleted. As in the UI, a domain that still has child domains is refused: move or delete them first. If removing the references fails after the domain is deleted, run the same command again to finish removing them.
+
+```shell
+> datahub domain delete --urn marketing
+# Or by the id in a YAML file
+> datahub domain delete -f marketing.domain.yaml
 ```
 
 ## Miscellaneous Admin Commands

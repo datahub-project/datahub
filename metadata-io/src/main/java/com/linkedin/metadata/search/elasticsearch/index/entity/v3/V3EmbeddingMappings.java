@@ -23,7 +23,8 @@ final class V3EmbeddingMappings {
           "chunkingStrategy", Map.of("type", "keyword"),
           "totalChunks", Map.of("type", "integer"),
           "totalTokens", Map.of("type", "integer"),
-          "vectorDimension", Map.of("type", "integer"));
+          "vectorDimension", Map.of("type", "integer"),
+          "textVersion", Map.of("type", "keyword"));
 
   private V3EmbeddingMappings() {}
 

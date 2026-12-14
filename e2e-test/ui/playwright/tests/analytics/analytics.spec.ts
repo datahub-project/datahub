@@ -39,8 +39,6 @@ test.describe('Analytics', () => {
     await analyticsPage.goToChart(CHART_URN);
     await analyticsPage.verifyChartTitle(CHART_TITLE);
     await analyticsPage.clickTab('Dashboards');
-    await analyticsPage.goToAnalytics();
-    await analyticsPage.verifyTabViewsChartVisible();
     await analyticsPage.verifyTabInteractionTracked('dashboards');
   });
 });

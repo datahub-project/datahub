@@ -4,6 +4,7 @@ import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.getQueryContext;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.getSearchEntityNames;
+import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
@@ -34,6 +35,7 @@ import com.linkedin.view.DataHubViewInfo;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -60,7 +62,8 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(
+            context.getOperationContext(), input.getTypes(), input.getEntityTypeNames());
 
     // escape forward slash since it is a reserved character in Elasticsearch
     final String sanitizedQuery = ResolverUtils.escapeForwardSlash(input.getQuery());
@@ -123,10 +126,16 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                         && input.getSearchFlags().getIncludeStructuredPropertyFacets() != null
                     ? input.getSearchFlags().getIncludeStructuredPropertyFacets()
                     : false;
-            List<String> structuredPropertyFacets =
+            final List<String> structuredPropertyFacets =
                 shouldIncludeStructuredPropertyFacets
-                    ? getStructuredPropertyFacets(context, finalEntities)
+                    ? new ArrayList<>(getStructuredPropertyFacets(context, finalEntities))
                     : Collections.emptyList();
+            // Property facets come on top of the default facets. The search service adds the legacy
+            // "entity" facet only for an empty facet list or one that names the entity type, so
+            // name it to keep the facets a search without the flag returns.
+            if (!structuredPropertyFacets.isEmpty()) {
+              structuredPropertyFacets.add(INDEX_VIRTUAL_FIELD);
+            }
 
             // Execute search and remove default filter fields from aggregations. A template the
             // caller names may embed the query; the keyword fallback is the same search without it,

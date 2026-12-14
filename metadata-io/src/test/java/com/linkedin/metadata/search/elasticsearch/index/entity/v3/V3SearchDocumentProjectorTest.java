@@ -19,6 +19,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.assertion.AssertionRunEvent;
+import com.linkedin.assertion.AssertionRunStatus;
+import com.linkedin.assertion.AssertionType;
+import com.linkedin.assertion.BatchSpec;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
@@ -58,6 +63,7 @@ import com.linkedin.search.template.SearchTemplateProperties;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.net.URISyntaxException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -144,6 +150,56 @@ public class V3SearchDocumentProjectorTest {
         document, realProjector.projectAspect(opContext, event).orElseThrow());
     assertTrue(document.get("hasSiblings").isBoolean(), document.toString());
     assertFalse(document.get("hasSiblings").booleanValue(), document.toString());
+  }
+
+  /** A run event must not replace the root customProperties that assertionInfo owns. */
+  @Test
+  public void testTimeseriesAspectKeepsVersionedAspectRootField() {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    V3SearchDocumentProjector realProjector = new V3SearchDocumentProjector(transformer);
+    EntitySpec assertion = opContext.getEntityRegistry().getEntitySpec("assertion");
+    Urn assertionUrn = UrnUtils.getUrn("urn:li:assertion:my_assertion");
+    when(event.getUrn()).thenReturn(assertionUrn);
+    when(event.getEntitySpec()).thenReturn(assertion);
+    when(event.getPreviousRecordTemplate()).thenReturn(null);
+    when(event.getSystemMetadata()).thenReturn(null);
+    ObjectNode document = realProjector.newEntityDocument(assertionUrn, assertion);
+
+    when(event.getAspectName()).thenReturn("assertionInfo");
+    when(event.getAspectSpec()).thenReturn(assertion.getAspectSpec("assertionInfo"));
+    when(event.getRecordTemplate())
+        .thenReturn(
+            new AssertionInfo()
+                .setType(AssertionType.DATASET)
+                .setCustomProperties(new StringMap(Map.of("owner_key", "x"))));
+    realProjector.applyProjection(
+        document, realProjector.projectAspect(opContext, event).orElseThrow());
+    JsonNode expected = document.get("customProperties").deepCopy();
+
+    when(event.getAspectName()).thenReturn("assertionRunEvent");
+    when(event.getAspectSpec()).thenReturn(assertion.getAspectSpec("assertionRunEvent"));
+    for (BatchSpec batchSpec :
+        Arrays.asList(
+            null, new BatchSpec().setCustomProperties(new StringMap(Map.of("batch_key", "a"))))) {
+      AssertionRunEvent sent =
+          new AssertionRunEvent()
+              .setTimestampMillis(1700000000000L)
+              .setRunId("run_1")
+              .setAsserteeUrn(urn)
+              .setAssertionUrn(assertionUrn)
+              .setStatus(AssertionRunStatus.COMPLETE);
+      if (batchSpec != null) {
+        sent.setBatchSpec(batchSpec);
+      }
+      when(event.getRecordTemplate()).thenReturn(sent);
+      V3SearchDocumentProjector.ProjectedAspect projected =
+          realProjector.projectAspect(opContext, event).orElseThrow();
+      assertFalse(projected.rootFields().has("customProperties"), projected.toString());
+      realProjector.applyProjection(document, projected);
+      assertEquals(document.get("customProperties"), expected, document.toString());
+      assertTrue(document.has("lastCompletedTime"), document.toString());
+    }
   }
 
   @Test

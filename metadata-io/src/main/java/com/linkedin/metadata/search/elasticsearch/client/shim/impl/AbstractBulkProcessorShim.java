@@ -2,13 +2,18 @@ package com.linkedin.metadata.search.elasticsearch.client.shim.impl;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.metadata.search.elasticsearch.update.BulkItemRequeueSupport;
+import com.linkedin.metadata.search.elasticsearch.update.BulkListener;
 import com.linkedin.metadata.search.elasticsearch.update.BulkProcessorCompletionTracker;
 import com.linkedin.metadata.search.elasticsearch.update.BulkWriteResultTracker;
 import com.linkedin.metadata.utils.elasticsearch.BulkProcessorFlushResult;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,6 +44,20 @@ public abstract class AbstractBulkProcessorShim<T> {
 
   @Nullable protected BulkItemRequeueSupport bulkItemRequeueSupport;
 
+  // Bounds the re-adds waiting for the requeue worker. A full queue declines the requeue, so the
+  // item is recorded as unrecovered instead of building up memory during an outage. The capacity
+  // follows the bulk size (see requeueQueueCapacity) because one failed bulk requeues every item in
+  // it at once.
+  private static final int MIN_REQUEUE_QUEUE_CAPACITY = 1000;
+  // Bulks per processor that can fail while the worker is still draining an earlier one: the bulk
+  // on the wire and the one filling behind it.
+  private static final int REQUEUE_HEADROOM_BULKS = 2;
+  private static final String METRIC_REQUEUE_REJECTED = "bulk_item_requeue_rejected";
+  // Same name and class as the listeners' metric so worker-side failures land in that series.
+  private static final String METRIC_TRANSFER_FAILURE = "bulk_item_transfer_failure";
+  @Nullable private volatile ThreadPoolExecutor requeueExecutor;
+  @Nullable private volatile MetricUtils metricUtils;
+
   private enum Lifecycle {
     OPEN,
     // A close owns the processors and is draining them; failed items may still be requeued.
@@ -55,8 +74,12 @@ public abstract class AbstractBulkProcessorShim<T> {
    * Subclasses should call this method with their processor supplier.
    */
   protected void initBulkProcessors(
-      int threadCount, Function<BulkProcessorCompletionTracker, T> processorFactory) {
+      int threadCount,
+      int bulkRequestsLimit,
+      @Nullable MetricUtils metricUtils,
+      Function<BulkProcessorCompletionTracker, T> processorFactory) {
     this.threadCount = threadCount;
+    this.metricUtils = metricUtils;
     this.bulkItemRequeueSupport =
         new BulkItemRequeueSupport(
             itemRequeueEnabled, itemRequeueMaxAttempts, this::requeueFailedRequest);
@@ -70,6 +93,13 @@ public abstract class AbstractBulkProcessorShim<T> {
     }
     this.bulkProcessors = processors;
     this.completionTrackers = trackers;
+    ThreadPoolExecutor previous = requeueExecutor;
+    requeueExecutor = newRequeueExecutor(requeueQueueCapacity(bulkRequestsLimit, threadCount));
+    if (previous != null) {
+      // Re-initialisation can change the bulk size, so the old queue is retired rather than reused.
+      // Tasks already queued still run.
+      previous.shutdown();
+    }
     lifecycle.set(Lifecycle.OPEN);
   }
 
@@ -213,6 +243,7 @@ public abstract class AbstractBulkProcessorShim<T> {
    */
   public void closeBulkProcessor() {
     lifecycle.set(Lifecycle.CLOSED);
+    shutdownRequeues();
     closeNativeProcessors();
   }
 
@@ -230,6 +261,8 @@ public abstract class AbstractBulkProcessorShim<T> {
       flushAndAwaitWithin(deadlineNanos);
     } finally {
       lifecycle.set(Lifecycle.CLOSED);
+      // Synchronous so queued re-adds are counted before the caller reads the failure count.
+      shutdownRequeues();
       closeNativeWithin(deadlineNanos);
     }
   }
@@ -313,15 +346,21 @@ public abstract class AbstractBulkProcessorShim<T> {
   }
 
   /**
-   * Requeue without {@code recordEnqueued}: the item is already pending from the original add.
-   * Throws when the item cannot be resubmitted; the listener then records it as unrecovered, so it
-   * must not be recorded here as well.
+   * Requeue without {@code recordEnqueued}: the item is already pending from the original add. The
+   * re-add runs on a worker because this is called from a bulk callback. A processor add can wait
+   * on a lock held by a flush that is waiting for this callback's bulk, so blocking here could
+   * deadlock. A re-add that fails on the worker is recorded as unrecovered there. This throws only
+   * when the item is not queued, and then the listener records it.
    */
   protected void requeueFailedRequest(@Nonnull DocWriteRequest<?> writeRequest) {
     if (lifecycle.get() == Lifecycle.CLOSED) {
       throw new IllegalStateException("Cannot requeue bulk item; bulk processors are closed");
     }
-    if (bulkProcessors == null || bulkProcessors.length == 0 || completionTrackers == null) {
+    ThreadPoolExecutor executor = requeueExecutor;
+    if (bulkProcessors == null
+        || bulkProcessors.length == 0
+        || completionTrackers == null
+        || executor == null) {
       throw new IllegalStateException("Cannot requeue bulk item; processors not initialized");
     }
     String routingKey =
@@ -329,7 +368,112 @@ public abstract class AbstractBulkProcessorShim<T> {
             ? writeRequest.id()
             : String.valueOf(writeRequest.index()) + ":" + System.identityHashCode(writeRequest);
     int index = Math.floorMod(routingKey.hashCode(), threadCount);
-    trackAndSubmit(index, writeRequest);
+    try {
+      executor.execute(new RequeueTask(index, writeRequest));
+    } catch (RejectedExecutionException e) {
+      // The listener records the unrecovered failure and its metric; this one tells an operator the
+      // cause is an undersized requeue queue rather than a failing cluster.
+      incrementMetric(METRIC_REQUEUE_REJECTED);
+      throw new IllegalStateException("Cannot requeue bulk item; requeue queue is full", e);
+    }
+  }
+
+  /**
+   * One failed bulk requeues up to {@code bulkRequestsLimit} items at once, and every processor can
+   * fail a bulk concurrently, so the queue scales with both.
+   */
+  static int requeueQueueCapacity(int bulkRequestsLimit, int threadCount) {
+    long capacity =
+        (long) Math.max(1, bulkRequestsLimit) * Math.max(1, threadCount) * REQUEUE_HEADROOM_BULKS;
+    return (int) Math.min(Integer.MAX_VALUE, Math.max(MIN_REQUEUE_QUEUE_CAPACITY, capacity));
+  }
+
+  private static ThreadPoolExecutor newRequeueExecutor(int queueCapacity) {
+    ThreadPoolExecutor executor =
+        new ThreadPoolExecutor(
+            1,
+            1,
+            1,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(queueCapacity),
+            runnable -> {
+              Thread thread = new Thread(runnable, "bulk-processor-requeue");
+              thread.setDaemon(true);
+              return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    executor.allowCoreThreadTimeOut(true);
+    return executor;
+  }
+
+  /**
+   * Stops accepting requeues. A re-add still queued is never run, so it is recorded as unrecovered
+   * here. A re-add already running finishes on its own, the same as a bulk already on the wire.
+   */
+  private void shutdownRequeues() {
+    ThreadPoolExecutor executor = requeueExecutor;
+    if (executor == null) {
+      return;
+    }
+    for (Runnable queued : executor.shutdownNow()) {
+      if (queued instanceof RequeueWork) {
+        ((RequeueWork) queued).abandon(new IllegalStateException("bulk processors are closed"));
+      }
+    }
+  }
+
+  /** A queued re-add that can be abandoned. Not generic, so the shim type does not leak into it. */
+  private interface RequeueWork extends Runnable {
+    void abandon(Throwable cause);
+  }
+
+  /** A re-add queued by {@link #requeueFailedRequest}. */
+  private final class RequeueTask implements RequeueWork {
+    private final int index;
+    private final DocWriteRequest<?> writeRequest;
+
+    RequeueTask(int index, @Nonnull DocWriteRequest<?> writeRequest) {
+      this.index = index;
+      this.writeRequest = writeRequest;
+    }
+
+    @Override
+    public void run() {
+      try {
+        if (lifecycle.get() == Lifecycle.CLOSED) {
+          throw new IllegalStateException("bulk processors are closed");
+        }
+        trackAndSubmit(index, writeRequest);
+      } catch (RuntimeException e) {
+        abandon(e);
+      } catch (Error e) {
+        // Account for the item first: nothing else resolves it, so a leaked pending count would
+        // fail every later drain. Then rethrow so a fatal error is not swallowed.
+        abandon(e);
+        throw e;
+      }
+    }
+
+    @Override
+    public void abandon(@Nonnull Throwable cause) {
+      log.warn(
+          "Bulk item requeue failed for index [{}] id [{}]; recorded as unrecovered: {}",
+          writeRequest.index(),
+          writeRequest.id(),
+          cause.toString());
+      bulkWriteResultTracker.recordUnrecoveredTransferFailure(1);
+      incrementMetric(METRIC_TRANSFER_FAILURE);
+      if (bulkItemRequeueSupport != null) {
+        bulkItemRequeueSupport.clearAttempts(writeRequest);
+      }
+    }
+  }
+
+  private void incrementMetric(String name) {
+    MetricUtils metrics = metricUtils;
+    if (metrics != null) {
+      metrics.increment(BulkListener.class, name, 1);
+    }
   }
 
   private void trackAndSubmit(int index, @Nonnull DocWriteRequest<?> writeRequest) {

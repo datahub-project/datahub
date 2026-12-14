@@ -1,6 +1,7 @@
 """get_entities: what it reads, through which backend, and what it returns."""
 
 import copy
+import json
 from typing import Any, Optional, Sequence, cast
 from unittest.mock import MagicMock, Mock, patch
 
@@ -19,8 +20,10 @@ from datahub_core_mcp_tools.read_backend import (
 )
 from datahub_core_mcp_tools.result_policy import ResultPolicyBinding
 from datahub_core_mcp_tools.schema_matching import FieldText
+from datahub_core_mcp_tools.token_estimator import estimate_dict_tokens
 from datahub_core_mcp_tools.tool_context import ToolContext
 from datahub_core_mcp_tools.tools.entities import get_entities, get_entities_description
+from datahub_core_mcp_tools.view_preference import NoView
 
 ORDERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sales.orders,PROD)"
 USERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sales.users,PROD)"
@@ -92,7 +95,28 @@ class FakeBackend:
     def tags_named(self, name: str, count: int) -> list:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
+        return None
+
+    def ingestion_source(self, urn: str) -> dict | None:
+        return None
+
+    def ingestion_sources(self, variables: dict) -> dict:
+        return {}
+
+    def ingestion_executions(self, urn: str, start: int, count: int) -> dict | None:
+        return None
+
+    def execution_request(self, urn: str, *, report: bool = True) -> dict | None:
+        return None
+
+    def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
+        return []
+
+    def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
 
     def description_sources(self, urn: str) -> dict | None:
@@ -164,6 +188,36 @@ def test_a_json_stringified_list_is_a_batch() -> None:
     assert [item["urn"] for item in result] == [ORDERS, USERS]
 
 
+def test_an_okf_document_returns_its_card() -> None:
+    document = {
+        "urn": DOCUMENT,
+        "info": {"title": "MAU"},
+        "okfProperties": {
+            "type": "Metric",
+            "conceptId": "metrics/mau",
+            "bundle": {"location": "https://github.com/example-org/analytics"},
+            "frontmatter": json.dumps({"id": "metric:mau", "timezone": "UTC"}),
+        },
+    }
+
+    result = _run(FakeBackend(document), urns=DOCUMENT)
+
+    assert "okfProperties" not in result
+    assert result["card"]["concept_id"] == "metrics/mau"
+    assert result["card"]["facts"] == {"timezone": "UTC"}
+    assert "card" not in str(result.get("omittedFields", []))
+    named = _run(FakeBackend(document), urns=DOCUMENT, fields=["card"])
+    assert named["card"]["type"] == "Metric"
+
+
+def test_a_document_without_okf_frontmatter_has_no_card() -> None:
+    document = {"urn": DOCUMENT, "info": {"title": "Runbook"}, "okfProperties": None}
+
+    result = _run(FakeBackend(document), urns=DOCUMENT)
+
+    assert "card" not in result
+
+
 def test_the_contract_is_read_only_when_named() -> None:
     backend = FakeBackend(_dataset(ORDERS))
 
@@ -174,14 +228,24 @@ def test_the_contract_is_read_only_when_named() -> None:
 
 
 def test_related_documents_cost_a_read_only_when_named() -> None:
-    related = {"total": 1, "documents": [{"urn": DOCUMENT, "__typename": "Document"}]}
+    related = {
+        "total": 1,
+        "documents": [
+            {
+                "urn": DOCUMENT,
+                "__typename": "Document",
+                "info": {"status": {"state": "PUBLISHED"}},
+            }
+        ],
+    }
     backend = FakeBackend(_dataset(ORDERS), related=related)
 
-    plain = _run(backend, urns=ORDERS)
-    named = _run(backend, urns=ORDERS, fields=["relatedDocuments"])
+    plain = _run(backend, NoView(), urns=ORDERS)
+    named = _run(backend, NoView(), urns=ORDERS, fields=["relatedDocuments"])
 
     assert "relatedDocuments" not in plain
-    assert named["relatedDocuments"] == {"total": 1, "documents": [{"urn": DOCUMENT}]}
+    assert [d["urn"] for d in named["relatedDocuments"]["documents"]] == [DOCUMENT]
+    assert named["relatedDocuments"]["total"] == 1
     assert backend.related_reads == [ORDERS]
 
 
@@ -216,6 +280,44 @@ def test_named_columns_split_the_schema_budget_between_urns() -> None:
     both_fields = both[0]["schemaMetadata"]["fields"]
     assert 0 < len(both_fields) < len(single_fields) < 200
     assert single["schemaMetadata"]["matchedColumns"] == 200
+
+
+def test_a_named_column_too_long_for_its_share_comes_back_as_a_preview() -> None:
+    long_text = ("Recognized revenue after discounts and returns. " * 120)[:5000]
+    urns = [
+        f"urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sales.t{i},PROD)"
+        for i in range(10)
+    ]
+    tables = [
+        {
+            "urn": urn,
+            "schemaMetadata": {
+                "fields": [
+                    {"fieldPath": "net_revenue", "description": long_text},
+                    *({"fieldPath": f"col_{i:03d}"} for i in range(50)),
+                ]
+            },
+        }
+        for urn in urns
+    ]
+    backend = FakeBackend(*tables)
+
+    many = _run(backend, urns=urns, schema_columns=["net_revenue"])
+    alone = _run(backend, urns=urns[0], schema_columns=["net_revenue"])
+
+    total = sum(
+        estimate_dict_tokens(field)
+        for entity in many
+        for field in entity["schemaMetadata"]["fields"]
+    )
+    assert total <= graphql_helpers.ENTITY_SCHEMA_TOKEN_BUDGET
+    for entity in many:
+        (field,) = entity["schemaMetadata"]["fields"]
+        assert field["fieldPath"] == "net_revenue"
+        assert field["description"].endswith("chars]")
+    # Alone, the table's share is the whole budget, so the column is in full.
+    (full,) = alone["schemaMetadata"]["fields"]
+    assert len(full["description"]) == len(long_text.strip())
 
 
 def test_an_exact_column_name_is_kept_ahead_of_broad_matches() -> None:

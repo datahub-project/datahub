@@ -36,23 +36,20 @@ def _workspace_client_with_real_catalogs_api(api_client: MagicMock) -> MagicMock
     return workspace_client
 
 
+@pytest.fixture
+def mock_proxy():
+    """A UnityCatalogApiProxy backed by a mocked WorkspaceClient."""
+    mock_workspace_client = MagicMock(spec=WorkspaceClient)
+    mock_workspace_client.config.host = "https://test.databricks.com"
+    mock_workspace_client.config.token = "test_token"
+    mock_workspace_client.config.warehouse_id = "test_warehouse"
+    return UnityCatalogApiProxy(
+        workspace_client=mock_workspace_client,
+        report=UnityCatalogReport(),
+    )
+
+
 class TestUnityCatalogProxy:
-    @pytest.fixture
-    def mock_proxy(self):
-        """Create a mock UnityCatalogApiProxy for testing."""
-        from databricks.sdk import WorkspaceClient
-
-        mock_workspace_client = MagicMock(spec=WorkspaceClient)
-        mock_workspace_client.config.host = "https://test.databricks.com"
-        mock_workspace_client.config.token = "test_token"
-        mock_workspace_client.config.warehouse_id = "test_warehouse"
-
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_workspace_client,
-            report=UnityCatalogReport(),
-        )
-        return proxy
-
     def test_build_datetime_where_conditions_empty(self, mock_proxy):
         """Test datetime conditions with no start/end time."""
         result = mock_proxy._build_datetime_where_conditions()
@@ -1806,6 +1803,22 @@ signature:
         # The method handles JSON decode errors gracefully
         assert result is None or result.inputs is None or result.outputs is None
 
+    def test_create_column_populates_type_json(self, mock_proxy):
+        from databricks.sdk.service.catalog import ColumnInfo, ColumnTypeName
+
+        raw_type_json = '{"name":"details","type":{"type":"struct","fields":[{"name":"col_a","type":"string","nullable":true,"metadata":{"comment":"Nested comment"}}]},"nullable":true,"metadata":{}}'
+        col_info = ColumnInfo(
+            name="details",
+            type_text="struct<col_a:string>",
+            type_name=ColumnTypeName.STRUCT,
+            type_json=raw_type_json,
+            nullable=True,
+            comment="Top-level comment",
+        )
+        column = mock_proxy._create_column("cat.sch.tbl", col_info)
+        assert column is not None
+        assert column.type_json == raw_type_json
+
 
 class TestUnityCatalogProxyAuthentication:
     def test_basic_proxy_auth_header(self):
@@ -1854,22 +1867,6 @@ class TestUnityCatalogProxyAuthentication:
 
 class TestUnityCatalogProxyUsageSystemTables:
     """Test suite for system tables query history functionality."""
-
-    @pytest.fixture
-    def mock_proxy(self):
-        """Create a mock UnityCatalogApiProxy for testing."""
-        from databricks.sdk import WorkspaceClient
-
-        mock_workspace_client = MagicMock(spec=WorkspaceClient)
-        mock_workspace_client.config.host = "https://test.databricks.com"
-        mock_workspace_client.config.token = "test_token"
-        mock_workspace_client.config.warehouse_id = "test_warehouse"
-
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_workspace_client,
-            report=UnityCatalogReport(),
-        )
-        return proxy
 
     @patch(
         "datahub.ingestion.source.unity.proxy.UnityCatalogApiProxy._execute_sql_query_streaming"
@@ -2214,3 +2211,35 @@ class TestQueryFilterWithStatementTypesSerialisation:
 
         result_types = f.as_dict()["statement_types"]
         assert result_types == [t.value for t in types_in]
+
+
+class TestUnityCatalogDataQualityProxy:
+    """stream_sql_query_or_raise raises (rather than yielding nothing) on failure so
+    the data-quality extractor can tell a query error apart from an empty window."""
+
+    def test_streams_rows_with_bound_parameters(self, mock_proxy):
+        with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
+            cursor = mock_connect.return_value.cursor.return_value
+            cursor.fetchmany.side_effect = [["row-a", "row-b"], []]
+
+            rows = list(mock_proxy.stream_sql_query_or_raise("SELECT ?", ("x",)))
+
+            assert rows == ["row-a", "row-b"]
+            cursor.execute.assert_called_once_with("SELECT ?", ["x"])
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0
+
+    @pytest.mark.parametrize("failing_step", ["connect", "execute", "fetch"])
+    def test_raises_on_failure(self, mock_proxy, failing_step):
+        with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
+            cursor = mock_connect.return_value.cursor.return_value
+            error = RuntimeError("db down")
+            if failing_step == "connect":
+                mock_connect.side_effect = error
+            elif failing_step == "execute":
+                cursor.execute.side_effect = error
+            else:
+                cursor.fetchmany.side_effect = error
+
+            with pytest.raises(RuntimeError):
+                list(mock_proxy.stream_sql_query_or_raise("SELECT 1"))
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0

@@ -154,6 +154,10 @@ def test_over_escaped_quotes_read_as_ordinary_quotes():
         ("", "cannot be empty"),
         ('platform = "snowflake', "Unterminated string"),
         ("platform snowflake", "Expected ="),
+        (
+            '  {"and": [{"platform": ["snowflake"]}, {"entity_type": ["dataset"]}]}',
+            "JSON filters are not supported",
+        ),
         ("subtype = Fact Sheet platform = notion", "Unexpected token"),
         ("deprecated = yes", "expected 'true' or 'false'"),
         ("status IN (ALL, ONLY_SOFT_DELETED)", "exactly one value"),
@@ -163,6 +167,15 @@ def test_over_escaped_quotes_read_as_ordinary_quotes():
 def test_malformed_filters_raise(text, error):
     with pytest.raises(ValueError, match=error):
         parse_filter_string(text)
+
+
+def test_a_filter_that_multiplies_out_past_the_limit_is_rejected():
+    # 2**40 clauses if compiled: rejected before compiling, not after exhausting memory.
+    group = "(platform = snowflake OR tag = urn:li:tag:pii)"
+    with pytest.raises(ValueError, match="OR clauses"):
+        parse_filter_string(" AND ".join([group] * 40))
+    # Eight groups (256 clauses) is still a filter.
+    parse_filter_string(" AND ".join([group] * 8))
 
 
 @pytest.mark.parametrize(

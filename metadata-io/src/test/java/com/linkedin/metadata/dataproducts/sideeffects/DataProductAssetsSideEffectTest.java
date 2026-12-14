@@ -6,6 +6,7 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCTS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -46,6 +47,7 @@ import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCL;
@@ -53,6 +55,7 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.AfterMethod;
@@ -175,18 +178,27 @@ public class DataProductAssetsSideEffectTest {
       value.put("outputPort", outputPort);
       patchOp.setValue(value);
     }
+    PatchItemImpl patchItem =
+        PatchItemImpl.builder()
+            .urn(assetUrn)
+            .aspectName(DATA_PRODUCTS_ASPECT_NAME)
+            .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
+            .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                TEST_REGISTRY
+                    .getEntitySpec(DATASET_ENTITY_NAME)
+                    .getAspectSpec(DATA_PRODUCTS_ASPECT_NAME))
+            .auditStamp(source.getAuditStamp())
+            .systemMetadata(source.getSystemMetadata())
+            .build(mockAspectRetriever.getEntityRegistry());
+    if (operation != PatchOperationType.REMOVE) {
+      return patchItem;
+    }
+    // REMOVE patches are rebuilt from a proposal that carries If-Entity-Exists.
+    MetadataChangeProposal mcp = patchItem.getMetadataChangeProposal();
+    mcp.setHeaders(new StringMap(Map.of(IF_ENTITY_EXISTS_HEADER_NAME, "true")));
     return PatchItemImpl.builder()
-        .urn(assetUrn)
-        .aspectName(DATA_PRODUCTS_ASPECT_NAME)
-        .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
-        .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
-        .aspectSpec(
-            TEST_REGISTRY
-                .getEntitySpec(DATASET_ENTITY_NAME)
-                .getAspectSpec(DATA_PRODUCTS_ASPECT_NAME))
-        .auditStamp(source.getAuditStamp())
-        .systemMetadata(source.getSystemMetadata())
-        .build(mockAspectRetriever.getEntityRegistry());
+        .build(mcp, source.getAuditStamp(), mockAspectRetriever.getEntityRegistry());
   }
 
   @Test
@@ -223,6 +235,19 @@ public class DataProductAssetsSideEffectTest {
     assertEquals(output.get(0).getUrn(), DATASET_2);
     assertEquals(
         output.get(0), expectedAssetPatch(DATASET_2, PatchOperationType.REMOVE, false, change));
+  }
+
+  @Test
+  public void testOnlyRemovePatchesRequireExistingEntity() {
+    ChangeItemImpl change = changeItem(propsWith(DATASET_1), ChangeType.UPSERT);
+    List<MCPItem> output = run(change, propsWith(DATASET_2));
+
+    assertEquals(output.size(), 2, "Expected an ADD and a REMOVE patch: " + output);
+    MCPItem add = output.stream().filter(i -> DATASET_1.equals(i.getUrn())).findFirst().get();
+    MCPItem remove = output.stream().filter(i -> DATASET_2.equals(i.getUrn())).findFirst().get();
+    // A REMOVE applied after the asset was hard-deleted must not re-create it.
+    assertEquals(remove.getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    assertEquals(add.getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.empty());
   }
 
   @Test
@@ -381,6 +406,10 @@ public class DataProductAssetsSideEffectTest {
     assertEquals(output.size(), 2, "DELETE should REMOVE membership from previous assets");
     assertTrue(output.stream().anyMatch(item -> DATASET_1.equals(item.getUrn())));
     assertTrue(output.stream().anyMatch(item -> DATASET_2.equals(item.getUrn())));
+    assertTrue(
+        output.stream()
+            .allMatch(
+                item -> item.getHeader(IF_ENTITY_EXISTS_HEADER_NAME).equals(Optional.of("true"))));
   }
 
   @Test

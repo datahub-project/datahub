@@ -12,7 +12,7 @@ license = "Apache-2.0"
 dependencies = [
     # A floor, not a pin: hosts install the SDK that matches their DataHub.
     "acryl-datahub[datahub-rest]>=1.7.0",
-    "fastmcp>=4.0.0,<5",
+    "fastmcp>=4.2.5,<5",
     # RE2 for agent-supplied regexes: linear-time matching, so no catastrophic backtracking.
     "google-re2>=1.1,<2",
     "graphql-core>=3.2.0,<4",
@@ -21,6 +21,7 @@ dependencies = [
     "cachetools>=5.0.0,<9",
     "loguru>=0.7.0,<1",
     "pydantic>=2.10.0,<3",
+    "PyYAML>=6.0,<7",
     "requests>=2.28.0,<3",
 ]
 
@@ -31,7 +32,11 @@ dev = [
     "pytest-asyncio>=1.0.0,<2",
     "pytest-cov>=6.0.0,<8",
     "ruff==0.15.22",
+    "types-PyYAML>=6.0,<7",
 ]
+
+[project.scripts]
+datahub-mcp-stdio = "datahub_core_mcp_tools.stdio:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "datahub_core_mcp_tools._version.__version__" }

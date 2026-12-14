@@ -189,7 +189,8 @@ class CubeSourceConfig(
     include_column_lineage: bool = Field(
         default=True,
         description=(
-            "Whether to emit column-level (fine-grained) lineage. Requires "
+            "Whether to emit column-level (fine-grained) lineage, including each "
+            "metric's column lineage to its logical dataset. Requires "
             "`include_lineage` to be enabled."
         ),
     )

@@ -12,16 +12,24 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.consistency.ConsistencyIssue;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.RollbackRunResult;
 import com.linkedin.metadata.graph.GraphService;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SearchContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.index.reindex.BulkByScrollResponse;
@@ -38,6 +46,8 @@ public class FixImplementationsTest {
   @Mock private OperationContext mockOpContext;
   @Mock private SearchContext mockSearchContext;
   @Mock private IndexConvention mockIndexConvention;
+  @Mock private TimeseriesAspectService mockTimeseriesAspectService;
+  @Mock private EntityRegistry mockEntityRegistry;
 
   private BatchItemsFix batchItemsFix;
   private HardDeleteEntityFix hardDeleteFix;
@@ -50,10 +60,12 @@ public class FixImplementationsTest {
   public void setup() {
     MockitoAnnotations.openMocks(this);
     batchItemsFix = new BatchItemsFix(mockEntityService);
-    hardDeleteFix = new HardDeleteEntityFix(mockEntityService);
+    hardDeleteFix = new HardDeleteEntityFix(mockEntityService, mockTimeseriesAspectService);
     deleteIndexDocumentsFix =
         new DeleteIndexDocumentsFix(
             mockEsSystemMetadataDAO, mockEntitySearchService, mockGraphService);
+
+    when(mockOpContext.getEntityRegistry()).thenReturn(mockEntityRegistry);
 
     // Setup mock chain for getEntityDocumentId
     when(mockOpContext.getSearchContext()).thenReturn(mockSearchContext);
@@ -265,6 +277,121 @@ public class FixImplementationsTest {
     assertFalse(result.isSuccess());
     assertNotNull(result.getDetails()); // Partial success details
     assertNotNull(result.getErrorMessage()); // Failure info
+  }
+
+  @Test
+  public void testHardDeleteFixSkipsWhenRequiredAbsentUrnExistsAgain() {
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    // The target was re-created between the check and the fix.
+    when(mockEntityService.exists(mockOpContext, target, true)).thenReturn(true);
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertTrue(result.isSuccess());
+    assertTrue(result.getDetails().contains("Skipped"));
+    verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
+    verify(mockTimeseriesAspectService, never()).deleteAspectValues(any(), any(), any(), any());
+  }
+
+  @Test
+  public void testHardDeleteFixDeletesWhenRequiredAbsentUrnStillAbsent() {
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    when(mockEntityService.exists(mockOpContext, target, true)).thenReturn(false);
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertTrue(result.isSuccess());
+    verify(mockEntityService).deleteUrn(mockOpContext, TEST_URN);
+  }
+
+  @Test
+  public void testHardDeleteFixDeletesTimeseriesBeforeKey() {
+    useRealAssertionSpec();
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertTrue(result.isSuccess());
+    InOrder order = inOrder(mockTimeseriesAspectService, mockEntityService);
+    order
+        .verify(mockTimeseriesAspectService)
+        .deleteAspectValues(
+            mockOpContext,
+            "assertion",
+            "assertionRunEvent",
+            HardDeleteService.timeseriesFilter(TEST_URN, null, null));
+    order.verify(mockEntityService).deleteUrn(mockOpContext, TEST_URN);
+  }
+
+  @Test
+  public void testHardDeleteFixDryRunKeepsTimeseries() {
+    useRealAssertionSpec();
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), true);
+
+    assertTrue(result.isSuccess());
+    verify(mockTimeseriesAspectService, never()).deleteAspectValues(any(), any(), any(), any());
+    verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
+  }
+
+  /** A failed timeseries delete keeps the key, so the fix fails and a later run retries it. */
+  @Test
+  public void testHardDeleteFixTimeseriesFailureKeepsTheKey() {
+    useRealAssertionSpec();
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    when(mockTimeseriesAspectService.deleteAspectValues(any(), any(), any(), any()))
+        .thenThrow(new RuntimeException("timeseries delete failed"));
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertFalse(result.isSuccess());
+    assertNotNull(result.getErrorMessage());
+    verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
+  }
+
+  /** The target re-created while the timeseries values were deleted keeps the assertion's key. */
+  @Test
+  public void testHardDeleteFixSkipsTheKeyWhenTargetReturnsDuringTimeseriesDelete() {
+    useRealAssertionSpec();
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    when(mockEntityService.exists(mockOpContext, target, true)).thenReturn(false, true);
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertTrue(result.isSuccess());
+    assertTrue(result.getDetails().contains("Skipped"));
+    // Other timeseries aspects of the entity may get calls of their own; only this one is checked.
+    verify(mockTimeseriesAspectService)
+        .deleteAspectValues(
+            mockOpContext,
+            "assertion",
+            "assertionRunEvent",
+            HardDeleteService.timeseriesFilter(TEST_URN, null, null));
+    verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
+  }
+
+  private void useRealAssertionSpec() {
+    EntitySpec spec = TestOperationContexts.defaultEntityRegistry().getEntitySpec("assertion");
+    when(mockEntityRegistry.findEntitySpec("assertion")).thenReturn(Optional.of(spec));
+  }
+
+  private static ConsistencyIssue requireAbsentIssue(Urn target) {
+    return ConsistencyIssue.builder()
+        .entityUrn(TEST_URN)
+        .entityType("assertion")
+        .checkId("test-check")
+        .fixType(ConsistencyFixType.HARD_DELETE)
+        .description("Test issue")
+        .hardDeleteUrns(List.of(TEST_URN))
+        .metadata(Map.of(HardDeleteEntityFix.REQUIRE_ABSENT_URN, target.toString()))
+        .build();
   }
 
   // ============================================================================

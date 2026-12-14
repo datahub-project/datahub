@@ -44,7 +44,7 @@ jobs:
       default-gh-runner: ${{ steps.runners.outputs.default-gh-runner }}
     steps:
       - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
-      - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: .github/path-filters/lint-jobs-filters.yml
@@ -80,6 +80,17 @@ jobs:
             ${{ runner.os }}-yarn-
       - name: run markdown checks
         run: ./gradlew :datahub-web-react:mdPrettierCheck :datahub-web-react:docusaurusMarkdownLint
+
+  # Unconditional: a dead path in an AGENTS.md can be caused by deleting or
+  # renaming any file, so no path filter can scope this. It takes seconds.
+  agent-docs-lint:
+    name: agent_docs_lint
+    runs-on: ${{ needs.setup.outputs.default-gh-runner }}
+    needs: setup
+    steps:
+      - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+      - name: Check agent-instruction files (chain budget, shims, dead paths)
+        run: python3 .github/scripts/check_agent_docs.py
 
   github-actions-format:
     name: github_actions_format_check
@@ -197,7 +208,7 @@ jobs:
       issues: write
     steps:
       - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
-      - uses: reviewdog/action-actionlint@619a81ec64ff8c0211cd6146eb2b21e8f1d7f440 # v1
+      - uses: reviewdog/action-actionlint@21b0d2b49e827194ccb5d015624c00b5a84c093b # v1.85.0
         with:
           reporter: github-pr-review
 
@@ -467,13 +478,13 @@ jobs:
       # GITHUB_TOKEN is read-only. always() so it still runs when the check fails (fail mode).
       - name: Comment i18n parity summary on PR
         if: always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('i18n-parity-summary.md') != ''
-        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3.0.2
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           header: i18n-parity
           path: i18n-parity-summary.md
       - name: Clear i18n parity comment when in sync
         if: always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('i18n-parity-summary.md') == ''
-        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3.0.2
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           header: i18n-parity
           delete: true

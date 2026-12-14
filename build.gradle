@@ -56,7 +56,7 @@ buildscript {
   ext.neo4jVersion = '5.20.0'
   ext.neo4jApocVersion = '5.20.0'
   ext.testContainersVersion = '1.21.4'
-  ext.elasticsearchVersion = '2.19.4' // OpenSearch 2.x REST high-level client (type library)
+  ext.elasticsearchVersion = '2.19.6' // OpenSearch 2.x REST high-level client (type library)
   ext.elasticsearch8Version = '8.17.4' // ES 8.x Java client
   // CVE-2026-5795 (JASPIAuthenticator ThreadLocal): fixed in 12.0.34+
   // CVE-2026-10050 (Digest Auth bypass via ISO-8859-1 encoding): fixed in 12.1.10+
@@ -1237,6 +1237,17 @@ tasks.register('formatChanged') {
   dependsOn(':scripts:dev:lintFix')
 }
 
+// Agent-instruction files (AGENTS.md, CLAUDE.md, BUGBOT.md, skills, rules) are
+// formatted by mdPrettierCheck; this checks their line budgets and dead paths.
+tasks.register('agentDocsLint', Exec) {
+  group = 'verification'
+  description = 'Check agent-instruction files for guide-chain size, BUGBOT.md size and paths that no longer exist'
+  workingDir = projectDir
+  // No inputs/outputs on purpose: deleting any tracked file can create a dead
+  // path, so the task runs every time (it takes about a second).
+  commandLine 'python3', '.github/scripts/check_agent_docs.py'
+}
+
 tasks.register('lintCheck') {
   group = 'verification'
   description = 'Run all lint checks (Python, JS, GraphQL, markdown, Java)'
@@ -1256,6 +1267,7 @@ tasks.register('lintCheck') {
   dependsOn(':datahub-web-react:mdPrettierCheck')
   dependsOn(':datahub-web-react:githubActionsPrettierCheck')
   dependsOn(':datahub-web-react:docusaurusMarkdownLint')
+  dependsOn('agentDocsLint')
   dependsOn(':docs-website:yarnLint')
   dependsOn { spotlessTaskPaths('spotlessCheck') }
 }

@@ -114,6 +114,12 @@ public class Config extends HttpServlet {
       newConfig.put(
           "mcpServer", Map.of("enabled", configProvider.getFeatureFlags().isMcpServerEnabled()));
 
+      // Whether entity versioning is on (ENTITY_VERSIONING_ENABLED). datahub-ai-service reads it
+      // to show its glossary term version tools only when GMS can serve them.
+      newConfig.put(
+          "entityVersioning",
+          Map.of("enabled", configProvider.getFeatureFlags().isEntityVersioning()));
+
       // pgQueue Configuration (exposed for Python CLI/executor)
       try {
         PostgresSqlSetupProperties pgProps = ctx.getBean(PostgresSqlSetupProperties.class);

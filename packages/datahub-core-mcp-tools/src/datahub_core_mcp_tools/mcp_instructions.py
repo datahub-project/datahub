@@ -7,7 +7,8 @@ are where it learns that. Each line names only tools the server serves, so a
 server never points at a tool it lacks. NONE sends only the admin's custom text.
 
 Clients cut instructions at about 2,048 characters, and custom instructions come
-after this text, so keep it short.
+after this text, so keep it short. The memory line goes last and only when the whole
+text still fits under that cut, so it never pushes custom text past it.
 """
 
 import dataclasses
@@ -16,11 +17,23 @@ from typing import Collection, Optional
 
 INTRO = """\
 DataHub is the organization's data catalog and context layer: which tables exist, \
-what business terms mean, who owns what, and how data flows.
+what business terms mean, who owns what, how data flows, and whether it is healthy.
 
 Check DataHub before you query a warehouse, BI, or dbt connector, and before you \
 define a business term from general knowledge. DataHub knows which data to use and \
 what it means."""
+
+# Claude Code reads only the first 2,048 characters of a server's instructions.
+CLIENT_INSTRUCTIONS_CAP_CHARS = 2048
+
+# Clients with memory (CLAUDE.md, saved chat memories) otherwise answer from a note
+# written before a table was deprecated or an owner changed. In Claude Code evals the
+# stale fact reached the answer in 10 of 24 runs without this line and 2 of 16 with it.
+MEMORY_INSTRUCTION = (
+    "Remembered tables, owners, definitions go stale: look each up in DataHub before "
+    "use and say if it changed. Tag saved notes: from DataHub, may change."
+)
+_MEMORY_INSTRUCTION_TOOLS = frozenset({"search", "get_entities"})
 
 
 class InstructionSize(enum.Enum):
@@ -52,7 +65,10 @@ _ROUTES = (
         "What a term or metric means",
         (_Step("search", " the glossary"), _Step("search_documents")),
     ),
-    _Route("What depends on X, or where X comes from", (_Step("get_lineage"),)),
+    _Route(
+        "What depends on X, where X comes from, or whether A feeds B",
+        (_Step("get_lineage"), _Step("get_lineage_paths_between", " for A to B")),
+    ),
     _Route(
         "Change metadata",
         (
@@ -106,4 +122,10 @@ def build_instructions(
             parts.append(_EMPTY_SEARCH)
     if custom and custom.strip():
         parts.append(custom.strip())
+    if size is not InstructionSize.NONE and not _MEMORY_INSTRUCTION_TOOLS.isdisjoint(
+        served_tools
+    ):
+        with_memory = "\n\n".join([*parts, MEMORY_INSTRUCTION])
+        if len(with_memory) <= CLIENT_INSTRUCTIONS_CAP_CHARS:
+            parts.append(MEMORY_INSTRUCTION)
     return "\n\n".join(parts) or None

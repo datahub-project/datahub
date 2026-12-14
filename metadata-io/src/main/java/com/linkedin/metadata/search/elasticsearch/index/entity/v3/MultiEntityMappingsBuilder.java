@@ -1217,7 +1217,10 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
         resolveProjectedRootFieldMapping(rootFieldName, sourceFieldSpecs, entitySpecs, allPaths);
 
     addSearchCopyToDestinations(
-        rootFieldMapping, sharedFieldSources, rootFieldName, entityNameFallbacks);
+        rootFieldMapping,
+        sharedFieldSources.stream().filter(MultiEntityMappingsBuilder::writesRootField).toList(),
+        rootFieldName,
+        entityNameFallbacks);
 
     rootFields.put(rootFieldName, rootFieldMapping);
     if (V3SearchFields.isParsedUrnRoot(rootFieldName, entitySpecs)) {
@@ -1496,6 +1499,22 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     return fieldType == FieldType.KEYWORD
         || fieldType == FieldType.URN
         || fieldType == FieldType.URN_PARTIAL;
+  }
+
+  /**
+   * Whether this source's own value belongs in the shared root copy. A source labelled elsewhere
+   * reaches its label through its aspect copy. A root-level {@code copy_to} applies to every
+   * document of the index, so carrying that label would also copy the values of the other sources
+   * of the same root, which have no such label, into it.
+   */
+  private static boolean writesRootField(@Nonnull final SearchableFieldSpec fieldSpec) {
+    final String fieldName = fieldSpec.getSearchableAnnotation().getFieldName();
+    return fieldSpec
+        .getSearchableAnnotation()
+        .resolvedForV3()
+        .indexedFieldName()
+        .filter(label -> !label.equals(fieldName))
+        .isEmpty();
   }
 
   private static void addSearchCopyToDestinations(
