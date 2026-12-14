@@ -1,3 +1,4 @@
+import pathlib
 from typing import Any, Dict, List, Optional, Set, Tuple, Type, TypeVar
 from unittest import mock
 
@@ -2295,3 +2296,103 @@ def test_an_author_written_expr_keeps_the_accumulation_note():
     assert _expression_of(info.expression).expression == (
         "order_count * 2 /* cumulative over 7 day */"
     )
+
+
+# --- node_name_pattern and metrics, through the dbt Core source -------------
+
+_FIXTURES = pathlib.Path(__file__).parents[2] / "integration" / "dbt"
+_SAMPLE = "sample_dbt"
+
+
+def _sample_metric_urn(name: str) -> str:
+    return f"urn:li:metric:(urn:li:dataPlatform:dbt,{_SAMPLE},{name})"
+
+
+def _run_sample_project(
+    node_name_pattern: Dict[str, Any],
+) -> Tuple[List[MetadataWorkUnit], DBTSourceReport]:
+    """Ingest the semantic-model fixture manifest with a node_name_pattern.
+
+    Goes through the source rather than the mapper: node_name_pattern is
+    applied by the source, and metrics reach the mapper from the source.
+    """
+    source = _source(
+        manifest_path=str(_FIXTURES / "dbt_manifest_semantic_models.json"),
+        catalog_path=str(_FIXTURES / "sample_dbt_catalog_2.json"),
+        sources_path=str(_FIXTURES / "sample_dbt_sources_2.json"),
+        emit_semantic_model_entities=True,
+        node_name_pattern=node_name_pattern,
+    )
+    workunits = [
+        wu for wu in source.get_workunits() if isinstance(wu, MetadataWorkUnit)
+    ]
+    return workunits, source.report
+
+
+def _emitted_metric_urns(workunits: List[MetadataWorkUnit]) -> Set[str]:
+    return {urn for urn, _ in _aspects(workunits, MetricInfoClass)}
+
+
+def test_node_name_pattern_baseline_emits_every_metric() -> None:
+    """Guards the fixture the tests below rely on."""
+    workunits, report = _run_sample_project({"allow": [".*"]})
+
+    assert _emitted_metric_urns(workunits) == {
+        _sample_metric_urn(name)
+        for name in (
+            "average_payment",
+            "discounted_payments",
+            "large_payment_amount",
+            "payment_amount",
+            "payment_count",
+        )
+    }
+    assert _reconciles(report)
+
+
+def test_node_name_pattern_denies_a_top_level_metric() -> None:
+    workunits, report = _run_sample_project(
+        {"deny": [r"metric\.sample_dbt\.large_payment_amount"]}
+    )
+
+    assert _sample_metric_urn("large_payment_amount") not in _emitted_metric_urns(
+        workunits
+    )
+    assert _sample_metric_urn("payment_count") in _emitted_metric_urns(workunits)
+    # A filtered metric is not one the mapper saw, so it is not counted as read
+    # from the manifest (and therefore neither emitted nor dropped).
+    assert report.num_metrics_from_manifest == 4
+    assert report.num_metrics_dropped == 0
+    assert _reconciles(report)
+
+
+def test_node_name_pattern_denies_a_metric_that_echoes_a_create_metric_measure() -> (
+    None
+):
+    """dbt writes a top-level `metrics:` entry for every `create_metric` measure.
+
+    Denying that entry must not let the measure re-emit the same urn.
+    """
+    workunits, report = _run_sample_project(
+        {"deny": [r"metric\.sample_dbt\.payment_amount"]}
+    )
+
+    assert _sample_metric_urn("payment_amount") not in _emitted_metric_urns(workunits)
+    assert _reconciles(report)
+
+
+def test_node_name_pattern_drops_metrics_on_a_filtered_semantic_model() -> None:
+    """A metric whose only semantic model is filtered out is filtered with it.
+
+    Encodes the proposed rule: today such a metric is emitted with no
+    upstream at all, counted in num_metrics_without_upstreams.
+    """
+    workunits, report = _run_sample_project(
+        {"deny": [r"semantic_model\.sample_dbt\.payments"]}
+    )
+
+    # Every metric in the fixture is built on `payments`, directly or through
+    # another metric.
+    assert _emitted_metric_urns(workunits) == set()
+    assert report.num_metrics_without_upstreams == 0
+    assert _reconciles(report)
