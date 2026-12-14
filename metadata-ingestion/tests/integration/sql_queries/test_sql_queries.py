@@ -374,17 +374,25 @@ def test_schema_resolver_v2_lineage(
     assert mock_gms.calls().marker_reads == (0 if mode == "off" else 1)
 
 
-@pytest.mark.parametrize("mode", ["true", "shadow"])
 def test_schema_resolver_v2_unreadable_marker_fails_the_run(
     pytestconfig: pytest.Config,
     monkeypatch: pytest.MonkeyPatch,
     mock_gms: _MockGms,
-    mode: str,
 ) -> None:
     mock_gms.store("unreadable")
     with pytest.raises(PipelineInitError) as error:
-        _run_v2_recipe(pytestconfig, monkeypatch, mode, golden_file=None)
+        _run_v2_recipe(pytestconfig, monkeypatch, "true", golden_file=None)
     assert "DATAHUB_SCHEMA_RESOLVER_V2" in repr(error.value.__cause__)
+    assert mock_gms.calls().searches == 0
+
+
+def test_schema_resolver_v2_unreadable_marker_in_shadow_runs_v1(
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_gms: _MockGms,
+) -> None:
+    mock_gms.store("unreadable")
+    _run_v2_recipe(pytestconfig, monkeypatch, "shadow", _V1_GOLDEN)
     assert mock_gms.calls().searches == 0
 
 

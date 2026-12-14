@@ -719,11 +719,10 @@ def test_readable_marker_states(
     [_http_error(403), _http_error(500), ConnectionError("refused")],
     ids=["403", "500", "connection"],
 )
-@pytest.mark.parametrize("mode", ["true", "shadow"])
 def test_unreadable_marker_fails_rather_than_falling_back(
-    monkeypatch: pytest.MonkeyPatch, mode: str, error: Exception
+    monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    monkeypatch.setenv(_ENV_VAR, mode)
+    monkeypatch.setenv(_ENV_VAR, "true")
     graph = _graph()
     with patch.object(graph, "get_aspect", side_effect=error) as get_aspect:
         for _ in range(2):
@@ -731,6 +730,22 @@ def test_unreadable_marker_fails_rather_than_falling_back(
                 SchemaResolver(platform="snowflake", graph=graph)
     # Every caller fails; none falls back to v1 on the cached answer of another.
     assert get_aspect.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_http_error(500), ConnectionError("refused")],
+    ids=["500", "connection"],
+)
+def test_unreadable_marker_in_shadow_runs_v1(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "shadow")
+    graph = _graph()
+    with patch.object(graph, "get_aspect", side_effect=error):
+        resolver = SchemaResolver(platform="snowflake", graph=graph)
+        assert schema_resolver_version(graph) == "v1"
+    assert resolver.report.resolver_version == "v1"
 
 
 def test_graph_less_resolver_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:

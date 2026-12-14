@@ -99,14 +99,24 @@ class CasingEntry(TypedDict):
 
 def schema_resolver_v2_enabled(graph: Optional["DataHubGraph"]) -> bool:
     """The env var is on and, with a graph, its aliases backfill has succeeded.
-    Raises if the marker is unreadable, so a run never silently switches version."""
-    if get_schema_resolver_v2_mode() == "off":
+    An unreadable marker raises with v2 on, so a run never silently switches version;
+    in shadow, where v1 answers either way, it falls back to v1."""
+    mode = get_schema_resolver_v2_mode()
+    if mode == "off":
         return False
     if graph is None:
         return True
     try:
         return graph.dataset_aliases_ready()
     except Exception as e:
+        if mode == "shadow":
+            logger.warning(
+                "DATAHUB_SCHEMA_RESOLVER_V2 is shadow, but the dataset aliases "
+                f"backfill marker could not be read from DataHub ({e}). Running v1 "
+                "alone: this run has no v2 comparison.",
+                exc_info=True,
+            )
+            return False
         raise GraphError(
             "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset aliases backfill "
             f"marker could not be read from DataHub: {e}"
