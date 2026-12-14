@@ -72,6 +72,12 @@ def _source(**overrides: Any) -> SqlQueriesSource:
         {
             "platform": "mysql",
             "use_schema_resolver": False,
+            # The default usage window is fixed at import time from the real
+            # clock, so the fixture dates need an explicit one to count.
+            "usage": {
+                "start_time": "2026-01-01T00:00:00Z",
+                "end_time": "2026-01-02T00:00:00Z",
+            },
             "query_source": {
                 "type": "elasticsearch",
                 "index": "audit-*",
@@ -167,6 +173,15 @@ class TestMapping:
         assert entry is not None
         assert entry.user is None
 
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param({"sql": "select 1"}, id="object"), pytest.param(42, id="number")],
+    )
+    def test_non_text_query_value_is_rejected(self, value: Any) -> None:
+        # A mapping at the wrong field must not turn a JSON object into "SQL".
+        with pytest.raises(TypeError):
+            _reader()._to_entry(_hit("1", object=value))
+
     def test_unescape_disabled_leaves_sql_untouched(self) -> None:
         entry = _reader(unescape_sql=False)._to_entry(
             _hit("1", object="select \\'x\\'")
@@ -220,9 +235,10 @@ class TestReader:
         client_kwargs = mock_get_client.call_args.kwargs
         assert client_kwargs == {
             "timeout": 90,
-            "retry_on_timeout": True,
+            "retry_on_timeout": False,
             "max_retries": 5,
         }
+        mock_get_client.return_value.close.assert_called_once()
 
     def test_malformed_document_is_skipped_with_its_index_and_id(self) -> None:
         reader = _reader()
@@ -330,6 +346,8 @@ class TestSource:
             workunits = list(source.get_workunits())
 
         assert not source.report.failures
+        assert source.report.sql_aggregator is not None
+        assert source.report.sql_aggregator.num_query_usage_stats_outside_window == 0
         output = tmp_path / "elasticsearch.json"
         write_metadata_file(output, [wu.metadata for wu in workunits])
         mce_helpers.check_golden_file(

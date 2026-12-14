@@ -60,26 +60,32 @@ class ElasticsearchQueryLogReader(MappedQueryLogReader[Hit]):
 
     def _read_records(self) -> Iterable[Hit]:
         config = self.es_config
+        # A scroll request resent after a timeout may already have advanced the
+        # cursor server-side, so the retry returns the next page and one page
+        # is silently skipped. Timeouts fail the read instead.
         client = config.connection.get_client(
             self.report,
             timeout=config.request_timeout_seconds,
-            retry_on_timeout=True,
+            retry_on_timeout=False,
             max_retries=config.max_retries,
         )
-        # preserve_order keeps the scroll in sort order, at the cost of the
-        # parallel-scroll optimisation, so it's only used when there is a sort.
-        # The scroll keepalive must outlast downstream processing of one scroll
-        # page (batch_size * matching shards); a slower page still fails, and is
-        # reported. PIT + search_after would remove that limit.
-        yield from scan(
-            client,
-            index=config.index,
-            query=self.build_query(),
-            size=config.batch_size,
-            preserve_order=config.field_mappings.timestamp is not None,
-            scroll=config.scroll_keepalive,
-            request_timeout=config.request_timeout_seconds,
-        )
+        try:
+            # preserve_order keeps the scroll in sort order, at the cost of the
+            # parallel-scroll optimisation, so it's only used when there is a sort.
+            # The scroll keepalive must outlast downstream processing of one scroll
+            # page (batch_size * matching shards); a slower page still fails, and is
+            # reported. PIT + search_after would remove that limit.
+            yield from scan(
+                client,
+                index=config.index,
+                query=self.build_query(),
+                size=config.batch_size,
+                preserve_order=config.field_mappings.timestamp is not None,
+                scroll=config.scroll_keepalive,
+                request_timeout=config.request_timeout_seconds,
+            )
+        finally:
+            client.close()
 
     def _lookup(self, record: Hit, path: str) -> Any:
         return lookup_path(record.get("_source") or {}, path)

@@ -111,7 +111,16 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
     def _to_entry(self, record: RecordT) -> Optional[QueryEntry]:
         mappings = self.config.field_mappings
         raw_sql = coerce_text(self._lookup(record, mappings.query))
-        if raw_sql is None or not str(raw_sql).strip():
+        if raw_sql is None:
+            return None
+        if not isinstance(raw_sql, str):
+            # str() of an object or number would be parsed as SQL and emit a
+            # bogus Query, so a mapping that points at the wrong field fails.
+            raise TypeError(
+                f"field_mappings.query '{mappings.query}' holds a "
+                f"{type(raw_sql).__name__}, not SQL text"
+            )
+        if not raw_sql.strip():
             return None
         self._records_with_query += 1
 
@@ -122,7 +131,7 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
                 self._missing_fields[name] += 1
             values[name] = value
 
-        sql = str(raw_sql)
+        sql = raw_sql
         if self.config.unescape_sql:
             # Audit logs often store SQL with escaped quotes; undo so it parses.
             sql = sql.replace("\\'", "'").replace('\\"', '"')
