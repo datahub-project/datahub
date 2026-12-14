@@ -2,6 +2,8 @@
 description: "Reference for DataHub Entity Change Events emitted whenever metadata aspects on entities are added, modified, or removed."
 ---
 
+import FeatureAvailability from '@site/src/components/FeatureAvailability';
+
 # Entity Change Event V1
 
 ## Event Type
@@ -424,11 +426,9 @@ This event is emitted when a new entity has been hard-deleted on DataHub.
 
 ## Action Request Events (Proposals)
 
-:::note DataHub Cloud only
-Action Requests come from [Change Proposals](../../managed-datahub/change-proposals.md) and are emitted only on DataHub Cloud. DataHub Core does not produce the events in this section.
-:::
+<FeatureAvailability saasOnly />
 
-Action Request events represent proposals for changes to entities that may require approval before being applied. These events have entityType "actionRequest" and use the `LIFECYCLE` category with `CREATE` operation.
+Action Request events represent [Change Proposals](../../managed-datahub/change-proposals.md): proposed changes to entities that may require approval before being applied. These events have entityType "actionRequest" and use the `LIFECYCLE` category with `CREATE` operation.
 
 ### Domain Association Request Event
 
