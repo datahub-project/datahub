@@ -1,9 +1,8 @@
 import logging
 from typing import TYPE_CHECKING, List, Optional
 
-from datahub.metadata.urns import DatasetUrn
 from datahub.utilities.file_backed_collections import FileBackedDict
-from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn_iter import lowercased_urn
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
@@ -11,19 +10,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TABLE = "urn_aliases"
-
-
-def lowercased_urn(urn: str) -> Optional[str]:
-    """`urn` with the dataset name lowercased, or None for a non-dataset URN."""
-    # Mirrors AliasesUtils.lowercaseDatasetUrn, the value GMS indexes in `aliases`.
-    try:
-        dataset = DatasetUrn.from_string(urn)
-    except InvalidUrnError:
-        return None
-    lowercased = dataset.name.lower()
-    if lowercased == dataset.name:
-        return urn
-    return str(DatasetUrn(platform=dataset.platform, name=lowercased, env=dataset.env))
 
 
 class UrnAliasResolver:
