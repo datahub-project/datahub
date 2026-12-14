@@ -120,7 +120,7 @@ export type EntityTab = {
     };
     properties?: any;
     id?: string;
-    getCount?: (GenericEntityProperties, T, loading: boolean) => number | undefined;
+    getCount?: (GenericEntityProperties, T, loading: boolean) => number | string | undefined;
     supportsFullsize?: boolean; // As per TabFullsizedContext
 };
 

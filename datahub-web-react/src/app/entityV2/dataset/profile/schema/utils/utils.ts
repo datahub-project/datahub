@@ -64,6 +64,16 @@ export function getParentPath(fieldPath: string): string | null {
     return null;
 }
 
+// Number of rows groupByFieldPath puts at the top level: fields with no parent, or whose parent
+// was not ingested.
+export function countTopLevelFields(fields: Array<Pick<SchemaField, 'fieldPath'>>): number {
+    const paths = new Set(fields.map((f) => f.fieldPath));
+    return fields.filter((f) => {
+        const parentPath = getParentPath(f.fieldPath);
+        return !parentPath || !paths.has(parentPath);
+    }).length;
+}
+
 // group schema fields by fieldPath and grouping for hierarchy in schema table
 export function groupByFieldPath(
     schemaRows?: Array<SchemaField>,

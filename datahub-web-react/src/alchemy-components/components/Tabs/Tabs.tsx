@@ -376,7 +376,8 @@ export interface Tab {
     name: string;
     key: string;
     component: JSX.Element;
-    count?: number;
+    /** Shown in a pill after the name; a string for a composite count such as "18 · 325 nested". */
+    count?: number | string;
     /** Short status label shown as a pill after the name, e.g. "BETA". */
     pillLabel?: string;
     onSelectTab?: () => void;
