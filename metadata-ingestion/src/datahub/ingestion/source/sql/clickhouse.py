@@ -805,6 +805,7 @@ class ClickHouseSourceReport(SQLSourceReport):
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class ClickHouseSource(TwoTierSQLAlchemySource):
     """
     Source that extracts tables, views, and dictionaries from ClickHouse via SQLAlchemy.
