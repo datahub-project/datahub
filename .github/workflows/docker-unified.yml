@@ -458,7 +458,8 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          node: true
+          # Building the frontend image runs :datahub-web-react:yarnBuild, which needs Node.
+          node: ${{ env.IMAGE_BUILD_MODULES != '' }}
           java: ${{ env.IMAGE_BUILD_MODULES != '' }}
           python: ${{ env.IMAGE_BUILD_MODULES != '' }}
 
@@ -1001,7 +1002,9 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          node: true
+          # Node only for the "Build images" step (frontend image → yarnBuild). The tests
+          # themselves don't use it.
+          node: ${{ needs.setup.outputs.use_depot_cache != 'true' }}
           gradle: ${{ needs.setup.outputs.use_depot_cache != 'true' }}
 
       - name: Free up disk space
@@ -1254,7 +1257,9 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          node: true
+          # Node only for the "Build images" step (frontend image → yarnBuild). The smoke
+          # tests themselves don't use it.
+          node: ${{ needs.setup.outputs.use_depot_cache != 'true' && steps.retry-check.outputs.parse_result != 'all_passed' }}
           gradle: ${{ needs.setup.outputs.use_depot_cache != 'true' && steps.retry-check.outputs.parse_result != 'all_passed' }}
 
       - name: Login to DockerHub
@@ -1567,7 +1572,9 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          node: true
+          # Node only for the "Build images" step (frontend image → yarnBuild). The tests
+          # themselves don't use it.
+          node: ${{ needs.setup.outputs.use_depot_cache != 'true' }}
           gradle: ${{ needs.setup.outputs.use_depot_cache != 'true' }}
 
       - name: Free up disk space
