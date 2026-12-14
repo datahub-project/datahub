@@ -91,8 +91,8 @@ Format and lint through the Gradle tasks below, not by calling prettier or eslin
 
 If you see CI failures like:
 
-- `markdown_format / markdown_format_check (pull_request)` - Use `./gradlew :datahub-web-react:mdPrettierWrite`
-- `graphql_prettier_check` - Use `./gradlew :datahub-web-react:graphqlPrettierWrite`
+- `lint / markdown_format_check (pull_request)` - Use `./gradlew :datahub-web-react:mdPrettierWrite`
+- `lint / datahub-web-react-lint` (step "Check GraphQL prettier") - Use `./gradlew :datahub-web-react:graphqlPrettierWrite`
 - `spotless-check` - Use `./gradlew spotlessApply`
 - Python linting failures - Use `./gradlew :metadata-ingestion:lintFix`, then `./gradlew :metadata-ingestion:lint` to confirm (mypy errors need a manual fix)
 
