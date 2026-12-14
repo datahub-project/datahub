@@ -1,16 +1,20 @@
 from dataclasses import dataclass, field
 from typing import Iterable, List, Sequence, Set, TypeVar
 
+from datahub.ingestion.api.source import SourceReport
 from datahub.utilities.perf_timer import PerfTimer
 
 _OverrideT = TypeVar("_OverrideT")
 
 
 @dataclass
-class MQueryLineageReport:
-    # Counters for the shared M-Query lineage engine. Connector reports mix this
-    # in so the engine can record parse/resolve outcomes on the same report the
-    # rest of the connector uses.
+class MQueryLineageReport(SourceReport):
+    # The engine's reporter type: the counters below plus SourceReport's
+    # warning/info. Deriving from SourceReport (rather than pairing a counter
+    # mixin with a Protocol that re-declares every counter) gives one source of
+    # truth for the counters. A connector report inherits this alongside its
+    # usual base (e.g. StaleEntityRemovalSourceReport); both share SourceReport
+    # so the MRO stays linear.
     m_query_parse_timer: PerfTimer = field(default_factory=PerfTimer)
     m_query_parse_attempts: int = 0
     m_query_parse_successes: int = 0

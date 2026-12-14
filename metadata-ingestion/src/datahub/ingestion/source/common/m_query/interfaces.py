@@ -1,17 +1,6 @@
-from typing import (
-    Dict,
-    Iterable,
-    Optional,
-    Protocol,
-    Sequence,
-    Union,
-    runtime_checkable,
-)
-
-from typing_extensions import LiteralString
+from typing import Mapping, Optional, Protocol, Sequence, Union
 
 from datahub.configuration.source_common import PlatformDetail
-from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.source.common.m_query.config import (
     BigQueryExternalQueryPlatformDetail,
     DataBricksPlatformDetail,
@@ -25,8 +14,6 @@ from datahub.metadata.schema_classes import (
     NumberTypeClass,
     StringTypeClass,
 )
-from datahub.utilities.lossy_collections import LossyList
-from datahub.utilities.perf_timer import PerfTimer
 
 # The concrete DataHub type-class union carried by a model column. Declared here
 # (rather than importing a connector's type) so the engine stays source-agnostic.
@@ -35,7 +22,6 @@ DataHubFieldType = Union[
 ]
 
 
-@runtime_checkable
 class AthenaTableOverride(Protocol):
     # Structural view of an Athena federated-table platform override; the
     # engine only reads these attributes when redirecting ODBC/Athena lineage
@@ -59,7 +45,6 @@ class AthenaTableOverride(Protocol):
     def env(self) -> Optional[str]: ...
 
 
-@runtime_checkable
 class MQueryLineageConfig(Protocol):
     # The exact configuration surface the M-Query lineage engine reads. Any
     # connector (Power BI, Azure Analysis Services, …) can drive the engine by
@@ -68,14 +53,28 @@ class MQueryLineageConfig(Protocol):
     m_query_parse_timeout: int
     enable_advance_lineage_sql_construct: bool
     convert_lineage_urns_to_lowercase: bool
-    server_to_platform_instance: Dict[
+
+    # The mappings are read-only properties typed as ``Mapping`` (covariant in
+    # the value) because the engine never mutates them: a connector may then
+    # declare e.g. ``Dict[str, PlatformDetail]`` or its own ``Dict`` subtype
+    # instead of matching these value types exactly.
+    @property
+    def server_to_platform_instance(
+        self,
+    ) -> Mapping[
         str, Union[OraclePlatformDetail, DataBricksPlatformDetail, PlatformDetail]
-    ]
-    dsn_to_platform_name: Dict[str, str]
-    dsn_to_database_schema: Dict[str, str]
-    bigquery_external_query_connection_to_platform: Dict[
-        str, BigQueryExternalQueryPlatformDetail
-    ]
+    ]: ...
+
+    @property
+    def dsn_to_platform_name(self) -> Mapping[str, str]: ...
+
+    @property
+    def dsn_to_database_schema(self) -> Mapping[str, str]: ...
+
+    @property
+    def bigquery_external_query_connection_to_platform(
+        self,
+    ) -> Mapping[str, BigQueryExternalQueryPlatformDetail]: ...
 
     # Read-only so mypy treats the element type covariantly: a connector's
     # ``List[<own override>]`` satisfies this as long as each element is
@@ -83,15 +82,15 @@ class MQueryLineageConfig(Protocol):
     @property
     def athena_table_platform_override(self) -> Sequence[AthenaTableOverride]: ...
 
-    # Whether an upstream on this platform should be emitted at all. Power BI
-    # gates upstreams on dataset_type_mapping; a connector without such a
-    # filter returns True.
+    # The engine only uses this to warn when an Athena override targets a
+    # platform the connector will later filter out; it still returns the
+    # upstream, and dropping it is the connector's job. A connector without
+    # such a filter returns True.
     def is_upstream_platform_in_dataset_type_mapping(
         self, platform_pair: DataPlatformPair
     ) -> bool: ...
 
 
-@runtime_checkable
 class MQueryColumn(Protocol):
     name: str
 
@@ -105,7 +104,6 @@ class MQueryColumn(Protocol):
     def datahubDataType(self) -> DataHubFieldType: ...
 
 
-@runtime_checkable
 class MQueryTable(Protocol):
     # A model table carrying an M-Query ``expression``. ``full_name`` is used
     # only for logging/report context; ``name`` disambiguates unqualified
@@ -125,50 +123,3 @@ class MQueryTable(Protocol):
 
     @property
     def columns(self) -> Optional[Sequence[MQueryColumn]]: ...
-
-
-class MQueryReporter(Protocol):
-    # Counters mutated in place by the engine, plus the structured-log methods
-    # inherited from DataHub's SourceReport. A connector's own report satisfies
-    # this by mixing in ``MQueryLineageReport``.
-    m_query_parse_timer: PerfTimer
-    m_query_parse_attempts: int
-    m_query_parse_successes: int
-    m_query_parse_timeouts: int
-    m_query_native_query_skipped: int
-    m_query_non_mquery_expressions: int
-    m_query_parse_unknown_errors: int
-    m_query_resolver_errors: int
-    m_query_resolver_no_lineage: int
-    m_query_resolver_successes: int
-    m_query_external_query_connections_resolved: int
-    m_query_external_query_connections_unmapped: int
-    m_query_external_query_failures: int
-
-    def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None: ...
-
-    @property
-    def warnings(self) -> LossyList[StructuredLogEntry]: ...
-
-    @property
-    def infos(self) -> LossyList[StructuredLogEntry]: ...
-
-    # message/title are LiteralString to match SourceReport.warning/info, which
-    # require literals so identical entries are grouped in the report. Dynamic
-    # detail belongs in ``context``.
-    def warning(
-        self,
-        *,
-        title: Optional[LiteralString] = None,
-        message: LiteralString,
-        context: Optional[str] = None,
-        exc: Optional[BaseException] = None,
-    ) -> None: ...
-
-    def info(
-        self,
-        *,
-        title: Optional[LiteralString] = None,
-        message: LiteralString,
-        context: Optional[str] = None,
-    ) -> None: ...

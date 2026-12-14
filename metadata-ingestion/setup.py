@@ -464,6 +464,10 @@ delta_lake = {
     "deltalake>=0.6.3, != 0.6.4, <1.0.0; platform_system != 'Darwin' or platform_machine != 'arm64'",
 }
 
+# Dependencies of the shared M-Query lineage engine (source/common/m_query),
+# kept apart so every connector that parses M-Query pulls the same set.
+m_query_common = {"sqlparse>=0.6.1,<1.0.0", "mini-racer==0.14.1"} | sqlglot_lib
+
 powerbi_report_server = {"requests<3.0.0", "requests_ntlm<2.0.0"}
 
 slack = {
@@ -913,11 +917,7 @@ plugins: Dict[str, Set[str]] = {
     "starburst-trino-usage": sql_common | usage_common | trino,
     "starrocks": sql_common | {"starrocks>=1.3.3,<2.0", "lark>=1.3.1,<2.0"},
     "nifi": {"requests<3.0.0", "packaging<26.0.0", "requests-gssapi<2.0.0"},
-    "powerbi": (
-        microsoft_common
-        | {"sqlparse>=0.6.1,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
-        | sqlglot_lib
-    ),
+    "powerbi": microsoft_common | m_query_common | {"more-itertools<11.0.0"},
     "powerbi-report-server": powerbi_report_server,
     "vertica": sql_common | {"sqlalchemy-vertica-python>=0.6.3,<0.7.0"},
     "unity-catalog": databricks_common | databricks | sql_common,

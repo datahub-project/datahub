@@ -22,9 +22,9 @@ from datahub.ingestion.source.common.m_query.instance_resolver import (
 )
 from datahub.ingestion.source.common.m_query.interfaces import (
     MQueryLineageConfig,
-    MQueryReporter,
     MQueryTable,
 )
+from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 from datahub.utilities.threading_timeout import TimeoutException, threading_timeout
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ def _parse_with_bridge(expression: str, timeout: int) -> Dict[int, dict]:
 
 def get_upstream_tables(
     table: MQueryTable,
-    reporter: MQueryReporter,
+    reporter: MQueryLineageReport,
     platform_instance_resolver: AbstractDataPlatformInstanceResolver,
     ctx: PipelineContext,
     config: MQueryLineageConfig,
@@ -109,7 +109,7 @@ def get_upstream_tables(
         reporter.m_query_parse_timeouts += 1
         reporter.warning(
             title="M-Query Parsing Timeout",
-            message="M-Query parsing timed out; lineage for this table will not be extracted",
+            message="M-Query parsing timed out. Lineage for this table will not be extracted.",
             context=f"timeout={config.m_query_parse_timeout}s, table-full-name={table.full_name}, expression={expression}",
         )
         return []

@@ -75,7 +75,10 @@ If a connector's source spans multiple directories:
 # src/datahub/ingestion/source/powerbi/connector.yaml
 extra_source_paths:
   - src/datahub/ingestion/source/powerbi_report_server/
+  - src/datahub/ingestion/source/common/m_query/
 ```
+
+An extra source path may sit inside another source directory, as `common/m_query/` sits inside the shared `common/`. A changed file belongs to the connector with the longest matching path, so a change under `common/m_query/` runs the Power BI tests only, not the tests of every connector that imports `common/`.
 
 ### Extra test paths
 

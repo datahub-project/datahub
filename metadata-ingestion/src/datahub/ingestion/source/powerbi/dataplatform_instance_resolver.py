@@ -22,10 +22,6 @@ __all__ = [
     "create_dataplatform_instance_resolver",
 ]
 
-# The server-based resolver moved into the shared M-Query engine and was renamed;
-# keep the original name importable from here for backward compatibility.
-ResolvePlatformInstanceFromServerToPlatformInstance = ServerToPlatformInstanceResolver
-
 
 class BaseAbstractDataPlatformInstanceResolver(
     AbstractDataPlatformInstanceResolver, ABC
@@ -38,6 +34,16 @@ class BaseAbstractDataPlatformInstanceResolver(
 
     def __init__(self, config: PowerBiDashboardSourceConfig) -> None:
         self.config = config
+
+
+class ResolvePlatformInstanceFromServerToPlatformInstance(
+    BaseAbstractDataPlatformInstanceResolver, ServerToPlatformInstanceResolver
+):
+    # The server-based resolver moved into the shared engine as
+    # ServerToPlatformInstanceResolver. This subclass keeps the old name and
+    # keeps ``isinstance(..., BaseAbstractDataPlatformInstanceResolver)`` true,
+    # as it was before the move, without the engine depending on Power BI types.
+    config: PowerBiDashboardSourceConfig
 
 
 class ResolvePlatformInstanceFromDatasetTypeMapping(
@@ -77,7 +83,7 @@ def create_dataplatform_instance_resolver(
         logger.debug(
             "Creating resolver to resolve platform instance from server_to_platform_instance"
         )
-        return ServerToPlatformInstanceResolver(config)
+        return ResolvePlatformInstanceFromServerToPlatformInstance(config)
 
     logger.debug(
         "Creating resolver to resolve platform instance from dataset_type_mapping"

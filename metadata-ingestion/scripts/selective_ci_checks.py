@@ -528,9 +528,17 @@ def _narrow_ep_tests(
 def _match_source_files(
     source_files: list[str], registry: list[ConnectorEntry]
 ) -> tuple[set[str], list[str]]:
-    """Return (changed_source_dirs, known_source_prefixes) for the given source files."""
-    changed_source_dirs: set[str] = set()
+    """Return (changed_source_dirs, known_source_prefixes) for the given source files.
+
+    A file is attributed only to the connector(s) whose matching path is the
+    longest. A connector's extra_source_paths entry can sit inside another
+    registered dir (e.g. powerbi claims source/common/m_query/, inside
+    source/common/), and that more specific claim must win; otherwise every
+    connector importing source/common/ would be triggered as well.
+    """
     known_source_prefixes: list[str] = []
+    # (match length, source_dir) per changed file, keeping only the longest.
+    best_matches: dict[str, tuple[int, set[str]]] = {}
 
     for connector in registry:
         source_dir = connector.source_dir
@@ -542,15 +550,23 @@ def _match_source_files(
             known_source_prefixes.append(prefix if is_single_file else prefix + "/")
 
         full_paths = [f"{MI_PREFIX}{p.rstrip('/')}" for p in all_source_paths]
-        if is_single_file:
-            matched = any(f in full_paths for f in source_files)
-        else:
-            matched = any(
-                f.startswith(p + "/") for f in source_files for p in full_paths
-            )
-        if matched:
-            changed_source_dirs.add(source_dir)
+        for f in source_files:
+            if is_single_file:
+                lengths = [len(p) for p in full_paths if f == p]
+            else:
+                lengths = [len(p) for p in full_paths if f.startswith(p + "/")]
+            if not lengths:
+                continue
+            length = max(lengths)
+            best_length, dirs = best_matches.get(f, (-1, set()))
+            if length > best_length:
+                best_matches[f] = (length, {source_dir})
+            elif length == best_length:
+                dirs.add(source_dir)
 
+    changed_source_dirs: set[str] = {
+        source_dir for _, dirs in best_matches.values() for source_dir in dirs
+    }
     return changed_source_dirs, known_source_prefixes
 
 

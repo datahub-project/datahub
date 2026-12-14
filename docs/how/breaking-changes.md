@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Power BI: M-Query lineage modules moved to a shared package ([#18610](https://github.com/datahub-project/datahub/pull/18610))
+
+**Affected:** only custom Python code that imports DataHub's M-Query parsing modules
+directly, from `datahub.ingestion.source.powerbi.m_query`. Power BI recipes and ingestion
+output do not change.
+
+The M-Query lineage engine now lives in `datahub.ingestion.source.common.m_query` so that
+other connectors can use it. The old import path still works but shows a deprecation
+warning, and will be removed in a future release.
+
+**Action:** replace `datahub.ingestion.source.powerbi.m_query` with
+`datahub.ingestion.source.common.m_query` in your imports.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
