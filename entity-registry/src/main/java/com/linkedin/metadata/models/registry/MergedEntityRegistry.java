@@ -12,15 +12,19 @@ import com.linkedin.metadata.models.DefaultEntitySpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.EventSpec;
 import com.linkedin.metadata.models.ModelValidationException;
+import com.linkedin.metadata.models.PartialEntitySpec;
 import com.linkedin.metadata.models.RelationshipEdgeUniquenessValidator;
 import com.linkedin.metadata.models.annotation.EntityAnnotation;
 import com.linkedin.metadata.models.annotation.SearchableAnnotationValidator;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -42,6 +46,19 @@ public class MergedEntityRegistry implements EntityRegistry {
 
   @Getter @Nullable
   private BiFunction<PluginConfiguration, List<ClassLoader>, PluginFactory> pluginFactoryProvider;
+
+  /**
+   * Entity names present in the stock registry. They cannot declare {@code referenceableFrom}. Call
+   * {@link #sealCoreEntities()} after the stock snapshot and config registries are applied, and
+   * before plugin registries.
+   */
+  private final Set<String> coreEntityNames;
+
+  /**
+   * {@code referenceableFrom} declarations applied so far. Each later merge applies them again, so
+   * an entity or aspect spec a later registry brings in keeps the added types.
+   */
+  private final Set<DeclaredUrnFieldReference> appliedUrnFieldReferences = new LinkedHashSet<>();
 
   public MergedEntityRegistry(EntityRegistry baseEntityRegistry) {
     // baseEntityRegistry.get*Specs() can return immutable Collections.emptyMap() which fails
@@ -65,6 +82,17 @@ public class MergedEntityRegistry implements EntityRegistry {
       this.pluginFactory = PluginFactory.empty();
     }
     this.pluginFactoryProvider = baseEntityRegistry.getPluginFactoryProvider();
+    this.coreEntityNames = new HashSet<>(entityNameToSpec.keySet());
+  }
+
+  /**
+   * Records every entity currently in this registry as a core type. Registries applied afterwards
+   * cannot declare {@code referenceableFrom} on those types.
+   */
+  @Nonnull
+  public MergedEntityRegistry sealCoreEntities() {
+    coreEntityNames.addAll(entityNameToSpec.keySet());
+    return this;
   }
 
   private void validateEntitySpec(EntitySpec entitySpec, final ValidationResult validationResult) {
@@ -109,8 +137,22 @@ public class MergedEntityRegistry implements EntityRegistry {
       pendingEntitySpecs.put(e2Entry.getKey(), candidate);
     }
 
+    Map<String, AspectSpec> registeredAspectSpecs = new HashMap<>(_aspectNameToSpec);
+    registeredAspectSpecs.putAll(patchEntityRegistry.getAspectSpecs());
+    UrnFieldReferenceApplier.Result referenceResult =
+        UrnFieldReferenceApplier.apply(
+            String.valueOf(patchEntityRegistry.getIdentifier()),
+            patchEntityRegistry.getUrnFieldReferences(),
+            appliedUrnFieldReferences,
+            entityNameToSpec,
+            pendingEntitySpecs,
+            registeredAspectSpecs,
+            coreEntityNames);
+    Map<String, EntitySpec> extendedEntitySpecs = referenceResult.getEntities();
+
     Map<String, EntitySpec> mergedEntitySpecs = new HashMap<>(entityNameToSpec);
     mergedEntitySpecs.putAll(pendingEntitySpecs);
+    mergedEntitySpecs.putAll(extendedEntitySpecs);
     SearchableAnnotationValidator.validateSharedLabels(mergedEntitySpecs.values());
 
     // Merge Aspect Specs
@@ -119,8 +161,11 @@ public class MergedEntityRegistry implements EntityRegistry {
     if (!patchEntityRegistry.getAspectSpecs().isEmpty()) {
       _aspectNameToSpec.putAll(patchEntityRegistry.getAspectSpecs());
     }
+    _aspectNameToSpec.putAll(referenceResult.getAspects());
+    appliedUrnFieldReferences.addAll(referenceResult.getReferences());
 
     entityNameToSpec.putAll(pendingEntitySpecs);
+    entityNameToSpec.putAll(extendedEntitySpecs);
 
     // Merge Event Specs
     if (!patchEntityRegistry.getEventSpecs().isEmpty()) {
@@ -264,6 +309,12 @@ public class MergedEntityRegistry implements EntityRegistry {
             existingEntitySpec.getEntityAnnotation().getKeyAspect(),
             mergedSearchGroup,
             mergedViewUnrestricted);
+
+    // Plugin entities are partial specs and have no snapshot schema. A later plugin version
+    // merges aspects onto that partial spec.
+    if (existingEntitySpec instanceof PartialEntitySpec) {
+      return new PartialEntitySpec(aspectSpecMap.values(), mergedAnnotation);
+    }
 
     return new DefaultEntitySpec(
         aspectSpecMap.values(),
