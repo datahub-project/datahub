@@ -1,5 +1,5 @@
 import pathlib
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 from unittest import mock
 
 import pytest
@@ -30,11 +30,25 @@ _ROUTES: Dict[str, str] = {
 }
 
 
+_POWERBI_SERVER = "powerbi://api.powerbi.com/v1.0/myorg/salesws"
+_ASAZURE_SERVER = "asazure://westus.asazure.windows.net/myserver"
+# clusterResolve answers with the concrete cluster host the SOAP requests go to;
+# it must sit under the cloud's domain or the client refuses to send the token.
+_ASAZURE_CLUSTER_FQDN = "westus-01.asazure.windows.net"
+
+
 class _FakeResponse:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str = "", payload: Optional[Dict[str, Any]] = None):
         self.text = text
         self.status_code = 200
         self.ok = True
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> Optional[Dict[str, Any]]:
+        return self._payload
 
 
 def _fixture(name: str) -> str:
@@ -49,6 +63,8 @@ def _post_side_effect(
     verify: Optional[bool] = None,
     **kwargs: object,
 ) -> _FakeResponse:
+    if url.endswith("/webapi/clusterResolve"):
+        return _FakeResponse(payload={"clusterFQDN": _ASAZURE_CLUSTER_FQDN})
     body = data.decode("utf-8") if isinstance(data, bytes) else str(data)
     for token, filename in _ROUTES.items():
         if token in body:
@@ -56,7 +72,12 @@ def _post_side_effect(
     raise AssertionError(f"No fixture matched request body: {body[:200]}")
 
 
-def _run_pipeline(output_path: pathlib.Path, extract_lineage: bool) -> None:
+def _run_pipeline(
+    output_path: pathlib.Path,
+    extract_lineage: bool,
+    server: str = _POWERBI_SERVER,
+    **config_overrides: Any,
+) -> None:
     with (
         mock.patch.object(XmlaClient, "_bearer_token", return_value="test-token"),
         mock.patch("requests.Session.post", side_effect=_post_side_effect),
@@ -67,7 +88,7 @@ def _run_pipeline(output_path: pathlib.Path, extract_lineage: bool) -> None:
                 "source": {
                     "type": "azure-analysis-services",
                     "config": {
-                        "server": "powerbi://api.powerbi.com/v1.0/myorg/salesws",
+                        "server": server,
                         "auth_type": "service_principal",
                         "tenant_id": "test-tenant",
                         "client_id": "test-client",
@@ -75,6 +96,7 @@ def _run_pipeline(output_path: pathlib.Path, extract_lineage: bool) -> None:
                         "extract_lineage": extract_lineage,
                         "extract_column_level_lineage": True,
                         "extract_model_definition": True,
+                        **config_overrides,
                     },
                 },
                 "sink": {
@@ -116,6 +138,34 @@ def test_azure_analysis_services_ingest_with_lineage(pytestconfig, tmp_path):
     )
 
     _run_pipeline(output_path, extract_lineage=True)
+
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=str(output_path),
+        golden_path=str(golden_path),
+    )
+
+
+@pytest.mark.integration
+def test_azure_analysis_services_asazure_semantic_model(pytestconfig, tmp_path):
+    # The asazure:// path goes through clusterResolve before any SOAP request.
+    # platform_instance must reach every URN and browse path, the Databricks
+    # data source must turn the legacy SQL partition into Databricks lineage,
+    # and emit_semantic_model adds the semantic model, its metrics and the
+    # per-table membership and dimension aspects.
+    output_path = tmp_path / "aas_mces_asazure.json"
+    golden_path = (
+        pytestconfig.rootpath
+        / "tests/integration/azure_analysis_services/golden/aas_mces_asazure_semantic_model_golden.json"
+    )
+
+    _run_pipeline(
+        output_path,
+        extract_lineage=True,
+        server=_ASAZURE_SERVER,
+        platform_instance="my_instance",
+        emit_semantic_model={"enabled": True},
+    )
 
     mce_helpers.check_golden_file(
         pytestconfig,

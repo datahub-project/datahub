@@ -5,11 +5,7 @@ from urllib.parse import quote
 
 from datahub.emitter import mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import (
-    ContainerKey,
-    add_dataset_to_container,
-    gen_containers,
-)
+from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.azure_analysis_services import constants
@@ -38,7 +34,6 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
-    DatasetPropertiesClass,
     DateTypeClass,
     DialectClass,
     DialectExpressionClass,
@@ -62,8 +57,15 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
     ViewPropertiesClass,
+    _Aspect,
 )
-from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
+from datahub.metadata.urns import (
+    DataPlatformInstanceUrn,
+    SchemaFieldUrn,
+    SemanticModelUrn,
+)
+from datahub.sdk.container import Container
+from datahub.sdk.dataset import Dataset
 from datahub.sdk.metric import Metric
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.utilities.urn_encoder import RESERVED_CHARS_EXTENDED
@@ -147,8 +149,10 @@ class AasServerContainerKey(ContainerKey):
     server: str
 
 
-class AasModelContainerKey(ContainerKey):
-    server: str
+# Subclassing the server key lets ContainerKey.parent_key() resolve the server,
+# so the SDK builds the full browse path. The GUID hashes only the fields, so
+# the URN is unchanged.
+class AasModelContainerKey(AasServerContainerKey):
     model: str
 
 
@@ -209,12 +213,13 @@ class AasMapper:
             return full_table_name
         return f"{catalog}.{table_name}"
 
+    def _dataset_name(self, name: str) -> str:
+        return name.lower() if self.config.convert_urns_to_lowercase else name
+
     def _dataset_urn(self, name: str) -> str:
-        if self.config.convert_urns_to_lowercase:
-            name = name.lower()
         return builder.make_dataset_urn_with_platform_instance(
             platform=self.config.platform,
-            name=name,
+            name=self._dataset_name(name),
             platform_instance=self.config.platform_instance,
             env=self.config.env,
         )
@@ -249,17 +254,49 @@ class AasMapper:
 
     # Shared dataset aspects
 
-    @staticmethod
-    def _status_wu(dataset_urn: str) -> MetadataWorkUnit:
-        return MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn, aspect=StatusClass(removed=False)
-        ).as_workunit()
+    def _new_dataset(
+        self,
+        name: str,
+        display_name: str,
+        description: Optional[str],
+        custom_properties: Dict[str, str],
+        subtypes: List[str],
+        parent_container: ContainerKey,
+        schema: SchemaMetadataClass,
+        view_properties: Optional[ViewPropertiesClass],
+        upstream_lineage: Optional[UpstreamLineageClass],
+        extra_aspects: Optional[List[_Aspect]] = None,
+    ) -> Dataset:
+        return Dataset(
+            platform=self.config.platform,
+            name=self._dataset_name(name),
+            platform_instance=self.config.platform_instance,
+            env=self.config.env,
+            display_name=display_name,
+            description=description,
+            custom_properties=custom_properties,
+            parent_container=parent_container,
+            schema=schema,
+            upstreams=upstream_lineage,
+            view_definition=view_properties,
+            # Lineage comes from the M/SQL lineage extractor; the SDK's own view
+            # parser would add a second, unresolved guess at it.
+            parse_view_lineage=False,
+            extra_aspects=[
+                StatusClass(removed=False),
+                # Dataset.set_subtype takes a single subtype, but a table can be
+                # both a semantic model dataset and a view or calculated table.
+                SubTypesClass(typeNames=subtypes),
+                *(extra_aspects or []),
+            ],
+        )
 
-    def _platform_instance_wus(self, dataset_urn: str) -> Iterable[MetadataWorkUnit]:
+    def _platform_instance_wus(self, entity_urn: str) -> Iterable[MetadataWorkUnit]:
+        # Only the semantic model needs this; the SDK entities set their own.
         if not self.config.platform_instance:
             return
         yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
+            entityUrn=entity_urn,
             aspect=DataPlatformInstanceClass(
                 platform=builder.make_data_platform_urn(self.config.platform),
                 instance=builder.make_dataplatform_instance_urn(
@@ -272,23 +309,35 @@ class AasMapper:
 
     def map_model(self, model: AasTabularModel) -> Iterable[MetadataWorkUnit]:
         server_key = self._server_key()
-        yield from gen_containers(
-            container_key=server_key,
-            name=self.server_name,
-            sub_types=[DatasetContainerSubTypes.ANALYSIS_SERVICES_SERVER],
-        )
+        yield from Container(
+            server_key,
+            display_name=self.server_name,
+            subtype=DatasetContainerSubTypes.ANALYSIS_SERVICES_SERVER,
+            # The root container's browse path starts at the platform instance,
+            # which the SDK adds only below a parent container.
+            parent_container=(
+                [
+                    DataPlatformInstanceUrn(
+                        self.config.platform, self.config.platform_instance
+                    )
+                ]
+                if self.config.platform_instance
+                else None
+            ),
+            extra_aspects=[StatusClass(removed=False)],
+        ).as_workunits()
 
         model_key = self._model_key(model.catalog)
         # TMSCHEMA_MODEL.Name is "Model" in almost every tabular database, so the
         # catalog is the name users know the model by.
-        yield from gen_containers(
-            container_key=model_key,
-            name=model.catalog,
-            sub_types=[DatasetSubTypes.SEMANTIC_MODEL],
-            parent_container_key=server_key,
+        yield from Container(
+            model_key,
+            display_name=model.catalog,
+            subtype=DatasetSubTypes.SEMANTIC_MODEL,
             description=model.description,
             extra_properties=self._model_container_properties(model),
-        )
+            extra_aspects=[StatusClass(removed=False)],
+        ).as_workunits()
 
         # Index only tables that pass table_pattern so intra-model FK/DAX lineage
         # never points at a filtered-out dataset that is not emitted.
@@ -430,67 +479,57 @@ class AasMapper:
             )
             return
 
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=DatasetPropertiesClass(
-                name=table.name,
-                description=table.description,
-                customProperties=self._table_custom_properties(table),
-            ),
-        ).as_workunit()
-
-        yield self._status_wu(dataset_urn)
-
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=SubTypesClass(typeNames=self._table_subtypes(table)),
-        ).as_workunit()
-
-        yield from self._platform_instance_wus(dataset_urn)
-
-        view_properties = self._table_view_properties(table)
-        if view_properties is not None:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn, aspect=view_properties
-            ).as_workunit()
-
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=self._schema_metadata(
+        dataset = self._new_dataset(
+            name=self._table_dataset_name(model.catalog, table.name),
+            display_name=table.name,
+            description=table.description,
+            custom_properties=self._table_custom_properties(table),
+            subtypes=self._table_subtypes(table),
+            parent_container=model_key,
+            schema=self._schema_metadata(
                 model, table, dataset_urn, dataset_urn_by_table
             ),
-        ).as_workunit()
-
-        yield from add_dataset_to_container(model_key, dataset_urn)
+            view_properties=self._table_view_properties(table),
+            upstream_lineage=(
+                UpstreamLineageClass(
+                    upstreams=upstreams, fineGrainedLineages=fine_grained or None
+                )
+                if upstreams or fine_grained
+                else None
+            ),
+            extra_aspects=(
+                [self._semantic_model_properties(model, table)]
+                if self.config.emit_semantic_model.enabled
+                else None
+            ),
+        )
+        yield from dataset.as_workunits()
         if self.config.emit_semantic_model.enabled:
-            yield from self._semantic_model_membership(model, table, dataset_urn)
+            yield from self._dimension_annotations(table, dataset_urn)
 
-        if upstreams or fine_grained:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=UpstreamLineageClass(
-                    upstreams=upstreams,
-                    fineGrainedLineages=fine_grained or None,
-                ),
-            ).as_workunit()
-
-    def _semantic_model_membership(
-        self,
-        model: AasTabularModel,
-        table: AasTable,
-        dataset_urn: str,
-        is_primary_source: bool = True,
-    ) -> Iterable[MetadataWorkUnit]:
-        yield from self._dimension_annotations(table, dataset_urn, is_primary_source)
+    def _semantic_model_properties(
+        self, model: AasTabularModel, table: AasTable
+    ) -> SemanticModelPropertiesClass:
         # Membership is stored on the table, not on the semantic model. The
         # alias is the table name the model's relationships use.
+        return SemanticModelPropertiesClass(
+            alias=table.name,
+            semanticModel=self._semantic_model_urn(model.catalog),
+        )
+
+    def _semantic_model_membership(
+        self, model: AasTabularModel, table: AasTable, dataset_urn: str
+    ) -> Iterable[MetadataWorkUnit]:
+        # platform=powerbi only: the dataset belongs to the Power BI connector,
+        # so these stay standalone, non-primary MCPs rather than an SDK entity
+        # that would also rewrite Power BI's whole aspects.
+        yield from self._dimension_annotations(
+            table, dataset_urn, is_primary_source=False
+        )
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
-            aspect=SemanticModelPropertiesClass(
-                alias=table.name,
-                semanticModel=self._semantic_model_urn(model.catalog),
-            ),
-        ).as_workunit(is_primary_source=is_primary_source)
+            aspect=self._semantic_model_properties(model, table),
+        ).as_workunit(is_primary_source=False)
 
     def _powerbi_table_enrichment(
         self,
@@ -523,9 +562,7 @@ class AasMapper:
                 is_primary_source=False,
             )
         if self.config.emit_semantic_model.enabled:
-            yield from self._semantic_model_membership(
-                model, table, dataset_urn, is_primary_source=False
-            )
+            yield from self._semantic_model_membership(model, table, dataset_urn)
 
     def _table_lineage(
         self,
@@ -734,48 +771,31 @@ class AasMapper:
             )
         return constraints
 
-    def _cube_dataset_urn(self, catalog: str) -> str:
-        return self._dataset_urn(catalog)
-
     def _map_cube_dataset(
         self,
         model: AasTabularModel,
         model_key: AasModelContainerKey,
         physical_upstreams: List[str],
     ) -> Iterable[MetadataWorkUnit]:
-        dataset_urn = self._cube_dataset_urn(model.catalog)
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=DatasetPropertiesClass(
-                name=model.catalog,
-                description=model.description,
-                customProperties=self._model_container_properties(model),
-            ),
-        ).as_workunit()
-        yield self._status_wu(dataset_urn)
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=SubTypesClass(typeNames=[DatasetSubTypes.CUBE]),
-        ).as_workunit()
-        yield from self._platform_instance_wus(dataset_urn)
-        if self.config.extract_model_definition and model.definition:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=ViewPropertiesClass(
+        yield from self._new_dataset(
+            name=model.catalog,
+            display_name=model.catalog,
+            description=model.description,
+            custom_properties=self._model_container_properties(model),
+            subtypes=[DatasetSubTypes.CUBE],
+            parent_container=model_key,
+            schema=self._cube_schema_metadata(model),
+            view_properties=(
+                ViewPropertiesClass(
                     materialized=False,
                     viewLogic=model.definition,
                     viewLanguage=constants.VIEW_LANGUAGE_TMSL,
-                ),
-            ).as_workunit()
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=self._cube_schema_metadata(model),
-        ).as_workunit()
-        yield from add_dataset_to_container(model_key, dataset_urn)
-        if physical_upstreams:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=UpstreamLineageClass(
+                )
+                if self.config.extract_model_definition and model.definition
+                else None
+            ),
+            upstream_lineage=(
+                UpstreamLineageClass(
                     upstreams=[
                         UpstreamClass(
                             dataset=urn,
@@ -783,8 +803,11 @@ class AasMapper:
                         )
                         for urn in physical_upstreams
                     ]
-                ),
-            ).as_workunit()
+                )
+                if physical_upstreams
+                else None
+            ),
+        ).as_workunits()
 
     def _cube_schema_metadata(self, model: AasTabularModel) -> SchemaMetadataClass:
         # The cube exposes the model's visible columns as dimensions and its

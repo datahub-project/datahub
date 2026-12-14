@@ -7,14 +7,20 @@ expression (including `Value.NativeQuery` native SQL) to build upstream table li
 `server_to_platform_instance` to map the servers named in those expressions to the DataHub platform
 instance and environment of the native connector so the URNs line up and entities stitch together.
 
-Query partitions often store Spark SQL (`FROM table`) instead of M. For those, the connector reads
-`Catalog` and `Schema` (or `Database`) from the partition's Databricks connection string and
-qualifies the table as `catalog.schema.table`. This includes a DSN connection that carries only
-`DSN`, `Catalog`, and `Schema`. The connection string itself is not kept, because it can contain a
-secret. A reference that is already `catalog.schema.table` is left unchanged. If the connection has
-no catalog, or a bare table has no schema, that upstream is not emitted. The connector emits the
-upstream reference and does not create the Databricks dataset. A table that has not been ingested
-shows as a hidden edge until a Databricks ingestion creates it.
+A legacy query partition stores native SQL against a provider data source instead of M. The
+connector detects the source platform from the data source's connection string (driver, provider or
+host, such as Databricks, SQL Server or Snowflake), parses the SQL on that platform, and resolves its
+platform instance and environment through `server_to_platform_instance`. For Databricks and Trino it
+reads `Catalog` and `Schema` (or `Database`) from the connection string and qualifies a bare table as
+`catalog.schema.table`; a reference that is already fully qualified is left unchanged. The
+connection string itself is not kept, because it can contain a secret.
+
+A connection string that carries only a `DSN` (plus, for example, `Catalog` and `Schema`) names no
+product, so the connector cannot tell the platform. Map the DSN with `dsn_to_platform_name`, for
+example `dsn_to_platform_name: {my_dsn: databricks}`. Without a mapping, those partitions get no
+upstream lineage and the run reports a `SQL partition has no known source platform` warning. The
+connector emits the upstream reference and does not create the upstream dataset. A table that has
+not been ingested shows as a hidden edge until its own connector creates it.
 
 With `extract_column_level_lineage` enabled, the connector additionally emits intra-model
 column-level lineage for DAX measures and calculated columns, derived from
@@ -42,9 +48,9 @@ emits measures that are hidden, or that sit on a hidden table. With
 `emit_semantic_model.ingest_hidden_metrics.hidden_metric_tag` (default `hidden_metric`). Visible metrics are not
 tagged. A column that is not hidden, and whose table is not hidden, is a dimension of the
 model. A date/time column is flagged as a time dimension. Metric
-ids are the measure names, with `,`, `(`, `)` and `%` replaced by `_`. The `%` is
-replaced because a raw percent sign in the metric URN breaks the metrics page when it
-decodes the URL. The measure's display name is kept on the metric. DAX is recorded with the
+ids are the measure names, with characters that are reserved in URNs (such as `,`, `(`, `)` and
+`%`) percent-encoded, so distinct measure names keep distinct URNs and a raw percent sign never
+breaks the metrics page. The measure's display name is kept on the metric. DAX is recorded with the
 `OTHER` expression dialect, as the semantic model has no DAX dialect. A table excluded by
 `table_pattern` is left off the model, and a relationship that names it is not emitted. Inactive
 relationships are not emitted. The TMSL
@@ -52,9 +58,26 @@ definition, when `extract_model_definition` is enabled, is the semantic model's 
 
 #### Power BI URN alignment
 
-Set `platform: powerbi` (requires `server` to be a Power BI Premium `powerbi://api.powerbi.com/v1.0/myorg/<workspace>` endpoint) to make the emitted URNs mirror the Power BI connector's table naming
-(`<dataset>.<table>`). This lets an AAS-backed Power BI semantic model merge with the entities
-produced by the Power BI connector instead of appearing as a separate platform.
+Set `platform: powerbi` (requires `server` to be a Power BI Premium `powerbi://` endpoint) to make the
+table URNs mirror the Power BI connector's table naming (`<dataset>.<table>`). An AAS-backed Power BI
+semantic model then enriches the tables the Power BI connector creates instead of appearing as a
+separate platform.
+
+In this mode the table datasets belong to the Power BI connector, so this connector only enriches
+them:
+
+- It writes table custom properties and upstream lineage as patches, plus the semantic model
+  membership and dimension aspects when `emit_semantic_model.enabled` is set. It does not write the
+  table's name, description, schema, subtypes, view definition, container or status. Run the Power
+  BI connector to create the tables with their names and schemas.
+- These work units are not primary, so stale-entity removal in this connector never soft-deletes a
+  Power BI table.
+- The Power BI connector writes `upstreamLineage` as a whole aspect. After a Power BI run, a table
+  shows only Power BI's lineage until this connector runs again and patches its edges back in.
+  Schedule this connector after the Power BI connector.
+
+The server and model containers, the cube dataset and the semantic model are still emitted in full,
+under the `powerbi` platform.
 
 `convert_urns_to_lowercase` lowercases the semantic model id and the table dataset names inside their URNs. It defaults to false, so a model keeps the catalog casing Analysis Services returns. Power BI lineage lowercases upstream dataset URNs by default, so set `convert_urns_to_lowercase: true` here when the table URNs must match that lineage. The displayed names are unchanged. Do not change this after the first ingestion: it re-keys every dataset and the semantic model.
 
@@ -62,6 +85,11 @@ produced by the Power BI connector instead of appearing as a separate platform.
 
 - Only tabular models are supported. Multidimensional (MDX) cubes are out of scope.
 - Security role descriptions are surfaced as model custom properties; row-level security filters are not ingested.
+- `username_password` cannot complete MFA or conditional-access prompts.
+- `device_code` and `interactive` need a person to finish the sign-in, so they work only for local
+  CLI runs, not on a managed executor.
+- With `platform: powerbi`, table names, descriptions and schemas come from the Power BI connector,
+  and a Power BI run replaces the lineage this connector patched in until this connector runs again.
 
 ### Troubleshooting
 
@@ -69,5 +97,12 @@ produced by the Power BI connector instead of appearing as a separate platform.
 
 Confirm the identity is in a model role with the Administrator permission (or is a server
 administrator) and that the endpoint
-region in `server` matches the token scope. For service principals, verify `tenant_id`,
-`client_id`, and `client_secret` are all set.
+region and cloud suffix in `server` match the cloud the identity lives in. For service principals,
+verify `tenant_id`, `client_id`, and `client_secret` are all set. For `username_password`, set
+`tenant_id` and check that MFA and conditional access do not apply to the account. A guest user on
+Power BI must name the home tenant in place of `myorg`.
+
+#### SQL partitions without lineage
+
+A `SQL partition has no known source platform` warning means the data source's connection string
+names no product, usually because it only carries a `DSN`. Add the DSN to `dsn_to_platform_name`.

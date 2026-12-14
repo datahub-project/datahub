@@ -40,19 +40,14 @@ export const AAS_AUTH_TYPE: RecipeField = {
     },
     type: FieldType.SELECT,
     fieldPath: 'source.config.auth_type',
+    // device_code and interactive need a person at a terminal or browser to
+    // finish sign-in, which a managed executor never has. They stay available
+    // in YAML recipes run from the CLI.
     get options() {
         return [
             {
                 label: i18next.t('ingestion.sourceBuilder:azureAnalysisServices.authType.servicePrincipal'),
                 value: 'service_principal',
-            },
-            {
-                label: i18next.t('ingestion.sourceBuilder:azureAnalysisServices.authType.deviceCode'),
-                value: 'device_code',
-            },
-            {
-                label: i18next.t('ingestion.sourceBuilder:azureAnalysisServices.authType.interactive'),
-                value: 'interactive',
             },
             {
                 label: i18next.t('ingestion.sourceBuilder:azureAnalysisServices.authType.usernamePassword'),
@@ -78,6 +73,9 @@ export const AAS_TENANT_ID: RecipeField = {
     type: FieldType.TEXT,
     fieldPath: 'source.config.tenant_id',
     placeholder: 'a949d688-67c0-4bf1-a344-e939411c6c0a',
+    // Both auth types the form offers need it: username_password cannot
+    // discover the home tenant the way the browser-based flows can.
+    required: true,
     rules: null,
 };
 

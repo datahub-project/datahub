@@ -151,6 +151,8 @@ class AzureAnalysisServicesConfig(
         description=(
             "Authentication mode: 'service_principal' (client id/secret), "
             "'device_code', 'interactive', or 'username_password'. "
+            "'device_code' and 'interactive' need a person to finish the sign-in "
+            "at a terminal or browser, so use them only for local CLI runs. "
             "'username_password' uses the resource owner password flow, which "
             "azure-identity deprecates and which cannot satisfy MFA or "
             "conditional access; it also needs ``tenant_id``. Prefer "

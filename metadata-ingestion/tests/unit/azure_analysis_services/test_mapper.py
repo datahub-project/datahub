@@ -215,7 +215,7 @@ def test_cube_lists_visible_fields_and_links_directly_to_physical_tables() -> No
         (wu.get_urn(), getattr(wu.metadata, "aspect", None))
         for wu in mapper.map_model(model)
     ]
-    cube_urn = mapper._cube_dataset_urn("SalesModel")
+    cube_urn = mapper._dataset_urn("SalesModel")
     schema = next(
         a for u, a in aspects if u == cube_urn and isinstance(a, SchemaMetadataClass)
     )
@@ -262,7 +262,7 @@ def test_hidden_measures_reach_cube_only_when_semantic_model_and_ingest_enabled(
     )
 
     def cube_field_paths(mapper: AasMapper) -> List[str]:
-        cube_urn = mapper._cube_dataset_urn("SalesModel")
+        cube_urn = mapper._dataset_urn("SalesModel")
         aspects = [
             (wu.get_urn(), getattr(wu.metadata, "aspect", None))
             for wu in mapper.map_model(model)

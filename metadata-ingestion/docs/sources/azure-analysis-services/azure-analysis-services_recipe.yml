@@ -2,9 +2,15 @@ source:
   type: "azure-analysis-services"
   config:
     # Azure Analysis Services endpoint (or a Power BI Premium XMLA endpoint).
+    # Sovereign clouds use their own suffix, e.g. asazure.usgovcloudapi.net or
+    # asazure.chinacloudapi.cn. A Power BI guest user puts the home tenant in
+    # place of myorg: powerbi://api.powerbi.com/v1.0/<tenant>/<workspace>.
     server: "asazure://westeurope.asazure.windows.net/myserver"
 
     # Service-principal authentication (recommended for automation).
+    # username_password also needs tenant_id and cannot satisfy MFA or
+    # conditional access. device_code and interactive need a person to finish
+    # the sign-in, so use them only for local CLI runs.
     auth_type: "service_principal"
     tenant_id: "a949d688-67c0-4bf1-a344-e939411c6c0a"
     client_id: "12345678-abcd-abcd-abcd-123456789012"
@@ -43,9 +49,16 @@ source:
         platform_instance: prod_sql
         env: PROD
 
+    # A SQL partition whose data source connection string carries only a DSN
+    # names no product; map the DSN to its platform or it gets no lineage.
+    # dsn_to_platform_name:
+    #   my_dsn: databricks
+
     # Set platform to "powerbi" when the models are also ingested by the Power BI
-    # connector, so the emitted URNs align and the entities merge. This needs a
-    # Power BI Premium endpoint: server: "powerbi://api.powerbi.com/v1.0/myorg/<workspace>".
+    # connector. Tables then only get custom properties, lineage and semantic
+    # model aspects as patches; the Power BI connector supplies names and
+    # schemas, and its runs replace lineage until this connector runs again.
+    # This needs a Power BI Premium endpoint: server: "powerbi://api.powerbi.com/v1.0/myorg/<workspace>".
     # platform: "powerbi"
 
     # Lowercase model and table dataset URNs so they match Power BI lineage,
