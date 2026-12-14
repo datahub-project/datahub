@@ -39,6 +39,9 @@ def _stored_graph() -> StoredAspectsGraph:
                     name="mock_prediction_model_1",
                     description="stored description",
                     trainingJobs=["urn:li:dataProcessInstance:stored-training-job"],
+                    downstreamJobs=[
+                        "urn:li:dataProcessInstance:test-project-id.pipeline_task_run.stored"
+                    ],
                 )
             },
             _GROUP_URN.format(n=1): {
