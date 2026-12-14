@@ -76,9 +76,9 @@ public class DatahubOpenlineageProperties {
   private boolean enhancedMergeIntoExtraction = false;
 
   /**
-   * Caps the number of events accepted by {@code /lineage/batch}. The whole batch is converted and
-   * ingested in one transaction, so an unbounded array is an unbounded amount of heap and one very
-   * long-running write.
+   * Caps the number of events accepted by {@code /lineage/batch}. Every event in a request is
+   * parsed, converted and submitted for ingestion before the request returns, so the cap limits how
+   * much heap and time a single request can take.
    */
   private int maxBatchSize = 1000;
 
