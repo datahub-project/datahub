@@ -1,4 +1,4 @@
-from typing import Callable, List, Optional, Tuple, Union
+from typing import Callable, List, Tuple, Union
 
 from avro.schema import Field, RecordSchema
 
@@ -9,7 +9,6 @@ from datahub.metadata.schema_classes import (
     MetadataChangeProposalClass,
 )
 from datahub.utilities.urns.dataset_urn import DatasetUrn
-from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.urn import Urn, guess_entity_type
 
 _Path = List[Union[str, int]]
@@ -151,19 +150,6 @@ def lowercase_dataset_urn(dataset_urn: str) -> str:
         platform=cur_urn.platform, name=cur_urn.name.lower(), env=cur_urn.env
     )
     return str(new_urn)
-
-
-def lowercased_urn(urn: str) -> Optional[str]:
-    """`urn` with the dataset name lowercased, or None for a non-dataset URN."""
-    # Mirrors AliasesUtils.lowercaseDatasetUrn, the value GMS indexes in `aliases`.
-    try:
-        dataset = DatasetUrn.from_string(urn)
-    except InvalidUrnError:
-        return None
-    lowercased = dataset.name.lower()
-    if lowercased == dataset.name:
-        return urn
-    return str(DatasetUrn(platform=dataset.platform, name=lowercased, env=dataset.env))
 
 
 def lowercase_dataset_urns(

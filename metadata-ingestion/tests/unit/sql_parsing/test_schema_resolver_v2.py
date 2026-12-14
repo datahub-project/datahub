@@ -25,7 +25,7 @@ from datahub.sql_parsing.schema_resolver import (
     _SchemaResolverWithExtras,
     schema_resolver_version,
 )
-from datahub.utilities.urns.urn_iter import lowercased_urn
+from datahub.utilities.urns.urn import lowercased_urn
 
 _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
 

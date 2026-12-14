@@ -36,7 +36,7 @@ from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE
 from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
 from datahub.utilities.stats_collections import TopKDict, int_top_k_dict
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
-from datahub.utilities.urns.urn_iter import lowercased_urn
+from datahub.utilities.urns.urn import lowercased_urn
 
 logger = logging.getLogger(__name__)
 

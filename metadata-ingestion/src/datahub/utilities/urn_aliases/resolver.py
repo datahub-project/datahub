@@ -2,7 +2,7 @@ import logging
 from typing import TYPE_CHECKING, List, Optional
 
 from datahub.utilities.file_backed_collections import FileBackedDict
-from datahub.utilities.urns.urn_iter import lowercased_urn
+from datahub.utilities.urns.urn import lowercased_urn
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
