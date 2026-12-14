@@ -46,7 +46,8 @@ class ElasticsearchQueryLogReader(MappedQueryLogReader[Hit]):
         # tiebreaker so records sharing a timestamp keep a deterministic order.
         # unmapped_type keeps an index that lacks the field (e.g. a new daily
         # index in an "audit-*" pattern) from failing the whole search.
-        if mappings.timestamp is not None:
+        # A blank mapping counts as unmapped, matching mapped_optional_fields.
+        if mappings.timestamp:
             query["sort"] = [
                 {
                     mappings.timestamp: {
@@ -80,7 +81,7 @@ class ElasticsearchQueryLogReader(MappedQueryLogReader[Hit]):
                 index=config.index,
                 query=self.build_query(),
                 size=config.batch_size,
-                preserve_order=config.field_mappings.timestamp is not None,
+                preserve_order=bool(config.field_mappings.timestamp),
                 scroll=config.scroll_keepalive,
                 request_timeout=config.request_timeout_seconds,
             )

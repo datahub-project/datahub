@@ -182,6 +182,11 @@ class TestMapping:
         with pytest.raises(TypeError):
             _reader()._to_entry(_hit("1", object=value))
 
+    def test_blank_timestamp_keeps_the_query(self) -> None:
+        entry = _reader()._to_entry(_hit("1", object="select 1", **{"@timestamp": ""}))
+        assert entry is not None
+        assert entry.timestamp is None
+
     def test_unescape_disabled_leaves_sql_untouched(self) -> None:
         entry = _reader(unescape_sql=False)._to_entry(
             _hit("1", object="select \\'x\\'")
@@ -201,6 +206,14 @@ class TestQuery:
             {"@timestamp": {"order": "asc", "unmapped_type": "date"}},
             {"_doc": "asc"},
         ]
+
+    def test_blank_timestamp_mapping_means_unordered_scroll(self) -> None:
+        reader = _reader(field_mappings={"query": "object", "timestamp": ""})
+        with patch(SCAN, return_value=iter([])) as mock_scan:
+            list(reader.get_query_entries())
+
+        assert "sort" not in mock_scan.call_args.kwargs["query"]
+        assert mock_scan.call_args.kwargs["preserve_order"] is False
 
     def test_no_timestamp_mapping_means_unordered_scroll(self) -> None:
         reader = _reader(field_mappings={"query": "object", "timestamp": None})

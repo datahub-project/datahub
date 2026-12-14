@@ -103,7 +103,7 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
         self.report.failure(
             title="Query source read error",
             message="Failed to read query records from the query_source backend. "
-            "Check the connection settings and credentials.",
+            "Check the connection settings, credentials and field_mappings.",
             context=self.config.label,
             exc=e,
         )
