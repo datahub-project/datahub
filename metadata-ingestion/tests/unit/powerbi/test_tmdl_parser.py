@@ -614,6 +614,17 @@ def test_parse_roles_reads_filter_expression_property_and_flags_malformed() -> N
     assert [r.name for r in model.roles] == ["Sales"]
 
 
+def test_parse_roles_unquotes_filter_expression_property_value() -> None:
+    # Fabric quotes a text property value that holds spaces or quotes, and
+    # doubles the quotes inside it.
+    roles = parse_roles(
+        "role Sales\n"
+        "\ttablePermission Policies\n"
+        '\t\tfilterExpression: "\'Policies\'[State] = ""CA"""\n'
+    )
+    assert roles[0].table_permissions == {"Policies": "'Policies'[State] = \"CA\""}
+
+
 def test_parse_semantic_model_isolates_malformed_role_parts() -> None:
     model = parse_semantic_model(
         [
