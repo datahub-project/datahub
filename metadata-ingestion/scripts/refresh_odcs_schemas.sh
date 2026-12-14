@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refresh vendored ODCS JSON Schemas from upstream release tags.
+# Refresh vendored ODCS JSON Schemas from upstream, at pinned refs.
 # Usage: refresh_odcs_schemas.sh                # refresh all known versions
 #        refresh_odcs_schemas.sh v3.1.0         # refresh only v3.1.0
 #
@@ -11,11 +11,16 @@ set -euo pipefail
 
 UPSTREAM_REPO="bitol-io/open-data-contract-standard"
 
-# (tag, upstream_filename, vendored_filename) tuples — one per known version.
+# Bitol fixes a released schema in place ("rolling" files), and keeps frozen
+# dated snapshots (`-YYYYMMDD`) for v3.1.0 and later. v3.1.0 and v3.2.0 use the
+# newest snapshot at a pinned commit; v3.0.2 has no snapshots, so its tag.
+SNAPSHOT_COMMIT="c1708cd791e339e882675e427332998f1d67860f"
+
+# (version, ref, upstream_filename, vendored_filename) tuples.
 KNOWN_VERSIONS=(
-  "v3.0.2 odcs-json-schema-v3.0.2.json odcs-v3.0.2.json"
-  "v3.1.0 odcs-json-schema-v3.1.0.json odcs-v3.1.0.json"
-  "v3.2.0 odcs-json-schema-v3.2.0.json odcs-v3.2.0.json"
+  "v3.0.2 v3.0.2 odcs-json-schema-v3.0.2.json odcs-v3.0.2.json"
+  "v3.1.0 ${SNAPSHOT_COMMIT} odcs-json-schema-v3.1.0-20261029.json odcs-v3.1.0.json"
+  "v3.2.0 ${SNAPSHOT_COMMIT} odcs-json-schema-v3.2.0-20261029.json odcs-v3.2.0.json"
 )
 
 # Resolve the schema directory relative to this script's location, so the
@@ -71,12 +76,12 @@ download_at_ref() {
 }
 
 refresh_one() {
-  local tag="$1" upstream_name="$2" vendored_name="$3"
+  local ref="$1" upstream_name="$2" vendored_name="$3"
   local vendored_path="${SCHEMA_DIR}/${vendored_name}"
   local tmp_file="${WORK_DIR}/${vendored_name}"
 
-  echo "==> ${vendored_name}: downloading ${UPSTREAM_REPO}@${tag}/schema/${upstream_name}"
-  download_at_ref "${tag}" "schema/${upstream_name}" "${tmp_file}"
+  echo "==> ${vendored_name}: downloading ${UPSTREAM_REPO}@${ref}/schema/${upstream_name}"
+  download_at_ref "${ref}" "schema/${upstream_name}" "${tmp_file}"
 
   local actual_hash
   actual_hash="$("${SHA256_CMD[@]}" "${tmp_file}" | awk '{print $1}')"
@@ -94,7 +99,7 @@ EOF
 
   if [[ "${actual_hash}" != "${expected_hash}" ]]; then
     cat >&2 <<EOF
-error: SHA-256 mismatch for ${vendored_name} at upstream tag ${tag}
+error: SHA-256 mismatch for ${vendored_name} at upstream ref ${ref}
        expected: ${expected_hash}
        actual:   ${actual_hash}
 
@@ -118,20 +123,21 @@ found=0
 for entry in "${KNOWN_VERSIONS[@]}"; do
   # shellcheck disable=SC2206
   parts=(${entry})
-  tag="${parts[0]}"
-  upstream_name="${parts[1]}"
-  vendored_name="${parts[2]}"
+  version="${parts[0]}"
+  ref="${parts[1]}"
+  upstream_name="${parts[2]}"
+  vendored_name="${parts[3]}"
 
-  if [[ -n "${requested_tag}" && "${requested_tag}" != "${tag}" ]]; then
+  if [[ -n "${requested_tag}" && "${requested_tag}" != "${version}" ]]; then
     continue
   fi
 
-  refresh_one "${tag}" "${upstream_name}" "${vendored_name}"
+  refresh_one "${ref}" "${upstream_name}" "${vendored_name}"
   found=1
 done
 
 if [[ -n "${requested_tag}" && "${found}" -eq 0 ]]; then
-  echo "error: unknown tag '${requested_tag}'. Known tags:" >&2
+  echo "error: unknown version '${requested_tag}'. Known versions:" >&2
   for entry in "${KNOWN_VERSIONS[@]}"; do
     # shellcheck disable=SC2206
     parts=(${entry})

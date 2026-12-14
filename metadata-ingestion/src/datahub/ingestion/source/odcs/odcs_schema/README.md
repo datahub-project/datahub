@@ -8,11 +8,19 @@ The Bitol Project is part of the Linux Foundation AI & Data Foundation.
 
 ## Pinned versions
 
-| File               | Upstream tag | Source URL                                                                                                | SHA-256                                                            |
-| ------------------ | ------------ | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `odcs-v3.0.2.json` | `v3.0.2`     | <https://github.com/bitol-io/open-data-contract-standard/blob/v3.0.2/schema/odcs-json-schema-v3.0.2.json> | `fc9d774ea73d13b473a52868eb8e66784f3a031794d1d22dd94d76f8c9c07c79` |
-| `odcs-v3.1.0.json` | `v3.1.0`     | <https://github.com/bitol-io/open-data-contract-standard/blob/v3.1.0/schema/odcs-json-schema-v3.1.0.json> | `2cb7dd6fe43344d2233e0406438622681dc3ebadcf8f0d606a15b40c8f6752c0` |
-| `odcs-v3.2.0.json` | `v3.2.0`     | <https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/schema/odcs-json-schema-v3.2.0.json> | `edb41f33ec46e84780e99872ab2bd67f074959d2bf3e9c9fc54e61f8982b0d93` |
+Bitol fixes a released schema in place: the "rolling" `odcs-json-schema-vX.Y.Z.json`
+file changes after the release tag. For v3.1.0 and later it also keeps frozen, dated
+snapshots (`odcs-json-schema-vX.Y.Z-YYYYMMDD.json`). The v3.1.0 and v3.2.0 copies here
+are the newest snapshots, read at a pinned commit. They carry two fixes the files at the
+release tags lack: quality rules may combine operators (`mustBeGreaterThan` with
+`mustBeLessThan`), and v3.1.0 ids may contain `:`, as RFC-0026a allows. v3.0.2 has no
+snapshots, so it comes from its tag.
+
+| File               | Upstream file and ref                                                                                                                                                     | SHA-256                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `odcs-v3.0.2.json` | [`odcs-json-schema-v3.0.2.json` at tag `v3.0.2`](https://github.com/bitol-io/open-data-contract-standard/blob/v3.0.2/schema/odcs-json-schema-v3.0.2.json)                 | `fc9d774ea73d13b473a52868eb8e66784f3a031794d1d22dd94d76f8c9c07c79` |
+| `odcs-v3.1.0.json` | [`odcs-json-schema-v3.1.0-20261029.json` at `c1708cd`](https://github.com/bitol-io/open-data-contract-standard/blob/c1708cd791e339e882675e427332998f1d67860f/schema/odcs-json-schema-v3.1.0-20261029.json) | `a08dc32c00a6cc8ae871aa7dbd0324c7b430d6876e04af820193a1fe5ac10061` |
+| `odcs-v3.2.0.json` | [`odcs-json-schema-v3.2.0-20261029.json` at `c1708cd`](https://github.com/bitol-io/open-data-contract-standard/blob/c1708cd791e339e882675e427332998f1d67860f/schema/odcs-json-schema-v3.2.0-20261029.json) | `015669375144f70d5b961dcfa0fdaad4a7f6c07e4cead34bd57402e5d466762d` |
 
 The authoritative checksums are tracked in `CHECKSUMS.sha256` next to
 the schemas. Any change to a schema file must be accompanied by a
@@ -31,7 +39,8 @@ metadata-ingestion/scripts/refresh_odcs_schemas.sh
 metadata-ingestion/scripts/refresh_odcs_schemas.sh v3.1.0
 ```
 
-The script downloads each file from the matching upstream release tag,
+The script downloads each file at the ref pinned in the script (a release tag,
+or the commit holding the dated snapshot),
 recomputes the SHA-256, and verifies it against `CHECKSUMS.sha256`
 **before** overwriting the vendored copy. A hash mismatch aborts with a
 non-zero exit and instructs the operator to either (a) update
