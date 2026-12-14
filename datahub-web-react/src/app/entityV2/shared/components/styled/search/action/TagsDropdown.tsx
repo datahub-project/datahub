@@ -42,6 +42,7 @@ export default function TagsDropdown({ urns, disabled = false, disabledReason, r
                 ]}
                 disabled={disabled}
                 disabledReason={disabledReason}
+                dataTestId="search-select-tags-dropdown"
             />
             {isEditModalVisible && (
                 <AddTagsModal

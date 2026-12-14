@@ -63,6 +63,31 @@ By default, you don't need to worry about this. DataHub will auto-generate a uni
 
 Once you've chosen a name and a description, click 'Create' to create the new Domain.
 
+### Managing Domains as YAML
+
+Domains can also be kept in YAML files and applied with the [`datahub domain`](./cli.md#domain-domain-entity) CLI command:
+
+```yaml
+id: campaigns # the domain id, used in its urn: urn:li:domain:campaigns
+display_name: Campaigns
+description: Campaign planning and performance data.
+parent_domain: Marketing # a display name, a domain id or a urn:li:domain:... urn
+owners:
+  - jdoe # a user id, added as a technical owner
+  - id: asmith
+    type: BUSINESS_OWNER
+institutional_memory:
+  elements:
+    - url: https://wiki.example.com/campaigns
+      description: Campaigns runbook
+```
+
+```shell
+datahub domain upsert -f campaigns.domain.yaml
+```
+
+A parent given by display name must match exactly one domain. Use its id or urn when several domains share the name.
+
 ### Assigning an Asset to a Domain
 
 You can assign assets to Domain using the UI or programmatically using the API or during ingestion.

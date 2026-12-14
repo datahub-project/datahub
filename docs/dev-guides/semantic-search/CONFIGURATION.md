@@ -19,6 +19,12 @@ ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES=document
 ELASTICSEARCH_SEMANTIC_VECTOR_DIMENSION=3072
 ```
 
+### Server-Side Embedding Generation
+
+Set `ELASTICSEARCH_SEMANTIC_GENERATION_ENABLED=true` to have GMS write embeddings for its active service profile itself. When generation is on, the documents ingestion recipe skips that profile and still embeds connector-owned models.
+
+Turn generation on only when the DataHub CLI (`acryl-datahub`) that runs your documents recipes is the first release that includes this skip or a later one, including the managed documents recipe. An older CLI does not skip the service profile, and GMS rejects its writes to that profile.
+
 ### Application Configuration
 
 In `metadata-service/configuration/src/main/resources/application.yaml`, you need to configure:

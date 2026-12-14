@@ -15,15 +15,18 @@ import com.linkedin.identity.CorpUserStatus;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.key.CorpUserKey;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.jsonwebtoken.JwtBuilder;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import javax.crypto.spec.SecretKeySpec;
@@ -242,9 +245,10 @@ public class StatelessTokenServiceTest {
                 Mockito.any(OperationFingerprint.class), Mockito.any(), Mockito.any()))
         .thenReturn(Map.of(UrnUtils.getUrn("urn:li:corpuser:deleteduser"), Collections.emptyMap()));
 
-    // Validation should fail due to missing CorpUserKey aspect
-    TokenException exception =
-        expectThrows(TokenException.class, () -> statelessTokenService.validateAccessToken(token));
+    // Validation should fail due to missing CorpUserKey aspect, as a not-found actor
+    ActorNotFoundException exception =
+        expectThrows(
+            ActorNotFoundException.class, () -> statelessTokenService.validateAccessToken(token));
     assertEquals(exception.getMessage(), "Actor is not active");
   }
 
@@ -280,8 +284,10 @@ public class StatelessTokenServiceTest {
                     "corpUserKey", new Aspect(corpUserKey.data()))));
 
     // Validation should fail due to removed status
-    TokenException exception =
-        expectThrows(TokenException.class, () -> statelessTokenService.validateAccessToken(token));
+    ActorNotActiveException exception =
+        expectThrows(
+            ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
+    assertFalse(exception instanceof ActorNotFoundException);
     assertEquals(exception.getMessage(), "Actor is not active");
   }
 
@@ -319,9 +325,46 @@ public class StatelessTokenServiceTest {
                     "corpUserKey", new Aspect(corpUserKey.data()))));
 
     // Validation should fail due to suspended status
-    TokenException exception =
-        expectThrows(TokenException.class, () -> statelessTokenService.validateAccessToken(token));
+    ActorNotActiveException exception =
+        expectThrows(
+            ActorNotActiveException.class, () -> statelessTokenService.validateAccessToken(token));
+    assertFalse(exception instanceof ActorNotFoundException);
     assertEquals(exception.getMessage(), "Actor is not active");
+  }
+
+  @Test
+  public void testValidateAccessTokenRereadsNewUserFromPrimaryStore() throws Exception {
+    AspectRetriever mockAspectRetriever = Mockito.mock(AspectRetriever.class);
+    // Start on the read pool so the first lookup is a replica read that can lag the create.
+    OperationContext mockContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(mockAspectRetriever)
+            .withReadPreference(ReadPreference.READ);
+
+    StatelessTokenService statelessTokenService =
+        new StatelessTokenService(mockContext, TEST_SIGNING_KEY, "HS256");
+    String token =
+        statelessTokenService.generateAccessToken(
+            TokenType.PERSONAL, new Actor(ActorType.USER, "newuser"));
+
+    Urn userUrn = UrnUtils.getUrn("urn:li:corpuser:newuser");
+    CorpUserKey corpUserKey = new CorpUserKey().setUsername("newuser");
+    List<ReadPreference> readsSeen = new ArrayList<>();
+    Mockito.when(
+            mockAspectRetriever.getLatestAspectObjects(
+                Mockito.any(OperationFingerprint.class), Mockito.any(), Mockito.any()))
+        .thenAnswer(
+            invocation -> {
+              OperationContext op = (OperationContext) invocation.getArgument(0);
+              readsSeen.add(op.getPrimaryStorageContext().getReadPreference());
+              // The replica read misses the create; only the primary read sees the user.
+              return readsSeen.size() == 1
+                  ? Map.of(userUrn, Collections.emptyMap())
+                  : Map.of(userUrn, Map.of("corpUserKey", new Aspect(corpUserKey.data())));
+            });
+
+    TokenClaims claims = statelessTokenService.validateAccessToken(token);
+    assertEquals(claims.getActorId(), "newuser");
+    assertEquals(readsSeen, List.of(ReadPreference.READ, ReadPreference.PRIMARY));
   }
 
   @Test

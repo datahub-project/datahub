@@ -36,9 +36,10 @@ type Props = {
     actions: Array<Action>;
     disabled?: boolean;
     disabledReason?: ActionDisabledReason;
+    dataTestId?: string;
 };
 
-export default function ActionDropdown({ name, actions, disabled, disabledReason }: Props) {
+export default function ActionDropdown({ name, actions, disabled, disabledReason, dataTestId }: Props) {
     const { t } = useTranslation('entity.shared.components');
 
     const items: ItemType[] = useMemo(
@@ -60,7 +61,7 @@ export default function ActionDropdown({ name, actions, disabled, disabledReason
     return (
         <Tooltip title={disabled ? getDisabledTooltip() : ''}>
             <Menu items={items} disabled={disabled} trigger={['click']}>
-                <DropdownWrapper disabled={!!disabled}>
+                <DropdownWrapper disabled={!!disabled} data-testid={dataTestId}>
                     {name}
                     <DownArrow />
                 </DropdownWrapper>

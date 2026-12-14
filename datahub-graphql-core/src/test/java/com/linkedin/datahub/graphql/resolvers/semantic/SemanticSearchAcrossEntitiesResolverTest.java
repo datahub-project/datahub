@@ -176,6 +176,44 @@ public class SemanticSearchAcrossEntitiesResolverTest {
   }
 
   @Test
+  public void testSemanticSearchHonoursEntityTypeNames() throws Exception {
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setTypes(Collections.singletonList(EntityType.DATASET));
+    input.setEntityTypeNames(Collections.singletonList("chart"));
+    input.setQuery("revenue");
+    when(mockEnvironment.getArgument("input")).thenReturn(input);
+    when(mockSemanticSearchService.semanticSearchAcrossEntities(
+            any(OperationContext.class),
+            anyList(),
+            anyString(),
+            any(),
+            anyList(),
+            anyInt(),
+            anyInt(),
+            anyList()))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(new SearchEntityArray())
+                .setFrom(0)
+                .setPageSize(10)
+                .setNumEntities(0)
+                .setMetadata(new SearchResultMetadata()));
+
+    resolver.get(mockEnvironment).get();
+
+    verify(mockSemanticSearchService)
+        .semanticSearchAcrossEntities(
+            any(OperationContext.class),
+            eq(Arrays.asList("dataset", "chart")),
+            eq("revenue"),
+            any(),
+            anyList(),
+            anyInt(),
+            anyInt(),
+            anyList());
+  }
+
+  @Test
   public void testSemanticSearchSingleEntityType() throws Exception {
     // Given: Single entity type search (should still work)
     SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
@@ -1249,14 +1287,15 @@ public class SemanticSearchAcrossEntitiesResolverTest {
         .incrementMicrometer(
             SearchTemplateMetrics.KEYWORD_FALLBACK, 1, "reason", QueryEmbeddingException.REJECTED);
 
-    // An embedding service can name any reason; the tag counts one outside the known codes as
-    // failed, so its values stay bounded
+    // An embedding service can name any reason; the tag and the result's keywordFallback count
+    // one outside the known codes as failed, so their values stay the documented codes
     embeddingFails("tenantQuotaExceeded");
-    resolver.get(mockEnvironment).get();
+    SearchResults unknownReason = resolver.get(mockEnvironment).get();
 
     verify(metrics)
         .incrementMicrometer(
             SearchTemplateMetrics.KEYWORD_FALLBACK, 1, "reason", QueryEmbeddingException.FAILED);
+    assertEquals(unknownReason.getKeywordFallback(), QueryEmbeddingException.FAILED);
   }
 
   @Test

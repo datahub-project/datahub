@@ -366,6 +366,22 @@ module.exports = {
               className: "saasOnly",
             },
             {
+              label: "Open Standards",
+              type: "category",
+              collapsed: true,
+              link: { type: "doc", id: "docs/standards/overview" },
+              items: [
+                "docs/standards/apache-ossie",
+                "docs/standards/okf",
+                "docs/standards/agent-skills",
+                "docs/standards/rdf",
+                "docs/standards/odcs",
+                "docs/standards/okf-vs-apache-ossie",
+                "docs/standards/agent-skills-vs-agents-md-vs-mcp",
+                "docs/standards/apache-ossie-vs-metricflow-lookml-cube",
+              ],
+            },
+            {
               label: "Ontology",
               type: "category",
               collapsed: true,
@@ -641,6 +657,45 @@ module.exports = {
           ],
         },
         {
+          label: "Slack",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-setup",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
+          label: "Teams",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-setup",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
           label: "Tags",
           type: "doc",
           id: "docs/tags",
@@ -796,6 +851,32 @@ module.exports = {
               label: "Home Page",
               type: "doc",
               id: "docs/features/feature-guides/custom-home-page",
+            },
+            {
+              label: "Grouping Lineage by Lens",
+              type: "category",
+              className: "saasOnly",
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/lineage-group-by/overview",
+              },
+              items: [
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/lineage-group-by/using-group-by",
+                  className: "saasOnly",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/lineage-group-by/filtering-grouped-lineage",
+                  className: "saasOnly",
+                },
+                {
+                  type: "doc",
+                  id: "docs/features/feature-guides/lineage-group-by/custom-lenses",
+                  className: "saasOnly",
+                },
+              ],
             },
             {
               label: "Service Catalog",
@@ -960,6 +1041,11 @@ module.exports = {
           id: "docs/managed-datahub/remote-executor/bundling-additional-connectors",
           className: "saasOnly",
         },
+        {
+          type: "doc",
+          id: "docs/managed-datahub/remote-executor/private-package-index",
+          className: "saasOnly",
+        },
       ],
     },
     {
@@ -973,39 +1059,6 @@ module.exports = {
           "GraphQL API": [
             "docs/managed-datahub/datahub-api/graphql-api/getting-started",
           ],
-        },
-      ],
-    },
-    {
-      Slack: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-setup",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
-          className: "saasOnly",
-        },
-      ],
-    },
-    {
-      Teams: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-setup",
-          className: "saasOnly",
         },
       ],
     },
@@ -1034,6 +1087,7 @@ module.exports = {
     },
     {
       "DataHub Cloud Release History": [
+        "docs/managed-datahub/release-notes/v_2_5_0",
         "docs/managed-datahub/release-notes/v_2_4_0",
         "docs/managed-datahub/release-notes/v_2_3_0",
         "docs/managed-datahub/release-notes/v_2_2_0",
@@ -1564,6 +1618,12 @@ module.exports = {
       Guides: [
         "docs/api/tutorials/datasets",
         "docs/api/tutorials/documents",
+        {
+          type: "doc",
+          id: "docs/api/tutorials/ai-chat",
+          label: "Ask DataHub Chat API",
+          className: "saasOnly",
+        },
         "docs/api/tutorials/deprecation",
         "docs/api/tutorials/descriptions",
         "docs/api/tutorials/custom-properties",
@@ -1754,6 +1814,7 @@ module.exports = {
           "Semantic Search": [
             "docs/dev-guides/semantic-search/README",
             "docs/dev-guides/semantic-search/ARCHITECTURE",
+            "docs/dev-guides/semantic-search/SEMANTIC_CONTENT_MODEL",
             "docs/dev-guides/semantic-search/CONFIGURATION",
             "docs/dev-guides/semantic-search/SWITCHING_PROVIDERS",
           ],
