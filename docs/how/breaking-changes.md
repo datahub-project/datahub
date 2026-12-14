@@ -15,6 +15,21 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### dbt: `node_name_pattern` also filters metrics and exposures ([#22220](https://github.com/datahub-project/datahub/pull/22220))
+
+**Before:** `node_name_pattern` did not apply to dbt metrics or exposures, so they were ingested
+whatever the pattern said.
+
+**Now:** metrics and exposures are filtered by their dbt unique id, such as
+`metric.my_project.revenue` or `exposure.my_project.my_dashboard`, like every other dbt node. A
+pattern that allows only some node types, such as `allow: ["model\\..*"]`, now leaves them out. With
+stateful ingestion's stale metadata removal on, the metrics and exposures an earlier run ingested
+are then soft-deleted. Filtering a node still never removes what depends on it: a metric built on
+a filtered semantic model is kept, with its lineage to that semantic model.
+
+**Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
+example `metric\\..*` and `exposure\\..*`.
+
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
