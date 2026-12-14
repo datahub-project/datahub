@@ -38,7 +38,9 @@ class QueryEntry(BaseModel):
     upstream_tables: List[DatasetUrn] = Field(default_factory=list)
     session_id: Optional[str] = None
     # Per-row overrides for the source-level default_db/default_schema, so one
-    # run can span records from different databases.
+    # run can span records from different databases. Each falls back to the
+    # config value on its own: a row that sets only default_db is resolved
+    # with the config's default_schema.
     default_db: Optional[str] = None
     default_schema: Optional[str] = None
 
@@ -54,8 +56,9 @@ class QueryEntry(BaseModel):
     def blank_default_is_none(cls, v: Any) -> Any:
         # Exported logs often carry "" when no database was selected. That must
         # fall back to the config default exactly like an omitted value.
-        if isinstance(v, str) and not v.strip():
-            return None
+        # Fixed-width exports pad values; ' db ' would otherwise name no table.
+        if isinstance(v, str):
+            return v.strip() or None
         return v
 
     @field_validator("user", mode="before")

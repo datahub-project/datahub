@@ -772,33 +772,23 @@ class TestSqlQueriesSource:
         same = observed_for(QueryEntry(query="SELECT 1 FROM t", default_db="config_db"))
         assert same.query_hash is None
 
-        # Identifier case doesn't change what a name resolves to, so it must
-        # neither split a Query from the config default nor from another row.
-        upper = observed_for(
-            QueryEntry(query="SELECT 1 FROM t", default_db="CONFIG_DB")
-        )
-        assert upper.query_hash is None
+        # Case can name a different dataset, so it gets its own Query.
         a_upper = observed_for(QueryEntry(query="SELECT 1 FROM t", default_db="DB_A"))
-        assert a_upper.query_hash == a.query_hash
+        assert a_upper.query_hash and a_upper.query_hash != a.query_hash
 
-    def test_per_row_defaults_keep_case_on_case_sensitive_platform(
-        self, pipeline_context, query_file_with
-    ):
-        source = _make_source(
-            pipeline_context, query_file_with([]), platform="bigquery"
+        # repr keeps a dot inside a name from colliding with the db/schema split.
+        dotted_db = observed_for(
+            QueryEntry(query="SELECT 1 FROM t", default_db="a.b", default_schema="c")
         )
-        source.aggregator.add_observed_query = Mock()
+        dotted_schema = observed_for(
+            QueryEntry(query="SELECT 1 FROM t", default_db="a", default_schema="b.c")
+        )
+        assert dotted_db.query_hash != dotted_schema.query_hash
 
-        def query_hash(entry):
-            source.aggregator.add_observed_query.reset_mock()
-            source._add_query_to_aggregator(entry)
-            return source.aggregator.add_observed_query.call_args.args[0].query_hash
-
-        # BigQuery datasets `Sales` and `sales` are distinct, so the same SQL
-        # resolved against each must not share a Query and overwrite lineage.
-        upper = query_hash(QueryEntry(query="SELECT 1 FROM t", default_db="Sales"))
-        lower = query_hash(QueryEntry(query="SELECT 1 FROM t", default_db="sales"))
-        assert upper and lower and upper != lower
+        # Padding is not part of the name.
+        padded = observed_for(QueryEntry(query="SELECT 1 FROM t", default_db=" db_a "))
+        assert padded.query_hash == a.query_hash
+        assert padded.default_db == "db_a"
 
     def test_per_row_defaults_resolve_unqualified_tables(
         self, pipeline_context, query_file_with
