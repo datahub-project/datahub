@@ -9,6 +9,7 @@ import pytest
 from datahub.errors import ItemNotFoundError
 from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
+    EdgeClass,
     GlobalTagsClass,
     MLHyperParamClass,
     MLMetricClass,
@@ -270,3 +271,47 @@ def test_mlmodel_emits_data_platform_instance_before_extra_aspects() -> None:
     assert names.count("dataPlatformInstance") == 1
     # The argument wins over an extra dataPlatformInstance.
     assert entity.platform_instance is not None
+
+
+def test_mlmodel_jobs_linked_in_the_ui() -> None:
+    entity = MLModel(id="my_model", platform="mlflow")
+    ingested = "urn:li:dataProcessInstance:ingested"
+    ui_job = "urn:li:dataProcessInstance:ui_run"
+    other_ui_job = "urn:li:dataProcessInstance:other_ui_run"
+    entity.set_training_jobs([ingested])
+    entity._ensure_model_props().trainingJobEdges = [
+        EdgeClass(destinationUrn=ui_job),
+        EdgeClass(destinationUrn=other_ui_job),
+    ]
+
+    assert entity.training_jobs == [ingested, ui_job, other_ui_job]
+
+    entity.add_training_job(ui_job)
+    assert entity.training_jobs == [ingested, ui_job, other_ui_job]
+
+    entity.remove_training_job(other_ui_job)
+    assert entity.training_jobs == [ingested, ui_job]
+
+    entity.set_training_jobs([ingested, ui_job])
+    assert entity.training_jobs == [ingested, ui_job]
+    props = entity._ensure_model_props()
+    assert props.trainingJobs == [ingested]
+    assert [edge.destinationUrn for edge in props.trainingJobEdges or []] == [ui_job]
+
+    entity.set_training_jobs([ingested])
+    assert entity.training_jobs == [ingested]
+
+
+def test_mlmodel_job_lists_without_ui_links_are_live() -> None:
+    entity = MLModel(id="my_model", platform="mlflow")
+    job = "urn:li:dataProcessInstance:run"
+    entity.set_training_jobs([])
+    entity.set_downstream_jobs([])
+
+    assert entity.training_jobs is not None
+    assert entity.downstream_jobs is not None
+    entity.training_jobs.append(job)
+    entity.downstream_jobs.append(job)
+
+    assert entity._ensure_model_props().trainingJobs == [job]
+    assert entity._ensure_model_props().downstreamJobs == [job]

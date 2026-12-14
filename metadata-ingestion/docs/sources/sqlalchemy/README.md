@@ -6,12 +6,14 @@ The DataHub integration for SQLAlchemy covers core metadata entities such as dat
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept      | DataHub Concept                                                          | Notes                                                                      |
+| ------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| Value of `platform` | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)   | URNs use the platform name set in `platform`.                              |
+| Database            | [Container](../../metamodel/entities/container.md) (subtype: `Database`) | Named after the database in `connect_uri`.                                 |
+| Schema              | [Container](../../metamodel/entities/container.md) (subtype: `Schema`)   |                                                                            |
+| Table               | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Table`)        | Named `<schema>.<table>`.                                                  |
+| View                | [Dataset](../../metamodel/entities/dataset.md) (subtype: `View`)         | With the view SQL in `viewProperties`.                                     |
+| Column              | [Schema Field](../../metamodel/entities/schemaField.md) (subtype: —)     | Primary and foreign keys are recorded when the dialect reports them.       |
+| View definition     | Table- and column-level lineage                                          | Parsed from the view SQL when `include_view_lineage` is enabled (default). |
+| View definition     | [Query](../../metamodel/entities/query.md) (subtype: —)                  | Emitted together with the parsed view lineage.                             |
+| Table profile       | Dataset profile                                                          | When `profiling.enabled` is set.                                           |

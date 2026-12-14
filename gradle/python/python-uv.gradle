@@ -6,6 +6,10 @@
 apply from: "${rootProject.projectDir}/gradle/python/netrc.gradle"
 
 def uvInstallProfile = gradle.ext['datahub.dependencies.python.uvInstallProfile']
+
+// Prepend to a bash command line to retry `uv` once when it segfaults on a CI runner.
+// See uv_retry.sh.
+project.ext.uv_retry_on_crash = "source '${rootProject.projectDir}/gradle/python/uv_retry.sh' && "
 def uvConfigPath = gradle.ext['resolveUvProfileFile'](uvInstallProfile)
 
 def netrcPath = {

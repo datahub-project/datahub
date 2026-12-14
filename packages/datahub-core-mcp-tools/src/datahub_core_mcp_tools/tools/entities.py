@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import (
     Annotated,
     Callable,
+    Dict,
     Iterable,
     Iterator,
     List,
@@ -99,8 +100,10 @@ _ADVERTISED_FIELDS = (
 _ALWAYS_PRESENT_FIELDS = frozenset(
     {
         "deprecation",
+        "aiContext",
         "relatedAssets",
         "parentDocument",
+        "card",
         "subTypes",
         "definition",
         "siblings",
@@ -147,12 +150,18 @@ _CORE_FIELDS = frozenset(
         "subjects",
         # An agent that cannot see a deprecation recommends the deprecated table.
         "deprecation",
+        # Instructions the data's owners wrote for agents; an agent that skips
+        # them answers against their stated rules.
+        "aiContext",
         "error",
         # Sibling URNs (the dbt model behind a warehouse table). Their metadata is
         # merged in, but a caller must still learn the other entity exists.
         "siblings",
         # A Semantic Model Dataset's only link back to its model.
         "semanticModelProperties",
+        # An OKF document's card (document_card.py): what it is, how far to trust it,
+        # and the facts its frontmatter states that its body does not.
+        "card",
         # Logical model links. Not lineage, so no other tool shows them.
         LOGICAL_PARENT_KEY,
         PHYSICAL_CHILDREN_KEY,
@@ -781,12 +790,26 @@ class SchemaFieldsTool:
         Each column's role and expression are `semanticFieldAnnotation`, returned with
         `schemaMetadata` or `schema_columns`.
 
+        A document published from a context repo (OKF frontmatter, DataHub 1.10.0+)
+        has a `card`, always returned: its type, description, status (none
+        means stable), stale_after and whether it has passed (`stale`), who verified or
+        generated it, and the facts its frontmatter states under `facts` (a table's
+        grain, a metric's timezone), which the body often leaves out. `facts_omitted`
+        counts keys left off. It also has concept_id, declared_id, bundle and
+        bundle_root, which the okf_* search filters match.
+
         Descriptions written by propagation, by AI, or extracted from a linked document
         live in `documentation`, not `description`. Asking for `description` returns
         both. Each `documentation` entry carries an `origin` — `propagated` and
         `ui_authored` are copies of text a human wrote, `document_extracted` is an
         excerpt of a human-written document about this asset, `ai_generated` is model
-        output that may be wrong.
+        output that may be wrong, and `declared` was stated by the entity in its
+        `source` (for example a data contract).
+
+        A dataset's `aiContext`, always returned when set, holds guidance its owners
+        wrote for agents (instructions, constraints as `customInstructions`, worked
+        `examples`), e.g. from a data contract; `attribution.source` names who stated
+        it. Follow it when querying the dataset.
 
         A dataset's descriptions, tags and glossary terms include those of its siblings
         (e.g. the dbt model behind a warehouse table), merged as the DataHub UI shows them;
@@ -900,12 +923,28 @@ class SchemaFieldsTool:
             return results[0]
         return results
 
-    def _keyword_scores(self, keywords: List[str], fields: List[dict]) -> list[float]:
-        """Score each raw schema field against ``keywords`` with the host's matcher."""
+    def _keyword_scores(
+        self,
+        keywords: List[str],
+        fields: List[dict],
+        editable_fields: Optional[Dict[str, dict]] = None,
+    ) -> list[float]:
+        """Score each raw schema field against ``keywords`` with the host's matcher.
+
+        ``editable_fields`` maps a field path to its UI edits (``editableSchemaMetadata``),
+        which are searched with the ingested metadata: governance terms and tags such as
+        PII are often added in DataHub rather than at the source.
+        """
+        editable_fields = editable_fields or {}
         field_texts = []
         for field in fields:
             schema_field_entity = field.get("schemaFieldEntity") or {}
-            texts = [field.get("description") or "", field.get("label") or ""]
+            editable = editable_fields.get(field.get("fieldPath") or "") or {}
+            texts = [
+                field.get("description") or "",
+                field.get("label") or "",
+                editable.get("description") or "",
+            ]
             # A column documented only by propagation or AI has no `description`.
             texts.extend(
                 entity_cleaning.documentation_text_of(
@@ -928,6 +967,8 @@ class SchemaFieldsTool:
             for wrapper, list_key, item_key in (
                 (field.get("tags"), "tags", "tag"),
                 (field.get("glossaryTerms"), "terms", "term"),
+                (editable.get("tags"), "tags", "tag"),
+                (editable.get("glossaryTerms"), "terms", "term"),
             ):
                 for item in (wrapper or {}).get(list_key) or []:
                     texts.append(
@@ -952,10 +993,10 @@ class SchemaFieldsTool:
             Field(validation_alias=arg_validation.KEYWORDS_ALIASES),
         ] = None,
         limit: Annotated[
-            int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+            int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
         ] = 100,
         offset: Annotated[
-            int, Field(validation_alias=arg_validation.OFFSET_ALIASES)
+            int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
         ] = 0,
     ) -> dict:
         """Explore a dataset's columns, ranking keyword matches first.
@@ -982,8 +1023,8 @@ class SchemaFieldsTool:
                      - None or empty list: Returns all fields in priority order (same as get_entities).
                      Matches against fieldPath, description (including propagated and
                      AI-inferred documentation), label, tags, glossary terms and
-                     structured property values.
-                     UI-edited descriptions, tags and terms are returned but are not searched.
+                     structured property values, including descriptions, tags and terms
+                     edited in DataHub.
                      Matching fields are returned first, best match first. Nonmatching fields
                      follow them to fill the page; keywords rank rather than filter.
             limit: Maximum number of fields to return (default: 100)
@@ -1059,7 +1100,15 @@ class SchemaFieldsTool:
         # The keyword-matched columns get their full definition.
         full_text_columns: Optional[List[str]] = None
         if keywords:
-            scores = self._keyword_scores(keywords, raw_fields)
+            editable_fields = {
+                path: editable
+                for editable in (result.get("editableSchemaMetadata") or {}).get(
+                    "editableSchemaFieldInfo"
+                )
+                or []
+                if (path := editable.get("fieldPath"))
+            }
+            scores = self._keyword_scores(keywords, raw_fields, editable_fields)
             matched = [
                 path
                 for score, field in zip(scores, raw_fields, strict=True)
@@ -1092,8 +1141,7 @@ class SchemaFieldsTool:
         note = {}
         if keywords and matching_count == 0:
             note["note"] = (
-                f"no column matched {keywords} in the searched metadata; "
-                "UI-edited metadata is not searched; the columns below are unfiltered"
+                f"no column matched {keywords}; the columns below are unfiltered"
             )
         elif matching_count is not None and matching_count > next_offset:
             note["note"] = (

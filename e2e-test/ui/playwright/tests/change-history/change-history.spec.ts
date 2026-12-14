@@ -33,7 +33,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/base-test';
 import { TIMEOUTS, LOAD_STATES } from '../../utils/constants';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 // ── Entity URNs ───────────────────────────────────────────────────────────────
 
@@ -108,7 +108,7 @@ test.use({ featureName: 'change-history' });
 // Group 1: version pill visibility
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('version pill on entity header', () => {
+test.describe('version pill on entity header', { tag: [Requires.DockerFreeInvestigation] }, () => {
   test('versioned entity shows a version pill in the header', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -134,7 +134,7 @@ test.describe('version pill on entity header', () => {
 // Group 2: clock button in the version picker popover
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('clock button in version picker popover', () => {
+test.describe('clock button in version picker popover', { tag: [Requires.DockerFreeInvestigation] }, () => {
   test('hovering the version pill opens a popover', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -179,7 +179,7 @@ test.describe('clock button in version picker popover', () => {
 // Group 3: opening the Change History sidebar via the clock button
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('opening the Change History sidebar', () => {
+test.describe('opening the Change History sidebar', { tag: [Requires.DockerFreeInvestigation] }, () => {
   test(
     'clicking the clock button opens the Change History sidebar',
     { tag: [TestTag.P0, DomainTag.Catalog] },
@@ -256,7 +256,7 @@ test.describe('opening the Change History sidebar', () => {
 // Group 4: All Versions mode — timeline content
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('All Versions mode — timeline content', () => {
+test.describe('All Versions mode — timeline content', { tag: [Requires.DockerFreeInvestigation] }, () => {
   /**
    * Shared setup: navigate to the versioned entity and open the sidebar
    * via the clock button (which always opens in All Versions mode).
@@ -322,7 +322,7 @@ test.describe('All Versions mode — timeline content', () => {
 // Group 5: This Version mode
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('This Version mode', () => {
+test.describe('This Version mode', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebarInThisVersionMode(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -402,7 +402,7 @@ test.describe('This Version mode', () => {
 // Group 6: Documentation diff
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('documentation diff in timeline', () => {
+test.describe('documentation diff in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebarAllVersions(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -486,7 +486,7 @@ test.describe('documentation diff in timeline', () => {
 // Group 7: Keyboard and close interactions
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('sidebar keyboard and close interactions', () => {
+test.describe('sidebar keyboard and close interactions', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -538,7 +538,7 @@ test.describe('sidebar keyboard and close interactions', () => {
 // Group 8: Unversioned entity — graceful absence of history feature
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('unversioned entity graceful behavior', () => {
+test.describe('unversioned entity graceful behavior', { tag: [Requires.DockerFreeInvestigation] }, () => {
   test('no version pill on an unversioned entity', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     await gotoDataset(page, UNVERSIONED_URN);
     await dismissModals(page);
@@ -598,7 +598,7 @@ test.describe('unversioned entity graceful behavior', () => {
 //            first ingest; REMOVE requires a second pass without the tag).
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('tag change events in timeline', () => {
+test.describe('tag change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -678,7 +678,7 @@ test.describe('tag change events in timeline', () => {
 // Seeded by: ownership aspect in fixtures/data.json.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('ownership change events in timeline', () => {
+test.describe('ownership change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -758,7 +758,7 @@ test.describe('ownership change events in timeline', () => {
 //        "Added term \"{{termName}}\" to field {{field}}." (field-level)
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('glossary term change events in timeline', () => {
+test.describe('glossary term change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -812,7 +812,7 @@ test.describe('glossary term change events in timeline', () => {
 // runs. Requires two runs with different schemas to get add/remove/modify events.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('technical schema change events in timeline', () => {
+test.describe('technical schema change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -882,7 +882,7 @@ test.describe('technical schema change events in timeline', () => {
 // Seeded by: domains aspect in fixtures/data.json.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('domain change events in timeline', () => {
+test.describe('domain change events in timeline', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -933,7 +933,7 @@ test.describe('domain change events in timeline', () => {
 // Verifies each filter pill hides/shows the right event types.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('Types filter per category', () => {
+test.describe('Types filter per category', { tag: [Requires.DockerFreeInvestigation] }, () => {
   async function openSidebar(page: Page) {
     await gotoDataset(page, VERSIONED_URN);
     await dismissModals(page);
@@ -1006,99 +1006,111 @@ test.describe('Types filter per category', () => {
 // This is a structural invariant: only DocumentationDiff renders that button.
 // ═════════════════════════════════════════════════════════════════════════════
 
-test.describe('"show diff" is only present on Documentation events', () => {
+test.describe(
+  '"show diff" is only present on Documentation events',
+  { tag: [Requires.DockerFreeInvestigation] },
+  () => {
+    test(
+      'tag, ownership, schema, and domain events never render a "show diff" link',
+      { tag: [DomainTag.Catalog] },
+      async ({ page }) => {
+        await gotoDataset(page, VERSIONED_URN);
+        await dismissModals(page);
+        await versionPillLocator(page).hover();
+        await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+        await clockButtonLocator(page).click();
+        const sidebar = historySidebarLocator(page);
+        await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+        await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+
+        // Verify no tag, ownership, schema, or domain event rows contain "show diff"
+        const allRows = sidebar.getByTestId('change-event-row');
+        await expect(allRows.filter({ hasText: /Added tag ".*"|Removed tag ".*"/ }).getByText('show diff')).toHaveCount(
+          0,
+        );
+        await expect(
+          allRows.filter({ hasText: /Added owner ".*"|Removed owner ".*"/ }).getByText('show diff'),
+        ).toHaveCount(0);
+        await expect(
+          allRows.filter({ hasText: /Added column |Removed column |Modified column / }).getByText('show diff'),
+        ).toHaveCount(0);
+        await expect(
+          allRows.filter({ hasText: /Added to domain ".*"|Removed from domain ".*"/ }).getByText('show diff'),
+        ).toHaveCount(0);
+      },
+    );
+  },
+);
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Group 17: Edge cases
+// ═════════════════════════════════════════════════════════════════════════════
+test.describe('edge cases', () => {
   test(
-    'tag, ownership, schema, and domain events never render a "show diff" link',
-    { tag: [DomainTag.Catalog] },
+    'sidebar footer shows a status message',
+    { tag: [DomainTag.Catalog, Requires.DockerFreeInvestigation] },
     async ({ page }) => {
       await gotoDataset(page, VERSIONED_URN);
       await dismissModals(page);
       await versionPillLocator(page).hover();
       await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
       await clockButtonLocator(page).click();
+
       const sidebar = historySidebarLocator(page);
       await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
       await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-      // Verify no tag, ownership, schema, or domain event rows contain "show diff"
-      const allRows = sidebar.getByTestId('change-event-row');
-      await expect(allRows.filter({ hasText: /Added tag ".*"|Removed tag ".*"/ }).getByText('show diff')).toHaveCount(
-        0,
-      );
-      await expect(
-        allRows.filter({ hasText: /Added owner ".*"|Removed owner ".*"/ }).getByText('show diff'),
-      ).toHaveCount(0);
-      await expect(
-        allRows.filter({ hasText: /Added column |Removed column |Modified column / }).getByText('show diff'),
-      ).toHaveCount(0);
-      await expect(
-        allRows.filter({ hasText: /Added to domain ".*"|Removed from domain ".*"/ }).getByText('show diff'),
-      ).toHaveCount(0);
+      // Footer should show one of: "Complete change history", a truncation notice,
+      // or a skipped-versions notice — all are valid.
+      const footerTexts = [
+        'Complete change history',
+        'Showing the most recent changes',
+        'sibling version',
+        'Unable to load',
+      ];
+      let found = false;
+      for (const text of footerTexts) {
+        if ((await sidebar.getByText(text).count()) > 0) {
+          found = true;
+          break;
+        }
+      }
+      expect(found, 'Expected a footer status message in the history sidebar').toBe(true);
     },
   );
-});
 
-// ═════════════════════════════════════════════════════════════════════════════
-// Group 17: Edge cases
-// ═════════════════════════════════════════════════════════════════════════════
-test.describe('edge cases', () => {
-  test('sidebar footer shows a status message', { tag: [DomainTag.Catalog] }, async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
+  test(
+    'sidebar search clears and restores entries',
+    { tag: [DomainTag.Catalog, Requires.DockerFreeInvestigation] },
+    async ({ page }) => {
+      await gotoDataset(page, VERSIONED_URN);
+      await dismissModals(page);
+      await versionPillLocator(page).hover();
+      await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+      await clockButtonLocator(page).click();
 
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+      const sidebar = historySidebarLocator(page);
+      await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    // Footer should show one of: "Complete change history", a truncation notice,
-    // or a skipped-versions notice — all are valid.
-    const footerTexts = [
-      'Complete change history',
-      'Showing the most recent changes',
-      'sibling version',
-      'Unable to load',
-    ];
-    let found = false;
-    for (const text of footerTexts) {
-      if ((await sidebar.getByText(text).count()) > 0) {
-        found = true;
-        break;
+      const searchInput = sidebar.getByPlaceholder('Search changes...');
+      await expect(searchInput).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+
+      const rows = sidebar.getByTestId('change-event-row');
+      const initialCount = await rows.count();
+      if (initialCount === 0) {
+        test.skip(true, 'No change events to filter');
+        return;
       }
-    }
-    expect(found, 'Expected a footer status message in the history sidebar').toBe(true);
-  });
 
-  test('sidebar search clears and restores entries', { tag: [DomainTag.Catalog] }, async ({ page }) => {
-    await gotoDataset(page, VERSIONED_URN);
-    await dismissModals(page);
-    await versionPillLocator(page).hover();
-    await expect(versionPopoverLocator(page)).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-    await clockButtonLocator(page).click();
+      // A term no change event contains empties the list, which proves the search filters it.
+      await searchInput.fill('zz-no-change-matches-this');
+      await expect(rows).toHaveCount(0);
 
-    const sidebar = historySidebarLocator(page);
-    await expect(sidebar).toBeVisible({ timeout: TIMEOUTS.LONG });
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
-
-    const searchInput = sidebar.getByPlaceholder('Search changes...');
-    await expect(searchInput).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
-
-    const rows = sidebar.getByTestId('change-event-row');
-    const initialCount = await rows.count();
-    if (initialCount === 0) {
-      test.skip(true, 'No change events to filter');
-      return;
-    }
-
-    // A term no change event contains empties the list, which proves the search filters it.
-    await searchInput.fill('zz-no-change-matches-this');
-    await expect(rows).toHaveCount(0);
-
-    await searchInput.clear();
-    await expect(rows).toHaveCount(initialCount);
-  });
+      await searchInput.clear();
+      await expect(rows).toHaveCount(initialCount);
+    },
+  );
 
   test('sidebar handles entities with minimal history gracefully', { tag: [DomainTag.Catalog] }, async ({ page }) => {
     // Navigate to the versioned entity but look at a version that might have minimal history

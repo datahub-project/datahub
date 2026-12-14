@@ -55,6 +55,7 @@
     "executions.summaryRunning": "資料擷取執行中...",
     "executions.summarySucceededWithWarnings": "資料擷取已完成，但出現部分警告。",
     "executions.summarySuccess": "資料擷取已完成，沒有錯誤或警告。",
+    "executions.summaryTimedOut": "資料擷取未在時間限制內完成。",
     "executions.summaryUnknown": "無法辨識資料擷取狀態。",
     "executions.viewMore": "檢視更多",
     "filters.allStatuses": "所有狀態",
@@ -123,6 +124,8 @@
     "source.createError": "無法建立資料擷取來源！",
     "source.createErrorInterpolated": "無法建立資料擷取來源：\n {{error}}",
     "source.createSuccess": "已成功建立資料擷取來源！",
+    "source.emptyLastRunFilterSubtitle": "升級前執行過的來源可能需要幾分鐘才會顯示，因為其上次執行正在建立索引。",
+    "source.emptyLastRunFilterTitle": "沒有上次執行處於此狀態的來源",
     "source.emptySearchSubtitle": "請改用至少 3 個字元的其他搜尋條件...",
     "source.emptySearchTitle": "沒有搜尋結果！",
     "source.emptyTitle": "尚無任何{{sourceType}}！",
@@ -161,5 +164,6 @@
     "status.succeeded": "成功",
     "status.succeededWithWarnings": "成功（含警告）",
     "status.success": "成功",
+    "status.timedOut": "逾時",
     "status.upForRetry": "待重試"
 }

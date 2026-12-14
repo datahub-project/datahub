@@ -26,8 +26,11 @@ from datahub.sdk._shared import (
     TagsInputType,
     TermsInputType,
     make_time_stamp,
+    merge_ml_jobs,
     parse_time_stamp,
+    replace_ml_jobs,
 )
+from datahub.sdk._utils import edges_without
 from datahub.sdk.entity import Entity, ExtraAspectsType
 
 
@@ -185,56 +188,66 @@ class MLModelGroup(
 
     @property
     def training_jobs(self) -> Optional[List[str]]:
-        return self._ensure_model_group_props().trainingJobs
+        props = self._ensure_model_group_props()
+        return merge_ml_jobs(props.trainingJobs, props.trainingJobEdges)
 
     def set_training_jobs(
         self, training_jobs: Sequence[Union[str, DataProcessInstanceUrn]]
     ) -> None:
-        self._ensure_model_group_props().trainingJobs = [
-            str(job) for job in training_jobs
-        ]
+        props = self._ensure_model_group_props()
+        props.trainingJobs, props.trainingJobEdges = replace_ml_jobs(
+            [str(job) for job in training_jobs], props.trainingJobEdges
+        )
 
     def add_training_job(
         self, training_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(training_job)
+        if job in (self.training_jobs or []):
+            return
         props = self._ensure_model_group_props()
         if props.trainingJobs is None:
             props.trainingJobs = []
-        props.trainingJobs.append(str(training_job))
+        props.trainingJobs.append(job)
 
     def remove_training_job(
         self, training_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(training_job)
         props = self._ensure_model_group_props()
         if props.trainingJobs is not None:
-            props.trainingJobs = [
-                job for job in props.trainingJobs if job != str(training_job)
-            ]
+            props.trainingJobs = [urn for urn in props.trainingJobs if urn != job]
+        props.trainingJobEdges = edges_without(props.trainingJobEdges, [job])
 
     @property
     def downstream_jobs(self) -> Optional[List[str]]:
-        return self._ensure_model_group_props().downstreamJobs
+        props = self._ensure_model_group_props()
+        return merge_ml_jobs(props.downstreamJobs, props.downstreamJobEdges)
 
     def set_downstream_jobs(
         self, downstream_jobs: Sequence[Union[str, DataProcessInstanceUrn]]
     ) -> None:
-        self._ensure_model_group_props().downstreamJobs = [
-            str(job) for job in downstream_jobs
-        ]
+        props = self._ensure_model_group_props()
+        props.downstreamJobs, props.downstreamJobEdges = replace_ml_jobs(
+            [str(job) for job in downstream_jobs], props.downstreamJobEdges
+        )
 
     def add_downstream_job(
         self, downstream_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(downstream_job)
+        if job in (self.downstream_jobs or []):
+            return
         props = self._ensure_model_group_props()
         if props.downstreamJobs is None:
             props.downstreamJobs = []
-        props.downstreamJobs.append(str(downstream_job))
+        props.downstreamJobs.append(job)
 
     def remove_downstream_job(
         self, downstream_job: Union[str, DataProcessInstanceUrn]
     ) -> None:
+        job = str(downstream_job)
         props = self._ensure_model_group_props()
         if props.downstreamJobs is not None:
-            props.downstreamJobs = [
-                job for job in props.downstreamJobs if job != str(downstream_job)
-            ]
+            props.downstreamJobs = [urn for urn in props.downstreamJobs if urn != job]
+        props.downstreamJobEdges = edges_without(props.downstreamJobEdges, [job])

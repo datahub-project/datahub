@@ -16,6 +16,7 @@ extend type DataFlow implements HasSubTypes
 extend type DataJob implements HasSubTypes
 extend type DataProcessInstance implements HasSubTypes
 extend type Dataset implements HasSubTypes
+extend type GenericEntity implements HasSubTypes
 extend type Metric implements HasSubTypes
 extend type Notebook implements HasSubTypes
 extend type Repository implements HasSubTypes

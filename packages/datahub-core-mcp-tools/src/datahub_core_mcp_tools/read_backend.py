@@ -44,7 +44,7 @@ class ReadBackend(Protocol):
         ...
 
     def document_contents(self, urns: list[str]) -> list[JsonObject | None]:
-        """Each document's urn, subType, title and body (``document_content.gql``);
+        """Each document's urn, subType, OKF metadata, title and body (``document_content.gql``);
         None for one that is deleted or not viewable. URNs GMS does not know may be
         left out."""
         ...
@@ -98,12 +98,6 @@ class ReadBackend(Protocol):
         """The dataset's ``usageStats`` over ``time_range`` (a GraphQL TimeRange)
         as ``dataset_usage.gql`` selects them, under ``usageStats``; None when GMS
         returns no dataset."""
-        ...
-
-    def dataset_assertions(self, variables: JsonObject) -> JsonObject | None:
-        """``searchAcrossEntities`` over assertions for the variables of
-        ``SearchDatasetAssertions`` (``dataset_assertions.gql``): a page of
-        assertions with their definitions and latest completed runs."""
         ...
 
     def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
@@ -410,17 +404,6 @@ class GraphQLReadBackend:
                 variables={"urn": urn, "timeRange": time_range},
                 operation_name="getDatasetUsageHistory",
             )["dataset"],
-        )
-
-    def dataset_assertions(self, variables: JsonObject) -> JsonObject | None:
-        return cast(
-            JsonObject | None,
-            graphql_helpers.execute_graphql(
-                self.graph,
-                query=graphql_helpers.load_gql_document("dataset_assertions.gql"),
-                variables=variables,
-                operation_name="SearchDatasetAssertions",
-            ).get("searchAcrossEntities"),
         )
 
     def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:

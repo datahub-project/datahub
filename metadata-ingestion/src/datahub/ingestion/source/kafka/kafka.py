@@ -1414,7 +1414,8 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             if mirror_lineage is not None:
                 extra_aspects.append(mirror_lineage)
 
-        if self.source_config.external_url_base:
+        # Schema subjects are not topics, so they have no page under external_url_base.
+        if not is_subject and self.source_config.external_url_base:
             base_url = self.source_config.external_url_base.rstrip("/")
             external_url = f"{base_url}/{dataset_name}"
 

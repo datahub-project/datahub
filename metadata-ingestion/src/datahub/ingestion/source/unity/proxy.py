@@ -18,6 +18,7 @@ from typing import (
     Optional,
     Sequence,
     Set,
+    Tuple,
     Union,
     cast,
 )
@@ -44,6 +45,7 @@ from databricks.sdk.service.iam import ServicePrincipal as DatabricksServicePrin
 from databricks.sdk.service.ml import (
     ExperimentsAPI,
 )
+from databricks.sdk.service.pipelines import PipelineStateInfo
 from databricks.sdk.service.sql import (
     QueryFilter,
     QueryInfo,
@@ -1838,20 +1840,55 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self._report_sql_query_failure(e, query, params)
             return []
 
-    def _execute_sql_query_streaming(
-        self,
-        query: str,
-        params: Sequence[Any] = (),
-        batch_size: int = 10000,
-    ) -> Generator[Row, None, None]:
-        """Execute a SQL query and yield rows in batches.
+    def list_pipelines(self) -> List[PipelineStateInfo]:
+        return list(self._workspace_client.pipelines.list_pipelines())
 
-        The connection stays open for the lifetime of iteration — bounded memory in
-        exchange for a longer-held connection. Callers must fully consume or close the
-        generator to release the connection.
-        On failure, reports a warning, increments num_usage_query_fetch_failures, and
-        yields nothing (does not raise). Consumer errors propagate cleanly because yield
-        is never inside a try/except.
+    def get_pipeline_target(self, pipeline_id: str) -> Optional[Tuple[str, str]]:
+        # Expectation events report each dataset by its short name; resolve it to a
+        # UC dataset by prefixing the pipeline's target catalog and schema. Returns
+        # None when the pipeline has no UC target (e.g. legacy HMS publishing), so
+        # the caller can skip it rather than emit an unattached assertion.
+        spec = self._workspace_client.pipelines.get(pipeline_id).spec
+        if spec is None:
+            return None
+        catalog = spec.catalog
+        schema = spec.schema or spec.target
+        if not catalog or not schema:
+            return None
+        return catalog, schema
+
+    def get_pipeline_events(self, pipeline_id: str) -> Iterable[Dict[str, object]]:
+        # Uses the raw REST endpoint rather than pipelines.list_pipeline_events()
+        # because the typed SDK model drops the `details` payload that carries the
+        # data-quality expectation metrics. Events come back newest-first and are
+        # yielded lazily so the caller can stop paging once events fall before its
+        # start_time window instead of draining the whole log — this bounds REST
+        # calls on continuous pipelines while never truncating with a fixed page cap.
+        page_token: Optional[str] = None
+        while True:
+            query: Dict[str, object] = {"max_results": 250}
+            if page_token:
+                query["page_token"] = page_token
+            resp = self._workspace_client.api_client.do(
+                "GET", f"/api/2.0/pipelines/{pipeline_id}/events", query=query
+            )
+            assert isinstance(resp, dict)
+            events = resp.get("events") or []
+            assert isinstance(events, list)
+            yield from (event for event in events if isinstance(event, dict))
+            next_token = resp.get("next_page_token")
+            if not isinstance(next_token, str) or not next_token:
+                break
+            page_token = next_token
+
+    def stream_sql_query_or_raise(
+        self, query: str, params: Sequence[Any] = (), batch_size: int = 10000
+    ) -> Generator[Row, None, None]:
+        """Execute a SQL query and yield rows in batches, raising on failure.
+
+        A caller can tell a query error (missing grant, wrong table) apart from an
+        empty result. The connection stays open for the lifetime of iteration, so
+        callers must fully consume or close the generator to release it.
         """
         logger.debug(f"Executing SQL query (streaming) with {len(params)} parameters")
         if logger.isEnabledFor(logging.DEBUG):
@@ -1863,35 +1900,40 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return
 
         sql_connection_params = get_sql_connection_params(self._workspace_client)
-
-        try:
-            connection = connect(**sql_connection_params)
-        except Exception as e:
-            self._report_sql_query_failure(
-                e, query, params, count_as_fetch_failure=True
-            )
-            return
-        with closing(connection):
-            try:
-                cursor = connection.cursor()
+        with closing(connect(**sql_connection_params)) as connection:
+            with closing(connection.cursor()) as cursor:
                 cursor.execute(query, list(params))
-            except Exception as e:
-                self._report_sql_query_failure(
-                    e, query, params, count_as_fetch_failure=True
-                )
-                return
-            with closing(cursor):
                 while True:
-                    try:
-                        batch = cursor.fetchmany(batch_size)
-                    except Exception as e:
-                        self._report_sql_query_failure(
-                            e, query, params, count_as_fetch_failure=True
-                        )
-                        return
+                    batch = cursor.fetchmany(batch_size)
                     if not batch:
                         break
-                    yield from batch  # OUTSIDE any try/except — consumer errors propagate cleanly
+                    yield from batch
+
+    def _execute_sql_query_streaming(
+        self,
+        query: str,
+        params: Sequence[Any] = (),
+        batch_size: int = 10000,
+    ) -> Generator[Row, None, None]:
+        """Execute a SQL query and yield rows in batches.
+
+        Same as stream_sql_query_or_raise, except that on failure it reports a warning,
+        increments num_usage_query_fetch_failures, and stops (does not raise). Consumer
+        errors propagate cleanly because yield is never inside a try/except.
+        """
+        rows = self.stream_sql_query_or_raise(query, params, batch_size)
+        with closing(rows):
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration:
+                    return
+                except Exception as e:
+                    self._report_sql_query_failure(
+                        e, query, params, count_as_fetch_failure=True
+                    )
+                    return
+                yield row  # OUTSIDE any try/except — consumer errors propagate cleanly
 
     @cached(cachetools.FIFOCache(maxsize=_MAX_CONCURRENT_CATALOGS))
     def get_schema_tags(self, catalog: str) -> Dict[str, List[UnityCatalogTag]]:

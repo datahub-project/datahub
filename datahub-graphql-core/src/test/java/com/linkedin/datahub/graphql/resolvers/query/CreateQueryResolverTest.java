@@ -12,7 +12,6 @@ import com.datahub.authentication.Authentication;
 import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.EntitySpec;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableMap;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -23,14 +22,11 @@ import com.linkedin.datahub.graphql.generated.CreateQuerySubjectInput;
 import com.linkedin.datahub.graphql.generated.QueryEntity;
 import com.linkedin.datahub.graphql.generated.QueryLanguage;
 import com.linkedin.datahub.graphql.generated.QueryStatementInput;
-import com.linkedin.entity.Aspect;
-import com.linkedin.entity.AspectType;
-import com.linkedin.entity.EntityResponse;
-import com.linkedin.entity.EnvelopedAspect;
-import com.linkedin.entity.EnvelopedAspectMap;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.authorization.PoliciesConfig;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.QueryService;
 import com.linkedin.query.QueryProperties;
 import com.linkedin.query.QuerySource;
@@ -103,6 +99,69 @@ public class CreateQueryResolverTest {
                             TEST_INPUT.getProperties().getStatement().getLanguage().toString()))),
             Mockito.eq(ImmutableList.of(new QuerySubject().setEntity(TEST_DATASET_URN))),
             Mockito.anyLong());
+  }
+
+  @Test
+  public void testCommittedCreateWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    QueryService mockService = initMockService();
+    Mockito.when(mockService.getQueryEntityResponse(any(), Mockito.eq(TEST_QUERY_URN)))
+        .thenReturn(null);
+    CreateQueryResolver resolver = new CreateQueryResolver(mockService);
+    QueryContext mockContext = getMockQueryContext(true);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
+  }
+
+  @Test
+  public void testResponseUsesTheWrittenAspectsOverAStaleReadBack() throws Exception {
+    QueryService mockService = initMockService();
+    Mockito.when(
+            mockService.createQuery(any(), any(), any(), any(), any(), any(), Mockito.anyLong()))
+        .thenReturn(
+            ReadAfterWriteTestUtils.written(
+                TEST_QUERY_URN,
+                Map.of(
+                    Constants.QUERY_PROPERTIES_ASPECT_NAME,
+                    queryProperties("written name"),
+                    Constants.QUERY_SUBJECTS_ASPECT_NAME,
+                    querySubjects())));
+    CreateQueryResolver resolver = new CreateQueryResolver(mockService);
+    QueryContext mockContext = getMockQueryContext(true);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    QueryEntity query = resolver.get(mockEnv).get();
+
+    assertEquals(query.getProperties().getName(), "written name");
+    Mockito.verify(mockService, Mockito.never()).getQueryEntityResponse(any(), any());
+  }
+
+  @Test
+  public void testReadBackWithoutSubjectsFailsAsSavedButUnreadable() throws Exception {
+    QueryService mockService = initMockService();
+    Mockito.when(
+            mockService.createQuery(any(), any(), any(), any(), any(), any(), Mockito.anyLong()))
+        .thenReturn(
+            ReadAfterWriteTestUtils.written(
+                TEST_QUERY_URN,
+                Map.of(
+                    Constants.QUERY_PROPERTIES_ASPECT_NAME,
+                    queryProperties(TEST_INPUT.getProperties().getName()))));
+    Mockito.when(mockService.getQueryEntityResponse(any(), Mockito.eq(TEST_QUERY_URN)))
+        .thenReturn(ReadAfterWriteTestUtils.response(TEST_QUERY_URN, Map.of()));
+    CreateQueryResolver resolver = new CreateQueryResolver(mockService);
+    QueryContext mockContext = getMockQueryContext(true);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   @Test
@@ -184,49 +243,40 @@ public class CreateQueryResolverTest {
                                     .toString()))),
                 Mockito.eq(ImmutableList.of(new QuerySubject().setEntity(TEST_DATASET_URN))),
                 Mockito.anyLong()))
-        .thenReturn(TEST_QUERY_URN);
-
-    final QueryProperties queryProperties =
-        new QueryProperties()
-            .setName(TEST_INPUT.getProperties().getName())
-            .setDescription(TEST_INPUT.getProperties().getDescription())
-            .setCreated(new AuditStamp().setTime(0L).setActor(TEST_ACTOR_URN))
-            .setLastModified(new AuditStamp().setTime(0L).setActor(TEST_ACTOR_URN))
-            .setSource(QuerySource.MANUAL)
-            .setStatement(
-                new QueryStatement()
-                    .setValue(TEST_INPUT.getProperties().getStatement().getValue())
-                    .setLanguage(
-                        com.linkedin.query.QueryLanguage.valueOf(
-                            TEST_INPUT.getProperties().getStatement().getLanguage().toString())));
-
-    final QuerySubjects querySubjects =
-        new QuerySubjects()
-            .setSubjects(
-                new QuerySubjectArray(
-                    ImmutableList.of(new QuerySubject().setEntity(TEST_DATASET_URN))));
+        .thenReturn(WrittenEntity.withoutAspects(TEST_QUERY_URN));
 
     Mockito.when(service.getQueryEntityResponse(any(), Mockito.eq(TEST_QUERY_URN)))
         .thenReturn(
-            new EntityResponse()
-                .setUrn(TEST_QUERY_URN)
-                .setEntityName(Constants.QUERY_ENTITY_NAME)
-                .setAspects(
-                    new EnvelopedAspectMap(
-                        ImmutableMap.of(
-                            Constants.QUERY_PROPERTIES_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setName(Constants.QUERY_PROPERTIES_ASPECT_NAME)
-                                .setVersion(0L)
-                                .setType(AspectType.VERSIONED)
-                                .setValue(new Aspect(queryProperties.data())),
-                            Constants.QUERY_SUBJECTS_ASPECT_NAME,
-                            new EnvelopedAspect()
-                                .setName(Constants.QUERY_SUBJECTS_ASPECT_NAME)
-                                .setVersion(0L)
-                                .setType(AspectType.VERSIONED)
-                                .setValue(new Aspect(querySubjects.data()))))));
+            ReadAfterWriteTestUtils.response(
+                TEST_QUERY_URN,
+                Map.of(
+                    Constants.QUERY_PROPERTIES_ASPECT_NAME,
+                    queryProperties(TEST_INPUT.getProperties().getName()),
+                    Constants.QUERY_SUBJECTS_ASPECT_NAME,
+                    querySubjects())));
     return service;
+  }
+
+  private static QueryProperties queryProperties(String name) {
+    return new QueryProperties()
+        .setName(name)
+        .setDescription(TEST_INPUT.getProperties().getDescription())
+        .setCreated(new AuditStamp().setTime(0L).setActor(TEST_ACTOR_URN))
+        .setLastModified(new AuditStamp().setTime(0L).setActor(TEST_ACTOR_URN))
+        .setSource(QuerySource.MANUAL)
+        .setStatement(
+            new QueryStatement()
+                .setValue(TEST_INPUT.getProperties().getStatement().getValue())
+                .setLanguage(
+                    com.linkedin.query.QueryLanguage.valueOf(
+                        TEST_INPUT.getProperties().getStatement().getLanguage().toString())));
+  }
+
+  private static QuerySubjects querySubjects() {
+    return new QuerySubjects()
+        .setSubjects(
+            new QuerySubjectArray(
+                ImmutableList.of(new QuerySubject().setEntity(TEST_DATASET_URN))));
   }
 
   private QueryContext getMockQueryContext(boolean allowEditEntityQueries) {

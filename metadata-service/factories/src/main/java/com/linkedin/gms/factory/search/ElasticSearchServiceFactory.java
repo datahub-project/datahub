@@ -139,7 +139,8 @@ public class ElasticSearchServiceFactory {
             elasticSearchConfiguration.getEntityIndex(), embeddingProviderProvider::getIfAvailable);
     return new ESSearchDAO(
         elasticSearchConfiguration.getSearch().isPointInTimeCreationEnabled(),
-        elasticSearchConfiguration,
+        searchV3ReadConfiguration(
+            elasticSearchConfiguration, searchClusterRegistry.configFor(SearchComponent.SEARCH_V3)),
         customSearchConfiguration,
         queryFilterRewriteChain,
         false,
@@ -151,6 +152,29 @@ public class ElasticSearchServiceFactory {
             () -> searchClusterRegistry.clientFor(SearchComponent.SEARCH_V3),
             queryEmbedding),
         queryEmbedding);
+  }
+
+  /**
+   * The configuration the search and browse DAOs read with: the shared one, with the V3 block of
+   * the cluster that serves Search V3. That cluster can name its own analyzer file ({@code
+   * elasticsearch.clusters.<name>.index.analyzerConfig}) and builds its V3 indices with it, so the
+   * matched-field scan has to drop the words those analyzers drop. The read hold sets the flags on
+   * that block as well, so only the files differ from the shared block.
+   */
+  @Nonnull
+  static ElasticSearchConfiguration searchV3ReadConfiguration(
+      @Nonnull final ElasticSearchConfiguration shared,
+      @Nonnull final ElasticSearchConfiguration searchV3Cluster) {
+    final EntityIndexConfiguration entityIndex = shared.getEntityIndex();
+    final EntityIndexConfiguration clusterEntityIndex = searchV3Cluster.getEntityIndex();
+    if (entityIndex == null
+        || clusterEntityIndex == null
+        || clusterEntityIndex.getV3() == entityIndex.getV3()) {
+      return shared;
+    }
+    return shared.toBuilder()
+        .entityIndex(entityIndex.toBuilder().v3(clusterEntityIndex.getV3()).build())
+        .build();
   }
 
   /**
@@ -413,7 +437,9 @@ public class ElasticSearchServiceFactory {
         searchClusterRegistry.entityIndexBuilderResolver(components.getIndexConvention()),
         esSearchDAO,
         new ESBrowseDAO(
-            elasticSearchConfiguration,
+            searchV3ReadConfiguration(
+                elasticSearchConfiguration,
+                searchClusterRegistry.configFor(SearchComponent.SEARCH_V3)),
             customSearchConfiguration,
             queryFilterRewriteChain,
             configurationProvider.getSearchService()),

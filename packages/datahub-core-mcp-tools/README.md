@@ -1,7 +1,10 @@
 # datahub-core-mcp-tools
 
 DataHub's [Model Context Protocol](https://modelcontextprotocol.io) tools. The `datahub-ai-service`
-service serves them over HTTP at `/mcp`, and DataHub Cloud builds the same source.
+service serves them over HTTP at `/mcp`.
+
+This package currently targets OSS DataHub only: DataHub Cloud does not build it. A selection gated
+with `#[since oss=...]` and no `cloud=` side is never sent to a Cloud server.
 
 A host creates a FastMCP instance, owns transport and authentication, and registers the tools
 on it:

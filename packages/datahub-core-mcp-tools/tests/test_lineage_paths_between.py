@@ -854,9 +854,6 @@ class FakeBackend:
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
 
-    def dataset_assertions(self, variables: dict) -> dict | None:
-        return None
-
     def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
 
@@ -1025,6 +1022,8 @@ def test_the_search_asks_for_every_degree_and_claims_no_hop_bound() -> None:
     assert degrees == [["1", "2", "3+"]]
     assert result["metadata"]["noPath"]["searchComplete"] is True
     assert "hops" not in result["metadata"]["noPath"]["reason"]
+    # Both ends are named by URN, so the caller's View does not hide either.
+    assert backend.sent[0]["viewUrn"] is None
 
 
 def test_a_name_that_is_one_datasets_full_name_is_resolved() -> None:

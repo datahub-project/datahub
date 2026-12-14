@@ -101,7 +101,14 @@ def urns_outside(
             raise ViewCheckError(
                 f"Could not check which entities the View {view_urn} includes: {e}"
             ) from e
-        inside.update(_result_urns(response.get("searchResults")))
+        rows = response.get("searchResults")
+        # Read as no matches, a malformed response would drop every entity unsaid.
+        if not isinstance(rows, list):
+            raise ViewCheckError(
+                f"Could not check which entities the View {view_urn} includes: "
+                "the search returned no result list."
+            )
+        inside.update(_result_urns(rows))
     return frozenset(candidates) - inside
 
 
@@ -125,9 +132,9 @@ def _supports_hidden_lifecycle_stages() -> bool:
     return info.parsed_version >= _HIDDEN_STAGES_MIN_VERSION
 
 
-def _result_urns(rows: JsonValue) -> list[str]:
+def _result_urns(rows: list[JsonValue]) -> list[str]:
     urns: list[str] = []
-    for row in rows if isinstance(rows, list) else []:
+    for row in rows:
         entity = row.get("entity") if isinstance(row, dict) else None
         urn = entity.get("urn") if isinstance(entity, dict) else None
         if isinstance(urn, str):

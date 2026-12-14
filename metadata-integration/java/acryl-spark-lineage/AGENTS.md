@@ -119,6 +119,9 @@ Tracked via patch files in `patches/datahub-customizations/v1.55.0/`:
    "Shading vs. reflection by class name" below. Upstream's Databricks `kafkashaded.` alias is
    derived from that runtime value, so it is not a single literal either. Guarded by
    `ShadedReflectionClassNameTest` and `KafkaStreamingLineageTest` (`sparkSmoke4Test`)
+5. **`JdbcUrlSanitizer.patch`** (`openlineage-java`): upstream's JDBC fallback left passwords
+   holding `?`, `#`, `;` or `@` in the namespace; ours keeps `host[:port]` or the scheme.
+   Guarded by `JdbcUrlSanitizerTest`
 
 Each guard test above fails when our copy is deleted and upstream's ships instead (checked for
 the 1.55 upgrade). Repeat that check on an upgrade: delete one shadowed file, run `test`,
@@ -370,20 +373,6 @@ source set and runs against the real shaded `shadowJar_2_13` jar (where our bund
 relocated under `io.acryl.shaded`, avoiding clashes with Spark 4's own antlr/jackson). It forces
 `antlr4-runtime` to 4.13.x for Spark 4's `SqlBaseLexer` (the repo otherwise pins 4.9.3) and is
 excluded from dependency locking (its Spark 4 deps are test-only, not part of the shipped artifact).
-
-### Understanding Patch Files
-
-Patch files show exactly what DataHub customized:
-
-```bash
-# View a specific customization for v1.55.0
-cat patches/datahub-customizations/v1.55.0/Vendors.patch
-
-# Example output shows:
-# - Lines removed from upstream (-)
-# - Lines added by DataHub (+)
-# - Context around changes
-```
 
 ### Adding New Customizations
 

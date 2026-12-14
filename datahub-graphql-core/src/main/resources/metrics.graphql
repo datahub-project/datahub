@@ -533,7 +533,7 @@ enum Dialect {
 }
 
 """
-AI/LLM context attached to a Metric, SemanticModel, SchemaFieldEntity, or
+AI/LLM context attached to a Dataset, Metric, SemanticModel, SchemaFieldEntity, or
 SemanticModelRelationship to improve natural-language understanding and query generation.
 """
 type AiContext {
@@ -541,6 +541,11 @@ type AiContext {
   instructions: String
   examples: [String!]
   customInstructions: String
+  """
+  Who stated this context and when, for example a data contract. Null for context
+  written without attribution.
+  """
+  attribution: MetadataAttribution
 }
 
 extend type Dataset {
@@ -550,6 +555,11 @@ extend type Dataset {
   """
   semanticModelProperties: SemanticModelProperties
     @aspectMapping(aspects: ["semanticModelProperties"])
+
+  """
+  AI-specific context for improved disambiguation, retrieval, and generation.
+  """
+  aiContext: AiContext @aspectMapping(aspects: ["aiContext"])
 }
 
 extend type SchemaFieldEntity {
