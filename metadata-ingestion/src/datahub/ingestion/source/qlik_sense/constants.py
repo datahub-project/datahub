@@ -36,6 +36,7 @@ APP_PARTLY_READ_TITLE: Final = "Unable to fully read Qlik app"
 
 APPS_READ_WITHOUT_DATA_TITLE: Final = "Qlik apps read without their data"
 ENGINE_REFUSED_CONNECTIONS_TITLE: Final = "Qlik Engine refused connections"
+ENGINE_SESSIONS_REOPENED_TITLE: Final = "Qlik Engine sessions reopened"
 COLUMN_LINEAGE_READ_FAILED_TITLE: Final = "Unable to read Qlik column lineage"
 UNSEEN_SPACES_TITLE: Final = "Qlik spaces the API key can't see"
 INCLUDE_READ_FAILED_TITLE: Final = "Unable to read included Qlik scripts"

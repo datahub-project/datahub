@@ -125,6 +125,8 @@ class QlikBaseAPI(ABC):
         self.opened_without_data: List[str] = []
         # Scripts apps include that could not be read, as path and reason.
         self.include_read_failures: List[str] = []
+        # Engine sessions reopened mid-read after the Engine closed them.
+        self.engine_reconnects: List[str] = []
         # Set where app reads wait for an Engine that refuses connections.
         self.engine_refusals: Optional[RefusedConnectionBudget] = None
 
@@ -252,8 +254,12 @@ class QlikBaseAPI(ABC):
         app.read_fallbacks = errors.fallbacks
         return app
 
-    @staticmethod
-    def _close_engine(websocket_connection: WebsocketConnection, app_id: str) -> None:
+    def _close_engine(
+        self, websocket_connection: WebsocketConnection, app_id: str
+    ) -> None:
+        self.engine_reconnects.extend(
+            f"{app_id}: {reason}" for reason in websocket_connection.reconnect_reasons
+        )
         try:
             websocket_connection.close_websocket()
         except Exception as e:
