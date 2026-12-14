@@ -218,6 +218,16 @@ or isn't a Data Product, as it already did in the UI and GraphQL ([PR #21307](ht
 Create parents before their children. Existing products are unaffected unless their parent is changed.
 To turn the check off, set `metadataChangeProposal.validation.dataProductProperties.parent.enabled` to `false`.
 
+### Glue `downstream` storage lineage no longer claims S3 datasets ([#21520](https://github.com/datahub-project/datahub/pull/21520))
+
+With `emit_storage_lineage: true` and `glue_storage_lineage_direction: downstream`, the Glue source writes
+the lineage edge on the S3 dataset. That workunit is no longer treated as owned by the Glue recipe, so
+Glue's stale-metadata removal stops recording S3 datasets and cannot soft-delete datasets that the S3
+recipe owns when a table's Location or a path spec changes. If your Glue recipe runs in that mode with
+`stateful_ingestion.remove_stale_metadata` enabled, the first run after upgrading soft-deletes the S3
+datasets it recorded on earlier runs; the next run of the S3 recipe restores them. Run the S3 recipe
+right after that first Glue run, or disable `remove_stale_metadata` for that one run.
+
 <!--
 
 ## <version number>

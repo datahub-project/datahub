@@ -100,7 +100,9 @@ source:
 
 A Location is folded only when a path spec with `{table}` matches it; without a matching spec the raw Location is used, as before. A Location that a spec `exclude`s or `tables_filter_pattern` filters out emits no storage lineage, and `ignore_non_path_spec_path: true` also drops Locations that match no spec. Skipped tables are counted in the ingestion report. Each table folder should be covered by a single spec, as described for external stages in the [Snowflake connector docs](https://docs.datahub.com/docs/generated/ingestion/sources/snowflake). With neither `target_platform_configs.s3` nor `datalake_lineage_config` set, storage lineage URNs are unchanged.
 
-`datalake_lineage_config` is the shared data lake lineage model, but Glue only applies it to S3 table Locations: `strip_urls` has no effect, and a path spec for another storage scheme is warned about at startup and never matches. Tables whose Location is not an S3 URI emit no storage lineage and are counted in the report.
+`datalake_lineage_config` is the shared data lake lineage model, but Glue only applies it to S3 table Locations: `strip_urls` has no effect, and a path spec for another storage scheme is warned about at startup and never matches. Locations using the Hadoop `s3a://` or `s3n://` schemes match `s3://` path specs. Tables whose Location is not an S3 URI emit no storage lineage and are counted in the report.
+
+In the `downstream` direction, every Glue table that folds to the same S3 folder lands in one lineage aspect on that S3 dataset, and the S3 dataset is not recorded by Glue's stale-metadata removal, so it stays owned by the S3 recipe.
 
 Keep `convert_urns_to_lowercase` at its default of `false` in the S3 recipe. When it is `true` the S3 dataset names are lowercased and Glue has no equivalent option, so a bucket or folder with upper-case characters will not match.
 

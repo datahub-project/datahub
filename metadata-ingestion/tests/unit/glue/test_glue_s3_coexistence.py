@@ -12,12 +12,14 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
+import pydantic
 import pytest
 from moto import mock_aws
 
 import datahub.metadata.schema_classes as models
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.aws.glue import GlueSource, GlueSourceConfig
 from datahub.ingestion.source.aws.s3_util import make_s3_urn_for_lineage
 from datahub.ingestion.source.data_lake_common.config import (
@@ -61,14 +63,35 @@ def _glue_table(location: str) -> Dict[str, Any]:
     }
 
 
+def _table_and_storage_wus(
+    source: GlueSource, *tables: Dict[str, Any]
+) -> List[MetadataWorkUnit]:
+    """Everything the run emits for ``tables``: per-table workunits plus the
+    downstream storage lineage that is flushed once all tables are processed."""
+    wus = [wu for table in tables for wu in source._gen_table_wu(table)]
+    return wus + list(source._gen_downstream_storage_lineage())
+
+
+def _upstream_lineage_wus(
+    wus: List[MetadataWorkUnit],
+) -> List[MetadataWorkUnit]:
+    return [
+        wu
+        for wu in wus
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, models.UpstreamLineageClass)
+    ]
+
+
 def _upstream_lineage_mcps(
     source: GlueSource, location: str
 ) -> List[MetadataChangeProposalWrapper]:
     return [
         wu.metadata
-        for wu in source._gen_table_wu(_glue_table(location))
+        for wu in _upstream_lineage_wus(
+            _table_and_storage_wus(source, _glue_table(location))
+        )
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        and isinstance(wu.metadata.aspect, models.UpstreamLineageClass)
     ]
 
 
@@ -168,6 +191,24 @@ def test_storage_lineage_s3_target_env_without_instance() -> None:
     ) == make_s3_urn_for_lineage("s3://my-bucket/my_table", "DEV")
 
 
+def test_s3_target_env_is_upper_cased_like_the_s3_source() -> None:
+    # Every connector's `env` is upper-cased by EnvConfigMixin; the target entry
+    # must follow, or a recipe copied verbatim ("dev") builds a different URN.
+    source = _glue_source(target_platform_configs={"s3": {"env": "dev"}})
+
+    assert _storage_upstream(
+        source, "s3://my-bucket/my_table"
+    ) == make_s3_urn_for_lineage("s3://my-bucket/my_table", "DEV")
+
+
+def test_s3_target_env_rejects_unknown_values() -> None:
+    with pytest.raises(pydantic.ValidationError):
+        GlueSourceConfig(
+            aws_region="us-east-1",
+            target_platform_configs={"s3": {"env": "nope"}},
+        )
+
+
 def test_job_s3_node_applies_s3_target_instance() -> None:
     source = _glue_source(
         target_platform_configs={"s3": {"platform_instance": "lake"}},
@@ -254,6 +295,31 @@ def test_non_s3_location_is_counted_and_emits_no_storage_lineage() -> None:
     ]
 
 
+def test_bare_s3_location_is_reported_and_does_not_abort_table() -> None:
+    source = _glue_source()
+
+    wus = _table_and_storage_wus(source, _glue_table("s3://"))
+
+    assert _upstream_lineage_wus(wus) == []
+    assert any(
+        isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, models.DatasetPropertiesClass)
+        for wu in wus
+    )
+    assert "Storage location has no object path" in [
+        w.title for w in source.report.warnings
+    ]
+
+
+def test_empty_location_is_not_counted_as_non_s3() -> None:
+    # Views carry an empty Location in their StorageDescriptor; nothing to link.
+    source = _glue_source()
+
+    assert _upstream_lineage_mcps(source, "") == []
+    assert source.report.num_storage_lineage_non_s3_location == 0
+    assert source.report.infos == []
+
+
 def test_path_spec_failure_is_reported_and_does_not_abort_table() -> None:
     # A path spec that blows up on one odd Location must not take the rest of the
     # table (or the run) down with it: the table's other aspects are still emitted.
@@ -295,6 +361,41 @@ def test_downstream_direction_uses_folded_urn() -> None:
     ]
 
 
+def test_downstream_storage_workunit_is_not_a_primary_source() -> None:
+    # The S3 dataset belongs to the S3 recipe. If Glue's stale-entity removal
+    # recorded it, a changed Location or path spec would soft-delete it.
+    source = _glue_source(glue_storage_lineage_direction="downstream")
+
+    wus = _upstream_lineage_wus(
+        _table_and_storage_wus(source, _glue_table("s3://my-bucket/my_table"))
+    )
+
+    assert len(wus) == 1
+    assert not wus[0].is_primary_source
+
+
+def test_downstream_tables_sharing_a_folder_emit_one_aspect() -> None:
+    # Two Glue tables folding to the same S3 folder must land in one UpstreamLineage
+    # aspect on the S3 URN; separate full aspects would overwrite each other.
+    source = _glue_source(
+        glue_storage_lineage_direction="downstream",
+        datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
+    )
+    table_a = {**_glue_table("s3://my-bucket/my_table/dt=2024-01-01"), "Name": "a"}
+    table_b = {**_glue_table("s3://my-bucket/my_table/dt=2024-01-02"), "Name": "b"}
+
+    wus = _upstream_lineage_wus(_table_and_storage_wus(source, table_a, table_b))
+
+    assert len(wus) == 1
+    assert wus[0].metadata.entityUrn == make_s3_urn_for_lineage(  # type: ignore[union-attr]
+        "s3://my-bucket/my_table", "PROD"
+    )
+    assert [u.dataset for u in wus[0].metadata.aspect.upstreams] == [  # type: ignore[union-attr]
+        "urn:li:dataset:(urn:li:dataPlatform:glue,my_db.a,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:glue,my_db.b,PROD)",
+    ]
+
+
 # --- Coexistence contract: Glue's upstream == the S3 source's dataset URN ----------
 
 
@@ -315,6 +416,11 @@ def test_downstream_direction_uses_folded_urn() -> None:
         # Location already at the table root.
         (
             "s3://my-bucket/my_table/",
+            "s3://my-bucket/my_table/dt=2024-01-01/part-0.parquet",
+        ),
+        # Hadoop-style schemes in the Glue Location still match an s3:// path spec.
+        (
+            "s3a://my-bucket/my_table/dt=2024-01-01",
             "s3://my-bucket/my_table/dt=2024-01-01/part-0.parquet",
         ),
     ],

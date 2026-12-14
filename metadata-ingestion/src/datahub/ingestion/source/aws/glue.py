@@ -3,11 +3,13 @@ import datetime
 import json
 import logging
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field as dataclass_field
 from functools import lru_cache
 from typing import (
     Annotated,
     Any,
+    DefaultDict,
     Dict,
     Iterable,
     Iterator,
@@ -35,6 +37,7 @@ from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.emitter import mce_builder
 from datahub.emitter.mce_builder import (
+    ALL_ENV_TYPES,
     get_sys_time,
     make_data_platform_urn,
     make_dataplatform_instance_urn,
@@ -98,6 +101,7 @@ from datahub.ingestion.source.aws.s3_util import (
     is_s3_uri,
     make_s3_urn,
     make_s3_urn_for_lineage,
+    strip_s3_prefix,
 )
 from datahub.ingestion.source.aws.tag_entities import (
     LakeFormationTagPlatformResourceId,
@@ -306,6 +310,17 @@ class TargetPlatformConfig(ConfigModel):
         default=None,
         description="Environment used by the separate ingestion of this platform. Defaults to the Glue source env.",
     )
+
+    @field_validator("env", mode="after")
+    @classmethod
+    def env_must_be_one_of(cls, v: Optional[str]) -> Optional[str]:
+        # Same normalisation as EnvConfigMixin, so "dev" matches the DEV the
+        # target platform's own connector stamps on its URNs.
+        if v is None:
+            return None
+        if v.upper() not in ALL_ENV_TYPES:
+            raise ValueError(f"env must be one of {ALL_ENV_TYPES}, found {v}")
+        return v.upper()
 
 
 @dataclass
@@ -921,6 +936,8 @@ class GlueSource(StatefulIngestionSourceBase):
         # Parses VIRTUAL_VIEW SQL definitions into view->upstream lineage. View
         # parsing is deferred to gen_metadata(), by which point every table and
         # view schema has been registered.
+        # Downstream storage lineage, keyed by S3 dataset URN -> Glue dataset URNs.
+        self._downstream_storage_edges: DefaultDict[str, Set[str]] = defaultdict(set)
         self.aggregator: Optional[SqlParsingAggregator] = None
         if self.source_config.include_view_lineage:
             self.aggregator = SqlParsingAggregator(
@@ -1565,34 +1582,46 @@ class GlueSource(StatefulIngestionSourceBase):
         the URN the S3 source emits for that folder.
         """
         try:
+            object_path = strip_s3_prefix(location).strip("/")
+            if not object_path:
+                self.report.warning(
+                    title="Storage location has no object path",
+                    message="The table's Location is a bare S3 scheme with no bucket, "
+                    "so no storage lineage was emitted for it.",
+                    context=f"{dataset_urn}: {location}",
+                )
+                return None
+            # Glue Locations may use Hadoop's s3a:// or s3n://; path specs (and the S3
+            # source) are written with s3://, and the URN drops the scheme either way.
             path = self.source_config.datalake_lineage_config.get_path(
-                location, mode=PathMode.DIRECTORY
+                f"s3://{object_path}", mode=PathMode.DIRECTORY
+            )
+            if path is None:
+                self.report.num_storage_lineage_skipped_by_path_spec += 1
+                self.report.info(
+                    title="Storage lineage skipped by path spec",
+                    message="The table's Location was excluded by a path spec, or "
+                    "matched none with ignore_non_path_spec_path set, so no storage "
+                    "lineage was emitted.",
+                    context=f"{dataset_urn}: {location}",
+                    log=False,
+                )
+                return None
+            target = self._resolve_target_platform(S3_PLATFORM)
+            return make_s3_urn_for_lineage(
+                path, target.env, platform_instance=target.platform_instance
             )
         except Exception as e:
             # One odd Location must not abort the table (the per-table loop only
             # catches KeyError) or the rest of the run.
             self.report.warning(
                 title="Failed to resolve storage location",
-                message="Could not apply datalake_lineage_config.path_specs to the "
-                "table's Location, so no storage lineage was emitted for it.",
+                message="Could not build the S3 dataset URN for the table's Location, "
+                "so no storage lineage was emitted for it.",
                 context=f"{dataset_urn}: {location}",
                 exc=e,
             )
             return None
-        if path is None:
-            self.report.num_storage_lineage_skipped_by_path_spec += 1
-            self.report.info(
-                title="Storage lineage skipped by path spec",
-                message="The table's Location was excluded by a path spec, or matched none "
-                "with ignore_non_path_spec_path set, so no storage lineage was emitted.",
-                context=f"{dataset_urn}: {location}",
-                log=False,
-            )
-            return None
-        target = self._resolve_target_platform(S3_PLATFORM)
-        return make_s3_urn_for_lineage(
-            path, target.env, platform_instance=target.platform_instance
-        )
 
     def _make_dataset_urn_for_platform(self, platform: str, dataset_name: str) -> str:
         """Build a dataset URN using target_platform_configs if available.
@@ -2240,6 +2269,26 @@ class GlueSource(StatefulIngestionSourceBase):
                 )
         return all_databases, all_tables
 
+    def _gen_downstream_storage_lineage(self) -> Iterable[MetadataWorkUnit]:
+        """Emit the UpstreamLineage aspect on each S3 dataset collected in the
+        ``downstream`` direction, one per S3 URN with every Glue table that folds to it.
+
+        The S3 dataset belongs to the S3 recipe, so the workunit is not a primary
+        source: Glue's stale-entity removal must never record (and later soft-delete)
+        it when a Location or path spec changes.
+        """
+        for storage_urn, glue_urns in sorted(self._downstream_storage_edges.items()):
+            yield MetadataChangeProposalWrapper(
+                entityUrn=storage_urn,
+                aspect=UpstreamLineageClass(
+                    upstreams=[
+                        UpstreamClass(dataset=urn, type=DatasetLineageTypeClass.COPY)
+                        for urn in sorted(glue_urns)
+                    ]
+                ),
+            ).as_workunit(is_primary_source=False)
+        self._downstream_storage_edges.clear()
+
     def get_lineage_if_enabled(
         self,
         dataset_urn: str,
@@ -2263,7 +2312,10 @@ class GlueSource(StatefulIngestionSourceBase):
                 )
             elif "Location" in dataset_properties.customProperties:
                 location = dataset_properties.customProperties["Location"]
-                if is_s3_uri(location):
+                if not location:
+                    # Views and some external tables carry an empty Location.
+                    pass
+                elif is_s3_uri(location):
                     table_storage_urn = self._make_s3_storage_urn(location, dataset_urn)
                 else:
                     self.report.num_storage_lineage_non_s3_location += 1
@@ -2295,19 +2347,11 @@ class GlueSource(StatefulIngestionSourceBase):
                         )
                     ]
                 else:
-                    # Downstream direction: the storage edge lives on the S3 dataset's own URN, so it
-                    # never collides with dataset_urn's aspect — emit it standalone.
-                    yield MetadataChangeProposalWrapper(
-                        entityUrn=table_storage_urn,
-                        aspect=UpstreamLineageClass(
-                            upstreams=[
-                                UpstreamClass(
-                                    dataset=dataset_urn,
-                                    type=DatasetLineageTypeClass.COPY,
-                                )
-                            ]
-                        ),
-                    ).as_workunit()
+                    # Downstream direction: the storage edge lives on the S3 dataset's own
+                    # URN. Several Glue tables can fold to one S3 folder, so the edges are
+                    # collected and emitted as one aspect per folder once all tables are
+                    # processed (see _gen_downstream_storage_lineage).
+                    self._downstream_storage_edges[table_storage_urn].add(dataset_urn)
 
         link_upstreams: List[UpstreamClass] = []
         link_fine_grained: List[FineGrainedLineageClass] = []
@@ -2688,6 +2732,8 @@ class GlueSource(StatefulIngestionSourceBase):
                     context=f"Table: {table_name}",
                     exc=e,
                 )
+        yield from self._gen_downstream_storage_lineage()
+
         if jobs_verdict(self.source_config).included:
             yield from self._transform_extraction()
 
