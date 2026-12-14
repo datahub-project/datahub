@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -28,19 +28,13 @@ class AzureAnalysisServicesReport(StaleEntityRemovalSourceReport, MQueryLineageR
 
     # Degradation counters.
     tables_skipped: int = 0
+    dmv_rows_skipped: int = 0
+    empty_models: int = 0
     model_definition_failures: int = 0
+    sql_partitions_without_lineage: int = 0
 
-    filtered_databases: LossyList[str] = None  # type: ignore[assignment]
-    filtered_tables: LossyList[str] = None  # type: ignore[assignment]
-
-    def __post_init__(self) -> None:
-        # The base report sets up its own state (e.g. the file-based workunit
-        # dict) in __post_init__, so it must run first.
-        super().__post_init__()
-        # LossyList is not a valid dataclass default; initialise here so each
-        # report instance gets its own list.
-        self.filtered_databases = LossyList()
-        self.filtered_tables = LossyList()
+    filtered_databases: LossyList[str] = field(default_factory=LossyList)
+    filtered_tables: LossyList[str] = field(default_factory=LossyList)
 
     def report_database_filtered(self, name: str) -> None:
         self.filtered_databases.append(name)

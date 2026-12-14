@@ -11,10 +11,14 @@ from datahub.ingestion.source.azure_analysis_services.config import (
     AzureAnalysisServicesConfig,
 )
 from datahub.ingestion.source.azure_analysis_services.lineage import AasLineageExtractor
-from datahub.ingestion.source.azure_analysis_services.mapper import AasMapper
+from datahub.ingestion.source.azure_analysis_services.mapper import (
+    AasMapper,
+    dax_column_reference,
+)
 from datahub.ingestion.source.azure_analysis_services.models import (
     AasCalcDependency,
     AasColumn,
+    AasDataSource,
     AasMeasure,
     AasPartition,
     AasRelationship,
@@ -26,10 +30,12 @@ from datahub.ingestion.source.azure_analysis_services.report import (
 )
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
     ContainerPropertiesClass,
     DateTypeClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
+    MetadataChangeProposalClass,
     MetricInfoClass,
     MetricUpstreamsClass,
     NullTypeClass,
@@ -48,6 +54,14 @@ from datahub.metadata.urns import MetricUrn, SemanticModelUrn
 
 _SERVER = "asazure://westeurope.asazure.windows.net/myserver"
 _POWERBI_SERVER = "powerbi://api.powerbi.com/v1.0/myorg/salesws"
+_DATABRICKS_SOURCE = AasDataSource(
+    id=1,
+    name="dbx",
+    platform="databricks",
+    server="adb-1.example",
+    database="prod",
+    schema_name="sales",
+)
 
 
 def _mapper(**config_overrides: object) -> AasMapper:
@@ -191,8 +205,7 @@ def test_cube_lists_visible_fields_and_links_directly_to_physical_tables() -> No
                     AasPartition(
                         name="p",
                         query_definition="SELECT Amount FROM FactTable",
-                        databricks_catalog="prod",
-                        databricks_schema="sales",
+                        data_source=_DATABRICKS_SOURCE,
                     )
                 ],
             )
@@ -241,8 +254,7 @@ def test_hidden_measures_reach_cube_only_when_semantic_model_and_ingest_enabled(
                     AasPartition(
                         name="p",
                         query_definition="SELECT Amount FROM FactTable",
-                        databricks_catalog="prod",
-                        databricks_schema="sales",
+                        data_source=_DATABRICKS_SOURCE,
                     )
                 ],
             )
@@ -378,13 +390,13 @@ def test_visible_columns_are_dimensions_and_measures_are_metrics() -> None:
 
     assert {u for u, a in aspects if isinstance(a, MetricInfoClass)} == {
         metric_urn("Total Sales"),
-        metric_urn("Growth _"),
+        metric_urn("Growth %25"),
         metric_urn("Ratio"),
     }
     growth = next(
         a
         for u, a in aspects
-        if u == metric_urn("Growth _") and isinstance(a, MetricInfoClass)
+        if u == metric_urn("Growth %25") and isinstance(a, MetricInfoClass)
     )
     assert growth.name == "Growth %"
     total_urn = metric_urn("Total Sales")
@@ -405,7 +417,7 @@ def test_visible_columns_are_dimensions_and_measures_are_metrics() -> None:
 
     assert upstreams("Total Sales") == [sales_urn]
     assert upstreams("Ratio") == [sales_urn, product_urn]
-    assert not any(u == metric_urn("Margin ___") for u, _ in aspects)
+    assert not any(u == metric_urn("Margin %28%25%29") for u, _ in aspects)
     assert not any(u == metric_urn("Not Exposed") for u, _ in aspects)
 
 
@@ -626,13 +638,6 @@ def test_powerbi_workspace_prefix_alignment() -> None:
         == "myserver.Sales_Model.My_Table"
     )
 
-    # The prefix only applies in Power BI-aligned mode.
-    aas_prefixed = _mapper(include_workspace_name_in_dataset_urn=True)
-    assert (
-        aas_prefixed._table_dataset_name("Sales Model", "My Table")
-        == "Sales Model.My Table"
-    )
-
 
 def test_foreign_keys() -> None:
     mapper = _mapper()
@@ -730,6 +735,10 @@ def test_map_table_swallows_and_continues() -> None:
     # The healthy table still emits despite the sibling failing.
     assert mapper._table_dataset_urn("SalesModel", "Good") in urns
     assert mapper.report.tables_skipped == 1
+    # A failure, so stale removal does not soft-delete the skipped table.
+    assert [f.title for f in mapper.report.failures] == [
+        constants.TITLE_TABLE_MAPPING_FAILED
+    ]
 
 
 def test_map_model_does_not_swallow_consumer_errors() -> None:
@@ -813,3 +822,187 @@ def test_model_named_by_catalog_and_dax_edges_get_dataset_upstreams() -> None:
     assert [u.dataset for u in lineage.upstreams] == [
         mapper._table_dataset_urn("SalesModel", "Sales")
     ]
+
+
+def _aspects(mapper: AasMapper, model: AasTabularModel) -> List[MetadataWorkUnit]:
+    return list(mapper.map_model(model))
+
+
+def test_powerbi_mode_only_patches_powerbi_owned_datasets() -> None:
+    mapper = _mapper(
+        platform="powerbi",
+        server=_POWERBI_SERVER,
+        emit_semantic_model={"enabled": True},
+    )
+    model = AasTabularModel(
+        catalog="SalesModel",
+        name="Model",
+        tables=[
+            AasTable(
+                name="Sales",
+                description="d",
+                columns=[AasColumn(name="Amount", datahub_data_type=NullTypeClass())],
+                partitions=[
+                    AasPartition(
+                        name="p",
+                        query_definition="SELECT Amount FROM sales",
+                        data_source=_DATABRICKS_SOURCE,
+                    )
+                ],
+            )
+        ],
+    )
+    table_urn = mapper._table_dataset_urn("SalesModel", "Sales")
+    table_wus = [wu for wu in _aspects(mapper, model) if wu.get_urn() == table_urn]
+    assert table_wus
+    # Whole aspects the Power BI connector writes are never written here; only
+    # the AAS-only semantic-model membership is upserted.
+    upserted = {
+        wu.metadata.aspectName
+        for wu in table_wus
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+    }
+    assert upserted == {"semanticModelProperties"}
+    patched = {
+        wu.metadata.aspectName
+        for wu in table_wus
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.changeType == ChangeTypeClass.PATCH
+    }
+    assert patched == {"datasetProperties", "upstreamLineage"}
+    # Not primary: stale removal here never deletes a Power BI dataset.
+    assert all(wu.is_primary_source is False for wu in table_wus)
+
+
+def test_dimension_expression_quotes_table_names() -> None:
+    mapper = _mapper(emit_semantic_model={"enabled": True})
+    model = AasTabularModel(
+        catalog="SalesModel",
+        name="Model",
+        tables=[
+            AasTable(
+                name="Sales Data",
+                columns=[AasColumn(name="Amount", datahub_data_type=NullTypeClass())],
+            ),
+            AasTable(
+                name="Product",
+                columns=[AasColumn(name="Key", datahub_data_type=NullTypeClass())],
+            ),
+        ],
+    )
+    expressions = sorted(
+        wu.metadata.aspect.expression.dialects[0].expression
+        for wu in _aspects(mapper, model)
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, SemanticFieldAnnotationClass)
+        and wu.metadata.aspect.expression
+    )
+    assert expressions == ["'Sales Data'[Amount]", "Product[Key]"]
+
+
+@pytest.mark.parametrize(
+    "table, column, expected",
+    [
+        ("Sales", "Amount", "Sales[Amount]"),
+        ("Sales Data", "Amount", "'Sales Data'[Amount]"),
+        ("Bob's Sales", "Amount", "'Bob''s Sales'[Amount]"),
+        ("Date", "Year", "'Date'[Year]"),
+        ("Sales", "Odd]Name", "Sales[Odd]]Name]"),
+    ],
+)
+def test_dax_column_reference(table: str, column: str, expected: str) -> None:
+    assert dax_column_reference(table, column) == expected
+
+
+def test_sql_partition_view_language_is_sql() -> None:
+    mapper = _mapper()
+    table = AasTable(
+        name="Sales",
+        partitions=[
+            AasPartition(
+                name="p",
+                partition_type=constants.PartitionType.QUERY,
+                query_definition="SELECT * FROM dbo.sales",
+            )
+        ],
+    )
+    vp = mapper._table_view_properties(table)
+    assert vp is not None
+    assert vp.viewLanguage == constants.VIEW_LANGUAGE_SQL
+    assert vp.viewLogic == "SELECT * FROM dbo.sales"
+
+
+def test_view_logic_is_redacted() -> None:
+    mapper = _mapper()
+    table = AasTable(
+        name="Sales",
+        partitions=[
+            AasPartition(
+                name="p",
+                query_definition=(
+                    'let Source = Odbc.Query("dsn=x;pwd=abc123", "select 1") in Source'
+                ),
+            )
+        ],
+    )
+    vp = mapper._table_view_properties(table)
+    assert vp is not None
+    assert "abc123" not in vp.viewLogic
+
+
+@pytest.mark.parametrize(
+    "from_end, to_end, expected",
+    [
+        (
+            constants.RelationshipEndCardinality.MANY,
+            constants.RelationshipEndCardinality.ONE,
+            ERModelRelationshipCardinalityClass.N_ONE,
+        ),
+        (
+            constants.RelationshipEndCardinality.ONE,
+            constants.RelationshipEndCardinality.ONE,
+            ERModelRelationshipCardinalityClass.ONE_ONE,
+        ),
+        (
+            constants.RelationshipEndCardinality.MANY,
+            constants.RelationshipEndCardinality.MANY,
+            ERModelRelationshipCardinalityClass.N_N,
+        ),
+    ],
+)
+def test_semantic_relationship_cardinality(
+    from_end: int, to_end: int, expected: str
+) -> None:
+    mapper = _mapper(emit_semantic_model={"enabled": True})
+    model = AasTabularModel(
+        catalog="SalesModel",
+        name="Model",
+        tables=[AasTable(name="Sales"), AasTable(name="Product")],
+        relationships=[
+            AasRelationship(
+                from_table="Sales",
+                from_column="Key",
+                to_table="Product",
+                to_column="Key",
+                from_cardinality=from_end,
+                to_cardinality=to_end,
+            )
+        ],
+    )
+    relationships = mapper._semantic_model_relationships(model)
+    assert relationships is not None
+    assert [r.cardinality for r in relationships] == [expected]
+
+
+def test_urn_safe_is_injective_and_keeps_plain_names() -> None:
+    assert AasMapper._urn_safe("Total Sales") == "Total Sales"
+    names = ["A,B", "A(B", "A)B", "A_B", "A%B", "A%2CB"]
+    assert len({AasMapper._urn_safe(name) for name in names}) == len(names)
+    assert "%" not in AasMapper._urn_safe("Margin %").replace("%25", "")
+
+
+def test_semantic_model_urn_encodes_server_and_catalog() -> None:
+    mapper = _mapper(emit_semantic_model={"enabled": True})
+    mapper.server_name = "srv (eu)"
+    path, model_id = mapper._semantic_model_path_and_id("Sales, 100%")
+    assert (path, model_id) == ("srv %28eu%29", "Sales%2C 100%25")

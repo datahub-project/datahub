@@ -2,18 +2,19 @@ import logging
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
-import sqlglot
-from sqlglot import exp
-from sqlglot.optimizer.scope import traverse_scope
-
 from datahub.emitter import mce_builder as builder
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.config import (
     AzureAnalysisServicesConfig,
 )
+from datahub.ingestion.source.azure_analysis_services.connection_string import (
+    PLATFORM_DATABRICKS,
+    PLATFORM_MSSQL,
+)
 from datahub.ingestion.source.azure_analysis_services.models import (
     AasCalcDependency,
+    AasDataSource,
     AasPartition,
     AasTable,
     AasTabularModel,
@@ -21,10 +22,17 @@ from datahub.ingestion.source.azure_analysis_services.models import (
 from datahub.ingestion.source.azure_analysis_services.report import (
     AzureAnalysisServicesReport,
 )
-from datahub.ingestion.source.common.m_query import parser
+from datahub.ingestion.source.common.m_query import native_sql_parser, parser
+from datahub.ingestion.source.common.m_query.config import (
+    DataBricksPlatformDetail,
+    DataPlatformPair,
+    PowerBIPlatformDetail,
+    SupportedDataPlatform,
+)
 from datahub.ingestion.source.common.m_query.instance_resolver import (
     ServerToPlatformInstanceResolver,
 )
+from datahub.ingestion.source.common.m_query.pattern_handler import MSSqlLineage
 from datahub.metadata.schema_classes import (
     DatasetLineageTypeClass,
     FineGrainedLineageClass,
@@ -32,86 +40,29 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageUpstreamTypeClass,
     UpstreamClass,
 )
-from datahub.sql_parsing.sqlglot_lineage import ColumnLineageInfo
+from datahub.metadata.urns import DatasetUrn
+from datahub.sql_parsing.sqlglot_lineage import ColumnLineageInfo, ColumnRef
 from datahub.utilities.urns.urn_iter import lowercase_dataset_urn
 
 logger = logging.getLogger(__name__)
 
-_DATABRICKS_PLATFORM = "databricks"
-_DATABRICKS_QUALIFIED_PARTS = 3
+# The shared resolver keys its lookups on the engine's platform pairs. A DSN
+# mapped to a platform the engine does not list still resolves under its own
+# name.
+_PLATFORM_PAIRS: Dict[str, DataPlatformPair] = {}
+for _supported in SupportedDataPlatform:
+    _PLATFORM_PAIRS.setdefault(
+        _supported.value.datahub_data_platform_name, _supported.value
+    )
 
 
-def _strip_leading_sql_comments(query: str) -> str:
-    text = query.lstrip()
-    while text.startswith("--") or text.startswith("/*"):
-        if text.startswith("--"):
-            newline = text.find("\n")
-            text = "" if newline < 0 else text[newline + 1 :]
-        else:
-            end = text.find("*/")
-            text = "" if end < 0 else text[end + 2 :]
-        text = text.lstrip()
-    return text
-
-
-def _is_bare_sql(query: str) -> bool:
-    # Partition QueryDefinition is either an M expression (``let ...``) or the
-    # SQL text of a query partition. A leading ``--`` comment is still SQL.
-    head = _strip_leading_sql_comments(query).lower()
-    if head.startswith(("let ", "let\n", "let\r")):
-        return False
-    return head.startswith(("select", "with ", "with\n", "with\r"))
-
-
-def _sql_table_names(sql: str) -> List[str]:
-    # Physical tables only. A ``WITH src AS (...) SELECT * FROM src`` must not
-    # turn the CTE name into an upstream.
-    try:
-        statements = sqlglot.parse(sql, dialect="databricks")
-    except sqlglot.errors.SqlglotError:
-        return []
-    names: List[str] = []
-    seen: Set[str] = set()
-    for statement in statements:
-        if statement is None:
-            continue
-        try:
-            scopes = traverse_scope(statement)
-        except sqlglot.errors.SqlglotError:
-            continue
-        for scope in scopes:
-            for source in scope.sources.values():
-                if not isinstance(source, exp.Table):
-                    continue
-                parts = [
-                    part for part in (source.catalog, source.db, source.name) if part
-                ]
-                if not parts:
-                    continue
-                name = ".".join(parts)
-                if name in seen:
-                    continue
-                seen.add(name)
-                names.append(name)
-    return names
-
-
-def qualify_with_connection(
-    table_name: str, catalog: str, schema_name: Optional[str]
-) -> Optional[str]:
-    """Build catalog.schema.table from a connection's catalog and schema.
-
-    A name that is already three parts is left unchanged. A schema.table name
-    gets the catalog only. A bare table needs the connection schema as well.
-    """
-    parts = table_name.split(".")
-    if len(parts) >= _DATABRICKS_QUALIFIED_PARTS:
-        return table_name
-    if len(parts) == 2:
-        return f"{catalog}.{table_name}"
-    if schema_name:
-        return f"{catalog}.{schema_name}.{table_name}"
-    return None
+def _platform_pair(platform: str) -> DataPlatformPair:
+    return _PLATFORM_PAIRS.get(
+        platform,
+        DataPlatformPair(
+            powerbi_data_platform_name=platform, datahub_data_platform_name=platform
+        ),
+    )
 
 
 # DISCOVER_CALC_DEPENDENCY OBJECT_TYPE / REFERENCED_OBJECT_TYPE values that map
@@ -204,26 +155,28 @@ class AasLineageExtractor:
             if partition.query_definition in seen_queries:
                 continue
             seen_queries.add(partition.query_definition)
-            # Query partitions store Spark SQL, not M. The Databricks catalog
-            # and schema come from that partition's data source connection.
-            if (
-                partition.databricks_catalog
-                and partition.query_definition
-                and _is_bare_sql(partition.query_definition)
-            ):
-                for urn in self._databricks_urns_from_sql(partition, table.full_name):
-                    urn = self._lineage_urn_to_lowercase(urn)
+            # A query partition stores native SQL against its provider data
+            # source, not M, so it goes to the SQL parser instead of the engine.
+            if partition.is_sql:
+                sql_lineage = self._sql_partition_lineage(
+                    partition, table.full_name, dataset_urn
+                )
+                for upstream_urn in sql_lineage.upstreams:
+                    urn = upstream_urn.dataset
                     if urn in seen_upstreams:
                         continue
                     seen_upstreams.add(urn)
-                    # Reference only. A Databricks table that has not been
-                    # ingested has no entity, so DataHub draws this as a
-                    # hidden edge until that dataset exists.
-                    result.upstreams.append(
-                        UpstreamClass(
-                            dataset=urn, type=DatasetLineageTypeClass.TRANSFORMED
-                        )
+                    result.upstreams.append(upstream_urn)
+                for fgl in sql_lineage.fine_grained:
+                    key = (
+                        fgl.downstreamType,
+                        tuple(fgl.downstreams or []),
+                        fgl.upstreamType,
+                        tuple(fgl.upstreams or []),
                     )
+                    if key not in seen_fine_grained:
+                        seen_fine_grained.add(key)
+                        result.fine_grained.append(fgl)
                 continue
             partition_table = table.model_copy(update={"partitions": [partition]})
             for lineage in self._parse_table(partition_table):
@@ -262,44 +215,108 @@ class AasLineageExtractor:
         self.report.column_lineage_edges += len(result.fine_grained)
         return result
 
-    def _databricks_urns_from_sql(
-        self, partition: AasPartition, table_name: str
-    ) -> List[str]:
-        catalog = partition.databricks_catalog or ""
-        names = _sql_table_names(partition.query_definition or "")
-        urns: List[str] = []
-        unqualified = False
-        for name in names:
-            qualified = qualify_with_connection(
-                name, catalog, partition.databricks_schema
+    def _sql_partition_lineage(
+        self, partition: AasPartition, table_name: str, dataset_urn: str
+    ) -> UpstreamLineageResult:
+        result = UpstreamLineageResult()
+        source = partition.data_source
+        if source is None or source.platform is None:
+            self.report.sql_partitions_without_lineage += 1
+            self.report.warning(
+                title=constants.TITLE_SQL_PARTITION_NO_PLATFORM,
+                message=constants.MESSAGE_SQL_PARTITION_NO_PLATFORM,
+                context=f"table={table_name}",
             )
-            if qualified is None:
-                unqualified = True
-                continue
-            urns.append(
-                builder.make_dataset_urn(
-                    _DATABRICKS_PLATFORM, qualified, env=self.config.env
+            return result
+
+        # The same resolver the M-Query path uses, so a SQL partition joins
+        # the upstream connector's platform instance, env and metastore.
+        platform_detail = self.platform_instance_resolver.get_platform_instance(
+            PowerBIPlatformDetail(
+                data_platform_pair=_platform_pair(source.platform),
+                data_platform_server=source.server or "",
+            )
+        )
+        parsed = native_sql_parser.parse_custom_sql(
+            ctx=self.ctx,
+            query=partition.query_definition or "",
+            schema=self._default_schema(source),
+            database=source.database,
+            platform=source.platform,
+            env=platform_detail.env,
+            platform_instance=platform_detail.platform_instance,
+        )
+        if parsed is None or not parsed.in_tables:
+            self.report.sql_partitions_without_lineage += 1
+            self.report.warning(
+                title=constants.TITLE_SQL_PARTITION_PARSE_FAILED,
+                message=constants.MESSAGE_SQL_PARTITION_PARSE_FAILED,
+                context=f"table={table_name}, platform={source.platform}",
+                exc=parsed.debug_info.table_error if parsed else None,
+            )
+            return result
+
+        metastore = (
+            platform_detail.metastore
+            if isinstance(platform_detail, DataBricksPlatformDetail)
+            else None
+        )
+
+        def upstream_urn(urn: str) -> str:
+            if metastore:
+                urn = self._prefix_metastore(
+                    urn, metastore, platform_detail.platform_instance
+                )
+            return self._lineage_urn_to_lowercase(urn)
+
+        for in_table in parsed.in_tables:
+            result.upstreams.append(
+                UpstreamClass(
+                    dataset=upstream_urn(str(in_table)),
+                    type=DatasetLineageTypeClass.TRANSFORMED,
                 )
             )
-        if not urns:
-            self.report.warning(
-                title="Databricks table not found in partition SQL",
-                message=(
-                    "The partition query is SQL against a Databricks connection, "
-                    "but no fully qualified source table could be built from it."
-                ),
-                context=f"table={table_name}",
-            )
-        elif unqualified:
-            self.report.warning(
-                title="Databricks schema missing for a bare table",
-                message=(
-                    "A partition query names a table without a schema, and the "
-                    "Databricks connection string has no Schema."
-                ),
-                context=f"table={table_name}",
-            )
-        return urns
+        if self.config.extract_column_level_lineage and parsed.column_lineage:
+            column_lineage = [
+                ColumnLineageInfo(
+                    downstream=cll.downstream,
+                    upstreams=[
+                        ColumnRef(table=upstream_urn(ref.table), column=ref.column)
+                        for ref in cll.upstreams
+                    ],
+                )
+                for cll in parsed.column_lineage
+            ]
+            # Already lowercased above; _column_lineage folds again, a no-op.
+            result.fine_grained = self._column_lineage(column_lineage, dataset_urn)
+        return result
+
+    @staticmethod
+    def _default_schema(source: AasDataSource) -> Optional[str]:
+        # SQL Server resolves an unqualified table in dbo, as the M-Query
+        # engine assumes for Sql.Database sources.
+        if source.schema_name is None and source.platform == PLATFORM_MSSQL:
+            return MSSqlLineage.DEFAULT_SCHEMA
+        return source.schema_name
+
+    @staticmethod
+    def _prefix_metastore(
+        urn: str, metastore: str, platform_instance: Optional[str]
+    ) -> str:
+        # Legacy Unity Catalog URNs carry the metastore ahead of the catalog
+        # (DataBricksPlatformDetail.metastore), after any platform instance.
+        dataset = DatasetUrn.from_string(urn)
+        name = dataset.name
+        if platform_instance and name.lower().startswith(
+            f"{platform_instance.lower()}."
+        ):
+            name = name[len(platform_instance) + 1 :]
+        return builder.make_dataset_urn_with_platform_instance(
+            platform=PLATFORM_DATABRICKS,
+            name=f"{metastore}.{name}",
+            platform_instance=platform_instance,
+            env=dataset.env,
+        )
 
     def _parse_table(self, table: AasTable) -> List[parser.Lineage]:
         try:

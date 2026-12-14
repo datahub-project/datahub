@@ -20,15 +20,28 @@ from azure.identity import (
 )
 from defusedxml.common import DefusedXmlException
 from pydantic import ValidationError
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.config import (
     AasAuthType,
     AzureAnalysisServicesConfig,
 )
+from datahub.ingestion.source.azure_analysis_services.connection_string import (
+    PLATFORM_DATABRICKS,
+    PLATFORM_TRINO,
+    redact_credentials,
+    resolve_connection_target,
+)
+from datahub.ingestion.source.azure_analysis_services.endpoint import (
+    XmlaEndpoint,
+    parse_endpoint,
+)
 from datahub.ingestion.source.azure_analysis_services.models import (
     AasCalcDependency,
     AasCalcDependencyRow,
+    AasCatalog,
     AasColumn,
     AasColumnRow,
     AasDataSource,
@@ -46,8 +59,6 @@ from datahub.ingestion.source.azure_analysis_services.models import (
     AasTable,
     AasTableRow,
     AasTabularModel,
-    databricks_catalog_and_schema,
-    is_databricks_connection,
     tom_data_type_to_datahub,
 )
 from datahub.ingestion.source.azure_analysis_services.report import (
@@ -91,14 +102,7 @@ def _parse_xml(response_text: str) -> Element:
         raise XmlaClientError(f"Failed to parse XMLA response: {e}") from e
 
 
-def _redact_credentials(definition: str) -> str:
-    # The definition is shown in DataHub as view logic. Analysis Services
-    # normally scripts passwords out, but a data source's impersonation password
-    # or a password in its connection string must never reach the catalog.
-    definition = constants.PASSWORD_ELEMENT_RE.sub(r"\1\2", definition)
-    return constants.CONNECTION_STRING_PASSWORD_RE.sub(
-        rf"\1{constants.REDACTED}", definition
-    )
+_SQL_PLATFORMS_NEEDING_SCHEMA = (PLATFORM_DATABRICKS, PLATFORM_TRINO)
 
 
 class XmlaClient:
@@ -109,24 +113,38 @@ class XmlaClient:
     ) -> None:
         self.config = config
         self.report = report
-        self._is_powerbi = False
-        self._region: Optional[str] = None
-        self._server_name: Optional[str] = None
-        self._xmla_url: Optional[str] = None
-        self._scope: str = ""
         self._token: Optional[AccessToken] = None
         self._credential: Optional[TokenCredential] = None
 
-        self._resolve_endpoint()
+        self._endpoint = self._resolve_endpoint()
+        self._is_powerbi = self._endpoint.is_powerbi
+        self._region = self._endpoint.region
+        self._server_name = self._endpoint.server_name
+        self._scope = self._endpoint.scope
+        self._xmla_url = self._endpoint.xmla_url
         self._session = requests.Session()
+        # XMLA calls are read-only, so every method is retried: throttling
+        # (429), gateway errors and connection resets are transient. Auth
+        # failures and 404s are not in the list, so they fail at once.
+        self._session.mount(
+            constants.HTTPS_PREFIX,
+            HTTPAdapter(
+                max_retries=Retry(
+                    total=constants.HTTP_RETRY_TOTAL,
+                    backoff_factor=constants.HTTP_RETRY_BACKOFF_FACTOR,
+                    allowed_methods=None,
+                    status_forcelist=constants.HTTP_RETRY_STATUS_CODES,
+                    # Hand the final error response back so its SOAP fault
+                    # is reported rather than a bare retry-exhausted error.
+                    raise_on_status=False,
+                )
+            ),
+        )
 
         if not self.config.verify_ssl:
             self.report.warning(
-                title="SSL verification disabled",
-                message=(
-                    "verify_ssl is False; XMLA responses are not certificate-verified. "
-                    "Only use this against trusted endpoints."
-                ),
+                title=constants.TITLE_SSL_DISABLED,
+                message=constants.MESSAGE_SSL_DISABLED,
             )
 
     # Endpoint / auth
@@ -137,37 +155,28 @@ class XmlaClient:
         # the raw endpoint if the regex somehow did not populate it.
         return self._server_name or self.config.server
 
-    def _resolve_endpoint(self) -> None:
-        asazure = constants.ASAZURE_ENDPOINT_RE.match(self.config.server)
-        if asazure:
-            self._region = asazure.group("region")
-            self._server_name = asazure.group("server")
-            self._scope = constants.ASAZURE_DEFAULT_SCOPE.format(region=self._region)
-            return
+    def _resolve_endpoint(self) -> XmlaEndpoint:
+        try:
+            return parse_endpoint(self.config.server)
+        except ValueError as e:
+            raise XmlaClientError(str(e)) from e
 
-        powerbi = constants.POWERBI_ENDPOINT_RE.match(self.config.server)
-        if powerbi:
-            self._is_powerbi = True
-            self._server_name = powerbi.group("workspace")
-            self._scope = constants.POWERBI_XMLA_SCOPE
-            # Build the URL from the portion after the scheme so an uppercase
-            # scheme (POWERBI://) still yields a requests-sendable https URL.
-            self._xmla_url = (
-                constants.HTTPS_PREFIX + self.config.server.split("://", 1)[1]
+    def _ensure_allowed_url(self, url: str) -> None:
+        # Defence in depth behind the config regex: the bearer token is only
+        # ever sent to the configured Power BI host or a host in the Azure AS
+        # cloud's own domain, whatever clusterResolve answers.
+        if not self._endpoint.is_allowed_url(url):
+            raise XmlaClientError(
+                f"Refusing to send credentials to a host outside the endpoint's "
+                f"Azure domain: {url}"
             )
-            return
-
-        raise XmlaClientError(
-            "server must be an 'asazure://<region>.asazure.windows.net/<server>' or "
-            "'powerbi://api.powerbi.com/v1.0/myorg/<workspace>' endpoint; "
-            f"got: {self.config.server}"
-        )
 
     def _build_credential(self) -> TokenCredential:
         auth = self.config.auth_type
         if auth == AasAuthType.SERVICE_PRINCIPAL:
             # tenant/client/secret presence is enforced by config validation.
             return ClientSecretCredential(
+                authority=self._endpoint.authority,
                 tenant_id=self.config.tenant_id or "",
                 client_id=self.config.client_id or "",
                 client_secret=(
@@ -178,6 +187,7 @@ class XmlaClient:
             )
         if auth == AasAuthType.USERNAME_PASSWORD:
             return UsernamePasswordCredential(
+                authority=self._endpoint.authority,
                 client_id=self.config.client_id or "",
                 username=self.config.username or "",
                 password=(
@@ -189,10 +199,12 @@ class XmlaClient:
             )
         if auth == AasAuthType.DEVICE_CODE:
             return DeviceCodeCredential(
+                authority=self._endpoint.authority,
                 client_id=self.config.client_id or "",
                 tenant_id=self.config.tenant_id,
             )
         return InteractiveBrowserCredential(
+            authority=self._endpoint.authority,
             client_id=self.config.client_id or "",
             tenant_id=self.config.tenant_id,
         )
@@ -224,7 +236,10 @@ class XmlaClient:
     def _cluster_resolve(self) -> str:
         # Azure AS routes raw SOAP through a per-tenant cluster; the logical
         # region host redirects to the concrete cluster FQDN.
-        url = constants.ASAZURE_CLUSTER_RESOLVE_URL.format(region=self._region)
+        url = self._endpoint.cluster_resolve_url
+        if url is None:
+            raise XmlaClientError("clusterResolve only applies to Azure AS endpoints")
+        self._ensure_allowed_url(url)
         try:
             resp = self._session.post(
                 url,
@@ -251,7 +266,13 @@ class XmlaClient:
             raise XmlaClientError(
                 f"clusterResolve did not return {constants.ASAZURE_CLUSTER_FQDN_KEY}"
             )
-        return constants.ASAZURE_XMLA_URL.format(fqdn=fqdn)
+        if not isinstance(fqdn, str) or not constants.HOSTNAME_RE.fullmatch(fqdn):
+            raise XmlaClientError(
+                f"clusterResolve returned an invalid {constants.ASAZURE_CLUSTER_FQDN_KEY}"
+            )
+        xmla_url = constants.ASAZURE_XMLA_URL.format(fqdn=fqdn)
+        self._ensure_allowed_url(xmla_url)
+        return xmla_url
 
     def _get_xmla_url(self) -> str:
         if self._xmla_url is None:
@@ -284,6 +305,7 @@ class XmlaClient:
             # network; keep them inside the try so their failures surface as
             # XmlaClientError alongside the request itself.
             url = self._get_xmla_url()
+            self._ensure_allowed_url(url)
             resp = self._session.post(
                 url,
                 data=envelope.encode("utf-8"),
@@ -348,26 +370,28 @@ class XmlaClient:
         response_text = self._post_soap(constants.SOAP_ACTION_EXECUTE, inner)
         return self._parse_rowset(response_text, dmv=dmv, catalog=catalog)
 
-    def discover_databases(self) -> List[str]:
+    def discover_databases(self) -> List[AasCatalog]:
         rows = self._query_dmv(constants.DMV_CATALOGS)
-        names: List[str] = []
+        catalogs: List[AasCatalog] = []
         for row in rows:
             name = row.get(constants.ROW_KEY_CATALOG_NAME) or row.get(
                 constants.ROW_KEY_NAME
             )
             if name:
-                names.append(name)
-        return names
+                # Older engines omit DATABASE_ID; there the name is the id.
+                database_id = row.get(constants.ROW_KEY_DATABASE_ID) or name
+                catalogs.append(AasCatalog(name=name, database_id=database_id))
+        return catalogs
 
-    def get_model_definition(self, catalog: str) -> Optional[str]:
+    def get_model_definition(self, catalog: AasCatalog) -> Optional[str]:
         inner = constants.DISCOVER_METADATA_REQUEST_TEMPLATE.format(
             namespace=constants.XMLA_NAMESPACE,
             request_type=constants.DISCOVER_XML_METADATA_REQUEST_TYPE,
             database_id_tag=constants.DATABASE_ID_RESTRICTION,
-            database_id=escape(catalog),
+            database_id=escape(catalog.database_id),
             expansion_tag=constants.OBJECT_EXPANSION_RESTRICTION,
             expansion=constants.OBJECT_EXPANSION_EXPAND_FULL,
-            properties=self._properties_xml(catalog),
+            properties=self._properties_xml(catalog.name),
         )
         response_text = self._post_soap(constants.SOAP_ACTION_DISCOVER, inner)
         return self._extract_metadata_definition(response_text)
@@ -456,8 +480,8 @@ class XmlaClient:
                 constants.ELEMENT_METADATA_ALT,
             ):
                 if len(element):
-                    return _redact_credentials(tostring(element[0], encoding="unicode"))
-                return _redact_credentials(element.text) if element.text else None
+                    return redact_credentials(tostring(element[0], encoding="unicode"))
+                return redact_credentials(element.text) if element.text else None
         return None
 
     # Typed fetch + assembly
@@ -469,49 +493,40 @@ class XmlaClient:
         catalog: Optional[str] = None,
         required: bool = False,
     ) -> List[_RowT]:
-        # One bad optional DMV must not abort the whole model, and one malformed
-        # row must not abort the DMV — both are downgraded to warnings so
-        # ingestion continues with partial metadata. A required structural DMV
-        # (tables/columns) is different: emitting a model without it would, under
-        # stateful ingestion, soft-delete tables that are missing only because the
-        # DMV call failed. Propagate so the catalog is skipped as a source failure.
+        # A required DMV feeds emitted entities (tables, schema fields,
+        # metrics) or their lineage. Under stateful ingestion, losing any of
+        # it soft-deletes what was not seen, so a failed query propagates (the
+        # catalog is skipped as a failure) and a malformed row is a failure
+        # that keeps stale removal off while the rest of the model still
+        # emits. An optional DMV only enriches what is emitted, so its
+        # problems are warnings. An empty rowset is not an error either way:
+        # an empty model is legitimate.
         try:
             raw_rows = self._query_dmv(dmv, catalog)
         except XmlaClientError as e:
             if required:
                 raise
             self.report.warning(
-                title="DMV query failed",
-                message="Could not read a metadata view; related metadata is skipped.",
+                title=constants.TITLE_DMV_QUERY_FAILED,
+                message=constants.MESSAGE_DMV_QUERY_FAILED,
                 context=f"dmv={dmv}, catalog={catalog}",
                 exc=e,
             )
             return []
 
         parsed: List[_RowT] = []
-        invalid_rows = 0
         for raw in raw_rows:
             try:
                 parsed.append(model_cls.model_validate(raw))
             except ValidationError as e:
-                invalid_rows += 1
-                self.report.warning(
-                    title="Malformed DMV row",
-                    message="Skipped a metadata row that failed validation.",
+                self.report.dmv_rows_skipped += 1
+                report_entry = self.report.failure if required else self.report.warning
+                report_entry(
+                    title=constants.TITLE_MALFORMED_DMV_ROW,
+                    message=constants.MESSAGE_MALFORMED_DMV_ROW,
                     context=f"dmv={dmv}, catalog={catalog}",
                     exc=e,
                 )
-        if required and not parsed:
-            # A required structural DMV that yields no usable rows — whether it
-            # returned nothing or every row failed validation — must not produce
-            # an empty model: under stateful ingestion that soft-deletes the
-            # catalog's real tables. Fail the catalog instead (same outcome as a
-            # DMV query error above).
-            raise XmlaClientError(
-                f"Required DMV returned no valid rows "
-                f"(raw={len(raw_rows)}, invalid={invalid_rows}): "
-                f"dmv={dmv}, catalog={catalog}"
-            )
         return parsed
 
     def _build_columns(self, column_rows: List[AasColumnRow]) -> _ColumnBuild:
@@ -573,49 +588,43 @@ class XmlaClient:
         return by_table
 
     def _build_data_sources(self, rows: List[AasDataSourceRow]) -> List[AasDataSource]:
-        # Parse catalog and schema, then drop the connection string. It is not
-        # stored on the model and must not be logged: it can hold a secret.
+        # Resolve what each connection points at, then drop the connection
+        # string. It is not stored on the model and must not be logged: it
+        # can hold a secret.
         sources: List[AasDataSource] = []
         for row in rows:
-            catalog_name, schema_name = databricks_catalog_and_schema(
-                row.connection_string
+            target = resolve_connection_target(
+                row.connection_string, self.config.dsn_to_platform_name
             )
-            if is_databricks_connection(row.connection_string) and (
-                not catalog_name or not schema_name
+            if target.platform in _SQL_PLATFORMS_NEEDING_SCHEMA and (
+                not target.database or not target.schema_name
             ):
                 self.report.warning(
-                    title="Databricks connection is missing catalog or schema",
-                    message=(
-                        "A Databricks data source connection string did not "
-                        "include both Catalog and Schema, so a bare table name "
-                        "cannot be fully qualified."
-                    ),
+                    title=constants.TITLE_DATA_SOURCE_INCOMPLETE,
+                    message=constants.MESSAGE_DATA_SOURCE_INCOMPLETE,
                     context=f"data_source={row.name}",
                 )
             sources.append(
                 AasDataSource(
                     id=row.id,
                     name=row.name,
-                    catalog=catalog_name,
-                    schema_name=schema_name,
+                    platform=target.platform,
+                    server=target.server,
+                    database=target.database,
+                    schema_name=target.schema_name,
                 )
             )
         return sources
 
     @staticmethod
-    def _attach_databricks_identity(
+    def _attach_data_sources(
         tables: List[AasTable], data_sources: List[AasDataSource]
     ) -> None:
         by_id = {source.id: source for source in data_sources}
         for table in tables:
             for partition in table.partitions:
-                if partition.data_source_id is None:
-                    continue
-                source = by_id.get(partition.data_source_id)
-                if source is None or not source.catalog:
-                    continue
-                partition.databricks_catalog = source.catalog
-                partition.databricks_schema = source.schema_name
+                if partition.data_source_id is not None:
+                    partition.data_source = by_id.get(partition.data_source_id)
 
     @staticmethod
     def _build_tables(
@@ -665,12 +674,22 @@ class XmlaClient:
                         to_table=to_table,
                         to_column=to_column,
                         is_active=rel.is_active,
+                        from_cardinality=(
+                            rel.from_cardinality
+                            if rel.from_cardinality is not None
+                            else constants.RelationshipEndCardinality.MANY
+                        ),
+                        to_cardinality=(
+                            rel.to_cardinality
+                            if rel.to_cardinality is not None
+                            else constants.RelationshipEndCardinality.ONE
+                        ),
                     )
                 )
             else:
                 self.report.warning(
-                    title="Unresolvable relationship",
-                    message="A relationship referenced a table/column that was not found.",
+                    title=constants.TITLE_UNRESOLVABLE_RELATIONSHIP,
+                    message=constants.MESSAGE_UNRESOLVABLE_RELATIONSHIP,
                     context=f"catalog={catalog}, relationship_id={rel.id}",
                 )
         return relationships
@@ -711,7 +730,7 @@ class XmlaClient:
             )
         return dependencies
 
-    def _fetch_model_definition(self, catalog: str) -> Optional[str]:
+    def _fetch_model_definition(self, catalog: AasCatalog) -> Optional[str]:
         if not self.config.extract_model_definition:
             return None
         try:
@@ -719,14 +738,15 @@ class XmlaClient:
         except XmlaClientError as e:
             self.report.model_definition_failures += 1
             self.report.warning(
-                title="Model definition unavailable",
-                message="Could not retrieve the TMSL model definition.",
-                context=f"catalog={catalog}",
+                title=constants.TITLE_MODEL_DEFINITION_UNAVAILABLE,
+                message=constants.MESSAGE_MODEL_DEFINITION_UNAVAILABLE,
+                context=f"catalog={catalog.name}",
                 exc=e,
             )
             return None
 
-    def fetch_tabular_model(self, catalog: str) -> AasTabularModel:
+    def fetch_tabular_model(self, aas_catalog: AasCatalog) -> AasTabularModel:
+        catalog = aas_catalog.name
         model_rows = self._fetch_rows(constants.DMV_MODEL, AasModelRow, catalog)
         model_row = model_rows[0] if model_rows else None
 
@@ -738,11 +758,17 @@ class XmlaClient:
                 constants.DMV_COLUMNS, AasColumnRow, catalog, required=True
             )
         )
+        # Measures become schema fields and metrics, and partitions decide a
+        # table's subtype and lineage: losing either would drop emitted metadata.
         measures_by_table = self._build_measures(
-            self._fetch_rows(constants.DMV_MEASURES, AasMeasureRow, catalog)
+            self._fetch_rows(
+                constants.DMV_MEASURES, AasMeasureRow, catalog, required=True
+            )
         )
         partitions_by_table = self._build_partitions(
-            self._fetch_rows(constants.DMV_PARTITIONS, AasPartitionRow, catalog)
+            self._fetch_rows(
+                constants.DMV_PARTITIONS, AasPartitionRow, catalog, required=True
+            )
         )
         relationship_rows = self._fetch_rows(
             constants.DMV_RELATIONSHIPS, AasRelationshipRow, catalog
@@ -771,7 +797,7 @@ class XmlaClient:
         data_sources = self._build_data_sources(
             self._fetch_rows(constants.DMV_DATA_SOURCES, AasDataSourceRow, catalog)
         )
-        self._attach_databricks_identity(tables, data_sources)
+        self._attach_data_sources(tables, data_sources)
 
         return AasTabularModel(
             catalog=catalog,
@@ -783,7 +809,7 @@ class XmlaClient:
             roles=roles,
             data_sources=data_sources,
             calc_dependencies=self._build_calc_dependencies(catalog),
-            definition=self._fetch_model_definition(catalog),
+            definition=self._fetch_model_definition(aas_catalog),
         )
 
     def test_connection(self) -> None:

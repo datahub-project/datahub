@@ -6,6 +6,7 @@ from datahub.ingestion.source.azure_analysis_services.config import (
     AasAuthType,
     AzureAnalysisServicesConfig,
 )
+from datahub.ingestion.source.azure_analysis_services.endpoint import parse_endpoint
 
 _ASAZURE = "asazure://westeurope.asazure.windows.net/myserver"
 _POWERBI = "powerbi://api.powerbi.com/v1.0/myorg/salesws"
@@ -115,6 +116,19 @@ def test_username_password_requires_fields():
         )
 
 
+def test_username_password_requires_tenant_id():
+    with pytest.raises(ValidationError, match="tenant_id"):
+        AzureAnalysisServicesConfig.model_validate(
+            {
+                "server": _ASAZURE,
+                "auth_type": AasAuthType.USERNAME_PASSWORD,
+                "client_id": "c",
+                "username": "user@example.com",
+                "password": "p",
+            }
+        )
+
+
 def test_device_code_requires_client_id():
     with pytest.raises(ValidationError):
         AzureAnalysisServicesConfig.model_validate(
@@ -152,7 +166,7 @@ def test_mixed_case_scheme_normalized_to_lowercase():
 @pytest.mark.parametrize(
     "server",
     [
-        f"{_ASAZURE}/",
+        f"{_ASAZURE}/extra",
         f"{_ASAZURE}?foo=bar",
     ],
 )
@@ -257,3 +271,132 @@ def test_dsn_keys_naming_same_dsn_with_different_values_rejected():
                 dsn_to_platform_name={"My_DSN": "snowflake", "{my_dsn}": "postgres"}
             )
         )
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        # A region that is not a DNS label once sent the token to 127.0.0.1.
+        "asazure://2130706433:80#.asazure.windows.net/srv",
+        "asazure://attacker.example/x.asazure.windows.net/srv",
+        "asazure://westeurope.asazure.windows.net.attacker.example/srv",
+        "powerbi://api.powerbi.com.attacker.example/v1.0/myorg/ws",
+    ],
+)
+def test_server_pointing_outside_azure_rejected(server):
+    with pytest.raises(ValidationError):
+        AzureAnalysisServicesConfig.model_validate(_service_principal(server=server))
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        "asazure://chinanorth.asazure.chinacloudapi.cn/myserver",
+        "asazure://usgovvirginia.asazure.usgovcloudapi.net/myserver",
+        "powerbi://api.powerbi.cn/v1.0/myorg/salesws",
+        "powerbi://api.powerbigov.us/v1.0/myorg/salesws",
+        "powerbi://api.high.powerbigov.us/v1.0/myorg/salesws",
+        "powerbi://api.mil.powerbigov.us/v1.0/myorg/salesws",
+        "powerbi://api.powerbi.com/v1.0/contoso.onmicrosoft.com/salesws",
+        "powerbi://api.powerbi.com/v1.0/11111111-1111-1111-1111-111111111111/salesws",
+    ],
+)
+def test_sovereign_and_tenant_qualified_servers_accepted(server):
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(server=server)
+    )
+    assert config.server == server
+
+
+def test_server_is_normalised():
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(server=f"  {_POWERBI}/ ")
+    )
+    assert config.server == _POWERBI
+
+
+def test_encoded_workspace_name_is_decoded():
+    endpoint = parse_endpoint("powerbi://api.powerbi.com/v1.0/myorg/My%20Workspace")
+    assert endpoint.server_name == "My Workspace"
+    assert endpoint.xmla_url == "https://api.powerbi.com/v1.0/myorg/My%20Workspace"
+    assert (
+        parse_endpoint("powerbi://api.powerbi.com/v1.0/myorg/My Workspace").server_name
+        == "My Workspace"
+    )
+
+
+@pytest.mark.parametrize("field", ["tenant_id", "client_id", "client_secret"])
+def test_whitespace_only_credentials_rejected(field):
+    with pytest.raises(ValidationError, match=field):
+        AzureAnalysisServicesConfig.model_validate(_service_principal(**{field: "  "}))
+
+
+def test_credential_identifiers_are_stripped():
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(tenant_id=" t ", client_id=" c ")
+    )
+    assert (config.tenant_id, config.client_id) == ("t", "c")
+
+
+def test_hidden_metric_tag_is_stripped():
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(
+            emit_semantic_model={
+                "enabled": True,
+                "ingest_hidden_metrics": {
+                    "enabled": True,
+                    "tag_hidden_metrics": True,
+                    "hidden_metric_tag": " Internal ",
+                },
+            },
+        )
+    )
+    assert config.emit_semantic_model.ingest_hidden_metrics.hidden_metric_tag == (
+        "Internal"
+    )
+
+
+def test_external_query_mapping_requires_lineage_flags():
+    mapping = {
+        "my-project.us.my-connection": {"platform": "postgres"},
+    }
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(bigquery_external_query_connection_to_platform=mapping)
+    )
+    assert config.bigquery_external_query_connection_to_platform
+    with pytest.raises(ValidationError, match="native_query_parsing"):
+        AzureAnalysisServicesConfig.model_validate(
+            _service_principal(
+                bigquery_external_query_connection_to_platform=mapping,
+                native_query_parsing=False,
+            )
+        )
+
+
+def test_workspace_prefix_requires_powerbi_platform():
+    with pytest.raises(ValidationError, match="include_workspace_name_in_dataset_urn"):
+        AzureAnalysisServicesConfig.model_validate(
+            _service_principal(
+                server=_POWERBI, include_workspace_name_in_dataset_urn=True
+            )
+        )
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(
+            server=_POWERBI,
+            platform=constants.PLATFORM_POWERBI,
+            include_workspace_name_in_dataset_urn=True,
+        )
+    )
+    assert config.include_workspace_name_in_dataset_urn is True
+
+
+@pytest.mark.parametrize("dsn", ["", "  "])
+def test_athena_override_blank_dsn_means_no_scoping(dsn):
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(
+            athena_table_platform_override=[
+                {"database": "db", "table": "t", "platform": "mysql", "dsn": dsn}
+            ]
+        )
+    )
+    assert config.athena_table_platform_override[0].dsn is None

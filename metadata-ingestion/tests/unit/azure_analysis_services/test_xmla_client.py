@@ -2,12 +2,14 @@ from typing import Dict, List, Optional
 from unittest import mock
 
 import pytest
+from requests.adapters import HTTPAdapter
 
 from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.config import (
     AzureAnalysisServicesConfig,
 )
 from datahub.ingestion.source.azure_analysis_services.models import (
+    AasCatalog,
     AasRelationshipRow,
     AasTableRow,
 )
@@ -188,7 +190,9 @@ def test_fetch_tabular_model_assembly(client: XmlaClient) -> None:
     client._query_dmv = fake_query_dmv  # type: ignore[method-assign]
     client.get_model_definition = lambda catalog: "{}"  # type: ignore[method-assign]
 
-    model = client.fetch_tabular_model("SalesModel")
+    model = client.fetch_tabular_model(
+        AasCatalog(name="SalesModel", database_id="SalesModel")
+    )
 
     assert model.name == "Sales Model"
     tables = {t.name: t for t in model.tables}
@@ -210,23 +214,53 @@ def test_fetch_tabular_model_assembly(client: XmlaClient) -> None:
     assert model.definition == "{}"
     # The connection string is parsed for catalog/schema and then dropped.
     assert model.data_sources[0].id == 600
-    assert model.data_sources[0].catalog is None
+    assert model.data_sources[0].platform is None
     assert "connection_string" not in model.data_sources[0].model_dump()
 
 
-def test_fetch_rows_required_all_invalid_raises(client: XmlaClient) -> None:
-    # A required structural DMV that returns rows which all fail validation must
-    # fail the catalog, not silently return []. Returning [] would let the mapper
-    # emit an empty model and stateful ingestion would soft-delete real tables.
-    client._query_dmv = lambda dmv, catalog=None: [{"garbage": "x"}]  # type: ignore[method-assign,assignment]
-    with pytest.raises(XmlaClientError, match="no valid rows"):
-        client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", required=True)
+def test_fetch_rows_required_malformed_row_is_a_failure(client: XmlaClient) -> None:
+    # A malformed row in a required DMV drops that table. It must end in a
+    # failure, so stale removal does not soft-delete the table, while the rest
+    # of the model is still read.
+    client._query_dmv = lambda dmv, catalog=None: [  # type: ignore[method-assign,assignment]
+        {"ID": "1", "Name": "Good"},
+        {"garbage": "x"},
+    ]
+    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", required=True)
+    assert [r.name for r in rows] == ["Good"]
+    assert [f.title for f in client.report.failures] == [
+        constants.TITLE_MALFORMED_DMV_ROW
+    ]
+    assert client.report.dmv_rows_skipped == 1
 
 
-def test_fetch_rows_required_empty_raises(client: XmlaClient) -> None:
+def test_fetch_rows_required_empty_is_an_empty_model(client: XmlaClient) -> None:
+    # An empty model is legitimate and must not fail the run.
     client._query_dmv = lambda dmv, catalog=None: []  # type: ignore[method-assign,assignment]
-    with pytest.raises(XmlaClientError, match="no valid rows"):
-        client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", required=True)
+    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", required=True)
+    assert rows == []
+    assert not client.report.failures
+
+
+@pytest.mark.parametrize(
+    "failing_dmv", [constants.DMV_MEASURES, constants.DMV_PARTITIONS]
+)
+def test_fetch_tabular_model_fails_when_measures_or_partitions_fail(
+    client: XmlaClient, failing_dmv: str
+) -> None:
+    # Measures become metrics and schema fields; partitions drive subtypes and
+    # lineage. A failed query must fail the catalog rather than emit a model
+    # without them, which stale removal would turn into soft-deletes.
+    def query(dmv: str, catalog: Optional[str] = None) -> List[Dict[str, str]]:
+        if dmv == failing_dmv:
+            raise XmlaClientError("boom")
+        if dmv == constants.DMV_TABLES:
+            return [{"ID": "1", "Name": "Sales"}]
+        return []
+
+    client._query_dmv = query  # type: ignore[method-assign]
+    with pytest.raises(XmlaClientError):
+        client.fetch_tabular_model(AasCatalog(name="cat", database_id="cat"))
 
 
 def test_fetch_rows_optional_all_invalid_returns_empty(client: XmlaClient) -> None:
@@ -254,7 +288,7 @@ def test_resolve_endpoint_powerbi() -> None:
     pbi = _powerbi_client()
     assert pbi._is_powerbi is True
     assert pbi._server_name == "salesws"
-    assert pbi._scope == constants.POWERBI_XMLA_SCOPE
+    assert pbi._scope == constants.POWERBI_CLOUDS["api.powerbi.com"].scope
     assert pbi._xmla_url == "https://api.powerbi.com/v1.0/myorg/salesws"
 
 
@@ -480,7 +514,11 @@ def test_http_error_surfaces_soap_fault(client: XmlaClient) -> None:
     resp = mock.Mock(ok=False, status_code=500, reason="Internal Server Error")
     resp.text = _FAULT_DESCRIPTION
     with (
-        mock.patch.object(client, "_get_xmla_url", return_value="https://x"),
+        mock.patch.object(
+            client,
+            "_get_xmla_url",
+            return_value="https://cluster.asazure.windows.net/webapi/xmla",
+        ),
         mock.patch.object(client, "_bearer_token", return_value="t"),
         mock.patch.object(client._session, "post", return_value=resp),
     ):
@@ -505,3 +543,142 @@ def test_model_definition_redacts_credentials(client: XmlaClient) -> None:
     assert "hunter2" not in definition
     assert "ter" not in definition
     assert "User ID=u" in definition
+
+
+# --- Token destination safety ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "fqdn",
+    [
+        "127.0.0.1",
+        "attacker.example",
+        "evil.example/x.asazure.windows.net",
+        "cluster.asazure.windows.net:8443",
+        "user@cluster.asazure.windows.net",
+    ],
+)
+def test_cluster_resolve_rejects_host_outside_azure_domain(
+    client: XmlaClient, fqdn: str
+) -> None:
+    resp = mock.Mock()
+    resp.json.return_value = {constants.ASAZURE_CLUSTER_FQDN_KEY: fqdn}
+    resp.raise_for_status.return_value = None
+    with (
+        mock.patch.object(client, "_bearer_token", return_value="t"),
+        mock.patch.object(client._session, "post", return_value=resp) as post,
+    ):
+        with pytest.raises(XmlaClientError):
+            client._post_soap(constants.SOAP_ACTION_EXECUTE, "<x/>")
+    # Only the clusterResolve call went out; the XMLA request (and the token
+    # with it) never reached the returned host.
+    assert post.call_count == 1
+
+
+def test_post_soap_refuses_url_outside_endpoint_domain(client: XmlaClient) -> None:
+    with (
+        mock.patch.object(client, "_get_xmla_url", return_value="https://x.example"),
+        mock.patch.object(client, "_bearer_token", return_value="t"),
+        mock.patch.object(client._session, "post") as post,
+    ):
+        with pytest.raises(XmlaClientError):
+            client._post_soap(constants.SOAP_ACTION_EXECUTE, "<x/>")
+    post.assert_not_called()
+
+
+def test_sovereign_cloud_uses_its_scope_and_authority() -> None:
+    config = AzureAnalysisServicesConfig.model_validate(
+        {
+            "server": "asazure://chinanorth.asazure.chinacloudapi.cn/myserver",
+            "tenant_id": "t",
+            "client_id": "c",
+            "client_secret": "s",
+        }
+    )
+    sovereign = XmlaClient(config, AzureAnalysisServicesReport())
+    assert sovereign._scope == "https://chinanorth.asazure.chinacloudapi.cn/.default"
+    with mock.patch(
+        "datahub.ingestion.source.azure_analysis_services.xmla_client.ClientSecretCredential"
+    ) as credential_cls:
+        sovereign._build_credential()
+    assert credential_cls.call_args.kwargs["authority"] == constants.AUTHORITY_CHINA
+
+
+def test_session_retries_transient_errors_only(client: XmlaClient) -> None:
+    adapter = client._session.get_adapter(constants.HTTPS_PREFIX)
+    assert isinstance(adapter, HTTPAdapter)
+    retry = adapter.max_retries
+    assert retry.total == constants.HTTP_RETRY_TOTAL
+    assert retry.is_retry("POST", 429)
+    assert retry.is_retry("POST", 503)
+    assert not retry.is_retry("POST", 401)
+    assert not retry.is_retry("POST", 404)
+
+
+# --- Model definition by database id --------------------------------------
+
+
+def test_discover_databases_keeps_database_id(client: XmlaClient) -> None:
+    client._query_dmv = lambda dmv, catalog=None: [  # type: ignore[method-assign,assignment]
+        {
+            constants.ROW_KEY_CATALOG_NAME: "Sales Model",
+            constants.ROW_KEY_DATABASE_ID: "11111111-1111-1111-1111-111111111111",
+        },
+        {constants.ROW_KEY_CATALOG_NAME: "Legacy"},
+    ]
+    assert client.discover_databases() == [
+        AasCatalog(
+            name="Sales Model", database_id="11111111-1111-1111-1111-111111111111"
+        ),
+        AasCatalog(name="Legacy", database_id="Legacy"),
+    ]
+
+
+def test_model_definition_requested_by_database_id(client: XmlaClient) -> None:
+    captured: Dict[str, str] = {}
+
+    def fake_post(soap_action: str, inner_body: str) -> str:
+        captured["inner"] = inner_body
+        return _METADATA
+
+    client._post_soap = fake_post  # type: ignore[method-assign]
+    client.get_model_definition(AasCatalog(name="Sales Model", database_id="db-guid"))
+    assert (
+        f"<{constants.DATABASE_ID_RESTRICTION}>db-guid</"
+        f"{constants.DATABASE_ID_RESTRICTION}>"
+    ) in captured["inner"]
+
+
+# --- Relationship cardinality ---------------------------------------------
+
+
+def test_build_relationships_reads_cardinality(client: XmlaClient) -> None:
+    rel = AasRelationshipRow.model_validate(
+        {
+            "ID": "1",
+            "FromTableID": "10",
+            "FromColumnID": "100",
+            "FromCardinality": "1",
+            "ToTableID": "11",
+            "ToColumnID": "110",
+            "ToCardinality": "1",
+        }
+    )
+    [relationship] = client._build_relationships(
+        [rel], {10: "Sales", 11: "Product"}, {100: "Key", 110: "Key"}, "cat"
+    )
+    assert relationship.from_cardinality == constants.RelationshipEndCardinality.ONE
+    assert relationship.to_cardinality == constants.RelationshipEndCardinality.ONE
+
+
+def test_model_definition_redacts_json_credentials(client: XmlaClient) -> None:
+    response = _METADATA.replace(
+        '{"name":"Sales Model"}',
+        '{"dataSources":[{"connectionString":"Data Source=db;Pwd={ab;c}",'
+        '"credential":{"Username":"u","Password":"hunter2"}}]}',
+    )
+    definition = client._extract_metadata_definition(response)
+    assert definition is not None
+    assert "hunter2" not in definition
+    assert "ab;c" not in definition
+    assert '"Username":"u"' in definition

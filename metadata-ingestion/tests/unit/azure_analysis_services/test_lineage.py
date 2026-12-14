@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Dict
 from unittest import mock
 
 from datahub.emitter import mce_builder as builder
@@ -11,6 +12,7 @@ from datahub.ingestion.source.azure_analysis_services.lineage import AasLineageE
 from datahub.ingestion.source.azure_analysis_services.models import (
     AasCalcDependency,
     AasColumn,
+    AasDataSource,
     AasMeasure,
     AasPartition,
     AasTable,
@@ -24,12 +26,28 @@ from datahub.metadata.schema_classes import NullTypeClass
 _SERVER = "asazure://westeurope.asazure.windows.net/myserver"
 
 
-def _extractor() -> AasLineageExtractor:
-    config = AzureAnalysisServicesConfig.model_validate(
-        {"server": _SERVER, "tenant_id": "t", "client_id": "c", "client_secret": "s"}
-    )
+def _extractor(**config_overrides: object) -> AasLineageExtractor:
+    payload: Dict[str, object] = {
+        "server": _SERVER,
+        "tenant_id": "t",
+        "client_id": "c",
+        "client_secret": "s",
+    }
+    payload.update(config_overrides)
+    config = AzureAnalysisServicesConfig.model_validate(payload)
     return AasLineageExtractor(
         config, AzureAnalysisServicesReport(), PipelineContext(run_id="t")
+    )
+
+
+def _dbx_source() -> AasDataSource:
+    return AasDataSource(
+        id=1,
+        name="dbx",
+        platform="databricks",
+        server="adb-1.example",
+        database="prod",
+        schema_name="finance",
     )
 
 
@@ -453,8 +471,7 @@ def test_sql_partition_uses_connection_catalog_and_schema() -> None:
             AasPartition(
                 name="p",
                 query_definition="SELECT Amount\nFROM FactOpex\nGROUP BY ALL",
-                databricks_catalog="prod",
-                databricks_schema="finance",
+                data_source=_dbx_source(),
             )
         ],
     )
@@ -479,8 +496,7 @@ def test_sql_partition_with_leading_comment_uses_connection() -> None:
             AasPartition(
                 name="p",
                 query_definition="-- keep the last four years\nSELECT Amount FROM FactOpex",
-                databricks_catalog="prod",
-                databricks_schema="finance",
+                data_source=_dbx_source(),
             )
         ],
     )
@@ -493,7 +509,7 @@ def test_sql_partition_with_leading_comment_uses_connection() -> None:
     ]
 
 
-def test_sql_partition_without_connection_catalog_stays_on_m_parser() -> None:
+def test_sql_partition_without_known_platform_is_reported() -> None:
     extractor = _extractor()
     table = AasTable(
         name="FactOpex",
@@ -509,5 +525,88 @@ def test_sql_partition_without_connection_catalog_stays_on_m_parser() -> None:
         return_value=[],
     ) as parse:
         result = extractor.extract_upstream_for_table(table, dataset_urn)
-    parse.assert_called_once()
+    # SQL is never fed to the M engine.
+    parse.assert_not_called()
     assert result.upstreams == []
+    assert extractor.report.sql_partitions_without_lineage == 1
+    assert [w.title for w in extractor.report.warnings] == [
+        constants.TITLE_SQL_PARTITION_NO_PLATFORM
+    ]
+
+
+def test_databricks_sql_partition_uses_server_to_platform_instance() -> None:
+    extractor = _extractor(
+        server_to_platform_instance={
+            "adb-1.example": {"platform_instance": "dbx_prod", "env": "DEV"}
+        }
+    )
+    table = AasTable(
+        name="FactOpex",
+        partitions=[
+            AasPartition(
+                name="p",
+                query_definition="SELECT Amount FROM FactOpex",
+                data_source=_dbx_source(),
+            )
+        ],
+    )
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "SalesModel.FactOpex"
+    )
+    result = extractor.extract_upstream_for_table(table, dataset_urn)
+    assert [u.dataset for u in result.upstreams] == [
+        builder.make_dataset_urn_with_platform_instance(
+            "databricks", "prod.finance.factopex", "dbx_prod", "DEV"
+        )
+    ]
+
+
+def test_databricks_sql_partition_applies_metastore() -> None:
+    extractor = _extractor(
+        server_to_platform_instance={"adb-1.example": {"metastore": "hive_metastore"}}
+    )
+    table = AasTable(
+        name="FactOpex",
+        partitions=[
+            AasPartition(
+                name="p",
+                query_definition="SELECT Amount FROM FactOpex",
+                data_source=_dbx_source(),
+            )
+        ],
+    )
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "SalesModel.FactOpex"
+    )
+    result = extractor.extract_upstream_for_table(table, dataset_urn)
+    assert [u.dataset for u in result.upstreams] == [
+        builder.make_dataset_urn("databricks", "hive_metastore.prod.finance.factopex")
+    ]
+
+
+def test_sql_server_sql_partition_is_parsed_on_its_platform() -> None:
+    extractor = _extractor()
+    table = AasTable(
+        name="Sales",
+        partitions=[
+            AasPartition(
+                name="p",
+                partition_type=constants.PartitionType.QUERY,
+                query_definition="SELECT amount FROM sales",
+                data_source=AasDataSource(
+                    id=1,
+                    name="sql",
+                    platform="mssql",
+                    server="sql.example",
+                    database="my_db",
+                ),
+            )
+        ],
+    )
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "SalesModel.Sales"
+    )
+    result = extractor.extract_upstream_for_table(table, dataset_urn)
+    assert [u.dataset for u in result.upstreams] == [
+        builder.make_dataset_urn("mssql", "my_db.dbo.sales")
+    ]

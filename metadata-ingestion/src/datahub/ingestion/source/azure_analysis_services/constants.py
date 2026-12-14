@@ -1,6 +1,7 @@
 import re
+from dataclasses import dataclass
 from enum import IntEnum
-from typing import Final, Pattern
+from typing import Dict, Final, Pattern
 
 # XMLA / SOAP protocol
 
@@ -71,6 +72,7 @@ ELEMENT_METADATA = "METADATA"
 ELEMENT_METADATA_ALT = "Metadata"
 
 ROW_KEY_CATALOG_NAME = "CATALOG_NAME"
+ROW_KEY_DATABASE_ID = "DATABASE_ID"
 ROW_KEY_NAME = "Name"
 
 # A rootless but fault-free 200 response is ambiguous (gateway HTML, redirect,
@@ -80,17 +82,72 @@ ROOTLESS_SNIPPET_LEN = 200
 
 # Endpoints
 
-ASAZURE_CLUSTER_RESOLVE_URL = (
-    "https://{region}.asazure.windows.net/webapi/clusterResolve"
-)
+ASAZURE_CLUSTER_RESOLVE_URL = "https://{region}.{suffix}/webapi/clusterResolve"
 ASAZURE_XMLA_URL = "https://{fqdn}/webapi/xmla"
-ASAZURE_DEFAULT_SCOPE = "https://{region}.asazure.windows.net/.default"
+ASAZURE_DEFAULT_SCOPE = "https://{region}.{suffix}/.default"
 ASAZURE_SERVER_NAME_KEY = "serverName"
 ASAZURE_CLUSTER_FQDN_KEY = "clusterFQDN"
+POWERBI_XMLA_URL = "https://{host}/v1.0/{tenant}/{workspace}"
 
-# Power BI Premium XMLA endpoint (used when connecting to a Premium workspace
-# exposed as an AS-compatible endpoint).
-POWERBI_XMLA_SCOPE = "https://analysis.windows.net/powerbi/api/.default"
+# Azure AD authority hosts (the values of azure.identity.AzureAuthorityHosts).
+# Sovereign clouds issue tokens from their own authority, so a token request
+# against the public authority fails there.
+AUTHORITY_PUBLIC = "login.microsoftonline.com"
+AUTHORITY_CHINA = "login.chinacloudapi.cn"
+AUTHORITY_US_GOVERNMENT = "login.microsoftonline.us"
+
+# Azure Analysis Services host suffix -> authority host, per cloud.
+ASAZURE_CLOUDS: Dict[str, str] = {
+    "asazure.windows.net": AUTHORITY_PUBLIC,
+    "asazure.chinacloudapi.cn": AUTHORITY_CHINA,
+    "asazure.usgovcloudapi.net": AUTHORITY_US_GOVERNMENT,
+}
+
+
+@dataclass(frozen=True)
+class PowerBiCloud:
+    scope: str
+    authority: str
+
+
+# Power BI XMLA host -> token scope and authority, per cloud. GCC
+# (powerbigov.us) signs in through the public authority; GCC High and DoD
+# use the US Government one.
+POWERBI_CLOUDS: Dict[str, PowerBiCloud] = {
+    "api.powerbi.com": PowerBiCloud(
+        scope="https://analysis.windows.net/powerbi/api/.default",
+        authority=AUTHORITY_PUBLIC,
+    ),
+    "api.powerbigov.us": PowerBiCloud(
+        scope="https://analysis.usgovcloudapi.net/powerbi/api/.default",
+        authority=AUTHORITY_PUBLIC,
+    ),
+    "api.high.powerbigov.us": PowerBiCloud(
+        scope="https://high.analysis.usgovcloudapi.net/powerbi/api/.default",
+        authority=AUTHORITY_US_GOVERNMENT,
+    ),
+    "api.mil.powerbigov.us": PowerBiCloud(
+        scope="https://mil.analysis.usgovcloudapi.net/powerbi/api/.default",
+        authority=AUTHORITY_US_GOVERNMENT,
+    ),
+    "api.powerbi.cn": PowerBiCloud(
+        scope="https://analysis.chinacloudapi.cn/powerbi/api/.default",
+        authority=AUTHORITY_CHINA,
+    ),
+}
+
+SERVER_FORMAT_HINT = (
+    "server must be an 'asazure://<region>.asazure.windows.net/<server>' "
+    "(or a sovereign-cloud asazure host) or "
+    "'powerbi://api.powerbi.com/v1.0/<myorg|tenant>/<workspace>' "
+    "(or a sovereign-cloud Power BI host) endpoint"
+)
+
+# XMLA calls are read-only queries, so retrying them is safe. Throttling and
+# gateway errors are transient; auth failures and 404s are not retried.
+HTTP_RETRY_TOTAL = 3
+HTTP_RETRY_BACKOFF_FACTOR = 1.0
+HTTP_RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 
 # DMV / rowset queries
 # Tabular metadata DMVs, queried with SELECT * and mapped to models by column name.
@@ -149,9 +206,19 @@ ROW_NUMBER_COLUMN_PREFIX = "RowNumber-"
 class PartitionType(IntEnum):
     # TMSCHEMA_PARTITIONS.Type is the TOM PartitionSourceType enum. Verified
     # against a live Azure Analysis Services server: an M partition reports 4, a
-    # DAX calculated-table partition reports 2.
+    # DAX calculated-table partition reports 2. Query (1) is a legacy partition
+    # whose definition is native SQL against a provider data source.
+    QUERY = 1
     CALCULATED = 2
-    QUERY = 4
+    M = 4
+
+
+class RelationshipEndCardinality(IntEnum):
+    # TMSCHEMA_RELATIONSHIPS.FromCardinality / ToCardinality (TOM
+    # RelationshipEndCardinality).
+    NONE = 0
+    ONE = 1
+    MANY = 2
 
 
 # Native-type labels
@@ -162,6 +229,7 @@ NATIVE_TYPE_CALCULATED_COLUMN = "calculated_column"
 # View / schema metadata
 
 VIEW_LANGUAGE_M = "M"
+VIEW_LANGUAGE_SQL = "SQL"
 VIEW_LANGUAGE_DAX = "DAX"
 VIEW_LANGUAGE_TMSL = "TMSL"
 # Fallback field name for an unnamed query partition when multiple partitions are
@@ -185,28 +253,75 @@ PLATFORM_POWERBI: Final = "powerbi"
 # Precompiled regex
 # ``asazure://westeurope.asazure.windows.net/myserver`` or the https form; the
 # region drives the token scope and cluster-resolve call, the trailing segment
-# is the logical server name.
+# is the logical server name. The region is a DNS label only: anything looser
+# (``2130706433:80#.asazure...``) lets the bearer token go to another host.
 ASAZURE_ENDPOINT_RE: Pattern[str] = re.compile(
-    r"^(?:asazure|https)://(?P<region>[^.]+)\.asazure\.windows\.net/(?P<server>[^/?#]+)",
+    r"^(?:asazure|https)://(?P<region>[a-z0-9-]+)\."
+    r"(?P<suffix>"
+    + "|".join(re.escape(suffix) for suffix in ASAZURE_CLOUDS)
+    + r")/(?P<server>[^/?#\s]+)$",
     re.IGNORECASE,
 )
 
-# ``powerbi://api.powerbi.com/v1.0/myorg/<workspace>``
+# ``powerbi://api.powerbi.com/v1.0/myorg/<workspace>``. A guest user names the
+# home tenant (domain or id) in place of ``myorg``.
 POWERBI_ENDPOINT_RE: Pattern[str] = re.compile(
-    r"^powerbi://api\.powerbi\.com/v1\.0/myorg/(?P<workspace>[^/?#]+)",
+    r"^powerbi://(?P<host>"
+    + "|".join(re.escape(host) for host in POWERBI_CLOUDS)
+    + r")/v1\.0/(?P<tenant>[a-z0-9][a-z0-9.-]*)/(?P<workspace>[^/?#]+)$",
     re.IGNORECASE,
 )
 
-# Credentials redacted from the TMSL/ASSL model definition before it is emitted.
+# A cluster FQDN returned by clusterResolve: DNS labels only, so no port,
+# userinfo or path can ride along.
+HOSTNAME_RE: Pattern[str] = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.IGNORECASE)
+
 REDACTED = "********"
-PASSWORD_ELEMENT_RE = re.compile(
-    r"(<(?:[\w-]+:)?Password(?:\s[^>]*)?>)[^<]*(</(?:[\w-]+:)?Password>)",
-    re.IGNORECASE,
+
+# Report titles and messages. The variable part of an entry goes in context=,
+# so entries dedupe on these.
+
+TITLE_SSL_DISABLED = "SSL verification disabled"
+MESSAGE_SSL_DISABLED = (
+    "verify_ssl is False; XMLA responses are not certificate-verified. "
+    "Only use this against trusted endpoints."
 )
-# The definition is serialized XML, so `&`, `<` and `>` in a password appear as
-# entity references whose `;` must not end the value.
-CONNECTION_STRING_PASSWORD_RE = re.compile(
-    r"((?:Password|Pwd)\s*=\s*)"
-    r"(?:\"[^\"]*\"|'[^']*'|(?:&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);|[^;<\"])*)",
-    re.IGNORECASE,
+TITLE_DMV_QUERY_FAILED = "DMV query failed"
+MESSAGE_DMV_QUERY_FAILED = (
+    "Could not read a metadata view; related metadata is skipped."
+)
+TITLE_MALFORMED_DMV_ROW = "Malformed DMV row"
+MESSAGE_MALFORMED_DMV_ROW = "Skipped a metadata row that failed validation."
+TITLE_DATA_SOURCE_INCOMPLETE = "Data source is missing a catalog or schema"
+MESSAGE_DATA_SOURCE_INCOMPLETE = (
+    "A Databricks or Trino data source connection string did not include both "
+    "Catalog and Schema, so a bare table name in its SQL partitions cannot be "
+    "fully qualified."
+)
+TITLE_UNRESOLVABLE_RELATIONSHIP = "Unresolvable relationship"
+MESSAGE_UNRESOLVABLE_RELATIONSHIP = (
+    "A relationship referenced a table/column that was not found."
+)
+TITLE_MODEL_DEFINITION_UNAVAILABLE = "Model definition unavailable"
+MESSAGE_MODEL_DEFINITION_UNAVAILABLE = "Could not retrieve the TMSL model definition."
+TITLE_MODEL_DISCOVERY_FAILED = "Model discovery failed"
+MESSAGE_MODEL_DISCOVERY_FAILED = "Could not list tabular models on the server."
+TITLE_MODEL_EXTRACTION_FAILED = "Model extraction failed"
+MESSAGE_MODEL_EXTRACTION_FAILED = (
+    "Skipped a tabular model whose required metadata could not be read."
+)
+TITLE_EMPTY_MODEL = "Tabular model has no tables"
+MESSAGE_EMPTY_MODEL = (
+    "The model has no tables; only its containers and cube dataset are emitted."
+)
+TITLE_TABLE_MAPPING_FAILED = "Table mapping failed"
+MESSAGE_TABLE_MAPPING_FAILED = "Skipped a table that could not be mapped to metadata."
+TITLE_SQL_PARTITION_NO_PLATFORM = "SQL partition has no known source platform"
+MESSAGE_SQL_PARTITION_NO_PLATFORM = (
+    "A partition holds native SQL, but its data source's platform could not be "
+    "determined from the connection string. Map a DSN with dsn_to_platform_name."
+)
+TITLE_SQL_PARTITION_PARSE_FAILED = "SQL partition lineage not resolved"
+MESSAGE_SQL_PARTITION_PARSE_FAILED = (
+    "The SQL parser found no upstream table in a native SQL partition."
 )

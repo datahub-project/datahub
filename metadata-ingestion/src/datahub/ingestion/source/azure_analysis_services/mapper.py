@@ -1,5 +1,7 @@
 import logging
+import re
 from typing import Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import quote
 
 from datahub.emitter import mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -14,10 +16,15 @@ from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.config import (
     AzureAnalysisServicesConfig,
 )
+from datahub.ingestion.source.azure_analysis_services.connection_string import (
+    redact_credentials,
+)
 from datahub.ingestion.source.azure_analysis_services.lineage import AasLineageExtractor
 from datahub.ingestion.source.azure_analysis_services.models import (
     AasColumn,
     AasMeasure,
+    AasPartition,
+    AasRelationship,
     AasTable,
     AasTabularModel,
 )
@@ -58,10 +65,82 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.metric import Metric
+from datahub.specific.dataset import DatasetPatchBuilder
+from datahub.utilities.urn_encoder import RESERVED_CHARS_EXTENDED
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_NAME = "aas"
+_MEASURE_OBJECT_TYPE = "MEASURE"
+
+# A DAX table name may go unquoted only when it is a plain identifier that is
+# not a keyword; quoting is always valid, so any doubt quotes it.
+_DAX_PLAIN_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DAX_KEYWORDS = frozenset(
+    {
+        "AND",
+        "ASC",
+        "AT",
+        "BOOLEAN",
+        "BY",
+        "CALENDAR",
+        "COLUMN",
+        "CURRENCY",
+        "DATE",
+        "DATETIME",
+        "DEFINE",
+        "DESC",
+        "DOUBLE",
+        "EVALUATE",
+        "FALSE",
+        "FUNCTION",
+        "IN",
+        "INTEGER",
+        "MEASURE",
+        "MOD",
+        "NOT",
+        "OR",
+        "ORDER",
+        "RETURN",
+        "START",
+        "STRING",
+        "TABLE",
+        "TIME",
+        "TRUE",
+        "VAR",
+    }
+)
+
+_CARDINALITY_BY_ENDS: Dict[Tuple[int, int], str] = {
+    (
+        constants.RelationshipEndCardinality.MANY,
+        constants.RelationshipEndCardinality.ONE,
+    ): ERModelRelationshipCardinalityClass.N_ONE,
+    (
+        constants.RelationshipEndCardinality.ONE,
+        constants.RelationshipEndCardinality.MANY,
+    ): ERModelRelationshipCardinalityClass.ONE_N,
+    (
+        constants.RelationshipEndCardinality.ONE,
+        constants.RelationshipEndCardinality.ONE,
+    ): ERModelRelationshipCardinalityClass.ONE_ONE,
+    (
+        constants.RelationshipEndCardinality.MANY,
+        constants.RelationshipEndCardinality.MANY,
+    ): ERModelRelationshipCardinalityClass.N_N,
+}
+
+
+def dax_column_reference(table_name: str, column_name: str) -> str:
+    # DAX quotes a table name in single quotes (an embedded quote is doubled)
+    # unless it is a plain identifier, and escapes ``]`` in a column name as
+    # ``]]``. ``Sales Data[Amount]`` is not valid DAX; ``'Sales Data'[Amount]`` is.
+    if _DAX_PLAIN_IDENTIFIER_RE.fullmatch(table_name) and (
+        table_name.upper() not in _DAX_KEYWORDS
+    ):
+        table_ref = table_name
+    else:
+        table_ref = "'" + table_name.replace("'", "''") + "'"
+    return f"{table_ref}[{column_name.replace(']', ']]')}]"
 
 
 class AasServerContainerKey(ContainerKey):
@@ -148,8 +227,8 @@ class AasMapper:
         # instance is embedded in the path the same way Snowflake does. The
         # displayed name stays the catalog; only the URN id and server segment
         # follow convert_urns_to_lowercase.
-        server = self.server_name
-        model_id = catalog
+        server = self._urn_safe(self.server_name)
+        model_id = self._urn_safe(catalog)
         if self.config.convert_urns_to_lowercase:
             server = server.lower()
             model_id = model_id.lower()
@@ -266,10 +345,12 @@ class AasMapper:
                     )
                 )
             except Exception as e:
+                # A failure, not a warning: the skipped table was not emitted,
+                # so stale-entity removal must not run and soft-delete it.
                 self.report.tables_skipped += 1
-                self.report.warning(
-                    title="Table mapping failed",
-                    message="Skipped a table that could not be mapped to metadata.",
+                self.report.failure(
+                    title=constants.TITLE_TABLE_MAPPING_FAILED,
+                    message=constants.MESSAGE_TABLE_MAPPING_FAILED,
                     context=f"catalog={model.catalog}, table={table.name}",
                     exc=e,
                 )
@@ -327,6 +408,27 @@ class AasMapper:
         self.report.tables_scanned += 1
         if table.is_calculated:
             self.report.calculated_tables_scanned += 1
+        self.report.columns_scanned += len(table.columns)
+        self.report.measures_scanned += len(table.measures)
+
+        upstreams, fine_grained = self._table_lineage(
+            table, dataset_urn, intra_model_fgl
+        )
+        # The cube's lineage skips this model's own datasets and keeps only the
+        # physical upstreams, such as the Databricks tables a partition reads.
+        model_dataset_urns = set(dataset_urn_by_table.values())
+        for lineage_edge in upstreams:
+            if (
+                lineage_edge.dataset not in model_dataset_urns
+                and lineage_edge.dataset not in physical_upstreams
+            ):
+                physical_upstreams.append(lineage_edge.dataset)
+
+        if self._align_powerbi:
+            yield from self._powerbi_table_enrichment(
+                model, table, dataset_urn, upstreams, fine_grained
+            )
+            return
 
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
@@ -361,17 +463,76 @@ class AasMapper:
 
         yield from add_dataset_to_container(model_key, dataset_urn)
         if self.config.emit_semantic_model.enabled:
-            yield from self._dimension_annotations(table, dataset_urn)
-            # Membership is stored on the table, not on the semantic model. The
-            # alias is the table name the model's relationships use.
+            yield from self._semantic_model_membership(model, table, dataset_urn)
+
+        if upstreams or fine_grained:
             yield MetadataChangeProposalWrapper(
                 entityUrn=dataset_urn,
-                aspect=SemanticModelPropertiesClass(
-                    alias=table.name,
-                    semanticModel=self._semantic_model_urn(model.catalog),
+                aspect=UpstreamLineageClass(
+                    upstreams=upstreams,
+                    fineGrainedLineages=fine_grained or None,
                 ),
             ).as_workunit()
 
+    def _semantic_model_membership(
+        self,
+        model: AasTabularModel,
+        table: AasTable,
+        dataset_urn: str,
+        is_primary_source: bool = True,
+    ) -> Iterable[MetadataWorkUnit]:
+        yield from self._dimension_annotations(table, dataset_urn, is_primary_source)
+        # Membership is stored on the table, not on the semantic model. The
+        # alias is the table name the model's relationships use.
+        yield MetadataChangeProposalWrapper(
+            entityUrn=dataset_urn,
+            aspect=SemanticModelPropertiesClass(
+                alias=table.name,
+                semanticModel=self._semantic_model_urn(model.catalog),
+            ),
+        ).as_workunit(is_primary_source=is_primary_source)
+
+    def _powerbi_table_enrichment(
+        self,
+        model: AasTabularModel,
+        table: AasTable,
+        dataset_urn: str,
+        upstreams: List[UpstreamClass],
+        fine_grained: List[FineGrainedLineageClass],
+    ) -> Iterable[MetadataWorkUnit]:
+        # In platform=powerbi mode the table URN is the Power BI connector's
+        # own dataset. That connector writes datasetProperties, schemaMetadata,
+        # subTypes, viewProperties, container, dataPlatformInstance, status and
+        # upstreamLineage as whole aspects; writing them here too would make
+        # each run overwrite the other's values. So this connector only adds
+        # what Power BI does not know: its custom properties and lineage as
+        # patches that merge into Power BI's aspects, plus the AAS-only
+        # semantic-model aspects. The work units are not primary, so stale
+        # removal here never soft-deletes a dataset Power BI owns.
+        patch = DatasetPatchBuilder(dataset_urn)
+        for key, value in self._table_custom_properties(table).items():
+            patch.add_custom_property(key, value)
+        for upstream in upstreams:
+            patch.add_upstream_lineage(upstream)
+        for edge in fine_grained:
+            patch.add_fine_grained_lineage(edge)
+        for mcp in patch.build():
+            yield MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp),
+                mcp_raw=mcp,
+                is_primary_source=False,
+            )
+        if self.config.emit_semantic_model.enabled:
+            yield from self._semantic_model_membership(
+                model, table, dataset_urn, is_primary_source=False
+            )
+
+    def _table_lineage(
+        self,
+        table: AasTable,
+        dataset_urn: str,
+        intra_model_fgl: Dict[str, List[FineGrainedLineageClass]],
+    ) -> Tuple[List[UpstreamClass], List[FineGrainedLineageClass]]:
         upstream = self.lineage_extractor.extract_upstream_for_table(table, dataset_urn)
         intra_model = intra_model_fgl.get(dataset_urn, [])
         fine_grained = list(upstream.fine_grained) + intra_model
@@ -394,23 +555,7 @@ class AasMapper:
                             type=DatasetLineageTypeClass.TRANSFORMED,
                         )
                     )
-        # The cube's lineage skips this model's own datasets and keeps only the
-        # physical upstreams, such as the Databricks tables a partition reads.
-        model_dataset_urns = set(dataset_urn_by_table.values())
-        for lineage_edge in upstreams:
-            if (
-                lineage_edge.dataset not in model_dataset_urns
-                and lineage_edge.dataset not in physical_upstreams
-            ):
-                physical_upstreams.append(lineage_edge.dataset)
-        if upstreams or fine_grained:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=UpstreamLineageClass(
-                    upstreams=upstreams,
-                    fineGrainedLineages=fine_grained or None,
-                ),
-            ).as_workunit()
+        return upstreams, fine_grained
 
     def _table_custom_properties(self, table: AasTable) -> Dict[str, str]:
         return {
@@ -439,39 +584,58 @@ class AasMapper:
                 if partition.query_definition:
                     return ViewPropertiesClass(
                         materialized=False,
-                        viewLogic=partition.query_definition,
+                        viewLogic=redact_credentials(partition.query_definition),
                         viewLanguage=constants.VIEW_LANGUAGE_DAX,
                     )
             return None
-        view_logic = self._import_view_logic(table)
-        if view_logic is not None:
+        queries = [p for p in table.partitions if p.query_definition]
+        if not queries:
+            return None
+        if all(p.is_sql for p in queries):
             return ViewPropertiesClass(
                 materialized=False,
-                viewLogic=view_logic,
-                viewLanguage=constants.VIEW_LANGUAGE_M,
+                viewLogic=redact_credentials(self._sql_view_logic(queries)),
+                viewLanguage=constants.VIEW_LANGUAGE_SQL,
             )
-        return None
+        return ViewPropertiesClass(
+            materialized=False,
+            viewLogic=redact_credentials(self._m_view_logic(queries)),
+            viewLanguage=constants.VIEW_LANGUAGE_M,
+        )
 
     @staticmethod
-    def _import_view_logic(table: AasTable) -> Optional[str]:
+    def _sql_view_logic(partitions: List[AasPartition]) -> str:
+        # Several SQL partitions are separate statements over slices of one
+        # source; a statement separator keeps the text valid SQL.
+        distinct: List[str] = []
+        for partition in partitions:
+            query = (partition.query_definition or "").strip().rstrip(";")
+            if query not in distinct:
+                distinct.append(query)
+        return ";\n\n".join(distinct)
+
+    @staticmethod
+    def _m_view_logic(partitions: List[AasPartition]) -> str:
         # An import table can have several query partitions (e.g. incremental
         # refresh), each a complete M expression. A single partition is emitted
         # as-is. Multiple partitions must not be concatenated — two `let ... in`
         # blocks in a row is not valid M — so they are wrapped as fields of a
         # single M record literal, which is one valid M expression that preserves
-        # every partition's logic.
-        partitions = [(p.name, p.query_definition) for p in table.partitions]
-        queries = [(name, q) for name, q in partitions if q]
-        if not queries:
-            return None
-        if len(queries) == 1:
-            return queries[0][1]
+        # every partition's logic. A native SQL partition mixed in becomes an M
+        # text literal so the record stays valid M.
+        if len(partitions) == 1:
+            return partitions[0].query_definition or ""
         fields: List[str] = []
-        for idx, (name, query) in enumerate(queries):
-            field_name = name or f"{constants.PARTITION_FIELD_NAME_PREFIX}{idx + 1}"
+        for idx, partition in enumerate(partitions):
+            field_name = (
+                partition.name or f"{constants.PARTITION_FIELD_NAME_PREFIX}{idx + 1}"
+            )
             # Quote the field with #"..." so arbitrary partition names are valid
             # M identifiers; escape embedded quotes per M's "" convention.
             escaped = field_name.replace('"', '""')
+            query = partition.query_definition or ""
+            if partition.is_sql:
+                query = '"' + query.replace('"', '""') + '"'
             fields.append(f'    #"{escaped}" = (\n{query}\n    )')
         return "[\n" + ",\n".join(fields) + "\n]"
 
@@ -484,13 +648,9 @@ class AasMapper:
         dataset_urn: str,
         dataset_urn_by_table: Dict[str, str],
     ) -> SchemaMetadataClass:
-        fields: List[SchemaFieldClass] = []
-        for column in table.columns:
-            fields.append(self._field_for_column(column))
-            self.report.columns_scanned += 1
-        for measure in table.measures:
-            fields.append(self._field_for_measure(measure))
-            self.report.measures_scanned += 1
+        fields: List[SchemaFieldClass] = [
+            self._field_for_column(column) for column in table.columns
+        ] + [self._field_for_measure(measure) for measure in table.measures]
 
         return SchemaMetadataClass(
             schemaName=table.name,
@@ -693,14 +853,16 @@ class AasMapper:
         return not (table.is_hidden or is_hidden)
 
     def _dimension_annotations(
-        self, table: AasTable, dataset_urn: str
+        self, table: AasTable, dataset_urn: str, is_primary_source: bool = True
     ) -> Iterable[MetadataWorkUnit]:
         # Every column that is not hidden is a dimension of the model. The
         # annotation is anchored on the column's schemaField entity.
         for column in table.columns:
             if not self._is_exposed(table, column.is_hidden):
                 continue
-            reference = column.expression or f"{table.name}[{column.name}]"
+            reference = column.expression or dax_column_reference(
+                table.name, column.name
+            )
             yield MetadataChangeProposalWrapper(
                 entityUrn=builder.make_schema_field_urn(dataset_urn, column.name),
                 aspect=SemanticFieldAnnotationClass(
@@ -710,20 +872,20 @@ class AasMapper:
                         isTime=isinstance(column.datahub_data_type, DateTypeClass)
                     ),
                 ),
-            ).as_workunit()
+            ).as_workunit(is_primary_source=is_primary_source)
             self.report.dimensions_emitted += 1
 
     @staticmethod
     def _urn_safe(value: str) -> str:
-        # Measure names are free text. Tuple URN keys cannot carry `,` `(` `)`.
-        # A raw `%` is not a valid URL escape, and the metrics page decodes the
-        # URN out of the path, so a name like "Margin %" fails to open. The
-        # display name is unchanged on metricInfo.name.
-        return (
-            value.replace(",", "_")
-            .replace("(", "_")
-            .replace(")", "_")
-            .replace("%", "_")
+        # Measure, model and server names are free text. Tuple URN keys cannot
+        # carry `,` `(` `)`, and a raw `%` is not a valid URL escape, so a name
+        # like "Margin %" fails to open on the metrics page. Percent-encoding
+        # those characters (`%` included) keeps distinct names distinct, which
+        # replacing them with `_` did not ("A,B" and "A(B" collided), and
+        # leaves names without them unchanged. The display name is unchanged.
+        return "".join(
+            quote(char, safe="") if char in RESERVED_CHARS_EXTENDED else char
+            for char in value
         )
 
     def _measure_upstream_datasets(
@@ -738,7 +900,7 @@ class AasMapper:
         upstreams: List[str] = [dataset_urn_by_table[table.name.lower()]]
         for dependency in model.calc_dependencies:
             if (
-                dependency.object_type.upper() != "MEASURE"
+                dependency.object_type.upper() != _MEASURE_OBJECT_TYPE
                 or dependency.table.lower() != table.name.lower()
                 or dependency.object_name.lower() != measure.name.lower()
             ):
@@ -792,7 +954,7 @@ class AasMapper:
                         model, table, measure, dataset_urn_by_table
                     ),
                     tags=(
-                        [builder.make_tag_urn(hidden_metrics.hidden_metric_tag.strip())]
+                        [builder.make_tag_urn(hidden_metrics.hidden_metric_tag)]
                         if hidden and hidden_metrics.tag_hidden_metrics
                         else None
                     ),
@@ -815,7 +977,6 @@ class AasMapper:
             to_alias = alias_by_name.get(rel.to_table.lower())
             if not from_alias or not to_alias:
                 continue
-            # Tabular relationships point from the many side to the one side.
             relationships.append(
                 SemanticModelRelationshipClass(
                     name=f"{from_alias}.{rel.from_column}->{to_alias}.{rel.to_column}",
@@ -823,10 +984,20 @@ class AasMapper:
                     fromColumns=[rel.from_column],
                     to=to_alias,
                     toColumns=[rel.to_column],
-                    cardinality=ERModelRelationshipCardinalityClass.N_ONE,
+                    cardinality=self._relationship_cardinality(rel),
                 )
             )
         return relationships or None
+
+    @staticmethod
+    def _relationship_cardinality(rel: AasRelationship) -> str:
+        # Most tabular relationships run many-to-one, but one-to-one and
+        # many-to-many are modelled too. An unknown end pair keeps the
+        # many-to-one default rather than dropping the relationship.
+        return _CARDINALITY_BY_ENDS.get(
+            (rel.from_cardinality, rel.to_cardinality),
+            ERModelRelationshipCardinalityClass.N_ONE,
+        )
 
     # Intra-model DAX lineage
 

@@ -1,6 +1,17 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, Final, List, Optional, Sequence, Set, Tuple, TypeVar
+from typing import (
+    Callable,
+    Dict,
+    Final,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 import pydantic
 from pydantic import field_validator, model_validator
@@ -277,10 +288,19 @@ class AthenaPlatformOverride(ConfigModel):
     )
 
     # Overrides match by exact string, so padding would silently disable one.
-    @field_validator("database", "table", "dsn")
+    @field_validator("database", "table")
     @classmethod
     def _validate_optional_str(cls, value: Optional[str]) -> Optional[str]:
         return _strip_and_reject_blank(value)
+
+    @field_validator("dsn")
+    @classmethod
+    def _validate_dsn(cls, value: Optional[str]) -> Optional[str]:
+        # Recipes written before this validator existed use ``dsn: ""`` to mean
+        # "no DSN scoping"; keep that meaning instead of rejecting them.
+        if value is None:
+            return None
+        return value.strip() or None
 
     @field_validator("platform_instance")
     @classmethod
@@ -297,6 +317,37 @@ class AthenaPlatformOverride(ConfigModel):
                 f"env must be one of {builder.ALL_ENV_TYPES}, found {value}"
             )
         return value.upper()
+
+
+def validate_external_query_requires_flags(
+    external_query_mapping: Mapping[str, BigQueryExternalQueryPlatformDetail],
+    *,
+    extract_lineage: bool,
+    native_query_parsing: bool,
+    enable_advance_lineage_sql_construct: bool,
+) -> None:
+    # Federation resolution only runs while extracting lineage inside
+    # parse_custom_sql, which requires all of these flags. Fail fast so a
+    # configured mapping cannot silently no-op.
+    if not external_query_mapping:
+        return
+    missing = [
+        flag
+        for flag, enabled in (
+            ("extract_lineage", extract_lineage),
+            ("native_query_parsing", native_query_parsing),
+            (
+                "enable_advance_lineage_sql_construct",
+                enable_advance_lineage_sql_construct,
+            ),
+        )
+        if not enabled
+    ]
+    if missing:
+        raise ValueError(
+            "bigquery_external_query_connection_to_platform requires these "
+            f"flags enabled: {missing}"
+        )
 
 
 def validate_athena_platform_overrides(

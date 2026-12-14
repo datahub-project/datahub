@@ -16,11 +16,13 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.config import (
     AzureAnalysisServicesConfig,
 )
 from datahub.ingestion.source.azure_analysis_services.lineage import AasLineageExtractor
 from datahub.ingestion.source.azure_analysis_services.mapper import AasMapper
+from datahub.ingestion.source.azure_analysis_services.models import AasCatalog
 from datahub.ingestion.source.azure_analysis_services.report import (
     AzureAnalysisServicesReport,
 )
@@ -118,21 +120,21 @@ class AzureAnalysisServicesSource(StatefulIngestionSourceBase, TestableSource):
                 catalogs = self.client.discover_databases()
             except XmlaClientError as e:
                 self.report.failure(
-                    title="Model discovery failed",
-                    message="Could not list tabular models on the server.",
+                    title=constants.TITLE_MODEL_DISCOVERY_FAILED,
+                    message=constants.MESSAGE_MODEL_DISCOVERY_FAILED,
                     context=f"server={self.config.server}",
                     exc=e,
                 )
                 return
 
         for catalog in catalogs:
-            if not self.config.database_pattern.allowed(catalog):
-                self.report.report_database_filtered(catalog)
+            if not self.config.database_pattern.allowed(catalog.name):
+                self.report.report_database_filtered(catalog.name)
                 continue
-            with self.report.new_stage(f"{_STAGE_EXTRACT_MODEL}: {catalog}"):
+            with self.report.new_stage(f"{_STAGE_EXTRACT_MODEL}: {catalog.name}"):
                 yield from self._process_catalog(catalog)
 
-    def _process_catalog(self, catalog: str) -> Iterable[MetadataWorkUnit]:
+    def _process_catalog(self, catalog: AasCatalog) -> Iterable[MetadataWorkUnit]:
         try:
             model = self.client.fetch_tabular_model(catalog)
         except XmlaClientError as e:
@@ -141,12 +143,22 @@ class AzureAnalysisServicesSource(StatefulIngestionSourceBase, TestableSource):
             # soft-delete this catalog's tables; the catalog is skipped rather than
             # emitted as a partial model.
             self.report.failure(
-                title="Model extraction failed",
-                message="Skipped a tabular model whose required metadata could not be read.",
-                context=f"catalog={catalog}",
+                title=constants.TITLE_MODEL_EXTRACTION_FAILED,
+                message=constants.MESSAGE_MODEL_EXTRACTION_FAILED,
+                context=f"catalog={catalog.name}",
                 exc=e,
             )
             return
+        if not model.tables:
+            # A new or emptied model is legitimate; failing it would block
+            # stale-entity removal for every other catalog in the run.
+            self.report.empty_models += 1
+            self.report.info(
+                title=constants.TITLE_EMPTY_MODEL,
+                message=constants.MESSAGE_EMPTY_MODEL,
+                context=f"catalog={catalog.name}",
+                log=False,
+            )
         self.report.databases_scanned += 1
         self.report.relationships_scanned += len(model.relationships)
         self.report.roles_scanned += len(model.roles)

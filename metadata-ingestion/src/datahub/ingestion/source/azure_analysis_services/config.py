@@ -10,6 +10,10 @@ from datahub.configuration.source_common import (
     PlatformInstanceConfigMixin,
 )
 from datahub.ingestion.source.azure_analysis_services import constants
+from datahub.ingestion.source.azure_analysis_services.endpoint import (
+    normalize_server,
+    parse_endpoint,
+)
 from datahub.ingestion.source.common.m_query.config import (
     AthenaPlatformOverride,
     BigQueryExternalQueryPlatformDetail,
@@ -20,6 +24,7 @@ from datahub.ingestion.source.common.m_query.config import (
     reject_case_insensitive_duplicate_server_keys,
     validate_athena_platform_overrides,
     validate_dsn_to_database_schema,
+    validate_external_query_requires_flags,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -58,11 +63,17 @@ class IngestHiddenMetricsConfig(ConfigModel):
         description="Tag applied to hidden metrics when ``tag_hidden_metrics`` is enabled.",
     )
 
+    @field_validator("hidden_metric_tag", mode="after")
+    @classmethod
+    def _strip_hidden_metric_tag(cls, value: str) -> str:
+        # The tag URN is built from this value; padding would mint a second tag.
+        return value.strip()
+
     @model_validator(mode="after")
     def _validate_tagging(self) -> "IngestHiddenMetricsConfig":
         if not self.enabled or not self.tag_hidden_metrics:
             return self
-        if not self.hidden_metric_tag.strip():
+        if not self.hidden_metric_tag:
             raise ValueError(
                 "emit_semantic_model.ingest_hidden_metrics.tag_hidden_metrics requires "
                 "emit_semantic_model.ingest_hidden_metrics.hidden_metric_tag to be a "
@@ -100,7 +111,12 @@ class AzureAnalysisServicesConfig(
         description=(
             "Analysis Services connection string. Either an Azure AS endpoint "
             "``asazure://<region>.asazure.windows.net/<server>`` or a Power BI "
-            "Premium XMLA endpoint ``powerbi://api.powerbi.com/v1.0/myorg/<workspace>``."
+            "Premium XMLA endpoint ``powerbi://api.powerbi.com/v1.0/myorg/<workspace>``. "
+            "Sovereign clouds are accepted (``asazure.chinacloudapi.cn``, "
+            "``asazure.usgovcloudapi.net``, ``api.powerbi.cn``, "
+            "``api.powerbigov.us``, ``api.high.powerbigov.us``, "
+            "``api.mil.powerbigov.us``), as is a tenant domain or id in place of "
+            "``myorg`` for guest access."
         ),
     )
     platform: HiddenFromDocs[Literal["azure-analysis-services", "powerbi"]] = Field(
@@ -121,8 +137,8 @@ class AzureAnalysisServicesConfig(
     include_workspace_name_in_dataset_urn: bool = Field(
         default=False,
         description=(
-            "Only applies when ``platform`` is aligned to ``powerbi`` (a Power BI "
-            "Premium XMLA endpoint). Prefixes table dataset URNs with the workspace "
+            "Requires ``platform`` aligned to ``powerbi`` (a Power BI Premium XMLA "
+            "endpoint); rejected otherwise. Prefixes table dataset URNs with the workspace "
             "name so they stitch to a Power BI ingestion that also sets "
             "``include_workspace_name_in_dataset_urn``. The workspace GUID variant "
             "(Power BI's ``workspace_id_as_urn_part``) is not derivable from the XMLA "
@@ -134,11 +150,19 @@ class AzureAnalysisServicesConfig(
         default=AasAuthType.SERVICE_PRINCIPAL,
         description=(
             "Authentication mode: 'service_principal' (client id/secret), "
-            "'device_code', 'interactive', or 'username_password'."
+            "'device_code', 'interactive', or 'username_password'. "
+            "'username_password' uses the resource owner password flow, which "
+            "azure-identity deprecates and which cannot satisfy MFA or "
+            "conditional access; it also needs ``tenant_id``. Prefer "
+            "'service_principal'."
         ),
     )
     tenant_id: Optional[str] = Field(
-        default=None, description="Azure AD tenant (directory) id."
+        default=None,
+        description=(
+            "Azure AD tenant (directory) id. Required for service_principal and "
+            "username_password."
+        ),
     )
     client_id: Optional[str] = Field(
         default=None, description="Azure AD application (client) id."
@@ -147,7 +171,11 @@ class AzureAnalysisServicesConfig(
         default=None, description="Client secret for the service principal."
     )
     username: Optional[str] = Field(
-        default=None, description="Username for the username_password auth mode."
+        default=None,
+        description=(
+            "Username for the username_password auth mode. The account must not "
+            "require MFA."
+        ),
     )
     password: Optional[SecretStr] = Field(
         default=None, description="Password for the username_password auth mode."
@@ -222,7 +250,15 @@ class AzureAnalysisServicesConfig(
         gt=0,
         description="Timeout in seconds for parsing a single M/Power Query expression.",
     )
-    dsn_to_platform_name: HiddenFromDocs[Dict[str, str]] = Field(default_factory=dict)
+    dsn_to_platform_name: Dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Map an ODBC DSN to the DataHub platform behind it (e.g. "
+            "``{'warehouse': 'databricks'}``). A DSN-only data source connection "
+            "string names no product, so SQL partitions on it get lineage only "
+            "when their DSN is mapped here. Also used by M ``Odbc.*`` sources."
+        ),
+    )
     dsn_to_database_schema: HiddenFromDocs[Dict[str, str]] = Field(default_factory=dict)
     athena_table_platform_override: HiddenFromDocs[List[AthenaPlatformOverride]] = (
         Field(default_factory=list)
@@ -247,21 +283,19 @@ class AzureAnalysisServicesConfig(
     @field_validator("server")
     @classmethod
     def _validate_server(cls, value: str) -> str:
-        # fullmatch (not match) so a trailing path/query suffix is rejected rather
-        # than silently accepting the valid prefix and passing a malformed URL on.
-        if constants.ASAZURE_ENDPOINT_RE.fullmatch(
-            value
-        ) or constants.POWERBI_ENDPOINT_RE.fullmatch(value):
-            # The scheme is matched case-insensitively but XmlaClient rewrites the
-            # literal ``powerbi://`` prefix; normalize it so a mixed-case scheme
-            # still produces a valid https URL.
-            scheme, sep, rest = value.partition("://")
-            return f"{scheme.lower()}{sep}{rest}"
-        raise ValueError(
-            "server must be an 'asazure://<region>.asazure.windows.net/<server>' or "
-            "'powerbi://api.powerbi.com/v1.0/myorg/<workspace>' endpoint; "
-            f"got: {value}"
-        )
+        # The same parser the client uses, so a value accepted here is one the
+        # client can route, and only to an allowed Azure host.
+        parse_endpoint(value)
+        return normalize_server(value)
+
+    @field_validator("tenant_id", "client_id", "username", mode="after")
+    @classmethod
+    def _strip_identifier(cls, value: Optional[str]) -> Optional[str]:
+        # A whitespace-only id would pass the presence check and fail at token
+        # time with an opaque Azure AD error.
+        if value is None:
+            return None
+        return value.strip() or None
 
     @field_validator("server_to_platform_instance", mode="after")
     @classmethod
@@ -295,20 +329,44 @@ class AzureAnalysisServicesConfig(
         return True
 
     @model_validator(mode="after")
+    def _validate_external_query_flags(self) -> "AzureAnalysisServicesConfig":
+        validate_external_query_requires_flags(
+            self.bigquery_external_query_connection_to_platform,
+            extract_lineage=self.extract_lineage,
+            native_query_parsing=self.native_query_parsing,
+            enable_advance_lineage_sql_construct=self.enable_advance_lineage_sql_construct,
+        )
+        return self
+
+    @model_validator(mode="after")
     def _validate_platform_endpoint(self) -> "AzureAnalysisServicesConfig":
         # platform=powerbi only makes sense against a Power BI Premium XMLA
-        # endpoint: the URNs are built to merge with the Power BI connector, and
-        # XmlaClient rewrites the powerbi:// prefix. Pairing it with an asazure
-        # endpoint would silently emit entities that stitch to nothing.
-        if self.platform == constants.PLATFORM_POWERBI and not (
-            constants.POWERBI_ENDPOINT_RE.fullmatch(self.server)
-        ):
+        # endpoint: the URNs are built to merge with the Power BI connector.
+        # Pairing it with an asazure endpoint would silently emit entities that
+        # stitch to nothing.
+        is_powerbi_endpoint = parse_endpoint(self.server).is_powerbi
+        if self.platform == constants.PLATFORM_POWERBI and not is_powerbi_endpoint:
             raise ValueError(
                 "platform='powerbi' requires a Power BI Premium XMLA endpoint "
                 "('powerbi://api.powerbi.com/v1.0/myorg/<workspace>'); "
                 f"got server: {self.server}"
             )
+        if (
+            self.include_workspace_name_in_dataset_urn
+            and self.platform != constants.PLATFORM_POWERBI
+        ):
+            # Silently ignoring it would leave URNs that never stitch to the
+            # Power BI connector the recipe author expected to match.
+            raise ValueError(
+                "include_workspace_name_in_dataset_urn requires platform='powerbi'"
+            )
         return self
+
+    @staticmethod
+    def _is_blank_secret(value: Optional[SecretStr]) -> bool:
+        # The secret itself is passed on unchanged: a password may legitimately
+        # start or end with a space. Only an all-whitespace value is missing.
+        return value is None or not value.get_secret_value().strip()
 
     @model_validator(mode="after")
     def _validate_auth(self) -> "AzureAnalysisServicesConfig":
@@ -318,24 +376,29 @@ class AzureAnalysisServicesConfig(
                 for name, value in (
                     ("tenant_id", self.tenant_id),
                     ("client_id", self.client_id),
-                    ("client_secret", self.client_secret),
                 )
                 if not value
             ]
+            if self._is_blank_secret(self.client_secret):
+                missing.append("client_secret")
             if missing:
                 raise ValueError(
                     f"auth_type=service_principal requires: {', '.join(missing)}"
                 )
         elif self.auth_type == AasAuthType.USERNAME_PASSWORD:
+            # ROPC cannot discover the home tenant the way interactive flows
+            # do, and the "organizations" fallback fails for guest accounts.
             missing = [
                 name
                 for name, value in (
+                    ("tenant_id", self.tenant_id),
                     ("client_id", self.client_id),
                     ("username", self.username),
-                    ("password", self.password),
                 )
                 if not value
             ]
+            if self._is_blank_secret(self.password):
+                missing.append("password")
             if missing:
                 raise ValueError(
                     f"auth_type=username_password requires: {', '.join(missing)}"

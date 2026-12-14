@@ -108,8 +108,14 @@ def main() -> None:
     catalogs = client.discover_databases()
     if not catalogs:
         raise SystemExit("No catalogs discovered on the endpoint.")
-    catalog: str = args.catalog or catalogs[0]
-    print(f"capturing model: {catalog}")
+    if args.catalog:
+        matches = [c for c in catalogs if c.name == args.catalog]
+        if not matches:
+            raise SystemExit(f"Catalog not found on the endpoint: {args.catalog}")
+        catalog = matches[0]
+    else:
+        catalog = catalogs[0]
+    print(f"capturing model: {catalog.name}")
     client.fetch_tabular_model(catalog)
     client.close()
 

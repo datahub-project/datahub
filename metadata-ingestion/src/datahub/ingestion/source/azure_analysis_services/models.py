@@ -47,6 +47,28 @@ TOM_DATA_TYPE_NAMES: Dict[int, str] = {
 }
 
 
+def _strip_leading_sql_comments(query: str) -> str:
+    text = query.lstrip()
+    while text.startswith("--") or text.startswith("/*"):
+        if text.startswith("--"):
+            newline = text.find("\n")
+            text = "" if newline < 0 else text[newline + 1 :]
+        else:
+            end = text.find("*/")
+            text = "" if end < 0 else text[end + 2 :]
+        text = text.lstrip()
+    return text
+
+
+def is_bare_sql(query: str) -> bool:
+    # Partition QueryDefinition is either an M expression (``let ...``) or the
+    # SQL text of a query partition. A leading ``--`` comment is still SQL.
+    head = _strip_leading_sql_comments(query).lower()
+    if head.startswith(("let ", "let\n", "let\r")):
+        return False
+    return head.startswith(("select", "with ", "with\n", "with\r"))
+
+
 class AasRow(BaseModel):
     # DMV rowsets return columns by their TMSCHEMA property name. populate_by_name
     # lets us address them by alias; extra='ignore' tolerates engine-version
@@ -55,20 +77,16 @@ class AasRow(BaseModel):
 
 
 class AasModelRow(AasRow):
-    id: int = Field(alias="ID")
     name: str = Field(alias="Name")
     description: Optional[str] = Field(default=None, alias="Description")
     culture: Optional[str] = Field(default=None, alias="Culture")
-    default_mode: Optional[int] = Field(default=None, alias="DefaultMode")
 
 
 class AasTableRow(AasRow):
     id: int = Field(alias="ID")
-    model_id: Optional[int] = Field(default=None, alias="ModelID")
     name: str = Field(alias="Name")
     description: Optional[str] = Field(default=None, alias="Description")
     is_hidden: bool = Field(default=False, alias="IsHidden")
-    data_category: Optional[str] = Field(default=None, alias="DataCategory")
 
 
 class AasColumnRow(AasRow):
@@ -102,7 +120,6 @@ class AasColumnRow(AasRow):
 
 
 class AasMeasureRow(AasRow):
-    id: int = Field(alias="ID")
     table_id: int = Field(alias="TableID")
     name: str = Field(alias="Name")
     expression: Optional[str] = Field(default=None, alias="Expression")
@@ -113,30 +130,25 @@ class AasMeasureRow(AasRow):
 
 
 class AasPartitionRow(AasRow):
-    id: int = Field(alias="ID")
     table_id: int = Field(alias="TableID")
     name: Optional[str] = Field(default=None, alias="Name")
     query_definition: Optional[str] = Field(default=None, alias="QueryDefinition")
     partition_type: Optional[int] = Field(default=None, alias="Type")
-    mode: Optional[int] = Field(default=None, alias="Mode")
     data_source_id: Optional[int] = Field(default=None, alias="DataSourceID")
 
 
 class AasRelationshipRow(AasRow):
     id: int = Field(alias="ID")
-    name: Optional[str] = Field(default=None, alias="Name")
     is_active: bool = Field(default=True, alias="IsActive")
     from_table_id: int = Field(alias="FromTableID")
     from_column_id: int = Field(alias="FromColumnID")
+    from_cardinality: Optional[int] = Field(default=None, alias="FromCardinality")
     to_table_id: int = Field(alias="ToTableID")
     to_column_id: int = Field(alias="ToColumnID")
-    cross_filtering_behavior: Optional[int] = Field(
-        default=None, alias="CrossFilteringBehavior"
-    )
+    to_cardinality: Optional[int] = Field(default=None, alias="ToCardinality")
 
 
 class AasRoleRow(AasRow):
-    id: int = Field(alias="ID")
     name: str = Field(alias="Name")
     description: Optional[str] = Field(default=None, alias="Description")
     model_permission: Optional[int] = Field(default=None, alias="ModelPermission")
@@ -145,19 +157,15 @@ class AasRoleRow(AasRow):
 class AasDataSourceRow(AasRow):
     id: int = Field(alias="ID")
     name: str = Field(alias="Name")
-    data_source_type: Optional[int] = Field(default=None, alias="Type")
     connection_string: Optional[str] = Field(default=None, alias="ConnectionString")
-    description: Optional[str] = Field(default=None, alias="Description")
 
 
 class AasCalcDependencyRow(AasRow):
     # DISCOVER_CALC_DEPENDENCY exposes intra-model dependencies: which measure /
     # calculated column / calculated table references which other object.
-    database_name: Optional[str] = Field(default=None, alias="DATABASE_NAME")
     object_type: Optional[str] = Field(default=None, alias="OBJECT_TYPE")
     table: Optional[str] = Field(default=None, alias="TABLE")
     object_name: Optional[str] = Field(default=None, alias="OBJECT")
-    expression: Optional[str] = Field(default=None, alias="EXPRESSION")
     referenced_object_type: Optional[str] = Field(
         default=None, alias="REFERENCED_OBJECT_TYPE"
     )
@@ -206,15 +214,34 @@ class AasMeasure(BaseModel):
     is_hidden: bool = False
 
 
+class AasDataSource(BaseModel):
+    id: int
+    name: str
+    # What the provider connection string points at. The string itself is not
+    # retained; it can contain a secret.
+    platform: Optional[str] = None
+    server: Optional[str] = None
+    database: Optional[str] = None
+    schema_name: Optional[str] = None
+
+
 class AasPartition(BaseModel):
     name: Optional[str] = None
     query_definition: Optional[str] = None
     partition_type: Optional[int] = None
     data_source_id: Optional[int] = None
-    # Copied from the partition's data source, then the connection string is
-    # discarded. Absent unless that source is a Databricks connection.
-    databricks_catalog: Optional[str] = None
-    databricks_schema: Optional[str] = None
+    # The partition's provider data source, attached for native SQL partitions.
+    data_source: Optional[AasDataSource] = None
+
+    @property
+    def is_sql(self) -> bool:
+        # A legacy Query partition holds native SQL rather than M. Some engines
+        # leave the type blank, so the text is checked as a fallback.
+        if self.partition_type == constants.PartitionType.QUERY:
+            return True
+        if self.partition_type is not None or not self.query_definition:
+            return False
+        return is_bare_sql(self.query_definition)
 
 
 class AasTable(BaseModel):
@@ -248,112 +275,15 @@ class AasRelationship(BaseModel):
     to_table: str
     to_column: str
     is_active: bool = True
+    # Tabular relationships default to many-to-one when the DMV omits these.
+    from_cardinality: int = constants.RelationshipEndCardinality.MANY
+    to_cardinality: int = constants.RelationshipEndCardinality.ONE
 
 
 class AasRole(BaseModel):
     name: str
     description: Optional[str] = None
     model_permission: Optional[int] = None
-
-
-class AasDataSource(BaseModel):
-    id: int
-    name: str
-    # Unity Catalog catalog and schema parsed from a Databricks connection
-    # string. The string itself is not retained; it can contain a secret.
-    catalog: Optional[str] = None
-    schema_name: Optional[str] = None
-
-
-def _connection_pairs(connection_string: str) -> Dict[str, str]:
-    # ODBC/OLE DB pairs split on ';', except inside braces or quotes, where a
-    # secret value may itself contain a semicolon.
-    pairs: Dict[str, str] = {}
-    current: List[str] = []
-    depth = 0
-    quote: Optional[str] = None
-    for char in connection_string:
-        if quote:
-            current.append(char)
-            if char == quote:
-                quote = None
-            continue
-        if char in ("'", '"'):
-            quote = char
-            current.append(char)
-            continue
-        if char == "{":
-            depth += 1
-            current.append(char)
-            continue
-        if char == "}" and depth:
-            depth -= 1
-            current.append(char)
-            continue
-        if char == ";" and depth == 0:
-            _store_connection_pair(pairs, "".join(current))
-            current = []
-            continue
-        current.append(char)
-    _store_connection_pair(pairs, "".join(current))
-    return pairs
-
-
-def _store_connection_pair(pairs: Dict[str, str], item: str) -> None:
-    item = item.strip()
-    if "=" not in item:
-        return
-    key, value = item.split("=", 1)
-    key = key.strip().lower()
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        value = value[1:-1]
-    if value.startswith("{") and value.endswith("}"):
-        value = value[1:-1]
-    if key and value:
-        pairs[key] = value
-
-
-def _pairs_are_databricks(pairs: Dict[str, str]) -> bool:
-    host = pairs.get("host", "").lower()
-    provider = pairs.get("provider", "").lower()
-    driver = pairs.get("driver", "").lower()
-    dsn = pairs.get("dsn", "").lower()
-    # A DSN connection often has only DSN, Catalog, and Schema. The host and
-    # token live in the DSN definition, not in the string AAS returns.
-    # Catalog plus Schema (or Database) is the Unity Catalog shape. SQL Server
-    # uses Initial Catalog, so it does not match.
-    return (
-        "databricks" in host
-        or "databricks" in provider
-        or "databricks" in driver
-        or "databricks" in dsn
-        or "httppath" in pairs
-        or ("catalog" in pairs and ("schema" in pairs or "database" in pairs))
-    )
-
-
-def is_databricks_connection(connection_string: Optional[str]) -> bool:
-    if not connection_string:
-        return False
-    return _pairs_are_databricks(_connection_pairs(connection_string))
-
-
-def databricks_catalog_and_schema(
-    connection_string: Optional[str],
-) -> tuple[Optional[str], Optional[str]]:
-    """Return (catalog, schema) for a Databricks ODBC/OLE DB connection string.
-
-    Other platforms, including SQL Server ``Initial Catalog``, return
-    ``(None, None)``. ``Database`` is accepted as the schema when ``Schema``
-    is absent, which is how some Databricks drivers spell it. A DSN string
-    such as ``DSN=warehouse;Catalog=prod;Schema=finance`` is included: AAS
-    often returns that shape, with the host kept in the DSN definition.
-    """
-    if not connection_string or not is_databricks_connection(connection_string):
-        return None, None
-    pairs = _connection_pairs(connection_string)
-    return pairs.get("catalog"), pairs.get("schema") or pairs.get("database")
 
 
 class AasCalcDependency(BaseModel):
@@ -381,3 +311,10 @@ class AasTabularModel(BaseModel):
     # Full TMSL/TMDL model definition (DISCOVER_XML_METADATA), attached to the
     # semantic model's native definition when extraction is enabled.
     definition: Optional[str] = None
+
+
+class AasCatalog(BaseModel):
+    name: str
+    # DISCOVER_XML_METADATA is restricted by DatabaseID, which differs from the
+    # name on Power BI (a GUID) and after a database is renamed.
+    database_id: str
