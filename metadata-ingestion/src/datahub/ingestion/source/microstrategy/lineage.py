@@ -276,6 +276,12 @@ class _EvictingSchemaResolver(SchemaResolver):
         with self._definitive_lookup():
             return super()._resolve_schema_info(urn)
 
+    def _search_key(self, key: str) -> None:
+        # A successful search's None means "stored without a schema", not a failed
+        # lookup. A failed search caches nothing and is not retried in the run.
+        with self._definitive_lookup():
+            super()._search_key(key)
+
     def _save_to_cache(
         self,
         urn: str,

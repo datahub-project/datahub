@@ -205,7 +205,11 @@ from datahub.metadata.urns import (
     TagUrn,
 )
 from datahub.sdk import MLModel, MLModelGroup
-from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
+from datahub.sql_parsing.schema_resolver import (
+    SchemaInfo,
+    SchemaResolver,
+    schema_resolver_v2_enabled,
+)
 from datahub.sql_parsing.schema_resolver_provider import SchemaResolverProvider
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.file_backed_collections import FileBackedDict
@@ -436,6 +440,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             platform_instance=self.config.platform_instance,
             env=self.config.env,
             keep_platform_instance_case=True,
+            use_v2=schema_resolver_v2_enabled(self.ctx.graph),
         )
 
         workspace_client = create_workspace_client(self.config)

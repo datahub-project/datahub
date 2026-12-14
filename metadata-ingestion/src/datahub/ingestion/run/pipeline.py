@@ -59,6 +59,7 @@ from datahub.ingestion.sink.sink_registry import sink_registry
 from datahub.ingestion.source.source_registry import source_registry
 from datahub.ingestion.transformer.transform_registry import transform_registry
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
+from datahub.sql_parsing.schema_resolver import schema_resolver_version
 from datahub.telemetry import stats
 from datahub.telemetry.telemetry import telemetry_instance
 from datahub.upgrade.upgrade import (
@@ -119,6 +120,9 @@ class CliReport(Report):
 
     thread_count: Optional[int] = None
     peak_thread_count: Optional[int] = None
+
+    # How SQL table names resolve to stored URNs: "v1", "v2" or "shadow".
+    schema_resolver_version: str = "v1"
 
     def compute_stats(self) -> None:
         try:
@@ -416,6 +420,13 @@ class Pipeline:
                         self.graph.test_connection()
             self.ctx.graph = self.graph
             telemetry_instance.set_context(server=self.graph)
+
+            # Fails the run when v2 is requested but the backfill marker cannot be
+            # read, before any source can catch the error and fall back.
+            with _add_init_error_context("read the dataset aliases backfill marker"):
+                self.cli_report.schema_resolver_version = schema_resolver_version(
+                    self.graph
+                )
 
             with set_graph_context(self.graph):
                 with _add_init_error_context("configure reporters"):

@@ -6,6 +6,7 @@ from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRul
 from datahub.sql_parsing.schema_resolver import (
     SchemaResolver,
     SchemaResolverReport,
+    schema_resolver_v2_enabled,
 )
 from datahub.utilities.perf_timer import PerfTimer
 
@@ -73,12 +74,16 @@ class SchemaResolverProvider:
         needs only a subset of a large platform doesn't load the whole platform. A
         prefix is exact (unlike a free-text query, which over-matches shared prefixes).
         """
+        # v2 follows this provider's graph; its stored tables without a schema
+        # are loaded too, as casings.
+        use_v2 = schema_resolver_v2_enabled(self._graph)
         resolver = SchemaResolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
             graph=None,
             report=self._report,
+            use_v2=use_v2,
         )
         extra_filters: Optional[List[RawSearchFilterRule]] = (
             [
@@ -93,7 +98,13 @@ class SchemaResolverProvider:
         logger.info(f"Fetching schemas for platform {platform}, env {env}{scope}")
         count = 0
         with PerfTimer() as timer:
-            for urn, schema_info in self._graph._bulk_fetch_schema_info_by_filter(
+            # v2 also registers datasets without a schema, as casings.
+            fetch = (
+                self._graph._bulk_fetch_dataset_schemas
+                if use_v2
+                else self._graph._bulk_fetch_schema_info_by_filter
+            )
+            for urn, schema_info in fetch(
                 platform=platform,
                 platform_instance=platform_instance,
                 env=env,

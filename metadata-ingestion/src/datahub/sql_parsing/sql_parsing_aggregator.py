@@ -42,6 +42,7 @@ from datahub.sql_parsing.fingerprint_utils import generate_hash
 from datahub.sql_parsing.schema_resolver import (
     SchemaResolver,
     SchemaResolverInterface,
+    SchemaResolverReport,
     _SchemaResolverWithExtras,
 )
 from datahub.sql_parsing.schema_resolver_provider import (
@@ -546,6 +547,9 @@ class SqlAggregatorReport(Report):
     # Tool Metadata Extraction
     tool_meta_report: Optional[ToolMetaExtractorReport] = None
 
+    # The schema resolver's version and cache, search and shadow counters.
+    schema_resolver: Optional[SchemaResolverReport] = None
+
     def compute_stats(self) -> None:
         if self._aggregator._closed:
             return
@@ -671,6 +675,8 @@ class SqlParsingAggregator(Closeable):
                     graph=graph,
                 )
             )
+        self.report.schema_resolver = self._schema_resolver.report
+
         # Schema resolver for special case (_MISSING_SESSION_ID)
         # This is particularly useful for via temp table lineage if session id is not available.
         self._missing_session_schema_resolver = _SchemaResolverWithExtras(

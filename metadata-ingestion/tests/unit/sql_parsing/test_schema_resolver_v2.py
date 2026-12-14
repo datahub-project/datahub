@@ -9,6 +9,7 @@ from requests import HTTPError, Response
 from datahub.configuration.common import GraphError
 from datahub.ingestion.graph.client import DatahubClientConfig, DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilter
+from datahub.ingestion.source.microstrategy.lineage import _EvictingSchemaResolver
 from datahub.metadata.schema_classes import (
     DataHubUpgradeResultClass,
     DataHubUpgradeStateClass,
@@ -23,10 +24,16 @@ from datahub.sql_parsing.schema_resolver import (
     GraphQLSchemaMetadata,
     SchemaInfo,
     SchemaResolver,
+    SchemaResolverReport,
     SchemaResolverVersion,
     _SchemaResolverWithExtras,
     schema_resolver_version,
 )
+from datahub.sql_parsing.schema_resolver_provider import (
+    SchemaResolverProvider,
+    provide_schema_resolver,
+)
+from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.urns.urn import lowercased_urn
 
 _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
@@ -772,3 +779,139 @@ def test_graph_less_resolver_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv(_ENV_VAR, "true")
     assert version() == "v2"
     assert version("v1") == "v1"
+
+
+# --- MicroStrategy ---------------------------------------------------------
+
+
+def test_microstrategy_does_not_retry_a_failed_key_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A failed search is not retried in the run, MicroStrategy's eviction included.
+    monkeypatch.setenv(_ENV_VAR, "true")
+    gms = _gms_for({"ORDERS": "a"})
+    gms.search_error = ConnectionError("GMS down")
+    resolver = _EvictingSchemaResolver(
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        graph=gms.graph(),
+        report=SchemaResolverReport(),
+    )
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
+    assert resolver.evict_failed_lookups() == []
+    gms.search_error = None
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
+    assert gms.searched_keys == [_urn("db.s.orders")]
+
+
+def test_microstrategy_does_not_retry_a_schemaless_search_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    gms = _gms_for({"ORDERS": None})
+    resolver = _EvictingSchemaResolver(
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        graph=gms.graph(),
+        report=SchemaResolverReport(),
+    )
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.ORDERS"), None)
+    assert resolver.evict_failed_lookups() == []
+
+
+# --- provider and aggregator -----------------------------------------------
+
+
+@pytest.fixture
+def _clear_provider_cache() -> Iterator[None]:
+    provide_schema_resolver.cache_clear()
+    yield
+    provide_schema_resolver.cache_clear()
+
+
+@pytest.mark.usefixtures("_clear_provider_cache")
+@pytest.mark.parametrize("ready", [True, False])
+def test_provider_loads_schemaless_datasets_only_for_v2(
+    monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    graph = _graph()
+    rows = [(_urn("db.s.ORDERS"), None)]
+    with (
+        patch.object(graph, "dataset_aliases_ready", return_value=ready),
+        patch.object(
+            graph, "_bulk_fetch_dataset_schemas", return_value=iter(rows)
+        ) as every_dataset,
+        patch.object(
+            graph, "_bulk_fetch_schema_info_by_filter", return_value=iter([])
+        ) as with_schema,
+    ):
+        resolver = SchemaResolverProvider(graph=graph).get(
+            platform="snowflake", platform_instance=None, env="PROD"
+        )
+
+    assert every_dataset.called is ready
+    assert with_schema.called is not ready
+    assert resolver.graph is None
+    if ready:
+        assert resolver.resolve_table(_table("db.s.Orders")) == (
+            _urn("db.s.ORDERS"),
+            None,
+        )
+    else:
+        assert resolver._casings is None
+
+
+def test_aggregator_report_carries_the_resolver_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    aggregator = SqlParsingAggregator(
+        platform="snowflake",
+        generate_lineage=True,
+        generate_queries=False,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    assert aggregator.report.schema_resolver is aggregator._schema_resolver.report
+    assert aggregator.report.as_obj()["schema_resolver"]["resolver_version"] == "v2"
+    aggregator.close()
+
+
+@pytest.mark.usefixtures("_clear_provider_cache")
+def test_provider_fails_when_the_marker_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    graph = _graph()
+    with (
+        patch.object(graph, "get_aspect", side_effect=_http_error(500)),
+        patch.object(graph, "_bulk_fetch_schema_info_by_filter") as bulk_fetch,
+        pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_V2"),
+    ):
+        SchemaResolverProvider(graph=graph).get(
+            platform="snowflake", platform_instance=None, env="PROD"
+        )
+    bulk_fetch.assert_not_called()
+
+
+@pytest.mark.usefixtures("_clear_provider_cache")
+def test_provider_in_shadow_loads_v1_when_the_marker_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "shadow")
+    graph = _graph()
+    with (
+        patch.object(graph, "get_aspect", side_effect=_http_error(500)),
+        patch.object(
+            graph, "_bulk_fetch_schema_info_by_filter", return_value=iter([])
+        ) as bulk_fetch,
+    ):
+        resolver = SchemaResolverProvider(graph=graph).get(
+            platform="snowflake", platform_instance=None, env="PROD"
+        )
+    bulk_fetch.assert_called_once()
+    assert resolver.report.resolver_version == "v1"

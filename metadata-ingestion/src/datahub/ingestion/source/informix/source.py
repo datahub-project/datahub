@@ -62,7 +62,10 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
-from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.schema_resolver import (
+    SchemaResolver,
+    schema_resolver_v2_enabled,
+)
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 
@@ -296,6 +299,7 @@ class InformixSource(StatefulIngestionSourceBase, TestableSource):
                 platform=self.platform,
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
+                use_v2=schema_resolver_v2_enabled(self.ctx.graph),
             )
             views: List[_PendingView] = []
 
