@@ -65,6 +65,7 @@ public class FeatureFlags {
   private boolean showIntroducePage = false;
   private boolean showLineageExpandMore = true;
   private boolean showLineageFilterNodes = false;
+  private boolean lineageToolbarEnabled = true;
   private boolean showStatsTabRedesign = false;
   private boolean showHomePageRedesign = false;
   private boolean showProductUpdates = false;

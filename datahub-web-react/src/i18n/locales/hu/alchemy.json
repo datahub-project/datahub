@@ -68,6 +68,7 @@
     "pagination.nextPage": "Következő oldal",
     "pagination.pageSize": "{{size}} / oldal",
     "pagination.previousPage": "Előző oldal",
+    "pill.beta": "Béta",
     "radio.label": "Címke",
     "resizablePills.moreHiddenCount_one": "még {{count}} rejtett elem",
     "resizablePills.moreHiddenCount_other": "még {{count}} rejtett elem",
