@@ -341,6 +341,14 @@ def build_import_graph(
     for connector in registry:
         module_prefix = _source_path_to_module(connector.source_dir)
         module_to_source_dir[module_prefix] = connector.source_dir
+    # A connector's extra_source_paths can sit inside a shared dir (powerbi
+    # claims source/common/m_query/). _match_source_files attributes changes
+    # there to that connector only, so importers of those paths must depend on
+    # it too, or they would stop being tested when the shared code changes.
+    for connector in registry:
+        for extra_path in connector.extra_source_paths:
+            extra_module = _source_path_to_module(extra_path.rstrip("/"))
+            module_to_source_dir.setdefault(extra_module, connector.source_dir)
 
     graph: dict[str, set[str]] = {}
 
