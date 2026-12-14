@@ -82,8 +82,8 @@ def _source(uri: str, **overrides: Any) -> SqlQueriesSource:
         {
             "platform": "mysql",
             "use_schema_resolver": False,
-            # The default usage window is fixed at import time from the real
-            # clock, so the fixture dates need an explicit one to count.
+            # The default usage window ends at the real current time, so the
+            # fixture dates need an explicit one to count.
             "usage": {
                 "start_time": "2026-01-01T00:00:00Z",
                 "end_time": "2026-01-02T00:00:00Z",
