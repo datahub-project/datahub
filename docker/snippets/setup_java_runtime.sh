@@ -48,6 +48,25 @@ if [ ! -x /usr/bin/java ] && [ -x "${JAVA_VM_HOME}/bin/java" ]; then
   ln -sf "${JAVA_VM_HOME}/bin/java" /usr/bin/java
 fi
 
+# JVM-wide Java deserialization filter (JEP 290). Every ObjectInputStream that has no filter of its own
+# checks it, so it adds a baseline to the per-library filters (Hazelcast, pac4j) for any other path.
+# Stage 1: size limits plus a blocklist of shaded Guava copies and known gadget-chain packages; classes
+# that match no pattern stay allowed. A -Djdk.serialFilter=... system property overrides this value.
+JAVA_SERIAL_FILTER='maxdepth=100;maxrefs=1000000;maxarray=67108864'
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!com.google.common.**;!graphql.com.google.common.**"
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!org.apache.iceberg.relocated.com.google.common.**"
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!org.apache.commons.collections.functors.*;!org.apache.commons.collections4.functors.*"
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!org.apache.commons.beanutils.*;!org.codehaus.groovy.runtime.**"
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!org.springframework.beans.factory.**;!com.mchange.v2.c3p0.**"
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!com.sun.org.apache.xalan.internal.xsltc.trax.*;!org.apache.xalan.xsltc.trax.*"
+JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!com.sun.rowset.*;!org.mozilla.javascript.**;!bsh.**;!clojure.**;!org.python.**"
+JAVA_SECURITY_FILE="${JAVA_VM_HOME}/conf/security/java.security"
+if [ ! -f "$JAVA_SECURITY_FILE" ]; then
+  echo "setup_java_runtime.sh: missing ${JAVA_SECURITY_FILE}" >&2
+  exit 1
+fi
+printf '\njdk.serialFilter=%s\n' "$JAVA_SERIAL_FILTER" >>"$JAVA_SECURITY_FILE"
+
 # Drop setuid/setgid on unix_chkpwd if present (scanner hygiene; same idea as datahub-actions).
 for f in /usr/bin/unix_chkpwd /usr/sbin/unix_chkpwd; do
   if [ -f "$f" ]; then chmod u-s,g-s "$f"; fi
