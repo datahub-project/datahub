@@ -423,8 +423,7 @@ def test_v1_batch_fetch_in_shadow_does_not_add_a_casing(
     resolver = SchemaResolver(platform="snowflake", graph=gms().graph(), use_v2=True)
 
     assert resolver.resolve_table(_table("db.s.Orders")) == v1_answer
-    [sample] = resolver.report.v2_answers_differing_from_v1
-    assert _urn("db.s.ORDERS") in sample
+    assert resolver.report.v2_rule_counts == {"only_casing": 1}
 
 
 def test_failed_search_is_counted_and_decided_on_registered_casings() -> None:
@@ -552,15 +551,13 @@ def test_search_schema_replaces_a_none_left_by_a_failed_fetch(
 
     resolver.resolve_table(_table("db.s.Orders"))
 
-    # v2 answers with the search's schema; v1's cache keeps its None. Same URN,
-    # so the difference is only whether a schema was found.
+    # v2 answers with the search's schema; v1's cache keeps its None.
     assert resolver._resolve_table_v2(_table("db.s.Orders")) == (
         _urn("db.s.orders"),
         {"a": "INT"},
         "only_casing",
     )
     assert resolver.resolve_urn(_urn("db.s.orders"))[1] is None
-    assert len(resolver.report.v2_answers_differing_from_v1) == 1
 
 
 def test_shadow_v2_error_keeps_v1_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -631,10 +628,6 @@ def test_shadow_returns_v1_answers_and_counts_gms_calls(
     assert report.resolver_version == "shadow"
     assert report.num_v2_searches == len(tables)
     assert report.num_v2_search_failures == 0
-    # Rows 1-3 and 5 pick a casing v1 cannot spell; the others agree with v1.
-    assert len(report.v2_answers_differing_from_v1) == 4
-    # The run report shows the samples, not only the count.
-    assert len(report.as_obj()["v2_answers_differing_from_v1"]) == 4
     assert report.v2_rule_counts == {
         "exact_casing_with_schema": 1,
         "only_casing": 3,

@@ -34,7 +34,6 @@ from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
 from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE_TABLES
 from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
-from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.stats_collections import TopKDict, int_top_k_dict
 from datahub.utilities.urn_aliases.resolver import lowercased_urn
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
@@ -83,9 +82,7 @@ class SchemaResolverReport(Report):
     v2_rule_counts: TopKDict[str, int] = field(default_factory=int_top_k_dict)
     num_v2_searches: int = 0
     num_v2_search_failures: int = 0
-    # Shadow mode only: answers whose URN, or whether a schema was found, differs
-    # from v1, and v2 errors, which v1's answer survives.
-    v2_answers_differing_from_v1: LossyList[str] = field(default_factory=LossyList)
+    # Shadow mode only: v2 errors, which v1's answer survives.
     num_v2_errors: int = 0
 
 
@@ -318,7 +315,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             # Broad on purpose: in shadow v1 answers, and the SQL parser turns an
             # exception here into a parse error that would drop v1's lineage.
             try:
-                v2_urn, v2_schema, rule = self._resolve_table_v2(table)
+                self._resolve_table_v2(table)
             except Exception as e:
                 logger.warning(
                     f"SchemaResolver v2 failed for {v1_urn} in shadow mode "
@@ -326,11 +323,6 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     exc_info=True,
                 )
                 self.report.num_v2_errors += 1
-                return v1_urn, v1_schema
-            if v1_urn != v2_urn or (v1_schema is None) != (v2_schema is None):
-                self.report.v2_answers_differing_from_v1.append(
-                    f"{v1_urn} -> {v2_urn} ({rule})"
-                )
             return v1_urn, v1_schema
         urn, schema_info, _ = self._resolve_table_v2(table)
         if schema_info is not None:

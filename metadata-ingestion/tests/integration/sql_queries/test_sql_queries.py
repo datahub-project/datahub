@@ -419,9 +419,3 @@ def test_schema_resolver_v2_shadow_gms_calls(
     report = pipeline.source.report.schema_resolver_report
     assert report is not None
     assert report.num_v2_searches == shadow.searches
-    # ORDERS and Events: v2 finds the stored casing v1 misses.
-    v2_urns = {
-        sample.split(" -> ")[1].split(" (")[0]
-        for sample in report.v2_answers_differing_from_v1
-    }
-    assert v2_urns == {_v2_urn("ORDERS"), _v2_urn("Events")}
