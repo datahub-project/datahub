@@ -536,11 +536,68 @@ def test_auto_browse_path_v2_skips_non_primary_dataflow_fallback(telemetry_ping_
         aspect=models.StatusClass(removed=False),
     ).as_workunit(is_primary_source=False)
 
-    new_wus = list(
-        _make_processor(platform="sqs", platform_instance="account").process([workunit])
-    )
+    processor = _make_processor(platform="sqs", platform_instance="account")
+    new_wus = list(processor.process([workunit]))
 
     assert new_wus == [workunit]
+    assert processor.report.num_fallback_skipped_non_primary == 1
+
+
+@mock.patch(
+    "datahub.ingestion.workunit_processors.auto_browse_path_v2.telemetry.telemetry_instance.ping"
+)
+def test_auto_browse_path_v2_skips_non_primary_root_container_fallback(
+    telemetry_ping_mock,
+):
+    workunit = MetadataChangeProposalWrapper(
+        entityUrn=make_container_urn("region"),
+        aspect=models.StatusClass(removed=False),
+    ).as_workunit(is_primary_source=False)
+
+    new_wus = list(_make_processor(platform="sqs").process([workunit]))
+
+    assert new_wus == [workunit]
+
+
+@mock.patch(
+    "datahub.ingestion.workunit_processors.auto_browse_path_v2.telemetry.telemetry_instance.ping"
+)
+def test_auto_browse_path_v2_keeps_owner_path_after_non_primary_reference(
+    telemetry_ping_mock,
+):
+    # A referencing source's batch arrives before the owner's batch for the
+    # same urn. The referencing batch must not claim the urn with a fallback,
+    # or the owner's real path is dropped as out of batch.
+    flow_urn = make_data_flow_urn("lambda", "worker", platform_instance="account")
+    reference = MetadataChangeProposalWrapper(
+        entityUrn=flow_urn,
+        aspect=models.StatusClass(removed=False),
+    ).as_workunit(is_primary_source=False)
+    owner_path = [BrowsePathEntryClass(id="functions")]
+    other = MetadataChangeProposalWrapper(
+        entityUrn=make_container_urn("other"),
+        aspect=models.StatusClass(removed=False),
+    ).as_workunit()
+    owner = MetadataChangeProposalWrapper(
+        entityUrn=flow_urn,
+        aspect=BrowsePathsV2Class(path=owner_path),
+    ).as_workunit()
+
+    processor = _make_processor(platform="lambda", platform_instance="account")
+    flow_paths = [
+        wu.get_aspect_of_type(BrowsePathsV2Class)
+        for wu in processor.process([reference, other, owner])
+        if wu.get_urn() == flow_urn and wu.get_aspect_of_type(BrowsePathsV2Class)
+    ]
+
+    instance_urn = make_dataplatform_instance_urn("lambda", "account")
+    assert [p.path for p in flow_paths if p is not None] == [
+        [
+            BrowsePathEntryClass(id=instance_urn, urn=instance_urn),
+            *owner_path,
+        ]
+    ]
+    assert processor.report.num_out_of_batch == 0
 
 
 @mock.patch(

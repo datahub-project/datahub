@@ -38,6 +38,7 @@ class AutoBrowsePathV2ProcessorReport(WorkunitProcessorReport):
         0  # Derived from Container or legacy BrowsePaths
     )
     num_fallback_emitted: int = 0  # Fallback for root containers/dataFlow/dataJob
+    num_fallback_skipped_non_primary: int = 0  # Fallback-eligible, but only non-primary
 
 
 class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorReport]):
@@ -185,20 +186,21 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
                             )
                         ),
                     ).as_workunit()
-            elif (
-                # A source that only references an entity another source owns (a
-                # non-primary workunit) must not give it a fallback path built from
-                # its own platform and platform_instance.
-                any(wu.is_primary_source for wu in batch)
-                and urn not in emitted_urns
-                and (
-                    guess_entity_type(urn) == "container"
-                    or (
-                        self.platform_instance
-                        and guess_entity_type(urn) in ("dataFlow", "dataJob")
-                    )
+            elif urn not in emitted_urns and (
+                guess_entity_type(urn) == "container"
+                or (
+                    self.platform_instance
+                    and guess_entity_type(urn) in ("dataFlow", "dataJob")
                 )
             ):
+                if not any(wu.is_primary_source for wu in batch):
+                    # A source that only references an entity another source owns
+                    # (a non-primary workunit) must not give it a fallback path built
+                    # from its own platform and platform_instance. A source that owns
+                    # such an entity but emits it as non-primary must write its own
+                    # BrowsePathsV2.
+                    self.report.num_fallback_skipped_non_primary += 1
+                    continue
                 # Emit a browse path for:
                 # - Root containers (no Container aspect, need empty path)
                 # - DataFlow/DataJob when platform_instance is set, so they get
