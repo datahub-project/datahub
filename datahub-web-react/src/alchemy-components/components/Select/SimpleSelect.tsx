@@ -110,10 +110,15 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
     // happens mid-animation (a modal zooming in, say). Measure the bordered trigger's layout width,
     // unaffected by transforms, once it has mounted: on defaultOpen it mounts in the same render.
     const [triggerWidth, setTriggerWidth] = useState<number>();
+    // While open, keep following it: a multi-select's trigger grows as pills are added.
     useLayoutEffect(() => {
-        if (isOpen && isVisible && triggerRef.current) {
-            setTriggerWidth(triggerRef.current.offsetWidth);
-        }
+        const trigger = triggerRef.current;
+        if (!isOpen || !isVisible || !trigger) return undefined;
+        setTriggerWidth(trigger.offsetWidth);
+        if (typeof ResizeObserver === 'undefined') return undefined;
+        const observer = new ResizeObserver(() => setTriggerWidth(trigger.offsetWidth));
+        observer.observe(trigger);
+        return () => observer.disconnect();
     }, [isOpen, isVisible]);
     const [openSelectedValues, setOpenSelectedValues] = useState<string[]>([]);
 
