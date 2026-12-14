@@ -975,3 +975,22 @@ class TestErrorHandling:
         )
         assert source.report.num_queries_processed == 0
         assert source.report.num_queries_aggregator_failures == 3
+
+
+class TestQueryEntryContext:
+    def test_table_names_need_a_context(self):
+        # Mapped readers validate without a context; a table name would then
+        # silently get no platform, so it must fail instead.
+        with pytest.raises(ValueError, match="QueryEntryContext is required"):
+            QueryEntry.model_validate({"query": "q", "upstream_tables": ["t"]})
+
+    def test_wrong_context_type_is_rejected(self):
+        with pytest.raises(TypeError):
+            QueryEntry.model_validate(
+                {"query": "q", "upstream_tables": ["t"]}, context={}
+            )
+
+    def test_urns_need_no_context(self):
+        urn = DatasetUrn("snowflake", "db.schema.t")
+        entry = QueryEntry.model_validate({"query": "q", "upstream_tables": [urn]})
+        assert entry.upstream_tables == [urn]

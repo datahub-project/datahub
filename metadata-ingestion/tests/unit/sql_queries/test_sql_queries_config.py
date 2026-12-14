@@ -23,6 +23,13 @@ class TestS3Support:
             ):
                 SqlQueriesSourceConfig(platform="snowflake", query_file=uri)
 
+        config = SqlQueriesSourceConfig(
+            platform="snowflake",
+            query_file="s3://b/f.json",
+            aws_config=AwsConnectionConfig(aws_region="us-east-1"),
+        )
+        assert config.aws_config is not None
+
     @patch("datahub.ingestion.source.sql_queries.readers.file.smart_open.open")
     def test_s3_file_is_read_with_the_configured_client(self, mock_open):
         aws_config = Mock(spec=AwsConnectionConfig)
