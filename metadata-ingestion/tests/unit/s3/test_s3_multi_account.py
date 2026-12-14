@@ -318,7 +318,7 @@ def test_listing_error_in_one_bucket_skips_only_that_bucket(s3: Session) -> None
         return list_folders_path(path, *args, **kwargs)
 
     with patch(
-        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        "datahub.ingestion.source.aws.s3_listing.list_folders_path",
         side_effect=drop_bucket_a1,
     ):
         containers = _containers_by_name(

@@ -40,6 +40,10 @@ from datahub.ingestion.source.aws.s3_boto_utils import (
     list_folders_path,
     list_objects_recursive_path,
 )
+from datahub.ingestion.source.aws.s3_listing import (
+    S3FolderLister,
+    simple_listing_roots,
+)
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
@@ -47,7 +51,6 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.data_lake_common.path_listing import (
     listing_prefix,
     resolve_templated_folders,
-    simple_listing_roots,
     table_marker_prefix,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
@@ -259,7 +262,10 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 missing_bucket_skips=True,
             ):
                 for resolved in resolve_templated_folders(
-                    prefix, self._aws_config, on_listing=charge, on_listing_error=skip
+                    prefix,
+                    S3FolderLister(self._aws_config),
+                    on_listing=charge,
+                    on_listing_error=skip,
                 ):
                     if listed_after:
                         charge(resolved)

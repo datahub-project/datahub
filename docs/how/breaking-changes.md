@@ -31,6 +31,16 @@ Pattern datasets an earlier run created are then soft-deleted only with stateful
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
 
+### Azure Blob Storage: wildcards inside a folder name match like S3 ([#22230](https://github.com/datahub-project/datahub/pull/22230))
+
+In Azure Blob Storage path specs, a wildcard that covers only part of a folder name now
+matches the folder names that fit it, as it already did for S3. For example, `data/ev*/`
+matches `data/events/` and `data/evals/`, and `data/*_raw/` matches `data/sales_raw/`.
+Before, `data/ev*/` read the folder `data/ev/`, and `data/*_raw/` found nothing.
+
+**Action:** None for most recipes. If a path spec used `name*` to mean the single folder
+`name`, change it to `name/*`.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

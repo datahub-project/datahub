@@ -510,7 +510,7 @@ def _fail_listing_of(prefix: str) -> Any:
         # Resolving the second wildcard lists the bucket root, which fails.
         (
             "s3://*/*/{table}/*.csv",
-            "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+            "datahub.ingestion.source.aws.s3_listing.list_folders_path",
         ),
     ],
 )

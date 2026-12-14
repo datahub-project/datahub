@@ -55,6 +55,10 @@ from datahub.ingestion.source.aws.s3_boto_utils import (
     list_folders_path,
     list_objects_recursive_path,
 )
+from datahub.ingestion.source.aws.s3_listing import (
+    S3FolderLister,
+    simple_listing_roots,
+)
 from datahub.ingestion.source.aws.s3_util import (
     get_bucket_name,
     get_key_prefix,
@@ -75,7 +79,6 @@ from datahub.ingestion.source.data_lake_common.path_listing import (
     get_prefix,
     listing_prefix,
     resolve_templated_folders,
-    simple_listing_roots,
     table_marker_prefix,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import (
@@ -796,7 +799,7 @@ class S3Source(StatefulIngestionSourceBase):
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
         return resolve_templated_folders(
             prefix,
-            self.source_config.aws_config,
+            S3FolderLister(self.source_config.aws_config),
             on_listing_error=self._report_listing_error,
         )
 
