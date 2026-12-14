@@ -10,6 +10,7 @@
     "nav.myNotifications": "My Notifications",
     "nav.mySubscriptions": "My Subscriptions",
     "nav.ownershipTypes": "Ownership Types",
+    "nav.environments": "Environments",
     "nav.permissions": "Permissions",
     "nav.personal": "Personal",
     "nav.preferences": "Preferences",
@@ -18,5 +19,7 @@
     "nav.collapseSidebar": "Collapse settings sidebar",
     "nav.expandSidebar": "Expand settings sidebar",
     "subTitle": "Manage your settings",
-    "title": "Settings"
+    "title": "Settings",
+    "nav.ai": "AI",
+    "nav.platform": "Platform"
 }

@@ -29,6 +29,11 @@ extend type Query {
   globalHomePageSettings: GlobalHomePageSettings
 
   """
+  Fetch the global settings for DataHub-hosted MCP (Model Context Protocol) servers.
+  """
+  mcpSettings: McpSettings
+
+  """
   Fetch the latest product update information from configured JSON source.
   Returns null if the JSON source is unavailable or feature is disabled.
 
@@ -54,6 +59,12 @@ extend type Mutation {
   updateDocPropagationSettings(
     input: UpdateDocPropagationSettingsInput!
   ): Boolean!
+
+  """
+  Update the global settings for DataHub-hosted MCP (Model Context Protocol) servers.
+  Requires the 'Manage Platform Settings' Platform Privilege.
+  """
+  updateMcpSettings(input: UpdateMcpSettingsInput!): Boolean!
 
   """
   Update the applications settings.
@@ -114,6 +125,11 @@ type PlatformPrivileges {
   Whether the user should be able to manage Domains
   """
   manageDomains: Boolean!
+
+  """
+  Whether the user should be able to create, edit, and remove Data Products in any Domain
+  """
+  manageAllDataProducts: Boolean!
 
   """
   Whether the user is able to manage UI-based ingestion
@@ -234,6 +250,11 @@ type PlatformPrivileges {
   Whether the user can create, update, and delete service accounts.
   """
   manageServiceAccounts: Boolean!
+
+  """
+  Whether the user can create, edit, deprecate and delete custom environments.
+  """
+  manageCustomFabricTypes: Boolean!
 }
 
 """
@@ -724,6 +745,11 @@ type FeatureFlagsConfig {
   dataContractsEnabled: Boolean!
 
   """
+  Whether the "Show Applications" toggle is shown on the Appearance settings page
+  """
+  showApplicationsFeatureToggle: Boolean!
+
+  """
   Whether dataset names are editable
   """
   editableDatasetNameEnabled: Boolean!
@@ -764,6 +790,12 @@ type FeatureFlagsConfig {
   showSeparateSiblings: Boolean!
 
   """
+  Max datasets one siblingGroups request may ask for (GRAPHQL_QUERY_MAX_SIBLING_GROUP_URNS). 0 means
+  the query is off, so the UI hides features that use it.
+  """
+  maxSiblingGroupUrns: Int!
+
+  """
   If turned on, show the manage structured properties tab in the govern dropdown
   """
   showManageStructuredProperties: Boolean!
@@ -802,6 +834,11 @@ type FeatureFlagsConfig {
   showHasSiblingsFilter: Boolean!
 
   """
+  If turned on, ingestion sources can be sorted and filtered by their latest run
+  """
+  showIngestionSourceLastRunControls: Boolean!
+
+  """
   If turned on, show the redesigned search bar's autocomplete
   """
   showSearchBarAutocompleteRedesign: Boolean!
@@ -820,6 +857,7 @@ type FeatureFlagsConfig {
   If turned on, show the re-designed Ingestions page
   """
   showIngestionPageRedesign: Boolean!
+    @deprecated(reason: "Always true. Will be removed in a future release.")
 
   """
   If enabled, show the expand more button (>>) in the lineage graph
@@ -836,6 +874,12 @@ type FeatureFlagsConfig {
   If disabled, pagination and search controls live on the expand/contract buttons instead.
   """
   showLineageFilterNodes: Boolean!
+
+  """
+  If enabled, the lineage graph shows its controls (search, filters, time range) in a toolbar
+  above the graph instead of the collapsible controls panel on it.
+  """
+  lineageToolbarEnabled: Boolean!
 
   """
   If turned on, show the re-designed home page
@@ -883,6 +927,7 @@ type FeatureFlagsConfig {
   Enables displaying the ingestion onboarding redesign
   """
   ingestionOnboardingRedesignV1: Boolean!
+    @deprecated(reason: "Always true. Will be removed in a future release.")
 
   """
   If enabled, allows uploading of files for documentation.
@@ -932,6 +977,12 @@ type FeatureFlagsConfig {
   showTestsInHealthIcon: Boolean!
 
   """
+  If enabled, DataHub's built-in MCP server is on, and the UI shows the MCP settings page and the
+  Connect AI Tools home page module. Controlled by MCP_SERVER_ENABLED.
+  """
+  mcpServerEnabled: Boolean!
+
+  """
   If enabled, internationalization (i18n) features are active.
   """
   i18nEnabled: Boolean!
@@ -948,6 +999,25 @@ type FeatureFlagsConfig {
   Requires browserTracingEnabled. Controlled by BROWSER_WEB_VITALS_ENABLED.
   """
   browserWebVitalsEnabled: Boolean!
+
+  """
+  If enabled, shows the "Star us on GitHub" asks.
+  """
+  showGithubStarPrompt: Boolean!
+
+  """
+  Whether custom environments (beyond the built-in FabricType values) can be registered and used.
+  Controlled by CUSTOM_FABRIC_TYPES_ENABLED.
+  """
+  customFabricTypesEnabled: Boolean!
+
+  """
+  If enabled, admins can create additional scoped MCP servers. When false, only
+  the default MCP server (defaultMcpServerOverrides) and servers that already exist
+  can be customized -- creating new scoped servers is rejected by the
+  MCP settings API. Controlled by CREATE_MCP_SERVERS_ENABLED.
+  """
+  createMcpServersEnabled: Boolean!
 }
 
 """
@@ -1001,6 +1071,7 @@ type DocPropagationSettings {
   """
   docColumnPropagation: Boolean
 }
+
 """
 Configurations related to DataHub Chrome extension
 """

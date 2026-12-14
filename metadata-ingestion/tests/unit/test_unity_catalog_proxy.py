@@ -4,7 +4,9 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
-from databricks.sdk.service.catalog import VolumeType
+from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import Unauthenticated
+from databricks.sdk.service.catalog import CatalogsAPI
 
 from datahub.ingestion.source.unity.proxy import (
     ExternalUpstream,
@@ -16,7 +18,6 @@ from datahub.ingestion.source.unity.proxy import (
 from datahub.ingestion.source.unity.proxy_patch import _basic_proxy_auth_header
 from datahub.ingestion.source.unity.proxy_types import (
     Catalog,
-    CustomCatalogType,
     Metastore,
     Schema,
     Volume,
@@ -24,23 +25,37 @@ from datahub.ingestion.source.unity.proxy_types import (
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 
 
+def _catalogs_api_client() -> MagicMock:
+    """Low-level api client stub for the SDK's real (lazy) CatalogsAPI."""
+    api_client = MagicMock()
+    # CatalogsAPI.list reads these off the config before issuing the request.
+    api_client._cfg.host_type = None
+    api_client._cfg.workspace_id = None
+    return api_client
+
+
+def _workspace_client_with_real_catalogs_api(api_client: MagicMock) -> MagicMock:
+    workspace_client = MagicMock(spec=WorkspaceClient)
+    workspace_client.catalogs = CatalogsAPI(api_client)
+    workspace_client.config.host = "https://my-workspace.cloud.databricks.com"
+    workspace_client.config.warehouse_id = "my_warehouse_id"
+    return workspace_client
+
+
+@pytest.fixture
+def mock_proxy():
+    """A UnityCatalogApiProxy backed by a mocked WorkspaceClient."""
+    mock_workspace_client = MagicMock(spec=WorkspaceClient)
+    mock_workspace_client.config.host = "https://test.databricks.com"
+    mock_workspace_client.config.token = "test_token"
+    mock_workspace_client.config.warehouse_id = "test_warehouse"
+    return UnityCatalogApiProxy(
+        workspace_client=mock_workspace_client,
+        report=UnityCatalogReport(),
+    )
+
+
 class TestUnityCatalogProxy:
-    @pytest.fixture
-    def mock_proxy(self):
-        """Create a mock UnityCatalogApiProxy for testing."""
-        from databricks.sdk import WorkspaceClient
-
-        mock_workspace_client = MagicMock(spec=WorkspaceClient)
-        mock_workspace_client.config.host = "https://test.databricks.com"
-        mock_workspace_client.config.token = "test_token"
-        mock_workspace_client.config.warehouse_id = "test_warehouse"
-
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_workspace_client,
-            report=UnityCatalogReport(),
-        )
-        return proxy
-
     def test_build_datetime_where_conditions_empty(self, mock_proxy):
         """Test datetime conditions with no start/end time."""
         result = mock_proxy._build_datetime_where_conditions()
@@ -143,6 +158,28 @@ class TestUnityCatalogProxy:
                 "target_type": "TABLE",
                 "last_updated": datetime(2023, 1, 1),
             },
+            # Streaming table upstream
+            {
+                "entity_type": "TABLE",
+                "entity_id": "entity_2",
+                "source_table_full_name": "other_catalog.schema.source_streaming_table",
+                "source_path": None,
+                "source_type": "STREAMING_TABLE",
+                "target_table_full_name": "test_catalog.schema.target_table",
+                "target_type": "TABLE",
+                "last_updated": datetime(2023, 1, 1),
+            },
+            # Materialized view upstream
+            {
+                "entity_type": "TABLE",
+                "entity_id": "entity_3",
+                "source_table_full_name": "other_catalog.schema.source_materialized_view",
+                "source_path": None,
+                "source_type": "MATERIALIZED_VIEW",
+                "target_table_full_name": "test_catalog.schema.target_table",
+                "target_type": "TABLE",
+                "last_updated": datetime(2023, 1, 1),
+            },
             # External PATH upstream
             {
                 "entity_type": "TABLE",
@@ -189,13 +226,26 @@ class TestUnityCatalogProxy:
 
         # Check table upstream
         target_lineage = result["test_catalog.schema.target_table"]
-        assert len(target_lineage.upstreams) == 1
+        assert len(target_lineage.upstreams) == 3
         assert (
             target_lineage.upstreams[0].table_name
             == "other_catalog.schema.source_table"
         )
         assert target_lineage.upstreams[0].source_type == "TABLE"
 
+        # Check streaming table upstream
+        assert (
+            target_lineage.upstreams[1].table_name
+            == "other_catalog.schema.source_streaming_table"
+        )
+        assert target_lineage.upstreams[1].source_type == "STREAMING_TABLE"
+
+        # Check materialized view
+        assert (
+            target_lineage.upstreams[2].table_name
+            == "other_catalog.schema.source_materialized_view"
+        )
+        assert target_lineage.upstreams[2].source_type == "MATERIALIZED_VIEW"
         # Check external upstream
         external_lineage = result["test_catalog.schema.external_target"]
         assert len(external_lineage.external_upstreams) == 1
@@ -651,7 +701,8 @@ class TestUnityCatalogProxy:
         """Test check_basic_connectivity passes page size to catalogs.list()."""
         # Setup mock
         mock_client = mock_workspace_client.return_value
-        mock_client.catalogs.list.return_value = ["catalog1"]
+        # catalogs.list() is a generator in the SDK; mirror that laziness.
+        mock_client.catalogs.list.return_value = iter(["catalog1"])
         mock_client.config.warehouse_id = "test_warehouse"
 
         proxy = UnityCatalogApiProxy(
@@ -666,6 +717,31 @@ class TestUnityCatalogProxy:
         mock_client.catalogs.list.assert_called_once_with(
             include_browse=True, max_results=100
         )
+
+    def test_basic_connectivity_fails_with_invalid_token(self):
+        api_client = _catalogs_api_client()
+        api_client.do.side_effect = Unauthenticated(
+            "Invalid access token.", error_code="UNAUTHENTICATED"
+        )
+        proxy = UnityCatalogApiProxy(
+            workspace_client=_workspace_client_with_real_catalogs_api(api_client),
+            report=UnityCatalogReport(),
+        )
+
+        with pytest.raises(Unauthenticated):
+            proxy.check_basic_connectivity()
+        api_client.do.assert_called_once()
+
+    def test_basic_connectivity_succeeds_with_empty_metastore(self):
+        api_client = _catalogs_api_client()
+        api_client.do.return_value = {}
+        proxy = UnityCatalogApiProxy(
+            workspace_client=_workspace_client_with_real_catalogs_api(api_client),
+            report=UnityCatalogReport(),
+        )
+
+        assert proxy.check_basic_connectivity()
+        api_client.do.assert_called_once()
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_catalogs_with_page_size(self, mock_workspace_client):
@@ -784,529 +860,6 @@ class TestUnityCatalogProxy:
             schema_name="test_schema",
             include_browse=True,
             max_results=400,
-        )
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volumes_with_page_size(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        volume_info = MagicMock()
-        volume_info.name = "landing"
-        volume_info.comment = "files"
-        volume_info.owner = "eng"
-        volume_info.volume_type = VolumeType.EXTERNAL
-        volume_info.storage_location = "s3://bucket/landing"
-        volume_info.volume_id = "vol-1"
-        volume_info.created_at = None
-        volume_info.created_by = None
-        volume_info.updated_at = None
-        volume_info.updated_by = None
-        mock_client.volumes.list.return_value = [volume_info]
-
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-            databricks_api_page_size=50,
-        )
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="test_catalog",
-            name="test_catalog",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=None,
-        )
-        schema = Schema(
-            id="test_schema",
-            name="test_schema",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-
-        volumes = list(proxy.volumes(schema))
-        mock_client.volumes.list.assert_called_with(
-            catalog_name="test_catalog",
-            schema_name="test_schema",
-            include_browse=True,
-            max_results=50,
-        )
-        assert len(volumes) == 1
-        assert volumes[0].name == "landing"
-        assert volumes[0].ref.qualified_name == "test_catalog.test_schema.landing"
-        assert volumes[0].volume_type == VolumeType.EXTERNAL
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volumes_skips_hive_metastore(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="hive_metastore",
-            name="hive_metastore",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=CustomCatalogType.HIVE_METASTORE_CATALOG,
-        )
-        schema = Schema(
-            id="hive_metastore.default",
-            name="default",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-        assert list(proxy.volumes(schema)) == []
-        mock_client.volumes.list.assert_not_called()
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volumes_list_failure_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        mock_client.volumes.list.side_effect = RuntimeError("permission denied")
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c",
-            name="c",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=None,
-        )
-        schema = Schema(
-            id="c.s",
-            name="s",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-        assert list(proxy.volumes(schema)) == []
-        assert proxy.report.num_volumes_list_failed == 1
-        # A permission-flavoured error advises the READ VOLUME grant so the user
-        # is pointed at the real cause rather than a generic failure.
-        messages = [str(w.message) for w in proxy.report.warnings]
-        assert any("Grant READ VOLUME on the" in m for m in messages), messages
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volumes_list_failure_non_permission_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        # A transient SDK/network fault must NOT be misdiagnosed as a missing grant.
-        mock_client.volumes.list.side_effect = RuntimeError("connection reset by peer")
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
-        )
-        schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
-        assert list(proxy.volumes(schema)) == []
-        assert proxy.report.num_volumes_list_failed == 1
-        messages = [str(w.message) for w in proxy.report.warnings]
-        # The generic "unexpected error" guidance is used, and the confident
-        # permission-grant advice is deliberately withheld.
-        assert any("unexpected error" in m for m in messages), messages
-        assert not any("Grant READ VOLUME on the" in m for m in messages), messages
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volumes_parse_failure_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        # Two raw volumes come back; parsing the first blows up, the second is fine.
-        bad_volume = MagicMock(name="bad")
-        bad_volume.name = "bad"
-        good_volume = MagicMock(name="good")
-        good_volume.name = "good"
-        mock_client.volumes.list.return_value = [bad_volume, good_volume]
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
-        )
-        schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
-
-        sentinel = object()
-
-        def _create_volume(_schema, raw_volume):
-            if raw_volume is bad_volume:
-                raise ValueError("cannot parse volume")
-            return sentinel
-
-        proxy._create_volume = _create_volume  # type: ignore[assignment]
-        result = list(proxy.volumes(schema))
-        # The parse failure is isolated: the good volume still comes through.
-        assert result == [sentinel]
-        assert proxy.report.num_volumes_parse_failed == 1
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_walks_directories(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        root_dir = MagicMock(
-            path="/Volumes/c/s/landing/raw",
-            is_directory=True,
-            name="raw",
-            file_size=None,
-            last_modified=None,
-        )
-        file_entry = MagicMock(
-            path="/Volumes/c/s/landing/raw/events.parquet",
-            is_directory=False,
-            name="events.parquet",
-            file_size=32,
-            last_modified=None,
-        )
-
-        def _list(directory_path, page_size=None):
-            if directory_path == "/Volumes/c/s/landing":
-                return [root_dir]
-            if directory_path == "/Volumes/c/s/landing/raw":
-                return [file_entry]
-            return []
-
-        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
-
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c",
-            name="c",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=None,
-        )
-        schema = Schema(
-            id="c.s",
-            name="s",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-        volume = Volume(
-            id="c.s.landing",
-            name="landing",
-            comment=None,
-            schema=schema,
-            owner=None,
-            volume_type=None,
-            storage_location=None,
-            volume_id=None,
-            created_at=None,
-            created_by=None,
-            updated_at=None,
-            updated_by=None,
-        )
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert len(files) == 1
-        assert files[0].relative_path == "raw/events.parquet"
-        assert files[0].qualified_name == "c.s.landing/raw/events.parquet"
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_list_failure_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        proxy._files_api.list_directory_contents = MagicMock(  # type: ignore[assignment]
-            side_effect=RuntimeError("permission denied")
-        )
-        volume = self._file_test_volume()
-        assert list(proxy.volume_files(volume, max_results=10)) == []
-        assert proxy.report.num_volume_files_list_failed == 1
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_iteration_failure_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-
-        def _pages(_directory_path, page_size=None):
-            yield MagicMock(
-                path="/Volumes/c/s/landing/ok.parquet",
-                is_directory=False,
-                name="ok.parquet",
-                file_size=1,
-                last_modified=None,
-            )
-            raise RuntimeError("next page failed")
-
-        proxy._files_api.list_directory_contents = _pages  # type: ignore[assignment]
-        volume = self._file_test_volume()
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert [f.relative_path for f in files] == ["ok.parquet"]
-        assert proxy.report.num_volume_files_list_failed == 1
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_max_results_truncates(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        entries = [
-            MagicMock(
-                path=f"/Volumes/c/s/landing/{name}",
-                is_directory=False,
-                name=name,
-                file_size=1,
-                last_modified=None,
-            )
-            for name in ("skip.tmp", "keep.parquet", "extra.parquet")
-        ]
-
-        def _list(_directory_path, page_size=None):
-            return entries
-
-        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
-        volume = self._file_test_volume()
-        files = list(
-            proxy.volume_files(
-                volume,
-                max_results=1,
-                allowed=lambda name: not name.endswith(".tmp"),
-            )
-        )
-        assert [f.relative_path for f in files] == ["keep.parquet"]
-        assert proxy.report.num_volumes_file_limit_reached == 1
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_max_results_zero_lists_nothing(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        list_api = MagicMock()
-        proxy._files_api.list_directory_contents = list_api  # type: ignore[assignment]
-        volume = self._file_test_volume()
-
-        assert list(proxy.volume_files(volume, max_results=0)) == []
-        # max_results=0 must short-circuit without ever hitting the Files API.
-        list_api.assert_not_called()
-        assert proxy.report.num_volumes_file_limit_reached == 0
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_cycle_guard_terminates(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        # A directory listing pointing back at itself would loop forever without
-        # the visited-set guard.
-        self_ref_dir = MagicMock(
-            path="/Volumes/c/s/landing",
-            is_directory=True,
-            name="landing",
-            file_size=None,
-            last_modified=None,
-        )
-        file_entry = MagicMock(
-            path="/Volumes/c/s/landing/events.parquet",
-            is_directory=False,
-            name="events.parquet",
-            file_size=1,
-            last_modified=None,
-        )
-
-        def _list(_directory_path, page_size=None):
-            return [self_ref_dir, file_entry]
-
-        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
-        volume = self._file_test_volume()
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert [f.relative_path for f in files] == ["events.parquet"]
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_unresolvable_entries_counted(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        pathless_dir = MagicMock(
-            path="", is_directory=True, file_size=None, last_modified=None
-        )
-        # `name` is a reserved MagicMock constructor kwarg, so set it as an
-        # attribute to make entry.name actually resolve to "".
-        pathless_dir.name = ""
-        pathless_file = MagicMock(
-            path="", is_directory=False, file_size=1, last_modified=None
-        )
-        pathless_file.name = ""
-        good_file = MagicMock(
-            path="/Volumes/c/s/landing/events.parquet",
-            is_directory=False,
-            name="events.parquet",
-            file_size=1,
-            last_modified=None,
-        )
-
-        def _list(_directory_path, page_size=None):
-            return [pathless_dir, pathless_file, good_file]
-
-        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
-        volume = self._file_test_volume()
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert [f.relative_path for f in files] == ["events.parquet"]
-        # One pathless directory + one pathless file were dropped but counted.
-        assert proxy.report.num_volume_file_entries_unresolvable == 2
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_download_volume_file_reads_contents(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        response = MagicMock()
-        response.contents.read.return_value = b"id,name\n1,a\n"
-        proxy._files_api.download = MagicMock(return_value=response)  # type: ignore[assignment]
-
-        buffer = proxy.download_volume_file("/Volumes/c/s/landing/events.csv", 1024)
-        assert buffer is not None
-        assert buffer.read() == b"id,name\n1,a\n"
-        # The byte cap is passed through to the streamed read.
-        response.contents.read.assert_called_once_with(1024)
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_download_volume_file_error_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        proxy._files_api.download = MagicMock(  # type: ignore[assignment]
-            side_effect=RuntimeError("boom")
-        )
-        assert (
-            proxy.download_volume_file("/Volumes/c/s/landing/events.csv", 1024) is None
-        )
-        assert proxy.report.warnings
-
-    @staticmethod
-    def _file_test_volume():
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c",
-            name="c",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=None,
-        )
-        schema = Schema(
-            id="c.s",
-            name="s",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-        return Volume(
-            id="c.s.landing",
-            name="landing",
-            comment=None,
-            schema=schema,
-            owner=None,
-            volume_type=None,
-            storage_location=None,
-            volume_id=None,
-            created_at=None,
-            created_by=None,
-            updated_at=None,
-            updated_by=None,
         )
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
@@ -1669,6 +1222,112 @@ class TestUnityCatalogProxy:
         version_info = ModelVersionInfo(version=None, comment="Test")
         result = proxy._create_ml_model_version(model, version_info)
         assert result is None
+
+    def test_volumes_converts_volume_info(self, mock_proxy):
+        from databricks.sdk.service.catalog import (
+            EncryptionDetails,
+            SseEncryptionDetails,
+            SseEncryptionDetailsAlgorithm,
+            VolumeInfo,
+            VolumeType,
+        )
+
+        from datahub.ingestion.source.unity.proxy_types import (
+            Catalog,
+            Metastore,
+            Schema,
+        )
+
+        metastore = Metastore(
+            id="m",
+            name="m",
+            comment=None,
+            global_metastore_id=None,
+            metastore_id=None,
+            owner=None,
+            region=None,
+            cloud=None,
+        )
+        catalog = Catalog(
+            id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
+        )
+        schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
+        mock_proxy._workspace_client.volumes.list.return_value = [
+            VolumeInfo(
+                name="raw",
+                full_name="c.s.raw",
+                comment="landing zone",
+                volume_type=VolumeType.MANAGED,
+                storage_location="s3://bucket/vol",
+                owner="alice@example.com",
+                created_at=1735689600000,
+                created_by="alice@example.com",
+                updated_at=1735776000000,
+                updated_by="bob@example.com",
+                volume_id="vol-123",
+                metastore_id="ms-456",
+                browse_only=True,
+                encryption_details=EncryptionDetails(
+                    sse_encryption_details=SseEncryptionDetails(
+                        algorithm=SseEncryptionDetailsAlgorithm.AWS_SSE_KMS
+                    )
+                ),
+            ),
+            VolumeInfo(full_name=None, name=None),
+        ]
+
+        volumes = list(mock_proxy.volumes(schema))
+
+        mock_proxy._workspace_client.volumes.list.assert_called_once_with(
+            catalog_name="c", schema_name="s", include_browse=True
+        )
+        assert len(volumes) == 1
+        volume = volumes[0]
+        assert volume.id == "c.s.raw"
+        assert volume.schema is schema
+        assert volume.volume_type == "MANAGED"
+        assert volume.storage_location == "s3://bucket/vol"
+        assert volume.owner == "alice@example.com"
+        assert volume.updated_by == "bob@example.com"
+        assert volume.volume_id == "vol-123"
+        assert volume.browse_only
+        assert volume.encryption_algorithm == "AWS_SSE_KMS"
+        assert volume.created_at == datetime(
+            2025, 1, 1, tzinfo=volume.created_at.tzinfo
+        )
+
+    def test_volumes_skips_hive_metastore_schema(self, mock_proxy):
+        from datahub.ingestion.source.unity.proxy_types import (
+            Catalog,
+            CustomCatalogType,
+            Metastore,
+            Schema,
+        )
+
+        metastore = Metastore(
+            id="m",
+            name="m",
+            comment=None,
+            global_metastore_id=None,
+            metastore_id=None,
+            owner=None,
+            region=None,
+            cloud=None,
+        )
+        catalog = Catalog(
+            id="hive_metastore",
+            name="hive_metastore",
+            metastore=metastore,
+            comment=None,
+            owner=None,
+            type=CustomCatalogType.HIVE_METASTORE_CATALOG,
+        )
+        schema = Schema(
+            id="hive_metastore.s", name="s", catalog=catalog, comment=None, owner=None
+        )
+
+        assert list(mock_proxy.volumes(schema)) == []
+        mock_proxy._workspace_client.volumes.list.assert_not_called()
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_create_ml_model_success(self, mock_workspace_client):
@@ -2150,6 +1809,342 @@ signature:
         # The method handles JSON decode errors gracefully
         assert result is None or result.inputs is None or result.outputs is None
 
+    def test_create_column_populates_type_json(self, mock_proxy):
+        from databricks.sdk.service.catalog import ColumnInfo, ColumnTypeName
+
+        raw_type_json = '{"name":"details","type":{"type":"struct","fields":[{"name":"col_a","type":"string","nullable":true,"metadata":{"comment":"Nested comment"}}]},"nullable":true,"metadata":{}}'
+        col_info = ColumnInfo(
+            name="details",
+            type_text="struct<col_a:string>",
+            type_name=ColumnTypeName.STRUCT,
+            type_json=raw_type_json,
+            nullable=True,
+            comment="Top-level comment",
+        )
+        column = mock_proxy._create_column("cat.sch.tbl", col_info)
+        assert column is not None
+        assert column.type_json == raw_type_json
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_walks_directories(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        root_dir = MagicMock(
+            path="/Volumes/c/s/landing/raw",
+            is_directory=True,
+            name="raw",
+            file_size=None,
+            last_modified=None,
+        )
+        file_entry = MagicMock(
+            path="/Volumes/c/s/landing/raw/events.parquet",
+            is_directory=False,
+            name="events.parquet",
+            file_size=32,
+            last_modified=None,
+        )
+
+        def _list(directory_path, page_size=None):
+            if directory_path == "/Volumes/c/s/landing":
+                return [root_dir]
+            if directory_path == "/Volumes/c/s/landing/raw":
+                return [file_entry]
+            return []
+
+        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
+
+        metastore = Metastore(
+            id="metastore",
+            name="metastore",
+            comment=None,
+            global_metastore_id=None,
+            metastore_id=None,
+            owner=None,
+            region=None,
+            cloud=None,
+        )
+        catalog = Catalog(
+            id="c",
+            name="c",
+            metastore=metastore,
+            comment=None,
+            owner=None,
+            type=None,
+        )
+        schema = Schema(
+            id="c.s",
+            name="s",
+            catalog=catalog,
+            comment=None,
+            owner=None,
+        )
+        volume = Volume(
+            id="c.s.landing",
+            name="landing",
+            comment=None,
+            schema=schema,
+            owner=None,
+            volume_type=None,
+            storage_location=None,
+            volume_id=None,
+            created_at=None,
+            created_by=None,
+            updated_at=None,
+            updated_by=None,
+            metastore_id=None,
+            browse_only=None,
+            access_point=None,
+            encryption_algorithm=None,
+        )
+        files = list(proxy.volume_files(volume, max_results=10))
+        assert len(files) == 1
+        assert files[0].relative_path == "raw/events.parquet"
+        assert files[0].qualified_name == "c.s.landing/raw/events.parquet"
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_list_failure_warns(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        proxy._files_api.list_directory_contents = MagicMock(  # type: ignore[assignment]
+            side_effect=RuntimeError("permission denied")
+        )
+        volume = self._file_test_volume()
+        assert list(proxy.volume_files(volume, max_results=10)) == []
+        assert proxy.report.num_volume_files_list_failed == 1
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_iteration_failure_warns(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+
+        def _pages(_directory_path, page_size=None):
+            yield MagicMock(
+                path="/Volumes/c/s/landing/ok.parquet",
+                is_directory=False,
+                name="ok.parquet",
+                file_size=1,
+                last_modified=None,
+            )
+            raise RuntimeError("next page failed")
+
+        proxy._files_api.list_directory_contents = _pages  # type: ignore[assignment]
+        volume = self._file_test_volume()
+        files = list(proxy.volume_files(volume, max_results=10))
+        assert [f.relative_path for f in files] == ["ok.parquet"]
+        assert proxy.report.num_volume_files_list_failed == 1
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_max_results_truncates(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        entries = [
+            MagicMock(
+                path=f"/Volumes/c/s/landing/{name}",
+                is_directory=False,
+                name=name,
+                file_size=1,
+                last_modified=None,
+            )
+            for name in ("skip.tmp", "keep.parquet", "extra.parquet")
+        ]
+
+        def _list(_directory_path, page_size=None):
+            return entries
+
+        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
+        volume = self._file_test_volume()
+        files = list(
+            proxy.volume_files(
+                volume,
+                max_results=1,
+                allowed=lambda name: not name.endswith(".tmp"),
+            )
+        )
+        assert [f.relative_path for f in files] == ["keep.parquet"]
+        assert proxy.report.num_volumes_file_limit_reached == 1
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_max_results_zero_lists_nothing(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        list_api = MagicMock()
+        proxy._files_api.list_directory_contents = list_api  # type: ignore[assignment]
+        volume = self._file_test_volume()
+
+        assert list(proxy.volume_files(volume, max_results=0)) == []
+        # max_results=0 must short-circuit without ever hitting the Files API.
+        list_api.assert_not_called()
+        assert proxy.report.num_volumes_file_limit_reached == 0
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_cycle_guard_terminates(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        # A directory listing pointing back at itself would loop forever without
+        # the visited-set guard.
+        self_ref_dir = MagicMock(
+            path="/Volumes/c/s/landing",
+            is_directory=True,
+            name="landing",
+            file_size=None,
+            last_modified=None,
+        )
+        file_entry = MagicMock(
+            path="/Volumes/c/s/landing/events.parquet",
+            is_directory=False,
+            name="events.parquet",
+            file_size=1,
+            last_modified=None,
+        )
+
+        def _list(_directory_path, page_size=None):
+            return [self_ref_dir, file_entry]
+
+        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
+        volume = self._file_test_volume()
+        files = list(proxy.volume_files(volume, max_results=10))
+        assert [f.relative_path for f in files] == ["events.parquet"]
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_unresolvable_entries_counted(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        pathless_dir = MagicMock(
+            path="", is_directory=True, file_size=None, last_modified=None
+        )
+        # `name` is a reserved MagicMock constructor kwarg, so set it as an
+        # attribute to make entry.name actually resolve to "".
+        pathless_dir.name = ""
+        pathless_file = MagicMock(
+            path="", is_directory=False, file_size=1, last_modified=None
+        )
+        pathless_file.name = ""
+        good_file = MagicMock(
+            path="/Volumes/c/s/landing/events.parquet",
+            is_directory=False,
+            name="events.parquet",
+            file_size=1,
+            last_modified=None,
+        )
+
+        def _list(_directory_path, page_size=None):
+            return [pathless_dir, pathless_file, good_file]
+
+        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
+        volume = self._file_test_volume()
+        files = list(proxy.volume_files(volume, max_results=10))
+        assert [f.relative_path for f in files] == ["events.parquet"]
+        # One pathless directory + one pathless file were dropped but counted.
+        assert proxy.report.num_volume_file_entries_unresolvable == 2
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_download_volume_file_reads_contents(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        response = MagicMock()
+        response.contents.read.return_value = b"id,name\n1,a\n"
+        proxy._files_api.download = MagicMock(return_value=response)  # type: ignore[assignment]
+
+        buffer = proxy.download_volume_file("/Volumes/c/s/landing/events.csv", 1024)
+        assert buffer is not None
+        assert buffer.read() == b"id,name\n1,a\n"
+        # The byte cap is passed through to the streamed read.
+        response.contents.read.assert_called_once_with(1024)
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_download_volume_file_error_warns(self, mock_workspace_client):
+        mock_client = mock_workspace_client.return_value
+        mock_client.config.warehouse_id = "test_warehouse"
+        proxy = UnityCatalogApiProxy(
+            workspace_client=mock_client,
+            report=UnityCatalogReport(),
+        )
+        proxy._files_api.download = MagicMock(  # type: ignore[assignment]
+            side_effect=RuntimeError("boom")
+        )
+        assert (
+            proxy.download_volume_file("/Volumes/c/s/landing/events.csv", 1024) is None
+        )
+        assert proxy.report.warnings
+
+    @staticmethod
+    def _file_test_volume():
+        metastore = Metastore(
+            id="metastore",
+            name="metastore",
+            comment=None,
+            global_metastore_id=None,
+            metastore_id=None,
+            owner=None,
+            region=None,
+            cloud=None,
+        )
+        catalog = Catalog(
+            id="c",
+            name="c",
+            metastore=metastore,
+            comment=None,
+            owner=None,
+            type=None,
+        )
+        schema = Schema(
+            id="c.s",
+            name="s",
+            catalog=catalog,
+            comment=None,
+            owner=None,
+        )
+        return Volume(
+            id="c.s.landing",
+            name="landing",
+            comment=None,
+            schema=schema,
+            owner=None,
+            volume_type=None,
+            storage_location=None,
+            volume_id=None,
+            created_at=None,
+            created_by=None,
+            updated_at=None,
+            updated_by=None,
+            metastore_id=None,
+            browse_only=None,
+            access_point=None,
+            encryption_algorithm=None,
+        )
+
 
 class TestUnityCatalogProxyAuthentication:
     def test_basic_proxy_auth_header(self):
@@ -2195,38 +2190,9 @@ class TestUnityCatalogProxyAuthentication:
             assert result == [("result",)]
             mock_connect.assert_called_once()
 
-    def test_apply_databricks_proxy_fix(self):
-        with patch("datahub.ingestion.source.unity.proxy_patch.logger") as mock_logger:
-            from datahub.ingestion.source.unity.proxy_patch import (
-                apply_databricks_proxy_fix,
-            )
-
-            apply_databricks_proxy_fix()
-
-            log_calls = [call.args[0] for call in mock_logger.info.call_args_list]
-            assert any(
-                "databricks-sql proxy authentication fix" in msg for msg in log_calls
-            )
-
 
 class TestUnityCatalogProxyUsageSystemTables:
     """Test suite for system tables query history functionality."""
-
-    @pytest.fixture
-    def mock_proxy(self):
-        """Create a mock UnityCatalogApiProxy for testing."""
-        from databricks.sdk import WorkspaceClient
-
-        mock_workspace_client = MagicMock(spec=WorkspaceClient)
-        mock_workspace_client.config.host = "https://test.databricks.com"
-        mock_workspace_client.config.token = "test_token"
-        mock_workspace_client.config.warehouse_id = "test_warehouse"
-
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_workspace_client,
-            report=UnityCatalogReport(),
-        )
-        return proxy
 
     @patch(
         "datahub.ingestion.source.unity.proxy.UnityCatalogApiProxy._execute_sql_query_streaming"
@@ -2571,3 +2537,35 @@ class TestQueryFilterWithStatementTypesSerialisation:
 
         result_types = f.as_dict()["statement_types"]
         assert result_types == [t.value for t in types_in]
+
+
+class TestUnityCatalogDataQualityProxy:
+    """stream_sql_query_or_raise raises (rather than yielding nothing) on failure so
+    the data-quality extractor can tell a query error apart from an empty window."""
+
+    def test_streams_rows_with_bound_parameters(self, mock_proxy):
+        with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
+            cursor = mock_connect.return_value.cursor.return_value
+            cursor.fetchmany.side_effect = [["row-a", "row-b"], []]
+
+            rows = list(mock_proxy.stream_sql_query_or_raise("SELECT ?", ("x",)))
+
+            assert rows == ["row-a", "row-b"]
+            cursor.execute.assert_called_once_with("SELECT ?", ["x"])
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0
+
+    @pytest.mark.parametrize("failing_step", ["connect", "execute", "fetch"])
+    def test_raises_on_failure(self, mock_proxy, failing_step):
+        with patch("datahub.ingestion.source.unity.proxy.connect") as mock_connect:
+            cursor = mock_connect.return_value.cursor.return_value
+            error = RuntimeError("db down")
+            if failing_step == "connect":
+                mock_connect.side_effect = error
+            elif failing_step == "execute":
+                cursor.execute.side_effect = error
+            else:
+                cursor.fetchmany.side_effect = error
+
+            with pytest.raises(RuntimeError):
+                list(mock_proxy.stream_sql_query_or_raise("SELECT 1"))
+            assert mock_proxy.report.num_usage_query_fetch_failures == 0

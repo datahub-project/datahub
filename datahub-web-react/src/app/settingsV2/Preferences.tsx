@@ -1,5 +1,4 @@
-import { PageTitle, Pill, Switch } from '@components';
-import { message } from 'antd';
+import { BetaPill, PageTitle, Switch, toast } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
@@ -86,7 +85,9 @@ export const Preferences = () => {
 
     const [updateApplicationsSettingsMutation] = useUpdateApplicationsSettingsMutation();
 
-    const canManageApplicationAppearance = userContext?.platformPrivileges?.manageFeatures;
+    const canManageApplicationAppearance =
+        appConfig.config?.featureFlags?.showApplicationsFeatureToggle &&
+        userContext?.platformPrivileges?.manageFeatures;
 
     return (
         <Page>
@@ -102,7 +103,7 @@ export const Preferences = () => {
                             <TextContainer>
                                 <SettingText>
                                     {t('darkMode.title')}
-                                    <Pill label={t('darkMode.beta')} size="xs" color="primary" clickable={false} />
+                                    <BetaPill />
                                 </SettingText>
                                 <DescriptionText>{t('darkMode.description')}</DescriptionText>
                             </TextContainer>
@@ -128,10 +129,7 @@ export const Preferences = () => {
                                             },
                                         },
                                     });
-                                    message.success({
-                                        content: t('showApplications.successMessage'),
-                                        duration: 2,
-                                    });
+                                    toast.success(t('showApplications.successMessage'), { duration: 2 });
                                     appConfig?.refreshContext();
                                 }}
                             />

@@ -136,6 +136,20 @@ public class AuthorizationUtils {
         context.getOperationContext(), DELETE, List.of(entityUrn));
   }
 
+  /**
+   * Typed delete and update resolvers authorize a type-specific privilege and then act on the URN
+   * they were given, and the entity client does not authorize deletes. They must reject URNs of any
+   * other entity type, or the narrow privilege would authorize deleting arbitrary entities.
+   */
+  public static boolean isEntityType(@Nonnull Urn urn, @Nonnull String... entityTypes) {
+    for (String entityType : entityTypes) {
+      if (entityType.equals(urn.getEntityType())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public static boolean canManageUserCredentials(@Nonnull QueryContext context) {
     return AuthUtil.isAuthorized(
         context.getOperationContext(), PoliciesConfig.MANAGE_USER_CREDENTIALS_PRIVILEGE);
@@ -181,9 +195,32 @@ public class AuthorizationUtils {
         context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_SETTINGS);
   }
 
+  /** Whether the actor holds the platform Manage Environments privilege. */
+  public static boolean canManageCustomFabricTypes(@Nonnull QueryContext context) {
+    return AuthUtil.isAuthorized(
+        context.getOperationContext(), PoliciesConfig.MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE);
+  }
+
   public static boolean canManageOwnershipTypes(@Nonnull QueryContext context) {
     return AuthUtil.isAuthorized(
         context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_OWNERSHIP_TYPES);
+  }
+
+  /**
+   * Structured-property value writes. Uses the shared privilege set, including the entity's update
+   * privileges, and evaluates the property URNs as sub-resources. An empty collection names no
+   * property, so it is not a wildcard and it is not a free pass: it takes the same check as {@link
+   * #canEditProperties}. The privilege flag passes the wildcard itself.
+   */
+  public static boolean canEditStructuredProperties(
+      @Nonnull Urn targetUrn,
+      @Nonnull QueryContext context,
+      @Nonnull Collection<Urn> structuredPropertyUrns) {
+    if (structuredPropertyUrns.isEmpty()) {
+      return canEditProperties(targetUrn, context, structuredPropertyUrns);
+    }
+    return AuthUtil.isAuthorizedForStructuredPropertyModification(
+        context.getOperationContext(), targetUrn, structuredPropertyUrns, UPDATE);
   }
 
   /**
@@ -235,11 +272,16 @@ public class AuthorizationUtils {
                 ALL_PRIVILEGES_GROUP,
                 new ConjunctivePrivilegeGroup(
                     ImmutableList.of(PoliciesConfig.EDIT_QUERIES_PRIVILEGE.getType()))));
-    return entityUrns.stream()
-        .allMatch(
-            entityUrn ->
-                isAuthorized(
-                    context, entityUrn.getEntityType(), entityUrn.toString(), orPrivilegeGroups));
+    // allMatch is vacuously true for an empty list.
+    return !entityUrns.isEmpty()
+        && entityUrns.stream()
+            .allMatch(
+                entityUrn ->
+                    isAuthorized(
+                        context,
+                        entityUrn.getEntityType(),
+                        entityUrn.toString(),
+                        orPrivilegeGroups));
   }
 
   public static boolean canCreateQuery(
@@ -248,14 +290,38 @@ public class AuthorizationUtils {
     return canEditEntityQueries(subjectUrns, context);
   }
 
+  /**
+   * @param newSubjectUrns the subjects the update sets, or null when it leaves them unchanged
+   */
   public static boolean canUpdateQuery(
-      @Nonnull List<Urn> subjectUrns, @Nonnull QueryContext context) {
+      @Nonnull Urn queryUrn,
+      @Nonnull List<Urn> currentSubjectUrns,
+      @Nullable List<Urn> newSubjectUrns,
+      @Nonnull QueryContext context) {
+    final List<Urn> resultingSubjectUrns =
+        newSubjectUrns != null ? newSubjectUrns : currentSubjectUrns;
+    // A query left without subjects has no entity to authorize against, and only Delete Entity can
+    // remove it afterwards. Updates that leave it that way need the same privilege as deleting it.
+    if (resultingSubjectUrns.isEmpty()) {
+      return canDeleteEntity(queryUrn, context);
+    }
     // Currently - you only need permission to edit an entity's queries to update any query.
-    return canEditEntityQueries(subjectUrns, context);
+    final List<Urn> impactedSubjectUrns = new ArrayList<>(currentSubjectUrns);
+    if (newSubjectUrns != null) {
+      impactedSubjectUrns.addAll(newSubjectUrns);
+    }
+    return canEditEntityQueries(impactedSubjectUrns, context);
   }
 
   public static boolean canDeleteQuery(
       @Nonnull Urn entityUrn, @Nonnull List<Urn> subjectUrns, @Nonnull QueryContext context) {
+    if (!isEntityType(entityUrn, QUERY_ENTITY_NAME)) {
+      return false;
+    }
+    // A query without subjects has no entity to authorize against.
+    if (subjectUrns.isEmpty()) {
+      return canDeleteEntity(entityUrn, context);
+    }
     // Currently - you only need permission to edit an entity's queries to remove any query.
     return canEditEntityQueries(subjectUrns, context);
   }
@@ -326,6 +392,16 @@ public class AuthorizationUtils {
     return true;
   }
 
+  /**
+   * Resolves the public getter for a field. Unlike {@link MethodUtils#getMatchingMethod}, which can
+   * return a covariant bridge method (e.g. {@code EntityProperties getProperties()} on a type that
+   * implements {@code HasProperties}) depending on JVM method order, this always picks the most
+   * specific return type.
+   */
+  static Method findGetter(Class<?> clazz, String fieldName) {
+    return MethodUtils.getAccessibleMethod(clazz, "get" + StringUtils.capitalise(fieldName));
+  }
+
   public static <T> T restrictEntity(@Nonnull Object entity, Class<T> clazz) {
     List<Field> allFields = FieldUtils.getAllFieldsList(entity.getClass());
     try {
@@ -353,19 +429,13 @@ public class AuthorizationUtils {
                           case "id":
                           case "jobId":
                           case "flowId":
-                            Method fieldGetter =
-                                MethodUtils.getMatchingMethod(
-                                    entity.getClass(),
-                                    "get" + StringUtils.capitalise(field.getName()));
+                            Method fieldGetter = findGetter(entity.getClass(), field.getName());
                             return fieldGetter.invoke(entity, (Object[]) null);
                           default:
                             switch (field.getType().getSimpleName()) {
                               case "boolean":
                               case "Boolean":
-                                Method boolGetter =
-                                    MethodUtils.getMatchingMethod(
-                                        entity.getClass(),
-                                        "get" + StringUtils.capitalise(field.getName()));
+                                Method boolGetter = findGetter(entity.getClass(), field.getName());
                                 return Boolean.TRUE.equals(
                                     boolGetter.invoke(entity, (Object[]) null));
                               // mask these fields in the restricted entity
@@ -392,9 +462,7 @@ public class AuthorizationUtils {
                                 if (Enum.class.isAssignableFrom(field.getType())) {
                                   // pass through enum
                                   Method enumGetter =
-                                      MethodUtils.getMatchingMethod(
-                                          entity.getClass(),
-                                          "get" + StringUtils.capitalise(field.getName()));
+                                      findGetter(entity.getClass(), field.getName());
                                   return enumGetter.invoke(entity, (Object[]) null);
                                 } else if (entity
                                     .getClass()
@@ -402,10 +470,7 @@ public class AuthorizationUtils {
                                     .getName()
                                     .contains(GRAPHQL_GENERATED_PACKAGE)) {
                                   // handle nested fields recursively
-                                  Method getter =
-                                      MethodUtils.getMatchingMethod(
-                                          entity.getClass(),
-                                          "get" + StringUtils.capitalise(field.getName()));
+                                  Method getter = findGetter(entity.getClass(), field.getName());
                                   Object nestedEntity = getter.invoke(entity, (Object[]) null);
                                   if (nestedEntity == null) {
                                     return null;
@@ -440,6 +505,18 @@ public class AuthorizationUtils {
   public static boolean canManageStructuredProperties(@Nonnull QueryContext context) {
     return AuthUtil.isAuthorizedEntityType(
         context.getOperationContext(), MANAGE, List.of(STRUCTURED_PROPERTY_ENTITY_NAME));
+  }
+
+  /**
+   * Whether the actor may perform an operation on one custom environment (customFabricType): with
+   * the entity privilege for that operation, or Manage Environments once the entity privilege map
+   * grants it.
+   */
+  public static boolean canManageCustomFabricType(
+      @Nonnull QueryContext context, @Nonnull ApiOperation operation, @Nonnull Urn urn) {
+    // isAuthorizedEntityUrns, not isAPIAuthorized*: the latter allows everything when REST API
+    // authorization is disabled, and GraphQL must always enforce.
+    return AuthUtil.isAuthorizedEntityUrns(context.getOperationContext(), operation, List.of(urn));
   }
 
   public static boolean canViewStructuredPropertiesPage(@Nonnull QueryContext context) {
@@ -521,9 +598,13 @@ public class AuthorizationUtils {
   /**
    * Checks authorization for patch operations.
    *
-   * <p>Authorized when the actor holds Edit Entity on the target, or the entity type's own API
-   * UPDATE privilege (for example Manage Policies for {@code dataHubPolicy}). For entity types
-   * without a type-specific rule this is simply Edit Entity.
+   * <p>A patch of an entity that does not yet exist is a create: it is authorized with the entity
+   * type's API CREATE privileges. A patch of an existing entity, including a soft-deleted one, is
+   * an update. Edit Entity on the target is always sufficient. In addition, the entity type's own
+   * API privilege for that operation is accepted (for example Manage Policies for {@code
+   * dataHubPolicy}), so an actor granted a type-specific management privilege can patch that type
+   * without Edit Entity, the same way the dedicated GraphQL mutations for those types already
+   * allow.
    *
    * <p>The resource type used for policy matching is always taken from the URN, which is what the
    * patch is applied to, never from the client-supplied {@code entityType}. Otherwise a grant
@@ -533,10 +614,11 @@ public class AuthorizationUtils {
    *
    * @param input Patch entity input
    * @param context Query context
+   * @param entityExists whether the URN already exists, including soft-deleted entities
    * @return true if authorized, false otherwise
    */
   public static boolean isAuthorizedForPatch(
-      @Nonnull PatchEntityInput input, @Nonnull QueryContext context) {
+      @Nonnull PatchEntityInput input, @Nonnull QueryContext context, boolean entityExists) {
 
     String entityType = null;
     if (input.getUrn() != null) {
@@ -558,14 +640,10 @@ public class AuthorizationUtils {
       return false;
     }
 
-    // Edit Entity on the target is always sufficient. In addition, accept the entity type's own
-    // API UPDATE privileges (for example Manage Policies for dataHubPolicy), so an actor who was
-    // granted a type-specific management privilege can patch that type without Edit Entity, the
-    // same way the dedicated GraphQL mutations for those types already allow.
+    final ApiOperation operation = entityExists ? ApiOperation.UPDATE : ApiOperation.CREATE;
     final List<ConjunctivePrivilegeGroup> groups =
         new ArrayList<>(
-            AuthUtil.buildDisjunctivePrivilegeGroup(
-                    ApiGroup.ENTITY, ApiOperation.UPDATE, entityType)
+            AuthUtil.buildDisjunctivePrivilegeGroup(ApiGroup.ENTITY, operation, entityType)
                 .getAuthorizedPrivilegeGroups());
     groups.add(ALL_PRIVILEGES_GROUP);
     final DisjunctivePrivilegeGroup orPrivilegeGroups = new DisjunctivePrivilegeGroup(groups);
@@ -614,6 +692,16 @@ public class AuthorizationUtils {
         resourceUrn,
         resourceUrn.getEntityType(),
         DATASET_OPERATION_ASPECT_NAME);
+  }
+
+  public static boolean canManageIngestion(@Nonnull QueryContext context) {
+    return AuthUtil.isAuthorizedEntityType(
+        context.getOperationContext(), MANAGE, List.of(INGESTION_SOURCE_ENTITY_NAME));
+  }
+
+  public static boolean canManageSecrets(@Nonnull QueryContext context) {
+    return AuthUtil.isAuthorizedEntityType(
+        context.getOperationContext(), MANAGE, List.of(SECRETS_ENTITY_NAME));
   }
 
   public static boolean canManageAssetSummary(@Nonnull QueryContext context, @Nonnull Urn urn) {

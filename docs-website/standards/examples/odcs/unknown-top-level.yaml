@@ -1,0 +1,5 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: orders-contract
+version: 1.0.0
+ownerTeam: Commerce data

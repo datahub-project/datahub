@@ -13,7 +13,6 @@ from databricks.sdk.service.catalog import (
     DataSourceFormat,
     SecurableType,
     TableType,
-    VolumeType,
 )
 from databricks.sdk.service.sql import QueryStatementType
 from databricks.sdk.service.workspace import Language
@@ -40,6 +39,10 @@ _TABLE_TYPE_METRIC_VIEW = getattr(TableType, "METRIC_VIEW", None)
 
 def metric_view_supported() -> bool:
     return _TABLE_TYPE_METRIC_VIEW is not None
+
+
+def is_metric_view_type(table_type: object) -> bool:
+    return _TABLE_TYPE_METRIC_VIEW is not None and table_type == _TABLE_TYPE_METRIC_VIEW
 
 
 # TODO: (maybe) Replace with standardized types in sql_types.py
@@ -152,6 +155,40 @@ class Schema(CommonProperty):
     owner: Optional[str]
 
 
+def make_schema(
+    catalog: Catalog,
+    name: str,
+    comment: Optional[str] = None,
+    owner: Optional[str] = None,
+) -> Schema:
+    """The Schema UnityCatalogApiProxy builds for one schema of `catalog`,
+    with the id schema_pattern is matched against."""
+    return Schema(
+        id=f"{catalog.id}.{escape_unity_name(name)}",
+        name=name,
+        catalog=catalog,
+        comment=comment,
+        owner=owner,
+    )
+
+
+@dataclass
+class Volume(CommonProperty):
+    schema: Schema
+    volume_type: Optional[str]
+    storage_location: Optional[str]
+    owner: Optional[str]
+    created_at: Optional[datetime]
+    created_by: Optional[str]
+    updated_at: Optional[datetime]
+    updated_by: Optional[str]
+    volume_id: Optional[str]
+    metastore_id: Optional[str]
+    browse_only: Optional[bool]
+    access_point: Optional[str]
+    encryption_algorithm: Optional[str]
+
+
 @dataclass
 class Column(CommonProperty):
     type_text: str
@@ -162,6 +199,10 @@ class Column(CommonProperty):
     nullable: Optional[bool]
     comment: Optional[str]
     partition_index: Optional[int] = None
+    # For a metric view, Unity Catalog moves a field's comment, display_name,
+    # synonyms, format and window out of the YAML it returns and into this
+    # JSON's `metadata`.
+    type_json: Optional[str] = None
 
 
 @dataclass
@@ -271,7 +312,7 @@ class ExternalTableReference:
 
             return cls(
                 path=d["path"],
-                has_permission=d.get("has_permission") or True,
+                has_permission=bool(d.get("has_permission", True)),
                 name=d.get("securable_name"),
                 type=securable_type,
                 storage_location=d.get("storage_location"),
@@ -288,59 +329,6 @@ class NotebookReference:
     last_updated: Optional[datetime] = None
 
 
-@dataclass(frozen=True, order=True)
-class VolumeReference:
-    metastore: Optional[str]
-    catalog: str
-    schema: str
-    volume: str
-
-    @classmethod
-    def create(cls, volume: "Volume") -> "VolumeReference":
-        return cls(
-            (
-                volume.schema.catalog.metastore.id
-                if volume.schema.catalog.metastore
-                else None
-            ),
-            volume.schema.catalog.name,
-            volume.schema.name,
-            volume.name,
-        )
-
-    def __str__(self) -> str:
-        if self.metastore:
-            return f"{self.metastore}.{self.catalog}.{self.schema}.{self.volume}"
-        return self.qualified_name
-
-    @property
-    def qualified_name(self) -> str:
-        return f"{self.catalog}.{self.schema}.{self.volume}"
-
-    @property
-    def external_path(self) -> str:
-        return f"{self.catalog}/{self.schema}/{self.volume}"
-
-
-@dataclass
-class Volume(CommonProperty):
-    schema: Schema
-    owner: Optional[str]
-    volume_type: Optional[VolumeType]
-    storage_location: Optional[str]
-    volume_id: Optional[str]
-    created_at: Optional[datetime]
-    created_by: Optional[str]
-    updated_at: Optional[datetime]
-    updated_by: Optional[str]
-
-    # Derived once at construction; don't mutate schema/name after, ref won't update.
-    ref: VolumeReference = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.ref = VolumeReference.create(self)
-
-
 @dataclass
 class VolumeFile:
     volume: Volume
@@ -355,7 +343,7 @@ class VolumeFile:
 
     @property
     def qualified_name(self) -> str:
-        return f"{self.volume.ref.qualified_name}/{self.relative_path}"
+        return f"{self.volume.id}/{self.relative_path}"
 
 
 def volume_fs_root(volume: Volume) -> str:
@@ -383,7 +371,6 @@ class Table(CommonProperty):
     upstream_notebooks: Dict[int, NotebookReference] = field(default_factory=dict)
     downstream_notebooks: Dict[int, NotebookReference] = field(default_factory=dict)
 
-    # Derived once at construction; don't mutate schema/name after, ref won't update.
     ref: TableReference = field(init=False)
 
     def __post_init__(self):
@@ -393,10 +380,7 @@ class Table(CommonProperty):
             TableType.MATERIALIZED_VIEW,
             HiveTableType.HIVE_VIEW,
         ]
-        self.is_metric_view = (
-            _TABLE_TYPE_METRIC_VIEW is not None
-            and self.table_type == _TABLE_TYPE_METRIC_VIEW
-        )
+        self.is_metric_view = is_metric_view_type(self.table_type)
 
 
 # Databricks masks statement_text / query_text as this placeholder for principals

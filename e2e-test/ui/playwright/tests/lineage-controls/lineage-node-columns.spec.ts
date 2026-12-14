@@ -14,6 +14,7 @@ import { test, expect } from '../../fixtures/base-test';
 import { LineageV3Page } from '../../pages/lineage-v3.page';
 import { TIMEOUTS } from '../../utils/constants';
 import { BASE_FEATURE_FLAGS, WIDE_URN } from './constants';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'lineage-controls' });
 
@@ -48,7 +49,7 @@ test.describe('column search and pagination within a lineage node', () => {
     await lineagePage.waitForViewportToSettle();
   });
 
-  test('pages through the columns ten at a time', async () => {
+  test('pages through the columns ten at a time', { tag: [TestTag.P0, DomainTag.Catalog] }, async () => {
     await expect
       .poll(() => lineagePage.getShownColumnNames(WIDE_URN), { timeout: TIMEOUTS.MEDIUM })
       .toEqual(PAGE_1_COLUMNS);
@@ -67,7 +68,7 @@ test.describe('column search and pagination within a lineage node', () => {
       .toEqual(PAGE_1_COLUMNS);
   });
 
-  test('searches across every column, not just the page on screen', async () => {
+  test('searches across every column, not just the page on screen', { tag: [DomainTag.Catalog] }, async () => {
     // col_23 is on the last page, so a search that finds it proves the filter runs over the
     // whole column list rather than the ten columns currently drawn.
     await lineagePage.searchColumns(WIDE_URN, 'col_23');

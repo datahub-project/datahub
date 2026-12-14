@@ -1,5 +1,7 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.Constants.ASSERTION_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -8,8 +10,13 @@ import static org.mockito.ArgumentMatchers.eq;
 
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizationSession;
+import com.datahub.authorization.DisjunctivePrivilegeGroup;
+import com.datahub.authorization.EntitySpec;
 import com.datahub.context.OperationFingerprint;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.assertion.AssertionType;
+import com.linkedin.assertion.FreshnessAssertionInfo;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -22,7 +29,9 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.entity.SearchRetriever;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -45,6 +54,7 @@ import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class StructuredPropertyPrivilegeConstraintsValidatorTest {
@@ -52,6 +62,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
   private static final EntityRegistry TEST_REGISTRY = new TestEntityRegistry();
   private static final Urn TEST_DATASET_URN =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:test,test,PROD)");
+  private static final Urn TEST_ASSERTION_URN = UrnUtils.getUrn("urn:li:assertion:test");
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
   private static final AuditStamp AUDIT_STAMP =
       new AuditStamp().setTime(1000L).setActor(UrnUtils.getUrn("urn:li:corpuser:testUser"));
@@ -170,7 +181,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                    any(), any(), anyCollection()))
+                    any(), any(), anyCollection(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -193,7 +204,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                    any(), any(), anyCollection()))
+                    any(), any(), anyCollection(), any()))
         .thenReturn(false);
 
     AspectValidationException ex =
@@ -207,6 +218,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
             .orElse(null);
     Assert.assertNotNull(ex);
     Assert.assertTrue(ex.getMessage().contains("structured property"));
+    Assert.assertEquals(ex.getSubType(), ValidationSubType.AUTHORIZATION);
   }
 
   // The key behavioral test: only added/removed/value-changed property URNs are authorized;
@@ -238,7 +250,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                    any(), any(), anyCollection()))
+                    any(), any(), anyCollection(), any()))
         .thenReturn(true);
 
     Assert.assertFalse(
@@ -258,28 +270,34 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
     authUtilMockedStatic.verify(
         () ->
             AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                any(), eq(TEST_DATASET_URN), eq(expected)));
+                any(), eq(TEST_DATASET_URN), eq(expected), any()));
   }
 
-  // PATCH writes must be enforced too, not just full-aspect UPSERT: this exercises the
-  // ALTERNATE_MCP_VALIDATION path where patches arrive as ProposedItem (not PatchItemImpl).
-  @Test
-  public void testPatchRemoveAuthorizesRemovedProperty() {
+  // A PATCH arrives as a PatchItemImpl by default, or as a ProposedItem under alternate MCP
+  // validation. The constraint must hold for both.
+  @DataProvider(name = "patchItemShapes")
+  public Object[][] patchItemShapes() {
+    return new Object[][] {{true}, {false}};
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testPatchRemoveAuthorizesRemovedProperty(boolean alternateValidation) {
     // current: p1=v1
     StructuredProperties current = props(Map.of("urn:li:structuredProperty:p1", List.of("v1")));
     stubCurrentAspect(
         TEST_DATASET_URN, STRUCTURED_PROPERTIES_ASPECT_NAME, new Aspect(current.data()));
     Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
 
-    // PATCH removing p1 — a ProposedItem carrying a REMOVE op at /properties/<p1>
+    // PATCH removing p1: a REMOVE op at /properties/<p1>
     BatchItem patchItem =
-        structuredPropertiesPatchRemove(TEST_DATASET_URN, "urn:li:structuredProperty:p1");
+        structuredPropertiesPatchRemove(
+            TEST_DATASET_URN, "urn:li:structuredProperty:p1", alternateValidation);
 
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                    any(), any(), anyCollection()))
+                    any(), any(), anyCollection(), any()))
         .thenReturn(true);
 
     Assert.assertFalse(
@@ -297,7 +315,8 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
             AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
                 any(),
                 eq(TEST_DATASET_URN),
-                eq(Set.of(UrnUtils.getUrn("urn:li:structuredProperty:p1")))));
+                eq(Set.of(UrnUtils.getUrn("urn:li:structuredProperty:p1"))),
+                any()));
   }
 
   // Deleting the whole aspect must authorize every currently-assigned property, not bypass the
@@ -323,7 +342,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                    any(), any(), anyCollection()))
+                    any(), any(), anyCollection(), any()))
         .thenReturn(true);
 
     Assert.assertFalse(
@@ -339,7 +358,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
     authUtilMockedStatic.verify(
         () ->
             AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                any(), eq(TEST_DATASET_URN), eq(expected)));
+                any(), eq(TEST_DATASET_URN), eq(expected), any()));
   }
 
   @Test
@@ -354,7 +373,7 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-                    any(), any(), anyCollection()))
+                    any(), any(), anyCollection(), any()))
         .thenReturn(false);
 
     AspectValidationException ex =
@@ -368,6 +387,74 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
             .orElse(null);
     Assert.assertNotNull(ex);
     Assert.assertTrue(ex.getMessage().contains("structured property"));
+    Assert.assertEquals(ex.getSubType(), ValidationSubType.AUTHORIZATION);
+  }
+
+  /**
+   * Rows: target, whether the property privilege allows, whether Edit Entity Assertions is held on
+   * the asserted dataset, whether the assertion has stored assertionInfo, write allowed.
+   */
+  @DataProvider(name = "assertionTargets")
+  public Object[][] assertionTargets() {
+    return new Object[][] {
+      {TEST_ASSERTION_URN, false, true, true, true},
+      {TEST_ASSERTION_URN, false, false, true, false},
+      {TEST_ASSERTION_URN, true, false, true, true},
+      // No asserted entity to authorize against.
+      {TEST_ASSERTION_URN, false, true, false, false},
+      // The fallback is for assertions only.
+      {TEST_DATASET_URN, false, true, false, false},
+    };
+  }
+
+  @Test(dataProvider = "assertionTargets")
+  public void testAssertionFallsBackToEditAssertionsOnAssertedEntity(
+      Urn target,
+      boolean propertyPrivilege,
+      boolean editAssertionsOnDataset,
+      boolean hasAssertionInfo,
+      boolean allowed) {
+    Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
+    if (hasAssertionInfo) {
+      AssertionInfo info =
+          new AssertionInfo()
+              .setType(AssertionType.FRESHNESS)
+              .setFreshnessAssertion(new FreshnessAssertionInfo().setEntity(TEST_DATASET_URN));
+      stubCurrentAspect(target, ASSERTION_INFO_ASPECT_NAME, new Aspect(info.data()));
+    }
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+                    any(), any(), anyCollection(), any()))
+        .thenReturn(propertyPrivilege);
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAuthorized(
+                    eq(mockAuthSession),
+                    any(DisjunctivePrivilegeGroup.class),
+                    eq(new EntitySpec(DATASET_ENTITY_NAME, TEST_DATASET_URN.toString()))))
+        .thenReturn(editAssertionsOnDataset);
+    BatchItem item =
+        TestMCP.ofOneUpsertItem(
+                target, props(Map.of("urn:li:structuredProperty:p1", List.of("v1"))), TEST_REGISTRY)
+            .stream()
+            .findFirst()
+            .get();
+
+    List<AspectValidationException> failures =
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY,
+                Collections.singletonList(item),
+                retrieverContext,
+                mockAuthSession)
+            .toList();
+
+    Assert.assertEquals(failures.isEmpty(), allowed);
+    failures.forEach(
+        failure -> Assert.assertEquals(failure.getSubType(), ValidationSubType.AUTHORIZATION));
   }
 
   /** Builds a DELETE {@link BatchItem} removing the whole {@code structuredProperties} aspect. */
@@ -381,12 +468,13 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
   }
 
   /**
-   * Builds a PATCH {@link ProposedItem} (not a {@link
-   * com.linkedin.metadata.entity.ebean.batch.PatchItemImpl}) removing a structured property, the
-   * same shape {@link com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder}
-   * emits: {@code {"op":"remove","path":"/properties/<propertyUrn>"}}.
+   * Builds a PATCH removing a structured property, as a {@link ProposedItem} or a {@link
+   * PatchItemImpl}, the same shape {@link
+   * com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder} emits: {@code
+   * {"op":"remove","path":"/properties/<propertyUrn>"}}.
    */
-  private BatchItem structuredPropertiesPatchRemove(Urn entityUrn, String propertyUrn) {
+  private BatchItem structuredPropertiesPatchRemove(
+      Urn entityUrn, String propertyUrn, boolean alternateValidation) {
     MetadataChangeProposal mcp = new MetadataChangeProposal();
     mcp.setEntityUrn(entityUrn);
     mcp.setEntityType(entityUrn.getEntityType());
@@ -407,6 +495,8 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
             .build();
     mcp.setAspect(GenericRecordUtils.serializePatch(genericJsonPatch, OBJECT_MAPPER));
 
-    return ProposedItem.builder().build(mcp, AUDIT_STAMP, TEST_REGISTRY);
+    return alternateValidation
+        ? ProposedItem.builder().build(mcp, AUDIT_STAMP, TEST_REGISTRY)
+        : PatchItemImpl.builder().build(mcp, AUDIT_STAMP, TEST_REGISTRY);
   }
 }

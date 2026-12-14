@@ -57,6 +57,11 @@ class SQLSourceReport(
     DetailedProfilerReportMixin,
 ):
     tables_scanned: int = 0
+    # Tables, views and procedures skipped one by one because the database
+    # connection dropped and could not be re-opened; see
+    # SQLAlchemySource.recover_lost_connection. Objects in a schema step that was
+    # skipped as a whole (for example all of a schema's views) are not counted.
+    objects_skipped_after_connection_loss: int = 0
     views_scanned: int = 0
     entities_profiled: int = 0
     filtered: LossyList[str] = field(default_factory=LossyList)
@@ -74,6 +79,18 @@ class SQLSourceReport(
     num_queries_extracted: int = 0
     num_queries_parsed: int = 0
     num_queries_parse_failures: int = 0
+    # Extracted queries with no executions in the start_time/end_time window:
+    # they still feed lineage but get no per-query usage, so read-only ones
+    # produce no Query entity.
+    num_queries_without_window_executions: int = 0
+    # MSSQL audit / Extended Events query logs: executions whose statement Azure
+    # SQL Auditing truncated at 4000 characters (skipped), executions recorded
+    # as driver RPC wrappers (sp_executesql / sp_prepexec / sp_execute) and
+    # attributed to their inner SQL, and sp_execute calls whose prepare was not
+    # found in the same session (skipped).
+    num_query_log_truncated_statements: int = 0
+    num_query_log_rpc_executions_unwrapped: int = 0
+    num_query_log_unmapped_executions: int = 0
 
     # Query-history references the aggregator resolved lineage through but did
     # not emit, because the table is absent from discovered_datasets. This is
@@ -85,6 +102,11 @@ class SQLSourceReport(
     usage_references_suppressed_as_temp_sample: LossyList[str] = field(
         default_factory=LossyList
     )
+
+    # Partitions dropped by a source's _get_table_names override (e.g. Postgres
+    # with include_table_partitions disabled). The parent table is still ingested.
+    num_table_partitions_skipped: int = 0
+    table_partitions_skipped: LossyList[str] = field(default_factory=LossyList)
 
     def report_entity_scanned(self, name: str, ent_type: str = "table") -> None:
         """

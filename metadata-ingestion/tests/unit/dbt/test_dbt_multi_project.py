@@ -1,4 +1,5 @@
 import json
+import logging
 import pathlib
 import threading
 from typing import Any, Dict, List, NoReturn, Optional, Set
@@ -24,11 +25,18 @@ from datahub.ingestion.source.dbt.dbt_common import (
 )
 from datahub.ingestion.source.dbt.dbt_core import DBTCoreConfig, DBTCoreSource
 from datahub.ingestion.source.dbt.dbt_tests import DBTTest
+from datahub.masking.masking_filter import SecretMaskingFilter
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.metadata.schema_classes import (
+    AssertionInfoClass,
+    AssertionRunEventClass,
     DatasetPropertiesClass,
     UpstreamLineageClass,
 )
 from datahub.utilities.time import datetime_to_ts_millis
+from tests.unit.dbt.test_helpers import (  # type: ignore[import-untyped]
+    make_freshness_info,
+)
 
 
 def _make_source(**config_overrides: Any) -> DBTCoreSource:
@@ -107,6 +115,88 @@ def test_http_glob_matching_nothing_keeps_the_query_string_out_of_the_failure() 
     assert source.report.failures
     for entry in [*source.report.failures, *source.report.warnings]:
         assert "secret" not in " ".join(entry.context)
+
+
+_URL_PASSWORD = "my_password"
+_URL_SIGNATURE = "my_signature"
+_CREDENTIALED_HTTP_GLOB = (
+    f"https://my_user:{_URL_PASSWORD}@host.example/dbt/*/manifest.json"
+    f"?X-Amz-Signature={_URL_SIGNATURE}"
+)
+
+
+def test_http_glob_report_entries_omit_url_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Basic-auth credentials embedded in an artifact URL are kept out of the
+    report and the log, which still name the host and path."""
+    source = _make_source(manifest_path=_CREDENTIALED_HTTP_GLOB)
+
+    with caplog.at_level(logging.WARNING):
+        assert _load_projects(source) == []
+
+    # The unsupported-glob warning and the matched-nothing failure both name the URL.
+    assert len(source.report.warnings) == 1
+    assert len(source.report.failures) == 1
+    entries = [*source.report.warnings, *source.report.failures]
+    for text in [*(" ".join(entry.context) for entry in entries), caplog.text]:
+        assert "https://host.example/dbt/*/manifest.json" in text
+        assert _URL_PASSWORD not in text
+        assert _URL_SIGNATURE not in text
+
+
+def test_artifact_url_credentials_are_registered_for_masking() -> None:
+    """Credentials in an artifact URL reach strings this source does not build,
+    such as an HTTP library's error, so the config registers them and the masking
+    layer hides them wherever they surface."""
+    run_results_url = (
+        f"https://my_user:{_URL_PASSWORD}@host.example/dbt/run_results.json"
+        f"?X-Amz-Signature={_URL_SIGNATURE}"
+    )
+    _make_source(
+        manifest_path="https://host.example/dbt/manifest.json",
+        run_results_paths=[run_results_url],
+    )
+    library_error = f"404 Client Error: Not Found for url: {run_results_url}"
+
+    masked = SecretMaskingFilter(SecretRegistry.get_instance()).mask_text(library_error)
+
+    assert "host.example/dbt/run_results.json" in masked
+    assert _URL_PASSWORD not in masked
+    assert _URL_SIGNATURE not in masked
+
+
+def test_run_results_paths_in_the_report_omit_url_credentials(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_project(
+        tmp_path, "project_a", [{"name": "orders", "database": "db", "schema": "a"}]
+    )
+    run_results_file = tmp_path / "run_results.json"
+    _write_run_results(run_results_file, "model.project_a.orders", "inv-a")
+    run_results_url = (
+        f"https://my_user:{_URL_PASSWORD}@host.example/dbt/run_results.json"
+        f"?X-Amz-Signature={_URL_SIGNATURE}"
+    )
+    source = _make_source(
+        manifest_path=str(tmp_path / "project_a" / "manifest.json"),
+        run_results_paths=[run_results_url],
+    )
+    real_read = dbt_artifacts_module.read_file_as_bytes
+
+    def fake_read(uri: str, *args: Any, **kwargs: Any) -> bytes:
+        if uri == run_results_url:
+            return run_results_file.read_bytes()
+        return real_read(uri, *args, **kwargs)
+
+    with mock.patch.object(
+        dbt_artifacts_module, "read_file_as_bytes", side_effect=fake_read
+    ):
+        _load_projects(source)
+
+    assert list(source.report.run_results_paths_expanded) == [
+        "https://host.example/dbt/run_results.json"
+    ]
 
 
 def test_refused_cloud_listing_is_reported_once(tmp_path: pathlib.Path) -> None:
@@ -1237,6 +1327,31 @@ def test_assertion_urns_carry_the_current_projects_instance() -> None:
     b = assertion_urns("project_b")
     assert a and b
     assert a.isdisjoint(b)
+
+
+@pytest.mark.parametrize("target_platform_instance", [None, "warehouse"])
+def test_freshness_assertions_assert_on_the_warehouse_instance_not_the_project(
+    target_platform_instance: Optional[str],
+) -> None:
+    source = _make_source(target_platform_instance=target_platform_instance)
+    source_node = _node("source.project_a.raw.users", database="db", schema="raw")
+    source_node.freshness_info = make_freshness_info()
+
+    source._current_project = _project(platform_instance="project_a")
+    try:
+        mcps = list(source.create_freshness_assertion_mcps([source_node]))
+    finally:
+        source._current_project = None
+
+    warehouse_urn = make_dataset_urn_with_platform_instance(
+        "postgres", "db.raw.users", target_platform_instance, "PROD"
+    )
+    infos = [m.aspect for m in mcps if isinstance(m.aspect, AssertionInfoClass)]
+    events = [m.aspect for m in mcps if isinstance(m.aspect, AssertionRunEventClass)]
+    assert len(infos) == 1 and len(events) == 1
+    assert infos[0].customAssertion is not None
+    assert infos[0].customAssertion.entity == warehouse_urn
+    assert events[0].asserteeUrn == warehouse_urn
 
 
 def test_each_project_gets_its_project_name_as_platform_instance(

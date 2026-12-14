@@ -1,43 +1,28 @@
-from datetime import datetime, timezone
-from io import BytesIO
-from typing import Optional
-from unittest.mock import ANY, patch
+import dataclasses
+from typing import List, Tuple, Type, TypeVar
+from unittest.mock import ANY, MagicMock, Mock, patch
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
-from databricks.sdk.service.catalog import TableType, VolumeType
+from databricks.sdk.core import DatabricksError
+from databricks.sdk.errors import OperationFailed
+from databricks.sdk.service.catalog import TableType
 
-from datahub.emitter import mce_builder
+from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.report import EntityFilterReport
-from datahub.ingestion.source.common.subtypes import (
-    DatasetContainerSubTypes,
-    DatasetSubTypes,
-)
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.proxy_types import (
-    Catalog,
     Column,
-    Metastore,
     Schema,
     Table,
+    TableReference,
     Volume,
-    VolumeFile,
 )
-from datahub.ingestion.source.unity.source import (
-    _DATASET_URN_NAME_MAX_LENGTH,
-    UnityCatalogSource,
-    _bounded_dataset_name,
-)
-from datahub.metadata.schema_classes import (
-    ContainerClass,
-    ContainerPropertiesClass,
-    DatasetPropertiesClass,
-    OwnershipClass,
-    SchemaMetadataClass,
-    SubTypesClass,
-)
+from datahub.ingestion.source.unity.source import UnityCatalogSource
+from datahub.metadata.schema_classes import _Aspect
+
+T = TypeVar("T", bound=_Aspect)
 
 
 class TestUnityCatalogSource:
@@ -156,6 +141,84 @@ class TestUnityCatalogSource:
 
     @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
     @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_sql_parser_schema_resolver_never_queries_graph(
+        self, mock_hive_proxy, mock_unity_proxy, minimal_config
+    ):
+        """A table name the run did not ingest must never cost a DataHub call."""
+        graph = MagicMock()
+        source = UnityCatalogSource.create(
+            minimal_config, PipelineContext(run_id="test_run", graph=graph)
+        )
+
+        resolver = source.sql_parser_schema_resolver
+        assert resolver.graph is None
+        _, schema_info = resolver.resolve_table_parts(
+            database="other_catalog", db_schema="staging", table="events"
+        )
+        assert schema_info is None
+        graph.get_entities.assert_not_called()
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_hive_metastore_view_lineage_resolves_schemas_from_graph(
+        self, mock_hive_proxy, mock_unity_proxy
+    ):
+        """View lineage may look up tables this run did not ingest in DataHub, while
+        the usage resolver stays local."""
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+            }
+        )
+        graph = MagicMock()
+        source = UnityCatalogSource.create(
+            config, PipelineContext(run_id="test_run", graph=graph)
+        )
+
+        assert source.sql_parsing_aggregator is not None
+        assert source.sql_parsing_aggregator._schema_resolver.graph is graph
+        assert source.sql_parser_schema_resolver.graph is None
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_schema_resolvers_keep_platform_instance_case(
+        self, mock_hive_proxy, mock_unity_proxy
+    ):
+        """Unknown tables must get the platform_instance prefix the source emits."""
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+                "platform_instance": "ProdWS",
+            }
+        )
+        graph = MagicMock()
+        graph.get_entities.return_value = {}
+        source = UnityCatalogSource.create(
+            config, PipelineContext(run_id="test_run", graph=graph)
+        )
+
+        assert source.view_lineage_schema_resolver is not None
+        for resolver in (
+            source.sql_parser_schema_resolver,
+            source.view_lineage_schema_resolver,
+        ):
+            urn, schema_info = resolver.resolve_table_parts(
+                database="other_catalog", db_schema="staging", table="events"
+            )
+            assert schema_info is None
+            assert urn == (
+                "urn:li:dataset:(urn:li:dataPlatform:databricks,"
+                "ProdWS.other_catalog.staging.events,PROD)"
+            )
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
     def test_source_config_page_size_available_to_source(
         self, mock_hive_proxy, mock_unity_proxy, config_with_page_size
     ):
@@ -194,6 +257,104 @@ class TestUnityCatalogSource:
             usage_data_source=config.usage_data_source,
             databricks_api_page_size=200,
         )
+
+    @staticmethod
+    def _dq_source(mock_unity_proxy):
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": False,
+                "data_quality": {"enabled": True},
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+        source.dq_tables["table-uuid"] = TableReference(
+            metastore=None, catalog="my_catalog", schema="my_schema", table="my_table"
+        )
+        return source
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_data_quality_stage_runs_extractor_when_warehouse_starts(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        source.unity_catalog_api_proxy.start_warehouse.return_value = Mock()
+        sentinel = Mock()
+        mock_extractor.return_value.get_workunits.return_value = [sentinel]
+
+        workunits = list(source._gen_data_quality_workunits())
+
+        assert workunits == [sentinel]
+        source.unity_catalog_api_proxy.start_warehouse.return_value.result.assert_called_once()
+        mock_extractor.return_value.get_workunits.assert_called_once()
+        (passed_tables,) = mock_extractor.return_value.get_workunits.call_args.args
+        assert passed_tables is source.dq_tables
+        assert not source.report.failures
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_data_quality_stage_warns_when_no_warehouse(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        source.unity_catalog_api_proxy.start_warehouse.return_value = None
+
+        workunits = list(source._gen_data_quality_workunits())
+
+        assert workunits == []
+        mock_extractor.assert_not_called()
+        # Data quality is optional, so a missing warehouse must not fail the run.
+        assert not source.report.failures
+        assert [w.message for w in source.report.warnings] == [
+            "SQL warehouse not found"
+        ]
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_data_quality_stage_skips_warehouse_without_tables(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        source.dq_tables.clear()
+
+        assert list(source._gen_data_quality_workunits()) == []
+        # No table to match results against, so no warehouse cold start.
+        source.unity_catalog_api_proxy.start_warehouse.assert_not_called()
+        mock_extractor.assert_not_called()
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_profiling_warehouse_failure_does_not_skip_data_quality(
+        self, mock_hive_proxy, mock_unity_proxy, mock_extractor
+    ):
+        source = self._dq_source(mock_unity_proxy)
+        sentinel = Mock()
+        mock_extractor.return_value.get_workunits.return_value = [sentinel]
+        # Profiling's warehouse start fails; data quality's later start succeeds.
+        with (
+            patch.object(
+                type(source.config), "is_profiling_enabled", return_value=True
+            ),
+            patch.object(
+                source,
+                "_start_warehouse_or_report_failure",
+                side_effect=[False, True],
+            ),
+            patch.object(source, "process_metastores", return_value=[]),
+            patch.object(source, "_gen_deferred_lineage", return_value=[]),
+            patch.object(source, "get_view_lineage", return_value=[]),
+        ):
+            workunits = list(source.get_workunits_internal())
+
+        assert sentinel in workunits
+        mock_extractor.return_value.get_workunits.assert_called_once()
 
     def test_test_connection_with_page_size_config(self):
         """Test that test_connection properly handles databricks_api_page_size."""
@@ -254,6 +415,69 @@ class TestUnityCatalogSource:
         # Verify they are EntityFilterReport objects
         assert isinstance(source.report.ml_models, EntityFilterReport)
         assert isinstance(source.report.ml_model_versions, EntityFilterReport)
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_start_warehouse_timeout_reported_as_failure(
+        self, mock_hive_proxy, mock_unity_proxy
+    ):
+        """A network timeout while starting the warehouse should surface as a
+        structured failure, not an uncaught pipeline exception."""
+        # The Databricks SDK raises a plain TimeoutError once its retry budget is
+        # exhausted (e.g. workspace host unreachable at the network layer).
+        mock_unity_proxy.return_value.start_warehouse.side_effect = TimeoutError(
+            "Timed out after 0:05:00"
+        )
+
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+
+        workunits = list(source.get_workunits_internal())
+
+        assert workunits == []
+        assert len(source.report.failures) == 1
+        assert "warehouse" in source.report.failures[0].message.lower()
+
+    @pytest.mark.parametrize(
+        "waiter_error",
+        [
+            OperationFailed("failed to reach RUNNING, got STOPPED"),
+            TimeoutError("timed out after 0:20:00"),
+            DatabricksError("warehouse failed to start"),
+        ],
+    )
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_warehouse_start_failure_reported(
+        self, mock_hive_proxy, mock_unity_proxy, waiter_error
+    ):
+        """A warehouse that never reaches RUNNING surfaces as a structured failure."""
+        wait = MagicMock()
+        wait.result.side_effect = waiter_error
+        mock_unity_proxy.return_value.start_warehouse.return_value = wait
+
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+
+        workunits = list(source.get_workunits_internal())
+
+        assert workunits == []
+        assert len(source.report.failures) == 1
+        assert "warehouse" in source.report.failures[0].message.lower()
 
     def test_test_connection_with_ml_model_configs(self):
         """Test that test_connection properly handles ML model configs."""
@@ -1275,8 +1499,6 @@ class TestUnityCatalogMetricViews:
         assert source.report.num_metric_views_yaml_parse_failures == 0
 
     def test_metric_view_skips_sql_parsing_aggregator(self):
-        from unittest.mock import MagicMock
-
         source = self._build_source(include_metric_views=True)
         # Force the Hive-metastore-only branch to fire so we can observe whether
         # the SQL aggregator gets called for a metric view.
@@ -1747,6 +1969,84 @@ class TestUnityCatalogMetricViews:
         for child in fields[1:]:
             assert child.globalTags is None
 
+    def test_struct_column_populates_nested_descriptions_from_type_json(self):
+        import json
+
+        from datahub.ingestion.source.unity.proxy_types import ColumnTypeName
+        from datahub.utilities.urns.field_paths import (
+            get_simple_field_path_from_v2_field_path,
+        )
+
+        type_json = json.dumps(
+            {
+                "name": "address",
+                "type": {
+                    "type": "struct",
+                    "fields": [
+                        {
+                            "name": "streetName",
+                            "type": "string",
+                            "nullable": True,
+                            "metadata": {"comment": "Street address line"},
+                        },
+                        {
+                            "name": "zipCode",
+                            "type": "string",
+                            "nullable": True,
+                            "metadata": {},
+                        },
+                        {
+                            "name": "items",
+                            "type": {
+                                "type": "array",
+                                "elementType": {
+                                    "type": "struct",
+                                    "fields": [
+                                        {
+                                            "name": "itemId",
+                                            "type": "string",
+                                            "nullable": True,
+                                            "metadata": {"comment": "Item identifier"},
+                                        }
+                                    ],
+                                },
+                                "containsNull": True,
+                            },
+                            "nullable": True,
+                            "metadata": {"comment": "Nested items array"},
+                        },
+                    ],
+                },
+                "nullable": True,
+                "metadata": {"comment": "Root comment from type_json"},
+            }
+        )
+        column = Column(
+            id="cat.sch.tbl.address",
+            name="address",
+            comment="Top-level column comment",
+            type_text="struct<streetName:string,zipCode:string,items:array<struct<itemId:string>>>",
+            type_name=ColumnTypeName.STRUCT,
+            type_precision=0,
+            type_scale=0,
+            position=0,
+            nullable=True,
+            type_json=type_json,
+        )
+
+        fields = UnityCatalogSource._create_schema_field(column, tags=None)
+        by_simple_path = {
+            get_simple_field_path_from_v2_field_path(f.fieldPath): f.description
+            for f in fields
+        }
+        assert by_simple_path == {
+            "address": "Top-level column comment",
+            "address.streetname": "Street address line",
+            "address.zipcode": None,
+            "address.items": "Nested items array",
+            "address.items.itemid": "Item identifier",
+        }
+
     def test_load_metric_view_spec_non_dict_warns_and_counts(self):
         """YAML that parses to a non-mapping must warn and bump the shape-invalid counter."""
         source = self._build_source(include_metric_views=True)
@@ -1935,7 +2235,9 @@ class TestUnityCatalogMetricViews:
         spec = source._load_metric_view_spec(table)
         assert spec is not None
         source._extract_metric_view_column_lineage(table, spec)
-        assert source.report.num_metric_view_skipped_dim_measure_entries == 3
+        # The non-mapping entry has no name, so it is counted once, on load.
+        assert source.report.num_metric_view_entries_without_name == 1
+        assert source.report.num_metric_view_skipped_dim_measure_entries == 2
         warnings_for_view = [
             w
             for w in source.report.warnings
@@ -2799,99 +3101,6 @@ class TestUnityCatalogExternalS3Lineage:
 
         assert _strip_s3_partition_from_path(raw) == expected
 
-    @patch("datahub.ingestion.source.unity.source.create_workspace_client")
-    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
-    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
-    def test_external_lineage_with_braces_produces_valid_urn(
-        self, mock_hive_proxy, mock_unity_proxy, mock_ws
-    ):
-        from datahub.ingestion.source.unity.proxy_types import (
-            Catalog,
-            ExternalTableReference,
-            Metastore,
-            Schema,
-            Table,
-        )
-        from datahub.metadata.urns import DatasetUrn
-
-        config = UnityCatalogSourceConfig.model_validate(
-            {
-                "token": "test_token",
-                "workspace_url": "https://test.databricks.com",
-                "warehouse_id": "test_warehouse",
-                "include_hive_metastore": False,
-                "include_external_lineage": True,
-            }
-        )
-        source = UnityCatalogSource.create(config, PipelineContext(run_id="t"))
-
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c",
-            name="c",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=None,
-        )
-        schema = Schema(
-            id="c.s",
-            name="s",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-        table = Table(
-            id="c.s.t",
-            name="t",
-            comment=None,
-            schema=schema,
-            columns=[],
-            storage_location=None,
-            data_source_format=None,
-            table_type=None,
-            owner=None,
-            generation=None,
-            created_at=None,
-            created_by=None,
-            updated_at=None,
-            updated_by=None,
-            table_id=None,
-            view_definition=None,
-            properties={},
-        )
-        table.external_upstreams.add(
-            ExternalTableReference(
-                path="s3://bucket/topics/event/{20260410,20260411,20260412}",
-                has_permission=True,
-                name=None,
-                type=None,
-                storage_location="s3://bucket/topics/event/{20260410,20260411,20260412}",
-                last_updated=None,
-            )
-        )
-
-        aspect = source._generate_lineage_aspect(
-            source.gen_dataset_urn(table.ref), table
-        )
-        assert aspect is not None
-        s3_upstreams = [u for u in aspect.upstreams if "s3" in u.dataset]
-        assert len(s3_upstreams) == 1
-        # Must be a parseable URN with no braces/commas in the name segment
-        urn = s3_upstreams[0].dataset
-        assert "{" not in urn and "}" not in urn
-        parsed = DatasetUrn.from_string(urn)  # raises if malformed
-        assert parsed.name == "bucket/topics/event"
-
 
 class TestUnityCatalogMlModelControls:
     @pytest.fixture(autouse=True)
@@ -3151,6 +3360,32 @@ class TestUnityCatalogViewFiltering:
         source.unity_catalog_api_proxy.tables = _stub_tables  # type: ignore[assignment]
         return list(source.process_tables(schema))
 
+    def test_data_quality_tracks_tables_by_id_independently_of_profiling(self):
+        source = self._build_source(
+            data_quality={"enabled": True},
+            profiling={"enabled": True, "pattern": {"deny": [".*"]}},
+        )
+        table, schema = self._build_table("events", TableType.MANAGED)
+        table = dataclasses.replace(table, table_id="uuid-1")
+        self._run(source, table, schema)
+        # Denied by profiling.pattern, yet still covered by data quality.
+        assert not list(source.tables.values())
+        assert dict(source.dq_tables.items()) == {"uuid-1": table.ref}
+
+    def test_data_quality_skips_views_and_hive_metastore(self):
+        source = self._build_source(data_quality={"enabled": True})
+        view, schema = self._build_table("my_view", TableType.VIEW)
+        self._run(source, dataclasses.replace(view, table_id="uuid-v"), schema)
+        hive_schema = dataclasses.replace(
+            schema, catalog=dataclasses.replace(schema.catalog, name="hive_metastore")
+        )
+        hive_table, _ = self._build_table("events", TableType.MANAGED)
+        hive_table = dataclasses.replace(
+            hive_table, schema=hive_schema, table_id="uuid-h"
+        )
+        self._run(source, hive_table, hive_schema)
+        assert not list(source.dq_tables.keys())
+
     def test_include_views_false_drops_view(self):
         source = self._build_source(include_views=False)
         view, schema = self._build_table("my_view", TableType.VIEW)
@@ -3216,126 +3451,12 @@ class TestUnityCatalogVolumes:
             yield
 
     @staticmethod
-    def _build_source(**extra: object) -> UnityCatalogSource:
-        config = UnityCatalogSourceConfig.model_validate(
-            {
-                "token": "test_token",
-                "workspace_url": "https://test.databricks.com",
-                "warehouse_id": "test_warehouse",
-                "include_hive_metastore": False,
-                **extra,
-            }
-        )
-        return UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+    def _schema() -> Schema:
+        from datahub.ingestion.source.unity.proxy_types import Catalog, Metastore
 
-    @staticmethod
-    def _build_volume(name: str = "landing") -> tuple:
         metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c",
-            name="c",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=None,
-        )
-        schema = Schema(
-            id="c.s",
-            name="s",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-        volume = Volume(
-            id=f"c.s.{name}",
-            name=name,
-            comment="landing files",
-            schema=schema,
-            owner="data-eng",
-            volume_type=VolumeType.MANAGED,
-            storage_location="s3://bucket/vols/landing",
-            volume_id="vol-1",
-            created_at=None,
-            created_by="alice",
-            updated_at=None,
-            updated_by=None,
-        )
-        return volume, schema
-
-    def test_include_volumes_false_skips_api(self) -> None:
-        source = self._build_source(include_volumes=False)
-        _, schema = self._build_volume()
-        with patch.object(source.unity_catalog_api_proxy, "volumes") as mock_volumes:
-            assert list(source.process_volumes(schema)) == []
-        mock_volumes.assert_not_called()
-
-    def test_volume_pattern_drops(self) -> None:
-        source = self._build_source(volume_pattern={"deny": [r"c\.s\.landing"]})
-        volume, schema = self._build_volume()
-        source.unity_catalog_api_proxy.volumes = lambda schema: iter([volume])  # type: ignore[assignment]
-        assert list(source.process_volumes(schema)) == []
-        assert list(source.report.volumes.dropped_entities) == [volume.id]
-
-    def test_process_volume_emits_container(self) -> None:
-        source = self._build_source(include_ownership=True)
-        volume, schema = self._build_volume()
-        wus = list(source.process_volume(volume, schema))
-        container_urn = source.gen_volume_key(volume).as_urn()
-        assert any(wu.get_urn() == container_urn for wu in wus)
-        assert not any("dataset:" in wu.get_urn() for wu in wus)
-
-        subtype: Optional[SubTypesClass] = None
-        for wu in wus:
-            found_subtype = wu.get_aspect_of_type(SubTypesClass)
-            if found_subtype is not None:
-                subtype = found_subtype
-                break
-        assert subtype is not None
-        assert subtype.typeNames == [DatasetContainerSubTypes.DATABRICKS_VOLUME]
-
-        props: Optional[ContainerPropertiesClass] = None
-        for wu in wus:
-            found_props = wu.get_aspect_of_type(ContainerPropertiesClass)
-            if found_props is not None:
-                props = found_props
-                break
-        assert props is not None
-        assert props.qualifiedName == "c.s.landing"
-        assert props.customProperties["volume_type"] == "MANAGED"
-        assert props.customProperties["storage_location"] == "s3://bucket/vols/landing"
-        assert props.description == "landing files"
-
-        # include_ownership=True + volume.owner="data-eng" must emit ownership.
-        ownership: Optional[OwnershipClass] = None
-        for wu in wus:
-            found_ownership = wu.get_aspect_of_type(OwnershipClass)
-            if found_ownership is not None:
-                ownership = found_ownership
-                break
-        assert ownership is not None
-        assert len(ownership.owners) == 1
-        assert "data-eng" in ownership.owners[0].owner
-
-    def test_process_volume_without_ownership_emits_none(self) -> None:
-        source = self._build_source(include_ownership=False)
-        volume, schema = self._build_volume()
-        wus = list(source.process_volume(volume, schema))
-        assert all(wu.get_aspect_of_type(OwnershipClass) is None for wu in wus)
-
-    def test_process_volume_emits_timestamps(self) -> None:
-        source = self._build_source(include_ownership=True)
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
+            id="m",
+            name="m",
             comment=None,
             global_metastore_id=None,
             metastore_id=None,
@@ -3346,408 +3467,152 @@ class TestUnityCatalogVolumes:
         catalog = Catalog(
             id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
         )
-        schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
-        created_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-        updated_at = datetime(2026, 6, 7, 8, 9, 10, tzinfo=timezone.utc)
-        volume = Volume(
-            id="c.s.landing",
-            name="landing",
-            comment=None,
+        return Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
+
+    @staticmethod
+    def _volume(schema: Schema, name: str) -> Volume:
+        from datetime import datetime
+
+        return Volume(
+            id=f"{schema.id}.{name}",
+            name=name,
+            comment="landing zone",
             schema=schema,
-            owner=None,
-            volume_type=None,
-            storage_location=None,
-            volume_id=None,
-            created_at=created_at,
-            created_by="alice",
-            updated_at=updated_at,
-            updated_by="bob",
-        )
-        props: Optional[ContainerPropertiesClass] = None
-        for wu in source.process_volume(volume, schema):
-            found = wu.get_aspect_of_type(ContainerPropertiesClass)
-            if found is not None:
-                props = found
-                break
-        assert props is not None
-        assert props.created is not None
-        assert props.created.time == int(created_at.timestamp() * 1000)
-        assert props.lastModified is not None
-        assert props.lastModified.time == int(updated_at.timestamp() * 1000)
-        # Both timestamps also mirrored into custom properties.
-        assert props.customProperties["created_at"] == str(created_at)
-        assert props.customProperties["updated_at"] == str(updated_at)
-
-    def test_include_volume_files_false_skips_api(self) -> None:
-        source = self._build_source(include_volume_files=False)
-        volume, schema = self._build_volume()
-        with patch.object(source.unity_catalog_api_proxy, "volume_files") as mock_files:
-            assert list(source.process_volume_files(volume)) == []
-        mock_files.assert_not_called()
-
-    def test_process_volume_file_emits_dataset_under_container(self) -> None:
-        source = self._build_source(include_volume_files=True)
-        volume, schema = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.parquet",
-            dbfs_path="/Volumes/c/s/landing/raw/events.parquet",
-            file_size=128,
-            last_modified=None,
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        wus = list(source.process_volume_file(volume_file, folder_key))
-        urns = {wu.get_urn() for wu in wus}
-        assert any("c.s.landing/raw/events.parquet" in u for u in urns)
-        assert any("metastore.c.s.landing/raw/events.parquet" in u for u in urns)
-
-        subtype: Optional[SubTypesClass] = None
-        props: Optional[DatasetPropertiesClass] = None
-        container: Optional[ContainerClass] = None
-        for wu in wus:
-            found_subtype = wu.get_aspect_of_type(SubTypesClass)
-            if found_subtype is not None:
-                subtype = found_subtype
-            found_props = wu.get_aspect_of_type(DatasetPropertiesClass)
-            if found_props is not None:
-                props = found_props
-            found_container = wu.get_aspect_of_type(ContainerClass)
-            if found_container is not None:
-                container = found_container
-        assert subtype is not None
-        assert subtype.typeNames == [DatasetSubTypes.DATABRICKS_VOLUME_FILE]
-        assert props is not None
-        assert props.qualifiedName == "c.s.landing/raw/events.parquet"
-        assert props.customProperties["path"] == "raw/events.parquet"
-        assert props.externalUrl and props.externalUrl.endswith(
-            "/c/s/landing/raw/events.parquet"
-        )
-        # The file dataset is nested under the folder container it was passed.
-        assert container is not None
-        assert container.container == folder_key.as_urn()
-
-    def test_process_volume_files_nests_folders(self) -> None:
-        source = self._build_source(include_volume_files=True)
-        volume, schema = self._build_volume()
-        file_a = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.parquet",
-            dbfs_path="/Volumes/c/s/landing/raw/events.parquet",
-            file_size=1,
-            last_modified=None,
-        )
-        file_b = VolumeFile(
-            volume=volume,
-            relative_path="raw/more.parquet",
-            dbfs_path="/Volumes/c/s/landing/raw/more.parquet",
-            file_size=1,
-            last_modified=None,
+            volume_type="EXTERNAL",
+            storage_location="s3://bucket/landing",
+            owner="alice@example.com",
+            created_at=datetime(2025, 1, 1),
+            created_by="alice@example.com",
+            updated_at=datetime(2025, 1, 2),
+            updated_by="bob@example.com",
+            volume_id="vol-123",
+            metastore_id="ms-456",
+            browse_only=False,
+            access_point=None,
+            encryption_algorithm=None,
         )
 
-        def _files(volume, max_results, allowed=None):
-            yield file_a
-            yield file_b
+    @staticmethod
+    def _build_source(**extra: object) -> UnityCatalogSource:
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": False,
+                **extra,
+            }
+        )
+        return UnityCatalogSource.create(config, PipelineContext(run_id="t"))
 
-        source.unity_catalog_api_proxy.volume_files = _files  # type: ignore[assignment]
-        wus = list(source.process_volume_files(volume))
-
-        # The shared "raw" folder container is emitted exactly once across both files.
-        folder_subtype_count = sum(
-            1
-            for wu in wus
-            if (st := wu.get_aspect_of_type(SubTypesClass)) is not None
-            and st.typeNames == [DatasetContainerSubTypes.FOLDER]
-        )
-        assert folder_subtype_count == 1
-        assert source.report.num_volume_folders_emitted == 1
-
-        folder_urn = source.gen_volume_folder_key(volume, "raw").as_urn()
-        file_urn = source.gen_volume_file_urn(file_a)
-        file_container: Optional[ContainerClass] = None
-        for wu in wus:
-            if wu.get_urn() == file_urn:
-                found = wu.get_aspect_of_type(ContainerClass)
-                if found is not None:
-                    file_container = found
-        assert file_container is not None
-        assert file_container.container == folder_urn
-
-    def test_process_volume_file_infers_schema(self) -> None:
-        source = self._build_source(
-            include_volume_files=True, include_volume_file_schemas=True
-        )
-        volume, schema = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.csv",
-            dbfs_path="/Volumes/c/s/landing/raw/events.csv",
-            file_size=32,
-            last_modified=None,
-        )
-        csv_bytes = b"id,name\n1,alice\n2,bob\n"
-        source.unity_catalog_api_proxy.download_volume_file = (  # type: ignore[assignment]
-            lambda dbfs_path, max_bytes: BytesIO(csv_bytes)
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        schema_metadata: Optional[SchemaMetadataClass] = None
-        for wu in source.process_volume_file(volume_file, folder_key):
-            found = wu.get_aspect_of_type(SchemaMetadataClass)
-            if found is not None:
-                schema_metadata = found
-                break
-        assert schema_metadata is not None
-        assert {f.fieldPath for f in schema_metadata.fields} == {"id", "name"}
-        assert source.report.num_volume_file_schemas_inferred == 1
-
-    def test_process_volume_file_infers_parquet_schema(self) -> None:
-        # Exercises the ParquetInferrer import path so a missing pyarrow dependency
-        # is caught in CI rather than at runtime on the first .parquet file.
-        source = self._build_source(
-            include_volume_files=True, include_volume_file_schemas=True
-        )
-        volume, _ = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.parquet",
-            dbfs_path="/Volumes/c/s/landing/raw/events.parquet",
-            file_size=None,
-            last_modified=None,
-        )
-        buf = BytesIO()
-        pq.write_table(pa.table({"id": [1, 2], "name": ["alice", "bob"]}), buf)
-        parquet_bytes = buf.getvalue()
-        source.unity_catalog_api_proxy.download_volume_file = (  # type: ignore[assignment]
-            lambda dbfs_path, max_bytes: BytesIO(parquet_bytes)
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        schema_metadata: Optional[SchemaMetadataClass] = None
-        for wu in source.process_volume_file(volume_file, folder_key):
-            found = wu.get_aspect_of_type(SchemaMetadataClass)
-            if found is not None:
-                schema_metadata = found
-                break
-        assert schema_metadata is not None
-        assert {f.fieldPath for f in schema_metadata.fields} == {"id", "name"}
-        assert source.report.num_volume_file_schemas_inferred == 1
-
-    def test_process_volume_file_infers_json_schema(self) -> None:
-        # Exercises the JsonInferrer import path (ujson) so a missing dependency is
-        # caught in CI rather than at runtime on the first .json file.
-        source = self._build_source(
-            include_volume_files=True, include_volume_file_schemas=True
-        )
-        volume, _ = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.json",
-            dbfs_path="/Volumes/c/s/landing/raw/events.json",
-            file_size=None,
-            last_modified=None,
-        )
-        json_bytes = b'[{"id": 1, "name": "alice"}, {"id": 2, "name": "bob"}]'
-        source.unity_catalog_api_proxy.download_volume_file = (  # type: ignore[assignment]
-            lambda dbfs_path, max_bytes: BytesIO(json_bytes)
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        schema_metadata: Optional[SchemaMetadataClass] = None
-        for wu in source.process_volume_file(volume_file, folder_key):
-            found = wu.get_aspect_of_type(SchemaMetadataClass)
-            if found is not None:
-                schema_metadata = found
-                break
-        assert schema_metadata is not None
-        assert {f.fieldPath for f in schema_metadata.fields} == {"id", "name"}
-        assert source.report.num_volume_file_schemas_inferred == 1
-
-    def test_process_volume_file_schema_skipped_for_unsupported_extension(self) -> None:
-        source = self._build_source(
-            include_volume_files=True, include_volume_file_schemas=True
-        )
-        volume, _ = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/notes.bin",
-            dbfs_path="/Volumes/c/s/landing/raw/notes.bin",
-            file_size=8,
-            last_modified=None,
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        for wu in source.process_volume_file(volume_file, folder_key):
-            assert wu.get_aspect_of_type(SchemaMetadataClass) is None
-        assert source.report.num_volume_file_schema_skipped == 1
-
-    def test_process_volume_file_schema_skipped_when_download_exceeds_cap(self) -> None:
-        # file_size is unknown, so the byte cap can only be enforced by inspecting the
-        # downloaded content; a file larger than the cap must be skipped, not inferred
-        # from a truncated read.
-        source = self._build_source(
-            include_volume_files=True,
-            include_volume_file_schemas=True,
-            volume_file_schema_max_bytes=4,
-        )
-        volume, _ = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.csv",
-            dbfs_path="/Volumes/c/s/landing/raw/events.csv",
-            file_size=None,
-            last_modified=None,
-        )
-        source.unity_catalog_api_proxy.download_volume_file = (  # type: ignore[assignment]
-            lambda dbfs_path, max_bytes: BytesIO(b"id,name\n1,alice\n")
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        for wu in source.process_volume_file(volume_file, folder_key):
-            assert wu.get_aspect_of_type(SchemaMetadataClass) is None
-        assert source.report.num_volume_file_schema_too_large == 1
-        assert source.report.num_volume_file_schemas_inferred == 0
-
-    def test_process_volume_file_schema_download_failure_counts(self) -> None:
-        source = self._build_source(
-            include_volume_files=True, include_volume_file_schemas=True
-        )
-        volume, _ = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.csv",
-            dbfs_path="/Volumes/c/s/landing/raw/events.csv",
-            file_size=16,
-            last_modified=None,
-        )
-        source.unity_catalog_api_proxy.download_volume_file = (  # type: ignore[assignment]
-            lambda dbfs_path, max_bytes: None
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        emitted_props = False
-        for wu in source.process_volume_file(volume_file, folder_key):
-            assert wu.get_aspect_of_type(SchemaMetadataClass) is None
-            if wu.get_aspect_of_type(DatasetPropertiesClass) is not None:
-                emitted_props = True
-        # The dataset is still emitted; only its schema is missing.
-        assert emitted_props
-        assert source.report.num_volume_file_schema_inference_failed == 1
-
-    def test_process_volume_file_schema_inferrer_load_failure_emits_without_schema(
-        self,
-    ) -> None:
-        # A missing optional format dependency makes inferrer construction raise; the
-        # file dataset must still be emitted (without a schema) rather than aborting.
-        source = self._build_source(
-            include_volume_files=True, include_volume_file_schemas=True
-        )
-        volume, _ = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="raw/events.csv",
-            dbfs_path="/Volumes/c/s/landing/raw/events.csv",
-            file_size=16,
-            last_modified=None,
-        )
-        folder_key = source.gen_volume_folder_key(volume, "raw")
-        emitted_props = False
+    def _emit(
+        self, source: UnityCatalogSource, *names: str
+    ) -> Tuple[Schema, List[MetadataWorkUnit]]:
+        schema = self._schema()
         with patch.object(
-            source,
-            "_volume_file_schema_inferrer",
-            side_effect=ImportError("tableschema is not installed"),
+            source.unity_catalog_api_proxy,
+            "volumes",
+            return_value=iter([self._volume(schema, name) for name in names]),
         ):
-            for wu in source.process_volume_file(volume_file, folder_key):
-                assert wu.get_aspect_of_type(SchemaMetadataClass) is None
-                if wu.get_aspect_of_type(DatasetPropertiesClass) is not None:
-                    emitted_props = True
-        assert emitted_props
-        assert source.report.num_volume_file_schema_inference_failed == 1
+            return schema, list(source.process_volumes(schema))
 
-    def test_include_volume_file_schemas_requires_include_volume_files(self) -> None:
-        with pytest.raises(
-            Exception, match="include_volume_file_schemas requires include_volume_files"
-        ):
-            UnityCatalogSourceConfig.model_validate(
-                {
-                    "token": "test_token",
-                    "workspace_url": "https://test.databricks.com",
-                    "warehouse_id": "test_warehouse",
-                    "include_hive_metastore": False,
-                    "include_volume_file_schemas": True,
-                    "include_volume_files": False,
-                }
-            )
-
-    def test_volume_file_urn_bounded_to_dataset_name_limit(self) -> None:
-
-        source = self._build_source(include_volume_files=True)
-        volume, schema = self._build_volume()
-        relative_path = "dir/" + ("x" * 250) + "/file.parquet"
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path=relative_path,
-            dbfs_path=f"/Volumes/c/s/landing/{relative_path}",
-            file_size=1,
-            last_modified=None,
-        )
-        full_name = f"{volume.ref}/{relative_path}"
-        assert len(full_name) > _DATASET_URN_NAME_MAX_LENGTH
-        bounded = _bounded_dataset_name(full_name)
-        assert len(bounded) == _DATASET_URN_NAME_MAX_LENGTH
-
-        # True collision risk: two names that share the same prefix well past the
-        # truncation point and differ only in a suffix that the prefix slice
-        # discards. The digest (hashed over the full name) must keep them apart.
-        shared_prefix = f"{volume.ref}/dir/" + ("z" * 250)
-        collide_a = _bounded_dataset_name(shared_prefix + "/alpha.parquet")
-        collide_b = _bounded_dataset_name(shared_prefix + "/beta.parquet")
-        prefix_a, digest_a = collide_a.rsplit(".", 1)
-        prefix_b, digest_b = collide_b.rsplit(".", 1)
-        # Truncated prefixes are byte-identical; only the appended digest differs.
-        assert prefix_a == prefix_b
-        assert digest_a != digest_b
-        assert collide_a != collide_b
-        assert bounded in source.gen_volume_file_urn(volume_file)
-        props = None
-        for wu in source.process_volume_file(
-            volume_file, source.gen_volume_key(volume)
-        ):
-            found = wu.get_aspect_of_type(DatasetPropertiesClass)
-            if found is not None:
-                props = found
-                break
-        assert props is not None
-        assert props.qualifiedName == volume_file.qualified_name
-
-    def test_bounded_dataset_name_case_folds_before_hashing(self) -> None:
-        long_path = "c.s.vol/dir/" + ("X" * 250) + "/File.parquet"
-        assert len(long_path) > _DATASET_URN_NAME_MAX_LENGTH
-        # With lower-cased URNs, case-only variants must collapse to one bounded
-        # name; the flag is read on mce_builder at call time, so patch it there.
-        with patch.object(mce_builder, "DATASET_URN_TO_LOWER", True):
-            assert _bounded_dataset_name(long_path) == _bounded_dataset_name(
-                long_path.lower()
-            )
-        # Without lower-casing, the two remain distinct.
-        with patch.object(mce_builder, "DATASET_URN_TO_LOWER", False):
-            assert _bounded_dataset_name(long_path) != _bounded_dataset_name(
-                long_path.lower()
-            )
-
-    def test_volume_file_pattern_drops(self) -> None:
-        source = self._build_source(
-            include_volume_files=True,
-            volume_file_pattern={"deny": [r".*\.tmp"]},
-        )
-        volume, schema = self._build_volume()
-        volume_file = VolumeFile(
-            volume=volume,
-            relative_path="scratch.tmp",
-            dbfs_path="/Volumes/c/s/landing/scratch.tmp",
-            file_size=1,
-            last_modified=None,
+    def test_volume_emitted_as_container_in_schema_container(self) -> None:
+        from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
+        from datahub.metadata.schema_classes import (
+            ContainerClass,
+            ContainerPropertiesClass,
+            OwnershipClass,
+            SubTypesClass,
         )
 
-        def _files(volume, max_results, allowed=None):
-            if allowed is None or allowed(volume_file.qualified_name):
-                yield volume_file
+        source = self._build_source(include_volumes=True, include_ownership=True)
+        schema, wus = self._emit(source, "raw")
 
-        source.unity_catalog_api_proxy.volume_files = _files  # type: ignore[assignment]
-        assert list(source.process_volume_files(volume)) == []
-        assert list(source.report.volume_files.dropped_entities) == [
-            volume_file.qualified_name
+        volume_urn = source.gen_volume_key(self._volume(schema, "raw")).as_urn()
+        assert {wu.get_urn() for wu in wus} == {volume_urn}
+
+        def aspect(cls: Type[T]) -> T:
+            candidates = [wu.get_aspect_of_type(cls) for wu in wus]
+            found = [a for a in candidates if a is not None]
+            assert len(found) == 1
+            return found[0]
+
+        assert aspect(SubTypesClass).typeNames == [
+            DatasetContainerSubTypes.DATABRICKS_VOLUME
         ]
+        assert (
+            aspect(ContainerClass).container == source.gen_schema_key(schema).as_urn()
+        )
+        props = aspect(ContainerPropertiesClass)
+        assert props.name == "raw"
+        assert props.qualifiedName == "c.s.raw"
+        assert props.description == "landing zone"
+        assert props.customProperties["volume_type"] == "EXTERNAL"
+        assert props.customProperties["storage_location"] == "s3://bucket/landing"
+        assert props.customProperties["volume_id"] == "vol-123"
+        assert props.customProperties["updated_by"] == "bob@example.com"
+        assert props.customProperties["browse_only"] == "False"
+        assert "access_point" not in props.customProperties
+        assert props.created is not None and props.lastModified is not None
+        assert (
+            aspect(OwnershipClass).owners[0].owner
+            == "urn:li:corpuser:alice@example.com"
+        )
+        assert list(source.report.volumes.processed_entities) == ["c.s.raw"]
+
+    def test_volume_tags_emitted(self) -> None:
+        from datahub.metadata.schema_classes import GlobalTagsClass
+
+        source = self._build_source(include_volumes=True, include_tags=True)
+        with patch.object(
+            source.unity_catalog_api_proxy,
+            "get_volume_tags",
+            return_value={"c.s.raw": [UnityCatalogTag(key="pii", value="email")]},
+        ):
+            _, wus = self._emit(source, "raw")
+
+        tags = [wu.get_aspect_of_type(GlobalTagsClass) for wu in wus]
+        found = [t for t in tags if t is not None]
+        assert len(found) == 1
+        assert [a.tag for a in found[0].tags] == ["urn:li:tag:pii:email"]
+
+    def test_volume_tag_failure_still_emits_volume(self) -> None:
+        from datahub.metadata.schema_classes import ContainerPropertiesClass
+
+        source = self._build_source(include_volumes=True, include_tags=True)
+        with patch.object(
+            source.unity_catalog_api_proxy,
+            "get_volume_tags",
+            side_effect=RuntimeError("PERMISSION_DENIED"),
+        ):
+            _, wus = self._emit(source, "raw")
+
+        assert any(wu.get_aspect_of_type(ContainerPropertiesClass) for wu in wus)
+        assert len(source.report.warnings) == 1
+
+    def test_volume_listing_failure_is_contained(self) -> None:
+        source = self._build_source(include_volumes=True)
+        with patch.object(
+            source.unity_catalog_api_proxy,
+            "volumes",
+            side_effect=RuntimeError("PERMISSION_DENIED"),
+        ):
+            assert list(source.process_volumes(self._schema())) == []
+
+        assert [w.title for w in source.report.warnings] == ["Failed to ingest volumes"]
+
+    def test_include_volumes_false_makes_no_api_call(self) -> None:
+        source = self._build_source()
+        with patch.object(source.unity_catalog_api_proxy, "volumes") as mock_volumes:
+            assert list(source.process_volumes(self._schema())) == []
+        mock_volumes.assert_not_called()
+
+    def test_volume_pattern_filters_on_full_name(self) -> None:
+        source = self._build_source(
+            include_volumes=True, volume_pattern={"deny": [r"c\.s\.tmp"]}
+        )
+        schema, wus = self._emit(source, "raw", "tmp")
+        assert {wu.get_urn() for wu in wus} == {
+            source.gen_volume_key(self._volume(schema, "raw")).as_urn()
+        }
+        assert list(source.report.volumes.dropped_entities) == ["c.s.tmp"]

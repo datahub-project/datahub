@@ -1,10 +1,10 @@
-import { message } from 'antd';
+import { toast } from '@components';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import analytics, { DocumentEditType, EventType } from '@app/analytics';
 import { DocumentTreeNode, useDocumentTree } from '@app/document/DocumentTreeContext';
-import { ErrorCodes } from '@app/shared/constants';
+import { ErrorCodes } from '@app/sharedV2/constants';
 
 import {
     useCreateDocumentMutation,
@@ -95,7 +95,7 @@ export function useCreateDocumentTreeMutation() {
                 return newUrn;
             } catch (error) {
                 console.error('Failed to create document:', error);
-                message.error(badRequestMessage(error) ?? t('document.createError'));
+                toast.error(badRequestMessage(error) ?? t('document.createError'));
 
                 // 4. Rollback - remove optimistic node
                 deleteNode(tempUrn);
@@ -148,7 +148,7 @@ export function useUpdateDocumentTitleMutation() {
                 return true;
             } catch (error) {
                 console.error('Failed to update title:', error);
-                message.error(t('document.updateTitleError'));
+                toast.error(t('document.updateTitleError'));
 
                 // 3. Rollback on error
                 if (oldTitle) {
@@ -168,7 +168,7 @@ export function useUpdateDocumentTitleMutation() {
 
 export function useMoveDocumentTreeMutation() {
     const { t } = useTranslation('misc');
-    const { moveNode, getNode } = useDocumentTree();
+    const { moveNode, getNode, getChildren } = useDocumentTree();
     const [moveDocumentMutation] = useMoveDocumentMutation();
 
     const moveDocument = useCallback(
@@ -181,6 +181,10 @@ export function useMoveDocumentTreeMutation() {
                 console.error('Document not found in tree:', urn);
                 return false;
             }
+            // Remember where it sat so a failed move puts it back in the same spot, and whether
+            // the target already had children so a failed drop doesn't leave it with an expander.
+            const originalIndex = getChildren(oldParentUrn).findIndex((sibling) => sibling.urn === urn);
+            const targetHadChildren = newParentUrn ? getNode(newParentUrn)?.hasChildren : undefined;
 
             // 1. Optimistically update tree state
             moveNode(urn, newParentUrn);
@@ -209,19 +213,22 @@ export function useMoveDocumentTreeMutation() {
                     newParentDocumentUrn: newParentUrn || undefined,
                 });
 
-                message.success(t('document.moveSuccess'));
+                toast.success(t('document.moveSuccess'));
                 return true;
             } catch (error) {
                 console.error('Failed to move document:', error);
-                message.error(badRequestMessage(error) ?? t('document.moveError'));
+                toast.error(badRequestMessage(error) ?? t('document.moveError'));
 
                 // 3. Rollback on error
-                moveNode(urn, oldParentUrn);
+                moveNode(urn, oldParentUrn, {
+                    index: originalIndex >= 0 ? originalIndex : undefined,
+                    previousParentHasChildren: targetHadChildren,
+                });
 
                 return false;
             }
         },
-        [moveNode, getNode, moveDocumentMutation, t],
+        [moveNode, getNode, getChildren, moveDocumentMutation, t],
     );
 
     return { moveDocument };
@@ -264,7 +271,7 @@ export function useDeleteDocumentTreeMutation() {
                 return true;
             } catch (error) {
                 console.error('Failed to delete document:', error);
-                message.error(badRequestMessage(error) ?? t('document.deleteError'));
+                toast.error(badRequestMessage(error) ?? t('document.deleteError'));
 
                 // 3. Rollback on error (only if node was in tree)
                 if (node) {

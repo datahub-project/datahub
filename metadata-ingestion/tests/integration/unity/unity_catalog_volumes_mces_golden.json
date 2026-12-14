@@ -296,16 +296,13 @@
                 "catalog": "quickstart_catalog",
                 "unity_schema": "quickstart_schema",
                 "volume": "landing",
-                "storage_location": "s3://db-bucket/volumes/landing",
                 "volume_type": "MANAGED",
+                "storage_location": "s3://db-bucket/volumes/landing",
                 "volume_id": "vol-0000-0001",
-                "owner": "account users",
                 "created_by": "abc@acryl.io",
-                "updated_by": "abc@acryl.io",
-                "created_at": "2022-10-19 13:20:45.311000+00:00",
-                "updated_at": "2022-10-19 13:27:36.973000+00:00"
+                "updated_by": "abc@acryl.io"
             },
-            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/quickstart_catalog/quickstart_schema/landing",
+            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/volumes/quickstart_catalog/quickstart_schema/landing",
             "name": "landing",
             "qualifiedName": "quickstart_catalog.quickstart_schema.landing",
             "description": "Landing zone for raw files",
@@ -416,7 +413,7 @@
                 "dbfs_path": "/Volumes/quickstart_catalog/quickstart_schema/landing/readme.md",
                 "file_size": "42"
             },
-            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/quickstart_catalog/quickstart_schema/landing/readme.md",
+            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/volumes/quickstart_catalog/quickstart_schema/landing",
             "name": "readme.md",
             "qualifiedName": "quickstart_catalog.quickstart_schema.landing/readme.md",
             "lastModified": {
@@ -556,7 +553,7 @@
                 "dbfs_path": "/Volumes/quickstart_catalog/quickstart_schema/landing/raw/events.parquet",
                 "file_size": "2048"
             },
-            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/quickstart_catalog/quickstart_schema/landing/raw/events.parquet",
+            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/volumes/quickstart_catalog/quickstart_schema/landing",
             "name": "events.parquet",
             "qualifiedName": "quickstart_catalog.quickstart_schema.landing/raw/events.parquet",
             "lastModified": {

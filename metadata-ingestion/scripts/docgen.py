@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 import click
 import yaml
 from docgen_types import Platform, Plugin
-from docs_config_table import gen_md_table_from_pydantic
+from docs_config_table import gen_md_table_from_pydantic, is_removed_property
 
 from datahub.configuration.common import ConfigModel
 from datahub.ingestion.api.decorators import (
@@ -70,6 +70,7 @@ def get_capability_text(src_capability: SourceCapability) -> str:
         SourceCapability.PLATFORM_INSTANCE: "../../../platform-instances.md",
         SourceCapability.DATA_PROFILING: "../../../../metadata-ingestion/docs/dev_guides/sql_profiles.md",
         SourceCapability.OPERATION_CAPTURE: "../../../api/tutorials/operations.md",
+        SourceCapability.PROBE: "../../../cli.md#recipe",
     }
 
     capability_doc = capability_docs_mapping.get(src_capability)
@@ -1081,7 +1082,7 @@ def generate_lineage_doc(platforms: Dict[str, Platform]) -> None:
 # Automatic Lineage Extraction
 
 DataHub supports **[automatic table- and column-level lineage detection](#automatic-lineage-extraction-support)** from BigQuery, Snowflake, dbt, Looker, PowerBI, and 20+ modern data tools. 
-For data tools with limited native lineage tracking, [**DataHub's SQL Parser**](../../lineage/sql_parsing.md) detects lineage with 97-99% accuracy, ensuring teams will have high quality lineage graphs across all corners of their data stack.
+For data tools with limited native lineage tracking, [**DataHub's SQL Parser**](../../lineage/sql_parsing.md) generates lineage for 97-99% of queries in our benchmarks (lineage coverage; correctness is tested separately), ensuring teams will have high quality lineage graphs across all corners of their data stack.
 
 ## Types of Lineage Connections
 
@@ -1150,8 +1151,11 @@ This is a summary of automatic lineage extraction support in our data source. Pl
                         config_names = "<br />".join(
                             [
                                 f"- {property_name}"
-                                for property_name in config_properties
+                                for property_name, property_schema in (
+                                    config_properties.items()
+                                )
                                 if "lineage" in property_name
+                                and not is_removed_property(property_schema)
                             ]
                         )
                 lineage_not_applicable_sources = [
@@ -1181,7 +1185,7 @@ we have a SQL queries connector that generates column-level lineage and detailed
 
 If these does not suit your needs, you can use the new `DataHubGraph.parse_sql_lineage()` method in our SDK. (See the source code [here](https://docs.datahub.com/docs/python-sdk/clients/graph-client))
 
-For more information, refer to the [Extracting Column-Level Lineage from SQL](https://blog.datahubproject.io/extracting-column-level-lineage-from-sql-779b8ce17567) 
+For more information, refer to the [Extracting Column-Level Lineage from SQL](https://datahub.com/blog/extracting-column-level-lineage-from-sql/) 
 
 
 :::tip Our Roadmap

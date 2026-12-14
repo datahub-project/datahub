@@ -1,10 +1,12 @@
 import warnings
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 import time_machine
 from pydantic import ValidationError
 
+from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
 from datahub.ingestion.source.unity.config import (
     LineageDataSource,
@@ -155,18 +157,6 @@ def test_warehouse_id_must_be_present_test_connection():
     assert not report.internal_failure
 
 
-def test_include_volumes_defaults_true():
-    config = UnityCatalogSourceConfig.model_validate(
-        {
-            "token": "token",
-            "workspace_url": "https://workspace_url",
-            "include_hive_metastore": False,
-            "include_tags": False,
-        }
-    )
-    assert config.include_volumes is True
-
-
 def test_include_volume_files_requires_volumes():
     with pytest.raises(ValidationError, match="include_volume_files"):
         UnityCatalogSourceConfig.model_validate(
@@ -209,6 +199,29 @@ def test_warehouse_id_auto_disables_tags_when_missing():
     # Should automatically disable tags when warehouse_id is missing
     assert config.include_tags is False
     assert config.warehouse_id is None
+
+
+def test_data_quality_auto_disabled_without_warehouse():
+    """data_quality requires a SQL warehouse, so it is auto-disabled when missing."""
+    config = UnityCatalogSourceConfig.model_validate(
+        {
+            "token": "token",
+            "workspace_url": "https://test.databricks.com",
+            "include_hive_metastore": False,
+            "include_tags": False,
+            "data_quality": {"enabled": True},
+            # warehouse_id is missing
+        }
+    )
+    assert config.data_quality.enabled is False
+    assert config.warehouse_id is None
+    # The skip is surfaced in the structured report, not just the logs.
+    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+        source = UnityCatalogSource(ctx=PipelineContext(run_id="test"), config=config)
+    assert any(
+        "Data Quality" in str(w.message) and "configuration-conflicts" in str(w.context)
+        for w in source.report.warnings
+    )
 
 
 def test_warehouse_id_not_required_when_tags_disabled():
