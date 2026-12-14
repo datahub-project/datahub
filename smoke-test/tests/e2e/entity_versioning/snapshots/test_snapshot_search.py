@@ -76,24 +76,11 @@ def _autocomplete(session: TestSessionWrapper, query: str) -> List[str]:
     return [e["urn"] for e in body["data"]["autoComplete"]["entities"]]
 
 
-def _browse(session: TestSessionWrapper, urn: str) -> List[str]:
-    """The datasets browse lists in the folder that holds this dataset."""
-    paths = sh.graphql(
-        session,
-        "query($urn: String!){ dataset(urn:$urn){ browsePaths { path } } }",
-        {"urn": urn},
-    )["data"]["dataset"]["browsePaths"]
+def _browse(session: TestSessionWrapper, path: List[str]) -> List[str]:
     body = sh.graphql(
         session,
         "query($i: BrowseInput!){ browse(input:$i){ entities { urn } } }",
-        {
-            "i": {
-                "type": "DATASET",
-                "path": paths[0]["path"],
-                "start": 0,
-                "count": 50,
-            }
-        },
+        {"i": {"type": "DATASET", "path": path, "start": 0, "count": 50}},
     )
     return [e["urn"] for e in body["data"]["browse"]["entities"]]
 
@@ -109,6 +96,23 @@ def two_snapshots(auth_session: TestSessionWrapper, orders: str) -> dict:
     )
     second = sh.snapshot_ok(auth_session, orders, expected_latest="1")
     return {"first": first["urn"], "second": second["urn"]}
+
+
+@pytest.fixture
+def browse_folder(
+    auth_session: TestSessionWrapper, orders: str, two_snapshots: dict
+) -> List[str]:
+    """A browse folder that holds orders, set before one more snapshot is taken.
+
+    The upserted dataset has no browse path of its own, so the test gives it one.
+    """
+    folder = _name(orders)
+    response = sh.upsert(
+        auth_session, "dataset", orders, {"browsePaths": {"paths": [f"/{folder}"]}}
+    )
+    assert response.status_code == 200, response.text
+    sh.snapshot_ok(auth_session, orders, expected_latest="2")
+    return [folder]
 
 
 def _name(orders: str) -> str:
@@ -147,9 +151,9 @@ def test_autocomplete_returns_head_only(
 
 @with_test_retry()
 def test_browse_lists_head_only(
-    auth_session: TestSessionWrapper, orders: str, two_snapshots: dict
+    auth_session: TestSessionWrapper, orders: str, browse_folder: List[str]
 ) -> None:
-    assert _mine(_browse(auth_session, orders), orders) == [orders]
+    assert _mine(_browse(auth_session, browse_folder), orders) == [orders]
 
 
 @with_test_retry()
