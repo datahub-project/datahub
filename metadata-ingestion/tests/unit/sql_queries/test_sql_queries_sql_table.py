@@ -151,6 +151,32 @@ class TestReader:
         assert entry.query == "select 1"
         assert entry.user == CorpUserUrn("u")
 
+    @pytest.mark.parametrize(
+        "query",
+        [
+            pytest.param(
+                'SELECT sql_text, user_name AS "USER", db AS "user" FROM audit',
+                id="case-insensitive-ambiguous",
+            ),
+            pytest.param(
+                "SELECT a.sql_text, a.user_name AS who, b.db AS who "
+                "FROM audit a JOIN audit b",
+                id="duplicate-name",
+            ),
+        ],
+    )
+    def test_ambiguous_mapped_column_fails(self, audit_db: AuditDb, query: str) -> None:
+        uri = audit_db([("2026-01-01 10:00:00", "select 1", "u", 1, "sales")])
+        user = "User" if "USER" in query else "who"
+        reader = _reader(
+            uri, query=query, field_mappings={"query": "sql_text", "user": user}
+        )
+
+        with pytest.raises(ValueError, match="field_mappings.user"):
+            list(reader.get_query_entries())
+
+        assert [f.title for f in reader.report.failures] == ["Query source read error"]
+
     def test_missing_column_fails_and_lists_the_columns(
         self, audit_db: AuditDb
     ) -> None:

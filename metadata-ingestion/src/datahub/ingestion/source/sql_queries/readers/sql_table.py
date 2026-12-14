@@ -89,10 +89,13 @@ class SqlTableQueryLogReader(MappedQueryLogReader[Row]):
 
         self._column_for_path = {}
         for name, path in mapped.items():
-            if path in columns:
+            exact = columns.count(path)
+            if exact == 1:
                 self._column_for_path[path] = path
                 continue
-            matches = by_lower.get(path.lower(), [])
+            # Two columns of one name (a join selecting a.user and b.user)
+            # collapse to one value per row, so which one was meant is unknown.
+            matches = [path] * exact if exact else by_lower.get(path.lower(), [])
             if len(matches) != 1:
                 raise ValueError(
                     f"field_mappings.{name} is '{path}', but the query returns no "
