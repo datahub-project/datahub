@@ -15,8 +15,14 @@
 """Integration tests for the pipeline filter layer."""
 
 import warnings
+from unittest.mock import ANY, MagicMock
 
+from datahub.metadata.schema_classes import MetadataChangeLogClass, SystemMetadataClass
+from datahub_actions.event.event_envelope import EventEnvelope
+from datahub_actions.event.event_registry import MetadataChangeLogEvent
 from datahub_actions.pipeline.pipeline import Pipeline
+from datahub_actions.plugin.filter.event_type_filter import EventTypeFilter
+from datahub_actions.plugin.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.plugin.transform.filter.filter_transformer import FilterTransformer
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -42,8 +48,8 @@ def test_set_filters_called_with_empty_list_when_no_filters_configured():
         "options": _base_opts(),
     }
     pipeline = Pipeline.create(config)
-    # set_filters no-op on TestEventSource; pipeline should build with empty filters list
-    assert pipeline.filters == []
+    # set_filters no-op on TestEventSource; only the default snapshot filter is present
+    assert [type(f) for f in pipeline.filters] == [VersionSnapshotFilter]
 
 
 def test_filters_list_populated_from_config():
@@ -60,7 +66,10 @@ def test_filters_list_populated_from_config():
         "options": _base_opts(),
     }
     pipeline = Pipeline.create(config)
-    assert len(pipeline.filters) == 1
+    assert [type(f) for f in pipeline.filters] == [
+        EventTypeFilter,
+        VersionSnapshotFilter,
+    ]
 
 
 # ── filters run before transformers ──────────────────────────────────────────
@@ -142,3 +151,78 @@ def test_deprecated_filter_section_emits_warning():
     # Legacy filter becomes the first transformer.
     assert len(pipeline.transforms) >= 1
     assert isinstance(pipeline.transforms[0], FilterTransformer)
+
+
+# ── version snapshots are dropped unless the pipeline asks for them ──────────
+
+_SNAPSHOT_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~v1,PROD)"
+
+
+def _snapshot_change_log_env() -> EventEnvelope:
+    mcl = MetadataChangeLogClass(
+        entityType="dataset",
+        entityUrn=_SNAPSHOT_URN,
+        changeType="UPSERT",
+        aspectName="status",
+        systemMetadata=SystemMetadataClass(
+            properties={"versionSnapshot": _SNAPSHOT_URN}
+        ),
+    )
+    return EventEnvelope(
+        "MetadataChangeLogEvent_v1", MetadataChangeLogEvent.from_class(mcl), {}
+    )
+
+
+def _run_with_one_snapshot_event(config: dict) -> Pipeline:
+    pipeline = Pipeline.create(config)
+    pipeline.source.events = lambda: [_snapshot_change_log_env()]  # type: ignore[method-assign]
+    pipeline.run()
+    return pipeline
+
+
+def test_snapshot_change_log_is_acked_but_not_delivered_by_default():
+    config = {
+        "name": "test-pipeline",
+        "source": {"type": "test_source"},
+        "action": {"type": "test_action"},
+        "options": _base_opts(),
+    }
+    pipeline = _run_with_one_snapshot_event(config)
+
+    assert pipeline.action.total_event_count == 0  # type: ignore
+    assert pipeline.source.ack_count == 1  # type: ignore
+    snapshot_filter_stats = pipeline.stats().get_filter_stats(pipeline.filters[0])
+    assert snapshot_filter_stats.filtered_count == 1
+
+
+def test_include_version_snapshots_delivers_snapshot_change_logs():
+    config = {
+        "name": "test-pipeline",
+        "source": {"type": "test_source"},
+        "action": {"type": "test_action"},
+        "options": _base_opts(),
+        "include_version_snapshots": True,
+    }
+    pipeline = _run_with_one_snapshot_event(config)
+
+    assert pipeline.filters == []
+    assert pipeline.action.total_event_count == 1  # type: ignore
+
+
+def test_action_can_hold_back_the_commit_of_a_dropped_event():
+    # A batching action must not let a dropped event commit past events still in its batch.
+    config = {
+        "name": "test-pipeline",
+        "source": {"type": "test_source"},
+        "action": {"type": "test_action"},
+        "options": _base_opts(),
+    }
+    pipeline = Pipeline.create(config)
+    pipeline.source.events = lambda: [_snapshot_change_log_env()]  # type: ignore[method-assign]
+    pipeline.source.ack = MagicMock()  # type: ignore[method-assign]
+    pipeline.action.on_skipped_event = MagicMock(return_value=False)  # type: ignore[method-assign]
+
+    pipeline.run()
+
+    pipeline.action.on_skipped_event.assert_called_once()
+    pipeline.source.ack.assert_called_once_with(ANY, False)

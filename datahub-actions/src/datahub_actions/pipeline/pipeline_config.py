@@ -80,3 +80,9 @@ class PipelineConfig(ConfigModel):
     action: ActionConfig
     datahub: Optional[DatahubClientConfig] = None
     options: Optional[PipelineOptions] = None
+    include_version_snapshots: bool = Field(
+        default=False,
+        description="Also pass change logs of version snapshots to the action. "
+        "Snapshots are frozen copies of a live entity that only the server writes, "
+        "so by default the pipeline drops their events and acks them as processed.",
+    )

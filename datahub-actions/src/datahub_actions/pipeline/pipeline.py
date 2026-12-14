@@ -31,6 +31,7 @@ from datahub_actions.pipeline.pipeline_util import (
     create_transformer,
     normalize_directory_name,
 )
+from datahub_actions.plugin.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.source.event_source import EventSource
 from datahub_actions.transform.transformer import Transformer
 
@@ -135,6 +136,8 @@ class Pipeline:
 
         # Build the filter list from the new `filters:` section.
         filters = create_filters(config.filters, ctx)
+        if not config.include_version_snapshots:
+            filters.append(VersionSnapshotFilter())
 
         # Always push filters to the source; no-op for sources that don't override set_filters.
         event_source.set_filters(filters)
@@ -253,14 +256,15 @@ class Pipeline:
             try:
                 # First, apply pipeline filters.
                 if not self._execute_filters(enveloped_event):
-                    return retval
+                    return self.action.on_skipped_event(enveloped_event)
 
                 # Then, transform the event.
                 transformed_event = self._execute_transformers(enveloped_event)
+                if transformed_event is None:
+                    return self.action.on_skipped_event(enveloped_event)
 
-                # Then, invoke the action if the event is non-null.
-                if transformed_event is not None:
-                    retval = self._execute_action(transformed_event)
+                # Then, invoke the action.
+                retval = self._execute_action(transformed_event)
 
                 # Short circuit - processing has succeeded.
                 return retval
