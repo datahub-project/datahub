@@ -590,3 +590,21 @@ def test_chart_add_remove_keep_unparseable_stored_urn() -> None:
     edges = c._ensure_chart_props().inputEdges or []
     assert [e.destinationUrn for e in edges] == [odd]
     assert edges[0].created == stamp
+
+
+def test_chart_noop_remove_keeps_inputs_and_add_does_not_duplicate() -> None:
+    c = _chart_from_info(
+        inputs=[str(_ORDERS)],
+        input_edges=[models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART))],
+    )
+    # Removing a dataset that is not there changes nothing, so the
+    # deprecated field is left as stored.
+    c.remove_input_dataset(_ITEMS)
+    assert c._ensure_chart_props().inputs == [str(_ORDERS)]
+    assert _edge_urns(c) == [str(_UPSTREAM_CHART)]
+
+    # Adding a dataset already kept in `inputs` moves it to a single edge.
+    c.add_input_dataset(_ORDERS)
+    assert c._ensure_chart_props().inputs is None
+    assert _edge_urns(c) == [str(_ORDERS), str(_UPSTREAM_CHART)]
+    assert c.input_datasets == [_ORDERS]
