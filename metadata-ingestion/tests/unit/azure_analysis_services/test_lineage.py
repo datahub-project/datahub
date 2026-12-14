@@ -610,3 +610,86 @@ def test_sql_server_sql_partition_is_parsed_on_its_platform() -> None:
     assert [u.dataset for u in result.upstreams] == [
         builder.make_dataset_urn("mssql", "my_db.dbo.sales")
     ]
+
+
+def _sql_server_source() -> AasDataSource:
+    return AasDataSource(
+        id=1, name="sql", platform="mssql", server="sql.example", database="my_db"
+    )
+
+
+def _sql_partition_table(query: str, source: AasDataSource) -> AasTable:
+    return AasTable(
+        name="Sales",
+        partitions=[
+            AasPartition(
+                name="p",
+                partition_type=constants.PartitionType.QUERY,
+                query_definition=query,
+                data_source=source,
+            )
+        ],
+    )
+
+
+def test_sql_partition_strips_tsql_batch_statements() -> None:
+    # SET ... ON and GO are not part of the SELECT; the engine's SQL path
+    # removes them as it does for the same SQL inside Value.NativeQuery.
+    extractor = _extractor()
+    table = _sql_partition_table(
+        "SET NOCOUNT ON\nGO\nSELECT amount FROM sales", _sql_server_source()
+    )
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "SalesModel.Sales"
+    )
+    result = extractor.extract_upstream_for_table(table, dataset_urn)
+    assert [u.dataset for u in result.upstreams] == [
+        builder.make_dataset_urn("mssql", "my_db.dbo.sales")
+    ]
+    assert extractor.report.sql_partitions_without_lineage == 0
+
+
+def test_databricks_sql_partition_leaves_two_part_name_unprefixed() -> None:
+    # The metastore belongs ahead of a catalog; a name without one is left
+    # as the Databricks connector emits it.
+    extractor = _extractor(
+        server_to_platform_instance={"adb-1.example": {"metastore": "hive_metastore"}}
+    )
+    source = AasDataSource(
+        id=1, name="dbx", platform="databricks", server="adb-1.example"
+    )
+    table = _sql_partition_table("SELECT col_a FROM my_schema.events", source)
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "SalesModel.Sales"
+    )
+    result = extractor.extract_upstream_for_table(table, dataset_urn)
+    assert [u.dataset for u in result.upstreams] == [
+        builder.make_dataset_urn("databricks", "my_schema.events")
+    ]
+
+
+def test_failed_partition_parse_does_not_put_credentials_in_report() -> None:
+    secret = "PlaceholderSecretValue123"
+    extractor = _extractor()
+    table = AasTable(
+        name="Sales",
+        partitions=[
+            AasPartition(
+                name="p",
+                # Unbalanced bracket: the engine fails to parse and reports
+                # the expression.
+                query_definition=(
+                    'let Source = Odbc.Query("dsn=my_dsn;UID=my_user;'
+                    f'PWD={secret}", "SELECT col_a FROM t" [ in Source'
+                ),
+            )
+        ],
+    )
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "SalesModel.Sales"
+    )
+    extractor.extract_upstream_for_table(table, dataset_urn)
+
+    report_text = extractor.report.as_string()
+    assert "my_dsn" in report_text
+    assert secret not in report_text

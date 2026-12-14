@@ -1568,7 +1568,7 @@
                     ],
                     "downstreamType": "FIELD",
                     "downstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),amount)"
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),Amount)"
                     ],
                     "confidenceScore": 1.0
                 }
@@ -1576,7 +1576,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1797255498240,
+        "lastObserved": 1797292366014,
         "runId": "aas-test",
         "lastRunId": "no-run-id-provided"
     }
