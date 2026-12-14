@@ -679,7 +679,9 @@ class QlikAPI(QlikBaseAPI):
                         f"Unable to fetch table lineage of app {app_id}. Exception: {e}"
                     )
                 self._read_reload_statements(app)
-            app.lineage_graph_missing |= errors.lineage_graph_missing
+            app.lineage_graph_missing = (
+                app.lineage_graph_missing or errors.lineage_graph_missing
+            )
             app.unmatched_graph_tables = errors.unmatched_graph_tables
             app.tables_read_failed = len(errors.messages) > read_errors
             if not app.tables or not all(table.tableQri for table in app.tables):

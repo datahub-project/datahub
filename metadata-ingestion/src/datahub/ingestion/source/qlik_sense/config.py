@@ -192,6 +192,9 @@ class QlikSourceReport(StaleEntityRemovalSourceReport):
     # QVD paths a load script names that resolve to no single file, such as a
     # wildcard, a variable, a relative path or an unknown data connection.
     unresolved_qvd_paths: LossyList[str] = field(default_factory=LossyList)
+    # On-prem QVD paths with variables set at reload or wildcards, each linked
+    # as one dataset named by its pattern.
+    qvd_path_patterns: LossyList[str] = field(default_factory=LossyList)
     # QVDs loaded without a table label, which Qlik names itself.
     unlabelled_qvd_loads: LossyList[str] = field(default_factory=LossyList)
     binary_loads_found: int = 0
@@ -360,6 +363,14 @@ class QlikOnPremConfig(ConfigModel):
         "reach one share by different host names or drive letters. A QVD is "
         "identified by its file path, so files under these paths join into one "
         "dataset.",
+    )
+    link_qvd_path_patterns: bool = Field(
+        default=True,
+        description="Link a QVD path whose folders or file name hold variables "
+        "set at reload, or a LOAD wildcard, as one QVD dataset named by the path "
+        "with a `*` for each such part, so a STORE and a LOAD of the same pattern "
+        "join. Set to false to leave such paths unresolved, without lineage, "
+        "instead of creating datasets with `*` in their names.",
     )
     qvd_ignored_connections: List[str] = Field(
         default=["ServerLogFolder", "ArchivedLogsFolder"],
