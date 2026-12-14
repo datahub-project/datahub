@@ -187,9 +187,11 @@ class SecOpsQueryLogReader(MappedQueryLogReader[Event]):
         if self.report.secops_events_without_timestamp:
             self.report.warning(
                 title="SecOps events without a timestamp",
-                message="Some events had no usable value in field_mappings.timestamp. "
-                "They are ordered first in their window and have no query time, "
-                "which can break session temp-table lineage.",
+                message="Some events had no usable value in field_mappings.timestamp "
+                "and were ordered first in their window. Those with no value are read "
+                "with no query time; those whose value can't be parsed are skipped "
+                "and counted as failed entries. Either can break session temp-table "
+                "lineage.",
                 context=f"{self.report.secops_events_without_timestamp} events",
             )
 

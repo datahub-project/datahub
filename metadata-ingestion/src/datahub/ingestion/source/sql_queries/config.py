@@ -207,6 +207,10 @@ class SqlTableQuerySourceConfig(MappedQuerySourceConfig):
 
 # udmSearch coerces any larger limit to this and returns no page token.
 SECOPS_MAX_EVENTS_PER_SEARCH = 10000
+# location, project_id and instance_id are placed in the host name and path of
+# requests that carry the Google bearer token, so they must not be able to
+# change the host or add path segments.
+SECOPS_URL_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
 class SecOpsQueryFieldMappings(QueryFieldMappings):
@@ -289,6 +293,16 @@ class SecOpsQuerySourceConfig(MappedQuerySourceConfig):
         description="How many times a udmSearch call is retried, with backoff, after "
         "a rate-limit (429) or server (5xx) response or a connection error.",
     )
+
+    @field_validator("project_id", "location", "instance_id")
+    @classmethod
+    def validate_url_part(cls, v: str) -> str:
+        if not SECOPS_URL_PART_RE.match(v):
+            raise ValueError(
+                "must contain only letters, digits, '-' and '_', since it is "
+                "placed in the API URL"
+            )
+        return v
 
     @model_validator(mode="after")
     def validate_window_sizes(self) -> "SecOpsQuerySourceConfig":

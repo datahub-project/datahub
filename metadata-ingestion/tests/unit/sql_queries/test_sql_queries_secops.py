@@ -142,6 +142,20 @@ class TestConfig:
         with pytest.raises(ValueError, match="min_window_seconds"):
             _config(window_minutes=1, min_window_seconds=61)
 
+    @pytest.mark.parametrize(
+        "override",
+        [
+            pytest.param({"location": "evil.example/#"}, id="location_host"),
+            pytest.param({"project_id": "p/../other"}, id="project_path"),
+            pytest.param({"instance_id": "i?x=1"}, id="instance_query"),
+        ],
+    )
+    def test_url_parts_cannot_redirect_the_token(
+        self, override: Dict[str, Any]
+    ) -> None:
+        with pytest.raises(ValueError):
+            _config(**override)
+
 
 class TestSession:
     def test_service_account_key_is_used_with_the_scope(self) -> None:
