@@ -174,7 +174,7 @@ string replace:
 | `_ingest_cleanup_data_impl(...)`                    | Pre-delete → ingest → cleanup. Only when keys are already unique to this module.                                     |
 
 ```python
-from conftest import _ingest_cleanup_unique_dataset_impl
+from tests.e2e.conftest import _ingest_cleanup_unique_dataset_impl
 
 @pytest.fixture(scope="module", autouse=True)
 def dataset_urn(auth_session, graph_client, tmp_path_factory):
