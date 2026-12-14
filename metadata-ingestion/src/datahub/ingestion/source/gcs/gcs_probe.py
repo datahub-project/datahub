@@ -1,8 +1,3 @@
-"""Metadata-only probe over Google Cloud Storage, through the S3-compatible
-client config and the s3:// path_spec rewrite GCSSource ingests with. The
-listings live in the shared S3-compatible base; this adds the bucket listing
-and builds the base from a GCS recipe."""
-
 from contextlib import contextmanager
 from typing import Iterator, List, Optional, Sequence
 
