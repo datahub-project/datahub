@@ -883,7 +883,6 @@ function write_served_markdown(
     "metadata-ingestion/archived",
     "metadata-ingestion/sink_docs",
     "docs/what",
-    "docs/wip",
   ];
   for (const filepath of markdown_files) {
     if (
