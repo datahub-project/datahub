@@ -2,11 +2,12 @@
 instance a consumer (Spark, Tableau, LookML, ...) resolves for an address."""
 
 import json
-from dataclasses import asdict, dataclass
-from typing import List, Optional
+from dataclasses import asdict, dataclass, field
+from typing import Dict, List, Optional
 
 import click
 
+from datahub.ingestion.connection_registry.claims import is_conflicted
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -39,6 +40,10 @@ class ClaimRow:
     claimed_by: List[str]
     fingerprints: List[str]
     deleted: bool
+    # Pipelines that ingest this server with another instance (None: no instance).
+    conflicts: Dict[str, Optional[str]] = field(default_factory=dict)
+    # True while recipes disagree on the instance, so consumers do not resolve it.
+    conflicted: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,6 +90,8 @@ def _claim_row(
         claimed_by=list(info.claimedBy),
         fingerprints=list(info.fingerprints),
         deleted=deleted,
+        conflicts={c.pipeline: _instance_id(c.instance) for c in info.conflicts},
+        conflicted=is_conflicted(info),
     )
 
 
@@ -94,6 +101,7 @@ def list_claims(
     claimed_by: Optional[str] = None,
     state: Optional[str] = None,
     include_deleted: bool = False,
+    conflicted_only: bool = False,
 ) -> Optional[List[ClaimRow]]:
     """None when the server does not serve the platform instance registry."""
     stored = graph.get_platform_instance_claims(include_soft_deleted=include_deleted)
@@ -106,7 +114,9 @@ def list_claims(
         row = _claim_row(claim.urn, claim.info, deleted=claim.removed)
         if platform and row.platform != platform.lower():
             continue
-        if claimed_by and claimed_by not in row.claimed_by:
+        if claimed_by and claimed_by not in row.claimed_by + list(row.conflicts):
+            continue
+        if conflicted_only and not row.conflicted:
             continue
         if state and row.state != state.upper():
             continue
@@ -175,6 +185,13 @@ def _verdict(
             f"Consumers resolve this address to {target} (env {entry.get('env')}), "
             "unless their own config maps it."
         )
+    if claim is not None and claim.conflicted:
+        return (
+            "Recipes ingest this server with different platform instances, so "
+            "consumers do not resolve it and build URNs as they would without the "
+            "registry. Give every recipe the same platform_instance, or pin the server "
+            "with a manual claim. See https://docs.datahub.com/docs/platform-instances/"
+        )
     if claim is not None and claim.deleted:
         return (
             "The claim is soft-deleted: consumers ignore it and connectors do not "
@@ -211,6 +228,11 @@ def platform_instance() -> None:
     help="Also list soft-deleted claims, which consumers ignore.",
 )
 @click.option(
+    "--conflicted",
+    is_flag=True,
+    help="Only servers that recipes ingest with different platform instances.",
+)
+@click.option(
     "--format",
     "output_format",
     type=click.Choice(["text", "json"]),
@@ -222,6 +244,7 @@ def list_command(
     claimed_by: Optional[str],
     state: Optional[str],
     include_deleted: bool,
+    conflicted: bool,
     output_format: str,
 ) -> None:
     """List the connections connectors claimed, with their instance and state."""
@@ -232,6 +255,7 @@ def list_command(
         claimed_by=claimed_by,
         state=state,
         include_deleted=include_deleted,
+        conflicted_only=conflicted,
     )
     if rows is None:
         click.secho(
@@ -287,6 +311,12 @@ def _echo_claim(row: ClaimRow) -> None:
         f"  state         {click.style(row.state, fg=state_color)}   origin {row.origin}"
     )
     click.echo(f"  claimed by    {', '.join(row.claimed_by) or '-'}")
+    for pipeline, instance in sorted(row.conflicts.items()):
+        click.echo(f"  conflict      {pipeline} uses {instance or 'no instance'}")
+    if row.conflicted:
+        click.secho(
+            "  not resolved  recipes disagree on the platform instance", fg="red"
+        )
     click.echo(f"  fingerprints  {', '.join(row.fingerprints) or '-'}")
     click.echo(click.style(f"  {row.urn}", dim=True))
 
