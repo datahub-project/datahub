@@ -1467,6 +1467,16 @@ datahub platform-instance resolve pg.internal --platform postgres
 
 Both commands accept `--format json`.
 
+`release` removes a pipeline from the claim at an address. A recipe's own run does this when it
+stops ingesting a server, so you only need it for a recipe that was deleted without a last run.
+Such a recipe stays on the claim, and when it disagreed on the platform instance, the server does
+not resolve until it is released. When the pipeline was the last one on the claim, the claim is
+retired. A pipeline that still runs and reaches the server adds itself back on its next run.
+
+```shell
+datahub platform-instance release pg.internal --platform postgres --pipeline old_postgres_recipe
+```
+
 ### migrate
 
 The `migrate` group of commands allows you to perform certain kinds of migrations.

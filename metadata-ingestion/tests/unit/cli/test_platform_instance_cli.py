@@ -1,10 +1,11 @@
 import json
-from typing import Any, Dict, List, Optional, Type, TypeVar
+from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
 from unittest.mock import MagicMock, patch
 
 from click.testing import CliRunner
 
 from datahub.cli.platform_instance_cli import platform_instance
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -51,6 +52,7 @@ class _FakeGraph:
 
     def __init__(self) -> None:
         self.stored: Dict[str, DataPlatformConnectionInfoClass] = {}
+        self.written: List[MetadataChangeProposalWrapper] = []
         self.removed: Dict[str, bool] = {}
         self.snapshot: Optional[Dict[str, Any]] = {
             "normalizerVersion": NORMALIZER_VERSION,
@@ -85,6 +87,20 @@ class _FakeGraph:
         if aspect_type is StatusClass and entity_urn in self.stored:
             return StatusClass(removed=self.removed[entity_urn])  # type: ignore[return-value]
         return None
+
+    def get_aspect_with_version(
+        self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
+    ) -> Tuple[Optional[DataPlatformConnectionInfoClass], str]:
+        return self.stored.get(entity_urn), "1"
+
+    def emit_mcp(self, mcp: MetadataChangeProposalWrapper, **kwargs: Any) -> None:
+        assert mcp.entityUrn is not None
+        assert isinstance(mcp.aspect, DataPlatformConnectionInfoClass)
+        self.stored[mcp.entityUrn] = mcp.aspect
+        self.written.append(mcp)
+
+    def is_version_conflict(self, error: Exception) -> bool:
+        return False
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[List[str]] = None
@@ -260,6 +276,57 @@ def test_resolve_explains_a_server_recipes_disagree_on() -> None:
 
     assert not resolution["in_snapshot"]
     assert "different platform instances" in resolution["verdict"]
+
+
+def _release(graph: _FakeGraph, pipeline: str) -> Any:
+    return _run(
+        graph,
+        "release",
+        "pg.internal",
+        "--platform",
+        "postgres",
+        "--pipeline",
+        pipeline,
+    )
+
+
+def test_release_of_a_deleted_recipe_lets_the_server_resolve_again() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+
+    result = _release(graph, "pipeline-adhoc")
+
+    assert result.exit_code == 0, result.output
+    stored = graph.stored[_key("pg.internal:5432").urn]
+    assert stored.conflicts == []
+    assert stored.claimedBy == ["pipeline-a"]
+    assert stored.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    assert "resolve the server again" in result.output
+
+
+def test_release_of_the_last_claimant_retires_the_claim_and_keeps_conflicts() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+
+    result = _release(graph, "pipeline-a")
+
+    assert result.exit_code == 0, result.output
+    stored = graph.stored[_key("pg.internal:5432").urn]
+    assert stored.claimedBy == []
+    assert stored.state == DataPlatformConnectionClaimStateClass.RETIRED
+    assert [c.pipeline for c in stored.conflicts] == ["pipeline-adhoc"]
+    assert "still disagree" in result.output
+
+
+def test_release_of_a_pipeline_not_on_the_claim_writes_nothing() -> None:
+    graph = _FakeGraph()
+    graph.add(_info("pg.internal:5432", "orders_prod"))
+
+    result = _release(graph, "pipeline-other")
+
+    assert result.exit_code == 1
+    assert graph.written == []
+    assert "pipeline-a" in result.output
 
 
 def test_list_hides_soft_deleted_claims_unless_asked() -> None:
