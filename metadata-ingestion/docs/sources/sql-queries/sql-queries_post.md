@@ -66,6 +66,49 @@ Notes:
 - When a `timestamp` field is mapped, records are read in ascending timestamp order so session temporary-table lineage resolves correctly. The field is read from `_source` and also used to sort, so it must be mapped as `date` (or `keyword`) in the index; Elasticsearch cannot sort on a `text` field.
 - Requests time out after `request_timeout_seconds` (60 by default). A failed connection is retried `max_retries` times; a timeout or a 502/503/504 response is not retried, because the scroll may already have advanced and a resend could skip a page. The run reports the failure and stops without emitting lineage, so a partial read never replaces fuller lineage.
 
+#### Reading Queries from a SQL Table
+
+If query records are kept in a database table, such as a MySQL/MariaDB audit log or a query history table, the source can read them with `query_source.type: sql_table`. It runs one SELECT through SQLAlchemy and maps the result columns onto query-record fields.
+
+```yaml
+source:
+  type: sql-queries
+  config:
+    platform: mysql
+    query_source:
+      type: sql_table
+      connection:
+        scheme: mysql+pymysql
+        host_port: audit-db.internal:3306
+        database: audit
+        username: "${AUDIT_DB_USER}"
+        password: "${AUDIT_DB_PASSWORD}"
+      # One row per query record, oldest first. Bound the time range here.
+      query: >-
+        SELECT event_time, thread_id, argument,
+          SUBSTRING_INDEX(user_host, '[', 1) AS user_name
+        FROM mysql.general_log
+        WHERE command_type = 'Query'
+          AND event_time >= NOW() - INTERVAL 1 DAY
+        ORDER BY event_time
+      field_mappings:
+        query: argument
+        timestamp: event_time
+        user: user_name
+        session_id: thread_id
+      email_domain: example.com
+```
+
+Notes:
+
+- The `query` is executed as written. Connect with a dedicated read-only account that can only read the audit table; the database grants are the authorization boundary, not this connector.
+- `connection` always needs `scheme` and `host_port`. Set `sqlalchemy_uri` as well to replace the URL built from the individual fields. Install the driver for your database alongside the `sql-queries` extra.
+- The query is read through a server-side cursor that stays open while records are processed. On MySQL a long run can exceed `net_write_timeout`; raise it for the session, for example with `connection.options.connect_args.init_command: "SET SESSION net_write_timeout=600"`, or narrow the query's time range.
+- Every run executes the same `query`, so put the time range in its `WHERE` clause. `ORDER BY` the timestamp column so session temporary-table lineage resolves correctly.
+- Column names in `field_mappings` are matched exactly, then case-insensitively, since databases differ in how they case unquoted names. A mapped column the query doesn't return fails the run and lists the columns it did return.
+- `general_log.user_host` holds values like `app[app] @ host [10.0.0.1]`, so the example keeps only the account name; mapping `user_host` directly would make one user per host.
+- Binary columns (such as `BLOB` SQL text) are decoded as UTF-8. Timestamps without a time zone are read as UTC, so convert local-time columns to UTC in the `query`.
+
 #### Incremental Lineage
 
 When stateful ingestion is enabled, lineage extraction can progress incrementally over new query records while preserving historical checkpoints.
