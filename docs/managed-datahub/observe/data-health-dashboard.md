@@ -120,7 +120,9 @@ To create and manage Monitoring Rules, you must have the **`Manage Tests`** plat
 
 ### How It Works
 
-1. **Define a search predicate** — specify the datasets you want to monitor using filters such as DataHub Domain, data platform, schema, tags, or any combination of search criteria. For a Container filter, **Within** selects tables under the chosen database (including nested containers), while **Equals** matches that container only. For a Domain filter, **Within** includes nested subdomains while **Equals** matches that domain only.
+1. **Define a search predicate** — specify the datasets you want to monitor using filters such as Platform, Container (for example a database or schema), Domain, Tags, Glossary Terms, Owned By, or any combination of them. Container and Domain offer two operators, with **Within** listed first:
+   - **Within** matches the selected Container or Domain and everything nested under it. Pick a database with **Within** to include the tables in all of its schemas, or a parent Domain to include its subdomains.
+   - **Equals** matches only assets directly in the selected Container or Domain. A table's direct container is its schema, so a database with **Equals** matches no tables.
 2. **Choose assertion types** — enable one or more of Freshness Anomaly Detection, Volume Anomaly Detection, and Schema assertions for matching datasets.
 3. **Configure subscriptions** — set up alert subscriptions so you or your team are notified when issues are detected.
 4. **Save the rule** — DataHub will automatically create the corresponding assertions on all datasets that currently match the predicate.
