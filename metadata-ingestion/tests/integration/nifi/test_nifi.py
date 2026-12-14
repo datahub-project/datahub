@@ -17,6 +17,36 @@ pytestmark = pytest.mark.integration_batch_3
 FROZEN_TIME = "2021-12-03 12:00:00"
 
 CLUSTER_API_URL = "http://localhost:9080/nifi-api"
+EXPECTED_CLUSTER_NODES = 3
+
+
+def _wait_for_cluster_nodes(api_url: str, expected_nodes: int, timeout: float) -> None:
+    """Wait until all NiFi cluster nodes are connected to the cluster.
+
+    A disconnected node still serves 200 OK on /flow/process-groups/root but
+    returns 404 on /controller/cluster, so checking cluster membership first
+    ensures provenance queries run against a connected cluster.
+    """
+    deadline = time.monotonic() + timeout
+    last_status = "<no response>"
+    while True:
+        try:
+            response = requests.get(f"{api_url}/controller/cluster", timeout=30)
+            response.raise_for_status()
+            nodes = response.json()["cluster"]["nodes"]
+            connected = [n for n in nodes if n["status"] == "CONNECTED"]
+            if len(nodes) == expected_nodes and len(connected) == expected_nodes:
+                return
+            last_status = ", ".join(f"{n['address']}={n['status']}" for n in nodes)
+        except requests.RequestException as e:
+            logging.info(f"NiFi cluster API not ready: {e}")
+            last_status = str(e)
+        if time.monotonic() >= deadline:
+            pytest.fail(
+                f"NiFi cluster did not reach {expected_nodes} connected nodes "
+                f"after {timeout:.0f}s (last status: {last_status})"
+            )
+        time.sleep(5)
 
 
 def _processors(api_url: str, group_id: str = "root") -> Iterator[Dict]:
@@ -127,19 +157,19 @@ def loaded_nifi(docker_compose_runner, test_resources_dir):
             docker_services,
             container_name="nifi01",
             container_port=9080,
-            timeout=60,
+            timeout=180,
         )
         wait_for_port(
             docker_services,
             container_name="nifi02",
             container_port=9081,
-            timeout=60,
+            timeout=180,
         )
         wait_for_port(
             docker_services,
             container_name="nifi03",
             container_port=9082,
-            timeout=60,
+            timeout=180,
         )
         yield docker_services
 
@@ -201,6 +231,9 @@ def test_nifi_ingest_standalone(
 
 @time_machine.travel(FROZEN_TIME, tick=True)
 def test_nifi_ingest_cluster(loaded_nifi, pytestconfig, tmp_path, test_resources_dir):
+    _wait_for_cluster_nodes(
+        CLUSTER_API_URL, expected_nodes=EXPECTED_CLUSTER_NODES, timeout=120
+    )
     _wait_for_lineage_provenance(CLUSTER_API_URL, timeout=300)
     test_resources_dir = pytestconfig.rootpath / "tests/integration/nifi"
     # Run the metadata ingestion pipeline.

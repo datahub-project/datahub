@@ -74,7 +74,7 @@ pytestmark = pytest.mark.domain(Domain.CATALOG)
 
 | Marker                  | When                                                                                                                                                                       |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domain(...)`           | **Required.** `platform`, `observe`, `ingestion`, `ai`, `catalog`.                                                                                                         |
+| `domain(...)`           | **Required.** `platform`, `observe`, `ingestion`, `ai`, `catalog`, `platform-internal`.                                                                                    |
 | `p0`                    | Must run on every PR.                                                                                                                                                      |
 | `global_policy_mutator` | Disables default policies / mutates shared platform policy. CI runs these serially after parallel modules.                                                                 |
 | `requires(...)`         | Backend capabilities beyond GMS the test needs, from the `Capability` enum in `utilities/backends.py`. Add only when the test really needs one (see Backend capabilities). |

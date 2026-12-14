@@ -266,9 +266,7 @@ the phased plan.
 
 ### Upgrade Process (3-way merge — the reliable path)
 
-The 1.33→1.38→1.45→1.50→1.53→1.55 upgrades showed that the only robust way to move a **patch-tracked**
-vendored file forward is a **3-way merge**: replay upstream's `old→new` delta on top of our
-customized copy. Blindly copying new upstream and replaying the old patch (what
+Use a **3-way merge** to apply upstream changes to each customized file. Blindly copying new upstream and replaying the old patch (what
 `upgrade-openlineage.sh` attempts) breaks whenever upstream changed a patched file — e.g. OL 1.48's
 `DatasetFactory` builder refactor rewrote
 call sites in several patched files. Prefer the steps below; treat `upgrade-openlineage.sh` as an
@@ -361,8 +359,7 @@ optional first pass only.
 ./gradlew :metadata-integration:java:acryl-spark-lineage:sparkSmoke4Test
 ```
 
-The `sparkRealSmokeTest` and `sparkSmoke4Test` tasks are also run by the `spark-smoke-test` CI
-workflow, so an upgrade that passes them locally is what CI will verify.
+The `spark-smoke-test` CI workflow runs both smoke suites.
 
 ### Spark 4.x compatibility (`sparkSmoke4Test`)
 
@@ -374,14 +371,15 @@ excluded from dependency locking (its Spark 4 deps are test-only, not part of th
 
 ### Adding New Customizations
 
-If you need to customize additional files:
+For another upstream file, add it to `FILES` in `scripts/fetch-upstream.sh`,
+`scripts/generate-patches.sh` and `scripts/upgrade-openlineage.sh`. Fetch the original before
+editing the vendored copy. Patch generation skips missing originals.
 
-1. Make your changes to files in `src/main/java/io/openlineage/`
-2. Regenerate patches:
-   ```bash
-   ./scripts/generate-patches.sh <current-version>
-   ```
-3. The script will update `patches/datahub-customizations/` with your new changes
+```bash
+./scripts/fetch-upstream.sh <current-version>
+# Edit the vendored file under src/main/java/io/openlineage/
+./scripts/generate-patches.sh <current-version>
+```
 
 ### Troubleshooting
 
