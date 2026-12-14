@@ -378,7 +378,7 @@ def parse_table(
                 data_type=TMDL_DATA_TYPE_TO_SCAN.get(raw_type, raw_type)
                 if raw_type
                 else None,
-                source_column=column.properties.get(PROP_SOURCE_COLUMN),
+                source_column=_property_text(column.properties.get(PROP_SOURCE_COLUMN)),
                 is_hidden=FLAG_IS_HIDDEN in column.flags,
                 description=column.description,
                 expression=expression,
