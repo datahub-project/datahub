@@ -596,7 +596,10 @@ class DbtSemanticModelMapper:
         return True
 
     def _build_aliases(
-        self, nodes: List[DBTNode], taken_aliases: Iterable[str] = ()
+        self,
+        nodes: List[DBTNode],
+        taken_aliases: Iterable[str] = (),
+        report_issues: bool = True,
     ) -> Dict[str, str]:
         """Assign a unique alias per semantic model.
 
@@ -609,6 +612,9 @@ class DbtSemanticModelMapper:
         Uniqueness is checked in the same case space the dataset urn uses:
         with convert_urns_to_lowercase, "Orders" and "orders" are distinct
         aliases but would collide on one urn.
+
+        `report_issues=False` is for semantic models node_name_pattern filtered
+        out: the user excluded them, so nothing about them is reported.
         """
         aliases: Dict[str, str] = {}
 
@@ -630,7 +636,7 @@ class DbtSemanticModelMapper:
                 while key(f"{base}_{suffix}") in taken:
                     suffix += 1
                 alias = f"{base}_{suffix}"
-            if alias != node.name:
+            if alias != node.name and report_issues:
                 self.report.warning(
                     title="dbt semantic model did not get its own name as alias",
                     message="This semantic model's name was blank or already "
@@ -644,7 +650,10 @@ class DbtSemanticModelMapper:
         return aliases
 
     def _semantic_fields(
-        self, node: DBTNode, definition: DBTSemanticModelDefinition
+        self,
+        node: DBTNode,
+        definition: DBTSemanticModelDefinition,
+        report_issues: bool = True,
     ) -> _AnnotatedFields:
         """Build the annotated field set, keyed by field path.
 
@@ -660,6 +669,9 @@ class DbtSemanticModelMapper:
         path already emitted that aspect. It is still set to the same
         `entity:`/`dimension:`/`measure:` string that path uses, so the two
         representations cannot disagree if the schema is ever emitted.
+
+        `report_issues=False` skips reporting fields that are dropped, as for
+        `_build_aliases`.
         """
         fields: Dict[str, SemanticFieldInput] = {}
 
@@ -670,6 +682,7 @@ class DbtSemanticModelMapper:
                 entity.name,
                 "entity",
                 self._entity_field(entity),
+                report_issues,
             )
         for dimension in definition.dimensions:
             self._add_field(
@@ -678,12 +691,18 @@ class DbtSemanticModelMapper:
                 dimension.name,
                 "dimension",
                 self._dimension_field(dimension),
+                report_issues,
             )
         measures = [
             measure
             for measure in definition.measures
             if self._add_field(
-                fields, node, measure.name, "measure", self._measure_field(measure)
+                fields,
+                node,
+                measure.name,
+                "measure",
+                self._measure_field(measure),
+                report_issues,
             )
         ]
         return _AnnotatedFields(fields=fields, measures=measures)
@@ -695,9 +714,12 @@ class DbtSemanticModelMapper:
         name: str,
         kind: str,
         field_input: SemanticFieldInput,
+        report_issues: bool,
     ) -> bool:
         """Add one field, or report why it was skipped. True when it was added."""
         if not name or not name.strip():
+            if not report_issues:
+                return False
             self.report.warning(
                 title="dbt semantic model field has no name",
                 message="Skipping an unnamed entity, dimension or measure; it "
@@ -713,6 +735,8 @@ class DbtSemanticModelMapper:
         # lowercased -- two names differing only by case are then one column.
         path = field_input.field_path
         if path in fields:
+            if not report_issues:
+                return False
             self.report.warning(
                 title="Duplicate dbt semantic model field name",
                 message="Skipping this field; one with the same name was already "
@@ -940,14 +964,18 @@ class DbtSemanticModelMapper:
         Prepared as the allowed models are, so a metric built on one keeps the
         lineage it would have had: the models are neither annotated nor added
         to the semanticModel. Their aliases only qualify metric expressions, so
-        they must not take one an allowed model already has.
+        they must not take one an allowed model already has. Nothing about
+        them is reported, except a measure name another model also declares:
+        that changes which model a metric naming the measure resolves to.
         """
         nodes = sorted(
             (node for node in filtered_nodes if node.semantic_model_def is not None),
             key=lambda node: node.dbt_name,
         )
         aliases = self._build_aliases(
-            nodes, taken_aliases=[prepared.alias for prepared in models]
+            nodes,
+            taken_aliases=[prepared.alias for prepared in models],
+            report_issues=False,
         )
         sources: List[_MeasureSource] = []
         for node in nodes:
@@ -961,15 +989,25 @@ class DbtSemanticModelMapper:
                         DBT_PLATFORM, self.config.env, self.platform_instance
                     ),
                     alias=aliases[node.dbt_name],
-                    measures=self._semantic_fields(node, definition).measures,
+                    measures=self._semantic_fields(
+                        node, definition, report_issues=False
+                    ).measures,
                 )
             )
         return sources
 
     def _metrics_from_measures(
-        self, models: List[_PreparedModel], index: _MeasureIndex
+        self,
+        models: List[_PreparedModel],
+        index: _MeasureIndex,
+        filtered_metric_names: Dict[str, str],
     ) -> Dict[str, Metric]:
-        """One metric per measure that sets `create_metric: true`."""
+        """One metric per measure that sets `create_metric: true`.
+
+        Except the ones in `filtered_metric_names`: dbt writes a top-level
+        metric for every create_metric measure, and node_name_pattern filtered
+        that one out.
+        """
         metrics: Dict[str, Metric] = {}
         for prepared in models:
             # prepared.measures, not definition.measures: see _AnnotatedFields.
@@ -977,6 +1015,8 @@ class DbtSemanticModelMapper:
                 if not measure.create_metric:
                     continue
                 key = measure.name.casefold()
+                if key in filtered_metric_names:
+                    continue
                 if key in metrics:
                     self.report.warning(
                         title="Duplicate dbt metric name",
@@ -1019,11 +1059,7 @@ class DbtSemanticModelMapper:
             ]
             + self._filtered_measure_sources(filtered_semantic_model_nodes, models)
         )
-        metrics = self._metrics_from_measures(models, index)
-        for key in filtered_metric_names:
-            # dbt writes a top-level metric for every create_metric measure,
-            # and node_name_pattern filtered that one out.
-            metrics.pop(key, None)
+        metrics = self._metrics_from_measures(models, index, filtered_metric_names)
         self.report.num_metrics_from_measures += len(metrics)
         accepted = self._accepted_metric_definitions(metric_definitions, set(metrics))
 

@@ -2570,3 +2570,52 @@ def test_an_ambiguous_measure_on_a_filtered_semantic_model_is_warned_about() -> 
     )
 
     assert [w.title for w in mapper.report.warnings] == ["Ambiguous dbt measure name"]
+
+
+def test_a_filtered_semantic_model_raises_no_warnings_an_allowed_one_would() -> None:
+    allowed = _sm_node("orders", _CUSTOMERS, package_name="pkg_a")
+    # Its name is taken by the allowed model, one entity has no name, and a
+    # dimension repeats an entity's name.
+    malformed = _sm_node(
+        "orders",
+        {
+            "entities": [{"name": "order_id", "type": "primary"}, {"type": "foreign"}],
+            "dimensions": [{"name": "order_id", "type": "categorical"}],
+            "measures": [{"name": "order_count", "agg": "count"}],
+        },
+        package_name="pkg_b",
+    )
+    filtered_mapper = _mapper()
+    _emit_with_filtered(filtered_mapper, [allowed], [malformed], [])
+    allowed_mapper = _mapper()
+    _emit_with_filtered(allowed_mapper, [allowed, malformed], [], [])
+
+    assert not filtered_mapper.report.warnings
+    assert {w.title for w in allowed_mapper.report.warnings} >= {
+        "dbt semantic model did not get its own name as alias",
+        "dbt semantic model field has no name",
+        "Duplicate dbt semantic model field name",
+    }
+
+
+def test_a_filtered_create_metric_name_shared_by_two_measures_is_not_warned_about() -> (
+    None
+):
+    measure = {"name": "total", "agg": "sum", "create_metric": True}
+    mapper = _mapper()
+    workunits = list(
+        mapper.emit(
+            semantic_model_nodes=[
+                _sm_node("orders", {"measures": [measure]}),
+                _sm_node("payments", {"measures": [measure]}),
+            ],
+            metric_definitions=[],
+            filtered_semantic_model_nodes=[],
+            filtered_metric_names={"total": "total"},
+        )
+    )
+
+    assert _emitted_metric_urns(workunits) == set()
+    assert "Duplicate dbt metric name" not in {w.title for w in mapper.report.warnings}
+    assert mapper.report.num_metrics_from_measures == 0
+    assert _reconciles(mapper.report)
