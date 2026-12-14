@@ -30,6 +30,7 @@ import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.config.SystemMetadataServiceConfig;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
@@ -42,19 +43,25 @@ import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
+import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
+import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.BackfillHeaders;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
+import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
 import com.linkedin.metadata.service.IncrementalReindexWriteTargets;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.shared.ElasticSearchIndexed;
+import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.systemmetadata.ElasticSearchSystemMetadataService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -799,6 +806,27 @@ public class IncrementalReindexCatchUpStepTest {
     return persisted.getValue();
   }
 
+  /**
+   * The last catch-up status any checkpoint of the run recorded for the index. Every checkpoint is
+   * read, not only the last: each per-index checkpoint starts from the stored result, which the
+   * mocked upgrade never updates, so statuses do not accumulate across checkpoints.
+   */
+  private Optional<IncrementalReindexState.CatchUpStatus> persistedCatchUpStatus(String indexName) {
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> persisted = ArgumentCaptor.forClass(Map.class);
+    verify(upgrade, atLeastOnce())
+        .setUpgradeResult(any(), any(), any(), any(), persisted.capture());
+    Optional<IncrementalReindexState.CatchUpStatus> status = Optional.empty();
+    for (Map<String, String> checkpoint : persisted.getAllValues()) {
+      Optional<IncrementalReindexState.CatchUpStatus> recorded =
+          IncrementalReindexState.getCatchUpStatus(checkpoint, indexName);
+      if (recorded.isPresent()) {
+        status = recorded;
+      }
+    }
+    return status;
+  }
+
   @Test
   public void testSkipsWhenMissingReindexStartTime() {
     // Manually build state without reindexStartTime
@@ -1026,25 +1054,95 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testGlobalIndexCatchUpUsesUnscopedUrnLike() {
-    // Graph index is a "global" index — catch-up should emit MCLs for ALL entities (urnLike = "%")
+    // With the graph and system metadata on Elasticsearch, both of their indices are "global":
+    // catch-up emits MCLs for ALL entities (urnLike = "%"). The expected names are the ones the
+    // step used to hard-code, so the Elasticsearch services' own names must match them.
     IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
     String graphIndexName =
         indexConvention.getIndexName(
             opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
+    String systemMetadataIndexName =
+        indexConvention.getIndexName(
+            opContext,
+            SearchComponent.SYSTEM_METADATA,
+            ElasticSearchSystemMetadataService.INDEX_NAME);
+    setupGlobalIndexPhase1State(graphIndexName, systemMetadataIndexName);
 
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            graphIndexName,
-            graphIndexName + "_next",
-            graphIndexName + "_old",
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
-    phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, graphIndexName, 2000L);
+    IncrementalReindexCatchUpStep defaultStep =
+        stepWithIndexedServices(
+            List.of(
+                indexedService,
+                esGraphService(indexConvention),
+                esSystemMetadataService(indexConvention)));
 
+    UpgradeStepResult result = defaultStep.executable().apply(upgradeContext);
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(aspectDao, times(2))
+        .streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
+    assertTrue(argsCaptor.getAllValues().stream().allMatch(args -> "%".equals(args.urnLike)));
+    assertEquals(
+        persistedCatchUpStatus(graphIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.COMPLETED));
+    assertEquals(
+        persistedCatchUpStatus(systemMetadataIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.COMPLETED));
+  }
+
+  @Test
+  public void testGraphIndexIsNotGlobalWhenGraphServiceIsNotOnElasticsearch() {
+    // A graph on another backend (e.g. Neo4j) is filtered out of the indexed services, so the ES
+    // graph index name is not caught up as global; the system metadata index still is.
+    IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
+    String graphIndexName =
+        indexConvention.getIndexName(
+            opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
+    String systemMetadataIndexName =
+        indexConvention.getIndexName(
+            opContext,
+            SearchComponent.SYSTEM_METADATA,
+            ElasticSearchSystemMetadataService.INDEX_NAME);
+    setupGlobalIndexPhase1State(graphIndexName, systemMetadataIndexName);
+
+    IncrementalReindexCatchUpStep nonEsGraphStep =
+        stepWithIndexedServices(List.of(indexedService, esSystemMetadataService(indexConvention)));
+
+    UpgradeStepResult result = nonEsGraphStep.executable().apply(upgradeContext);
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    // Only the system metadata index is replayed (unscoped); the graph index resolves as nothing
+    // and is skipped.
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(aspectDao, times(1))
+        .streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
+    assertEquals(argsCaptor.getValue().urnLike, "%");
+    assertEquals(
+        persistedCatchUpStatus(graphIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.SKIPPED));
+    assertEquals(
+        persistedCatchUpStatus(systemMetadataIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.COMPLETED));
+  }
+
+  private void setupGlobalIndexPhase1State(String... indexNames) {
+    Map<String, String> phase1State = null;
+    for (String indexName : indexNames) {
+      phase1State =
+          IncrementalReindexState.setPhase1State(
+              phase1State,
+              indexName,
+              indexName + "_next",
+              indexName + "_old",
+              1000L,
+              0L,
+              null,
+              true,
+              IncrementalReindexState.Status.COMPLETED);
+      phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, indexName, 2000L);
+    }
     setupPhase1Result(phase1State);
 
     when(aspectDao.streamAspectBatches(any(OperationContext.class), any(), any()))
@@ -1056,15 +1154,42 @@ public class IncrementalReindexCatchUpStepTest {
                         PartitionedStream.<EbeanAspectV2>builder()
                             .delegateStream(Stream.empty())
                             .build()));
+  }
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+  private ElasticSearchGraphService esGraphService(IndexConvention indexConvention) {
+    return new ElasticSearchGraphService(
+        mock(LineageRegistry.class),
+        mock(ESBulkProcessor.class),
+        indexConvention,
+        mock(ESGraphWriteDAO.class),
+        mock(ESGraphQueryDAO.class),
+        indexBuilder,
+        "MD5");
+  }
 
-    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
-        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
-    verify(aspectDao).streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
-    RestoreIndicesArgs capturedArgs = argsCaptor.getValue();
-    assertEquals(capturedArgs.urnLike, "%");
+  private ElasticSearchSystemMetadataService esSystemMetadataService(
+      IndexConvention indexConvention) {
+    return new ElasticSearchSystemMetadataService(
+        mock(ESBulkProcessor.class),
+        indexConvention,
+        mock(ESSystemMetadataDAO.class),
+        indexBuilder,
+        "MD5",
+        mock(SystemMetadataServiceConfig.class));
+  }
+
+  private IncrementalReindexCatchUpStep stepWithIndexedServices(
+      List<ElasticSearchIndexed> indexedServices) {
+    return new IncrementalReindexCatchUpStep(
+        opContext,
+        entityService,
+        aspectDao,
+        indexedServices,
+        Set::of,
+        UPGRADE_VERSION,
+        new BuildIndicesConfiguration(),
+        updateIndicesService,
+        allEnabledConfig());
   }
 
   @Test
