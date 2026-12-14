@@ -565,23 +565,37 @@ class TestExceptionMasking:
         assert record.exc_info is replaced
         assert record.exc_text == text
 
-    def test_long_chain_is_filtered_quickly(self, registry, masking_filter):
+    def test_long_chain_is_filtered_linearly(self, registry, masking_filter):
         registry.register_secret("DB_PASSWORD", SECRET)
-        errors = [ValueError(f"attempt {i}") for i in range(3000)]
-        errors[0] = ValueError(f"attempt 0 with {SECRET}")
-        for i in range(1, len(errors)):
+        str_calls = 0
+
+        class CountingError(ValueError):
+            def __str__(self) -> str:
+                nonlocal str_calls
+                str_calls += 1
+                return super().__str__()
+
+        chain_len = sys.getrecursionlimit() + 500
+        errors = [CountingError(f"attempt {i}") for i in range(chain_len)]
+        errors[0] = CountingError(f"attempt 0 with {SECRET}")
+        for i in range(1, chain_len):
             errors[i].__context__ = errors[i - 1]
-        record = _record((ValueError, errors[-1], None))
+        record = _record((CountingError, errors[-1], None))
 
-        start = time.perf_counter()
         masking_filter.filter(record)
+        replaced = record.exc_info
         masking_filter.filter(record)
-        elapsed = time.perf_counter() - start
 
+        assert record.exc_info is replaced
         assert record.exc_info is not None
-        assert type(record.exc_info[1]).__name__ == "ValueError"
+        assert type(record.exc_info[1]).__name__ == "CountingError"
         assert isinstance(record.exc_info[1], MaskedException)
-        assert elapsed < 1
+        assert record.exc_text is not None
+        assert SECRET not in record.exc_text
+        # Each link is rendered a constant number of times (formatException +
+        # _summary + _stand_in), not O(N^2) as traceback.format_exception_only
+        # would do by re-walking the rest of the chain for every link.
+        assert str_calls <= 5 * chain_len
 
     def test_deferred_handler_renders_the_exception_as_logged(
         self, registry, masking_filter
