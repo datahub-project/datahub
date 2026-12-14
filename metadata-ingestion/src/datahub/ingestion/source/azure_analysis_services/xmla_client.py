@@ -517,20 +517,20 @@ class XmlaClient:
         catalog: Optional[str] = None,
         required: bool = False,
     ) -> List[_RowT]:
-        # A required DMV feeds emitted entities (tables, schema fields,
-        # metrics) or their lineage. Under stateful ingestion, losing any of
-        # it soft-deletes what was not seen, so a failed query propagates (the
-        # catalog is skipped as a failure) and a malformed row is a failure
-        # that keeps stale removal off while the rest of the model still
-        # emits. An optional DMV only enriches what is emitted, so its
-        # problems are warnings. An empty rowset is not an error either way:
-        # an empty model is legitimate.
+        # Every DMV feeds something this run writes: tables, schema fields and
+        # metrics, or the foreign keys, lineage and properties written whole on
+        # them. Under stateful ingestion a partial read must therefore be a
+        # failure, the only report entry that keeps stale removal off. A
+        # required DMV is one the model cannot be built without, so its query
+        # failure propagates and the catalog is skipped; an optional one lets
+        # the rest of the model emit. An empty rowset is not an error: an empty
+        # model is legitimate.
         try:
             raw_rows = self._query_dmv(dmv, catalog)
         except XmlaClientError as e:
             if required:
                 raise
-            self.report.warning(
+            self.report.failure(
                 title=constants.TITLE_DMV_QUERY_FAILED,
                 message=constants.MESSAGE_DMV_QUERY_FAILED,
                 context=f"dmv={dmv}, catalog={catalog}",
@@ -544,8 +544,7 @@ class XmlaClient:
                 parsed.append(model_cls.model_validate(raw))
             except ValidationError as e:
                 self.report.dmv_rows_skipped += 1
-                report_entry = self.report.failure if required else self.report.warning
-                report_entry(
+                self.report.failure(
                     title=constants.TITLE_MALFORMED_DMV_ROW,
                     message=constants.MESSAGE_MALFORMED_DMV_ROW,
                     context=f"dmv={dmv}, catalog={catalog}",
