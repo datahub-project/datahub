@@ -3485,8 +3485,8 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
   }
 
   /**
-   * Under the default useHeadInsteadOfLatestSnapshot=true, the latest clause is wrapped as
-   * must(latest) + must_not(isSnapshot); returns the latest clause either way.
+   * The latest clause is wrapped as must(latest) + must_not(isSnapshot); returns the latest clause
+   * either way.
    */
   private static Stream<QueryBuilder> withoutSnapshotExclusion(BoolQueryBuilder query) {
     boolean excludesSnapshots =

@@ -2031,10 +2031,11 @@ public class ESUtils {
               : LIFECYCLE_STAGE + KEYWORD_SUFFIX;
       if (admitNamedSnapshots) {
         // The filter limits hits to the named URNs, so sparing snapshots spares only named ones.
+        // A raw term: this path has no rewrite chain or field types to build the query with.
         filterQuery.mustNot(
             QueryBuilders.boolQuery()
                 .filter(QueryBuilders.termsQuery(stageField, hiddenLifecycleStageUrns))
-                .mustNot(snapshotTermQuery()));
+                .mustNot(QueryBuilders.termQuery(IS_SNAPSHOT_FIELD_NAME, true)));
       } else {
         for (String stageUrn : hiddenLifecycleStageUrns) {
           filterQuery.mustNot(QueryBuilders.termQuery(stageField, stageUrn));
@@ -2070,10 +2071,22 @@ public class ESUtils {
     return QueryBuilders.boolQuery().should(isLatest).should(isNotVersioned).minimumShouldMatch(1);
   }
 
-  /** Raw term for {@code isSnapshot=true}, for callers that add it as a {@code must_not}. */
+  /**
+   * The {@code isSnapshot=true} query, built like the other filters so the snapshot clauses and
+   * browse stay in step with the field mapping and rewrite chain.
+   */
   @Nonnull
-  public static QueryBuilder snapshotTermQuery() {
-    return QueryBuilders.termQuery(IS_SNAPSHOT_FIELD_NAME, true);
+  public static QueryBuilder buildSnapshotQuery(
+      @Nonnull OperationContext opContext,
+      @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
+      Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes) {
+    final ConjunctiveCriterion isSnapshotCriterion = new ConjunctiveCriterion();
+    final CriterionArray isSnapshotArray = new CriterionArray();
+    isSnapshotArray.add(
+        CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, "true"));
+    isSnapshotCriterion.setAnd(isSnapshotArray);
+    return buildConjunctiveFilterQuery(
+        isSnapshotCriterion, false, searchableFieldTypes, opContext, queryFilterRewriteChain);
   }
 
   private static boolean isPositiveUrnCriterion(@Nonnull Criterion criterion) {
@@ -2114,9 +2127,8 @@ public class ESUtils {
   }
 
   /**
-   * The clause applied when {@code filterNonLatestVersions} is on: superseded versions are hidden,
-   * and, unless the caller set {@code useHeadInsteadOfLatestSnapshot=false}, so are version
-   * snapshots (only the live HEAD of a snapshotted entity is returned). While {@code
+   * The clause applied when {@code filterNonLatestVersions} is on: superseded versions and version
+   * snapshots are hidden, so only the live HEAD of a snapshotted entity is returned. While {@code
    * entitySnapshotting} is on, a version snapshot named by URN in every branch of the filter
    * bypasses both, so a pinned snapshot stays reachable (for example from a data product's assets).
    * Other named entities, such as a superseded regular version, stay hidden.
@@ -2127,34 +2139,18 @@ public class ESUtils {
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
       Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
       @Nullable Filter filter) {
-    final BoolQueryBuilder nonLatest =
-        buildFilterNonLatestEntities(opContext, queryFilterRewriteChain, searchableFieldTypes);
-    QueryBuilder visible = nonLatest;
-    if (!Boolean.FALSE.equals(
-        opContext.getSearchContext().getSearchFlags().isUseHeadInsteadOfLatestSnapshot())) {
-      final ConjunctiveCriterion isSnapshotCriterion = new ConjunctiveCriterion();
-      final CriterionArray isSnapshotArray = new CriterionArray();
-      isSnapshotArray.add(
-          CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, "true"));
-      isSnapshotCriterion.setAnd(isSnapshotArray);
-      visible =
-          QueryBuilders.boolQuery()
-              .must(nonLatest)
-              .mustNot(
-                  ESUtils.buildConjunctiveFilterQuery(
-                      isSnapshotCriterion,
-                      false,
-                      searchableFieldTypes,
-                      opContext,
-                      queryFilterRewriteChain));
-    }
+    final QueryBuilder snapshot =
+        buildSnapshotQuery(opContext, queryFilterRewriteChain, searchableFieldTypes);
+    final QueryBuilder visible =
+        QueryBuilders.boolQuery()
+            .must(
+                buildFilterNonLatestEntities(
+                    opContext, queryFilterRewriteChain, searchableFieldTypes))
+            .mustNot(snapshot);
     if (!admitsNamedSnapshots(opContext, filter)) {
       return visible;
     }
-    return QueryBuilders.boolQuery()
-        .should(visible)
-        .should(snapshotTermQuery())
-        .minimumShouldMatch(1);
+    return QueryBuilders.boolQuery().should(visible).should(snapshot).minimumShouldMatch(1);
   }
 
   public static Optional<String> getSystemModifiedAtFieldName(
