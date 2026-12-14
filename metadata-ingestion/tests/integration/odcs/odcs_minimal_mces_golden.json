@@ -155,6 +155,24 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,prod.analytics.public.my_table,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000001.my_table,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_minimal_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataContract",
     "entityUrn": "urn:li:dataContract:370bd0bbdf131db837940fc1a8be5e61",
     "changeType": "UPSERT",
@@ -200,24 +218,6 @@
         "json": {
             "customProperties": {},
             "state": "ACTIVE"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_minimal_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,prod.analytics.public.my_table,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000001.my_table,PROD)"
-            }
         }
     },
     "systemMetadata": {

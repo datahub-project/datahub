@@ -9,7 +9,6 @@ from typing import (
     List,
     Literal,
     Optional,
-    Set,
     Tuple,
     cast,
 )
@@ -36,32 +35,33 @@ from datahub.ingestion.api.source import (
 from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
 from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.gcs_connection_config import GCSConnectionConfig
+from datahub.ingestion.source.common.object_store_files import http_url_secrets
 from datahub.ingestion.source.dbt.dbt_artifacts import (
     ArtifactReader,
     Prefetched,
     expand_glob_path,
     is_glob_pattern,
     load_file_as_json,
-    redact_url_query,
+    redact_url_credentials,
     sibling_artifact_path,
 )
 from datahub.ingestion.source.dbt.dbt_common import (
     DBT_EXPOSURE_MATURITY,
     DBT_EXPOSURE_TYPES,
     DBT_NODE_TYPE_SEMANTIC_MODEL,
-    METRIC_TYPE_SIMPLE,
     DBTColumn,
     DBTCommonConfig,
+    DBTConstraint,
+    DBTContract,
     DBTExposure,
-    DBTMetric,
-    DBTMetricInput,
-    DBTMetricsParse,
     DBTModelPerformance,
     DBTNode,
     DBTProject,
     DBTSourceBase,
     DBTSourceReport,
     convert_semantic_model_fields_to_columns,
+    extract_dbt_metrics,
+    parse_dbt_constraint,
     parse_dbt_timestamp,
     parse_semantic_model,
 )
@@ -71,7 +71,9 @@ from datahub.ingestion.source.dbt.dbt_tests import (
     DBTTestResult,
     parse_freshness_criteria,
 )
+from datahub.ingestion.source.dremio.dremio_naming import is_dremio_platform
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.utilities.lossy_collections import LossyList
 
 logger = logging.getLogger(__name__)
@@ -176,6 +178,26 @@ class DBTCoreConfig(DBTCommonConfig):
     _github_info_deprecated = pydantic_renamed_field("github_info", "git_info")
 
     @model_validator(mode="after")
+    def register_artifact_url_secrets(self) -> "DBTCoreConfig":
+        # The artifact paths are plain str, so _register_secret_fields never sees
+        # credentials embedded in an http(s) URL. Register them by hand so they are
+        # masked wherever they surface, including errors raised by the validators
+        # below and messages built by libraries. Defined first so it runs first.
+        secrets: Dict[str, str] = {}
+        for name, value in (
+            ("manifest_path", self.manifest_path),
+            ("catalog_path", self.catalog_path),
+            ("sources_path", self.sources_path),
+        ):
+            if value:
+                secrets.update(http_url_secrets(name, value))
+        for index, path in enumerate(self.run_results_paths):
+            secrets.update(http_url_secrets(f"run_results_paths.{index}", path))
+        if secrets:
+            SecretRegistry.get_instance().register_secrets_batch(secrets)
+        return self
+
+    @model_validator(mode="after")
     def cloud_connection_needed_if_cloud_uris_present(self) -> "DBTCoreConfig":
         uris = [
             getattr(self, f, None)
@@ -241,13 +263,48 @@ def _artifact_directory(path: str) -> str:
     return os.path.abspath(directory)
 
 
+def extract_contract_columns(
+    manifest_node: dict,
+    tag_prefix: str,
+) -> List[DBTColumn]:
+    """Return the columns a dbt contract declares, verbatim from the manifest.
+
+    Unlike :func:`get_columns`, this does not consult the catalog — the
+    returned ``data_type`` is whatever the user wrote in YAML (e.g. ``int``,
+    ``varchar(64)``). With ``contract.alias_types: true`` (the dbt default)
+    those values may be generic type names that don't match the warehouse's
+    platform-specific equivalent.
+    """
+    manifest_columns = manifest_node.get("columns") or {}
+    columns: List[DBTColumn] = []
+    for index, (_, manifest_column) in enumerate(manifest_columns.items()):
+        tags = [tag_prefix + tag for tag in manifest_column.get("tags", []) or []]
+        constraints = [
+            parse_dbt_constraint(constraint_dict)
+            for constraint_dict in manifest_column.get("constraints", []) or []
+        ]
+        columns.append(
+            DBTColumn(
+                name=manifest_column["name"],
+                comment="",
+                description=manifest_column.get("description", "") or "",
+                data_type=manifest_column.get("data_type") or "",
+                index=index,
+                meta=manifest_column.get("meta", {}) or {},
+                tags=tags,
+                constraints=constraints,
+            )
+        )
+    return columns
+
+
 def get_columns(
     dbt_name: str,
     catalog_node: Optional[dict],
     manifest_node: dict,
     tag_prefix: str,
 ) -> List[DBTColumn]:
-    manifest_columns = manifest_node.get("columns", {})
+    manifest_columns = manifest_node.get("columns") or {}
     manifest_columns_lower = {k.lower(): v for k, v in manifest_columns.items()}
 
     if catalog_node is not None:
@@ -470,7 +527,25 @@ def extract_dbt_entities(
                     qualified_test_name=qualified_test_name,
                     column_name=kw_args.get("column_name"),
                     kw_args=kw_args,
+                    attached_node=manifest_node.get("attached_node"),
+                    where=(manifest_node.get("config") or {}).get("where"),
                 )
+
+            contract = None
+            contract_columns: Optional[List[DBTColumn]] = None
+            model_constraints: List[DBTConstraint] = []
+            contract_config = (manifest_node.get("config") or {}).get("contract") or {}
+            if contract_config.get("enforced"):
+                top_level_contract = manifest_node.get("contract") or {}
+                contract = DBTContract(
+                    enforced=True,
+                    checksum=top_level_contract.get("checksum"),
+                )
+                contract_columns = extract_contract_columns(manifest_node, tag_prefix)
+                model_constraints = [
+                    parse_dbt_constraint(constraint_dict)
+                    for constraint_dict in manifest_node.get("constraints") or []
+                ]
 
             dbtNode = DBTNode(
                 dbt_name=key,
@@ -480,6 +555,12 @@ def extract_dbt_entities(
                 schema=manifest_node["schema"],
                 name=name,
                 alias=manifest_node.get("alias"),
+                identifier=manifest_node.get("identifier"),
+                latest_version=(
+                    str(manifest_node["latest_version"])
+                    if manifest_node.get("latest_version") is not None
+                    else None
+                ),
                 dbt_file_path=manifest_node["original_file_path"],
                 node_type=manifest_node["resource_type"],
                 max_loaded_at=max_loaded_at,
@@ -506,6 +587,9 @@ def extract_dbt_entities(
                 freshness_info=freshness_info,
                 row_count=row_count,
                 size_in_bytes=size_in_bytes,
+                contract=contract,
+                model_constraints=model_constraints,
+                contract_columns=contract_columns,
             )
 
             # Load columns from catalog, and override some properties from manifest.
@@ -584,200 +668,6 @@ def extract_dbt_exposures(
             )
         )
     return exposures
-
-
-def _metric_input(value: Any) -> Optional[DBTMetricInput]:
-    """Coerce a dbt measure/metric reference into a DBTMetricInput.
-
-    dbt >= 1.7 emits ``{"name": ..., "alias": ...}``; dbt 1.6 sometimes emits a
-    bare string. Anything else (including a null) yields None.
-    """
-    if isinstance(value, str):
-        return DBTMetricInput(name=value) if value else None
-    if isinstance(value, dict):
-        name = value.get("name")
-        if isinstance(name, str) and name:
-            return DBTMetricInput(name=name, filter=_metric_filter(value.get("filter")))
-    return None
-
-
-def _metric_inputs(values: Any) -> List[DBTMetricInput]:
-    if not isinstance(values, list):
-        return []
-    return [parsed for parsed in (_metric_input(value) for value in values) if parsed]
-
-
-def _dedupe_metric_inputs(inputs: List[DBTMetricInput]) -> List[DBTMetricInput]:
-    seen: Set[str] = set()
-    deduped: List[DBTMetricInput] = []
-    for item in inputs:
-        if item.name in seen:
-            continue
-        seen.add(item.name)
-        deduped.append(item)
-    return deduped
-
-
-def _metric_window(value: Any) -> Optional[str]:
-    """Flatten a cumulative metric's window into `"<count> <granularity>"`.
-
-    dbt >= 1.7 emits ``{"count": 7, "granularity": "day"}``; earlier versions
-    emitted a bare string.
-    """
-    if isinstance(value, str):
-        return value or None
-    if isinstance(value, dict):
-        count = value.get("count")
-        granularity = value.get("granularity")
-        if isinstance(count, int) and isinstance(granularity, str):
-            return f"{count} {granularity}"
-    return None
-
-
-def _optional_str_value(value: Any) -> Optional[str]:
-    """Keep a non-string manifest value out of the typed model."""
-    return value if isinstance(value, str) else None
-
-
-def _metric_filter(value: Any) -> Optional[str]:
-    """Flatten a dbt metric filter into a single SQL predicate.
-
-    dbt >= 1.7 emits ``{"where_filters": [{"where_sql_template": "..."}]}``;
-    dbt 1.6 emitted a bare string.
-    """
-    if isinstance(value, str):
-        return value or None
-    if isinstance(value, dict):
-        where_filters = value.get("where_filters")
-        if isinstance(where_filters, list):
-            templates = [
-                where_filter["where_sql_template"]
-                for where_filter in where_filters
-                if isinstance(where_filter, dict)
-                and isinstance(where_filter.get("where_sql_template"), str)
-            ]
-            if len(templates) > 1:
-                # AND binds tighter than OR, so joining `a OR b` to `c OR d`
-                # bare gives `a OR (b AND c) OR d` - a different predicate
-                # than dbt's, which applies each where_filter in turn. A lone
-                # template needs no grouping, since nothing is joined to it.
-                return " AND ".join(f"({template})" for template in templates)
-            if templates:
-                return templates[0]
-    return None
-
-
-def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBTMetric:
-    type_params = metric_node.get("type_params")
-    if type_params is None:
-        type_params = {}
-    elif not isinstance(type_params, dict):
-        # Not a parse crash, so the per-entry guard would never engage - and
-        # everything a metric is computed from lives in here, so the metric
-        # would be published with neither an expression nor an upstream. Raised
-        # so it is dropped and reported like any other unreadable entry.
-        raise ValueError(
-            f"type_params is {type(type_params).__name__}, expected an object"
-        )
-
-    # Rendered into a subTypes aspect, so a non-string would fail at
-    # serialization; fall back to the same default as an absent type.
-    metric_type = _optional_str_value(metric_node.get("type")) or METRIC_TYPE_SIMPLE
-
-    measures = _metric_inputs(type_params.get("input_measures"))
-    single_measure = _metric_input(type_params.get("measure"))
-    if single_measure:
-        measures.append(single_measure)
-
-    input_metrics = _metric_inputs(type_params.get("metrics"))
-    # A ratio's numerator/denominator name metrics in modern dbt but named
-    # measures in early 1.6. Collect both; the emitter resolves against the
-    # known metric names first and falls back to measures.
-    numerator = _metric_input(type_params.get("numerator"))
-    denominator = _metric_input(type_params.get("denominator"))
-    for ratio_input in (numerator, denominator):
-        if ratio_input:
-            input_metrics.append(ratio_input)
-
-    # dbt 1.9 moved conversion/cumulative inputs into their own blocks.
-    for nested_key, measure_keys in (
-        ("conversion_type_params", ("base_measure", "conversion_measure")),
-        ("cumulative_type_params", ("measure",)),
-    ):
-        nested = type_params.get(nested_key)
-        if not isinstance(nested, dict):
-            continue
-        for measure_key in measure_keys:
-            nested_measure = _metric_input(nested.get(measure_key))
-            if nested_measure:
-                measures.append(nested_measure)
-
-    depends_on = metric_node.get("depends_on")
-    depends_on_nodes = (
-        depends_on.get("nodes", []) if isinstance(depends_on, dict) else []
-    )
-
-    tags = [tag_prefix + tag for tag in metric_node.get("tags") or []]
-
-    # dbt 1.9 moved these into their own block; earlier versions put them
-    # directly on type_params.
-    cumulative = type_params.get("cumulative_type_params")
-    cumulative = cumulative if isinstance(cumulative, dict) else {}
-
-    return DBTMetric(
-        # Coerced like expr and grain_to_date below: a manifest can hold
-        # anything, `name` becomes a urn id and `label` becomes metricInfo.name,
-        # and a non-string reaching either fails at serialization in the sink,
-        # outside every guard this source has. A non-string name is dropped to
-        # "" and skipped by the emitter, like an absent one.
-        name=_optional_str_value(metric_node.get("name")) or "",
-        unique_id=key,
-        label=_optional_str_value(metric_node.get("label")),
-        description=_optional_str_value(metric_node.get("description")),
-        type=metric_type,
-        measures=_dedupe_metric_inputs(measures),
-        input_metrics=_dedupe_metric_inputs(input_metrics),
-        numerator=numerator,
-        denominator=denominator,
-        # Coerced: the emitter calls .strip() on it, and a manifest can hold
-        # anything. Same guard as a measure's `agg`.
-        expr=_optional_str_value(type_params.get("expr")),
-        filter=_metric_filter(metric_node.get("filter")),
-        window=_metric_window(type_params.get("window") or cumulative.get("window")),
-        grain_to_date=_optional_str_value(
-            type_params.get("grain_to_date") or cumulative.get("grain_to_date")
-        ),
-        tags=tags,
-        depends_on=depends_on_nodes,
-    )
-
-
-def extract_dbt_metrics(
-    manifest_metrics: Dict[str, Dict[str, Any]], tag_prefix: str
-) -> DBTMetricsParse:
-    """Extract dbt metrics from the manifest.json metrics section (dbt 1.6+).
-
-    Unreadable entries are returned rather than reported here: metrics are
-    parsed on every run but only used when semanticModel/metric emission is
-    on, and a warning about skipping a metric that was never going to be
-    emitted is noise for everyone else. The caller reports them at the point
-    of use.
-    """
-    metrics: List[DBTMetric] = []
-    unreadable: List[Tuple[str, Exception]] = []
-    for key, metric_node in manifest_metrics.items():
-        # Per entry: one unreadable metric must not cost the project every
-        # other one.
-        try:
-            parsed = _parse_metric(key, metric_node, tag_prefix)
-        except Exception as e:
-            # Logged unconditionally, so a dropped metric is never invisible
-            # even on a run that does not reach the report.
-            logger.warning(f"Could not read dbt metric {key}: {e}", exc_info=True)
-            unreadable.append((key, e))
-            continue
-        metrics.append(parsed)
-    return DBTMetricsParse(metrics=metrics, unreadable=unreadable)
 
 
 def _resolve_database_schema(
@@ -966,25 +856,57 @@ def _parse_test_result(
     )
 
 
+# dbt commands whose model results come from running the materialization
+# (and with it the contract preflight and constraint DDL). ``compile`` and
+# ``show`` report model "success" without touching the warehouse relation.
+_RELATION_BUILDING_COMMANDS = frozenset({"run", "build", "retry"})
+
+
 def _parse_model_run(
     dbt_metadata: DBTRunMetadata,
     run_result: DBTRunResult,
+    *,
+    allow_missing_timing: bool = False,
+    built_relation: bool = True,
 ) -> Optional[DBTModelPerformance]:
     status = run_result.status
     if status not in {"success", "error"}:
         return None
 
     execution_timestamp = run_result.timing_map.get("execute")
-    if not execution_timestamp:
-        return None
-    if not execution_timestamp.started_at or not execution_timestamp.completed_at:
+    started = (
+        parse_dbt_timestamp(execution_timestamp.started_at)
+        if execution_timestamp and execution_timestamp.started_at
+        else None
+    )
+    completed = (
+        parse_dbt_timestamp(execution_timestamp.completed_at)
+        if execution_timestamp and execution_timestamp.completed_at
+        else None
+    )
+    timing_inferred = False
+    if started and completed:
+        start_time, end_time = started, completed
+    elif allow_missing_timing:
+        # Contract run events still need a timestamp when execute timing is
+        # incomplete (preflight failures often are). Keep any known endpoint
+        # and fill only the missing side from generated_at. Do not invent
+        # times for the default DataProcessInstance path.
+        fallback = parse_dbt_timestamp(dbt_metadata.generated_at)
+        start_time = started or fallback
+        end_time = completed or fallback
+        timing_inferred = True
+    else:
         return None
 
     return DBTModelPerformance(
         run_id=dbt_metadata.invocation_id,
         status=status,
-        start_time=parse_dbt_timestamp(execution_timestamp.started_at),
-        end_time=parse_dbt_timestamp(execution_timestamp.completed_at),
+        start_time=start_time,
+        end_time=end_time,
+        message=run_result.message,
+        timing_inferred=timing_inferred,
+        built_relation=built_relation,
     )
 
 
@@ -1000,12 +922,20 @@ def load_run_results(
     O(files x total_nodes) over the whole multi-project node union, and all but the
     first build was wasted - the nodes are mutated in place.
     """
-    if test_results_json.get("args", {}).get("which") == "generate":
+    which = test_results_json.get("args", {}).get("which")
+    if which == "generate":
         logger.warning(
             "The run results file is from a `dbt docs generate` command, "
             "instead of a build/run/test command. Skipping this file."
         )
         return
+
+    if which not in _RELATION_BUILDING_COMMANDS:
+        # Model results from other commands (or files without args.which) say
+        # nothing about contracts, so they produce no contract run events.
+        logger.debug(
+            f"run_results from command {which!r} will not produce contract run events"
+        )
 
     dbt_metadata = DBTRunMetadata.model_validate(test_results_json.get("metadata", {}))
 
@@ -1031,7 +961,12 @@ def load_run_results(
             test_results.append((test_node, test_result))
 
         else:
-            model_performance = _parse_model_run(dbt_metadata, run_result)
+            model_performance = _parse_model_run(
+                dbt_metadata,
+                run_result,
+                allow_missing_timing=config.ingest_contracts,
+                built_relation=which in _RELATION_BUILDING_COMMANDS,
+            )
             if not model_performance:
                 continue
 
@@ -1086,6 +1021,7 @@ class _ProjectArtifactPaths:
 @config_class(DBTCoreConfig)
 @support_status(SupportStatus.GA)
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class DBTCoreSource(DBTSourceBase, TestableSource):
     config: DBTCoreConfig
     report: DBTCoreReport
@@ -1100,6 +1036,19 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
             gcs_connection=self.config.gcs_connection,
             concurrency=self.config.artifact_read_concurrency,
         )
+        # Only dbt Core honors include_database_name; dbt Cloud always keeps it.
+        if (
+            is_dremio_platform(self.config.target_platform)
+            and not self.config.include_database_name
+        ):
+            self.report.warning(
+                title="Dremio datasets can't be matched without the database name",
+                message="With `include_database_name: false`, dbt names Dremio datasets "
+                "without their space or source, so they don't match the datasets the "
+                "Dremio source ingests and their lineage is incomplete. Remove the "
+                "setting.",
+                context=f"target_platform={self.config.target_platform}",
+            )
 
     @classmethod
     def create(cls, config_dict, ctx):
@@ -1200,12 +1149,14 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                     message="The globbed manifest_path matched no manifests, so no "
                     "dbt project could be ingested. Check the pattern and that the "
                     "artifacts it points at exist.",
-                    context=redact_url_query(self.config.manifest_path),
+                    context=redact_url_credentials(self.config.manifest_path),
                 )
                 return
 
         run_results_paths = self._expand_run_results_paths()
-        self.report.run_results_paths_expanded.extend(run_results_paths)
+        self.report.run_results_paths_expanded.extend(
+            redact_url_credentials(path) for path in run_results_paths
+        )
         run_results_by_dir = self._group_run_results_by_directory(run_results_paths)
 
         projects: List[_ProjectArtifactPaths] = []
@@ -1273,17 +1224,21 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                     # A failure, not a warning: it keeps stale-entity removal from
                     # soft-deleting the skipped project's entities.
                     self.report.manifests_failed += 1
-                    self.report.manifest_paths_failed.append(paths.manifest)
+                    self.report.manifest_paths_failed.append(
+                        redact_url_credentials(paths.manifest)
+                    )
                     self.report.failure(
                         title="Failed to load dbt project",
                         message="Failed to load one dbt project matched by the "
                         "globbed manifest_path; skipping it",
-                        context=paths.manifest,
+                        context=redact_url_credentials(paths.manifest),
                         exc=e,
                     )
                     continue
                 if project.project_name is not None:
-                    ingested_project_names[project.project_name] = paths.manifest
+                    ingested_project_names[project.project_name] = (
+                        redact_url_credentials(paths.manifest)
+                    )
                 self.report.manifests_loaded += 1
                 yield project
         finally:
@@ -1352,7 +1307,7 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                         title="Could not parse catalog generated_at",
                         message="Profile timestamps for this project fall back to "
                         "the ingestion time, so they change on every run.",
-                        context=f"{paths.manifest}: {generated_at_str}",
+                        context=f"{redact_url_credentials(paths.manifest)}: {generated_at_str}",
                         exc=e,
                     )
         elif paths.catalog is None:
@@ -1372,7 +1327,7 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                 title="No catalog file found for project",
                 message="This dbt project has no catalog.json beside its manifest; "
                 "some metadata, particularly schema information, will be missing.",
-                context=paths.manifest,
+                context=redact_url_credentials(paths.manifest),
             )
 
         sources_invocation_id = None
@@ -1391,7 +1346,7 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                     title="No sources file found for project",
                     message="This dbt project has no sources.json beside its "
                     "manifest; last-modified fields will not be populated.",
-                    context=paths.manifest,
+                    context=redact_url_credentials(paths.manifest),
                 )
 
         manifest_schema = dbt_manifest_json["metadata"].get("dbt_schema_version")
@@ -1535,6 +1490,17 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                     run_results_path, prefetched
                 )
                 load_run_results(self.config, run_results_json, nodes_by_name)
+                if (
+                    self.config.ingest_contracts
+                    and run_results_json.get("args", {}).get("which") is None
+                ):
+                    self.report.warning(
+                        title="run_results without a dbt command",
+                        message="The run_results file does not record which dbt "
+                        "command produced it (args.which), so its model results "
+                        "produce no contract run events.",
+                        context=redact_url_credentials(run_results_path),
+                    )
             except MemoryError:
                 raise
             except Exception as e:
@@ -1545,7 +1511,7 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                     title="Failed to load run_results file",
                     message="This project is ingested without the test results "
                     "and model performance from this file.",
-                    context=run_results_path,
+                    context=redact_url_credentials(run_results_path),
                     exc=e,
                 )
 

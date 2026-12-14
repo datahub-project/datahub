@@ -13,6 +13,8 @@ public class Constants {
 
   // Use on specific MCP to request an synchronous index update avoid the kafka lag.
   public static final String SYNC_INDEX_UPDATE_HEADER_NAME = "X-DataHub-Sync-Index-Update";
+  // Use on specific MCP to drop the write instead of creating the entity when it doesn't exist.
+  public static final String IF_ENTITY_EXISTS_HEADER_NAME = "If-Entity-Exists";
   public static final String DATAHUB_LOGIN_SOURCE_HEADER_NAME = "X-DataHubLoginSource";
   // MCP header carrying the caller of a queued write; only trusted from system writers.
   public static final String ATTRIBUTED_ACTOR_HEADER_NAME = "X-DataHub-Attributed-Actor";
@@ -172,6 +174,7 @@ public class Constants {
   public static final Urn DEFAULT_OWNERSHIP_TYPE_URN =
       UrnUtils.getUrn("urn:li:ownershipType:__system__none");
   public static final String STRUCTURED_PROPERTY_ENTITY_NAME = "structuredProperty";
+  public static final String CUSTOM_FABRIC_TYPE_ENTITY_NAME = "customFabricType";
   public static final String DATA_TYPE_ENTITY_NAME = "dataType";
   public static final String ENTITY_TYPE_ENTITY_NAME = "entityType";
   public static final String FORM_ENTITY_NAME = "form";
@@ -241,6 +244,7 @@ public class Constants {
   public static final String UPSTREAM_LINEAGE_ASPECT_NAME = "upstreamLineage";
   public static final String SCHEMA_METADATA_ASPECT_NAME = "schemaMetadata";
   public static final String EDITABLE_SCHEMA_METADATA_ASPECT_NAME = "editableSchemaMetadata";
+  public static final String EDITABLE_PRIMARY_KEYS_ASPECT_NAME = "editablePrimaryKeys";
   public static final String VIEW_PROPERTIES_ASPECT_NAME = "viewProperties";
   public static final String DATASET_PROFILE_ASPECT_NAME = "datasetProfile";
   public static final String DATASET_USAGE_STATISTICS_ASPECT_NAME = "datasetUsageStatistics";
@@ -410,6 +414,10 @@ public class Constants {
   // DataHub Ingestion Source
   public static final String INGESTION_SOURCE_KEY_ASPECT_NAME = "dataHubIngestionSourceKey";
   public static final String INGESTION_INFO_ASPECT_NAME = "dataHubIngestionSourceInfo";
+  public static final String INGESTION_SOURCE_RUN_EVENT_ASPECT_NAME =
+      "dataHubIngestionSourceRunEvent";
+  public static final String INGESTION_SOURCE_RUN_SUMMARY_ASPECT_NAME =
+      "dataHubIngestionSourceRunSummary";
 
   // DataHub Secret
   public static final String SECRET_VALUE_ASPECT_NAME = "dataHubSecretValue";
@@ -427,6 +435,8 @@ public class Constants {
   public static final String EXECUTION_REQUEST_STATUS_ABORTED = "ABORTED";
   public static final String EXECUTION_REQUEST_STATUS_DUPLICATE = "DUPLICATE";
   public static final String EXECUTION_REQUEST_STATUS_ROLLING_BACK = "ROLLING_BACK";
+  public static final String EXECUTION_REQUEST_STATUS_ROLLED_BACK = "ROLLED_BACK";
+  public static final String EXECUTION_REQUEST_STATUS_ROLLBACK_FAILED = "ROLLBACK_FAILED";
 
   // DataHub Access Token
   public static final String ACCESS_TOKEN_KEY_ASPECT_NAME = "dataHubAccessTokenKey";
@@ -465,6 +475,10 @@ public class Constants {
   // Ownership Types
   public static final String OWNERSHIP_TYPE_KEY_ASPECT_NAME = "ownershipTypeKey";
   public static final String OWNERSHIP_TYPE_INFO_ASPECT_NAME = "ownershipTypeInfo";
+
+  // Custom Fabric Type
+  public static final String CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME = "customFabricTypeKey";
+  public static final String CUSTOM_FABRIC_TYPE_INFO_ASPECT_NAME = "customFabricTypeInfo";
 
   // Structured Property
   public static final String STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME = "propertyDefinition";
@@ -548,15 +562,23 @@ public class Constants {
   // Business Attribute
   public static final String BUSINESS_ATTRIBUTE_KEY_ASPECT_NAME = "businessAttributeKey";
   public static final String BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME = "businessAttributeInfo";
-  public static final String BUSINESS_ATTRIBUTE_ASSOCIATION = "businessAttributeAssociation";
   public static final String BUSINESS_ATTRIBUTE_ASPECT = "businessAttributes";
 
   // Knowledge Article
   public static final String DOCUMENT_KEY_ASPECT_NAME = "documentKey";
   public static final String DOCUMENT_INFO_ASPECT_NAME = "documentInfo";
   public static final String DOCUMENT_SETTINGS_ASPECT_NAME = "documentSettings";
+  public static final String OKF_PROPERTIES_ASPECT_NAME = "okfProperties";
   // Curated embedding-source text. A common aspect so any entity type can register it.
   public static final String SEMANTIC_TEXT_ASPECT_NAME = "semanticText";
+
+  public static final String SEMANTIC_CONTENT_ASPECT_NAME = "semanticContent";
+
+  /**
+   * System metadata property set on the write that applies embedding profile state. Stripped for
+   * non-system callers.
+   */
+  public static final String SEMANTIC_APPLY_PROPERTY = "semanticApply";
 
   public static final List<String> SKIP_REFERENCE_ASPECT =
       Arrays.asList("ownership", "status", "institutionalMemory");
@@ -604,7 +626,8 @@ public class Constants {
           "identity",
           "search",
           "searchLight",
-          "autocomplete");
+          "autocomplete",
+          "semantic");
 
   // Module
   public static final String DATAHUB_PAGE_MODULE_ENTITY_NAME = "dataHubPageModule";
@@ -681,7 +704,17 @@ public class Constants {
   public static final String READ_ONLY_LOG =
       "DataHub is currently in read only mode and this write will be dropped.";
 
+  /**
+   * Rest.li ingest response. A batch that was written without some of its proposals answers {@code
+   * "success; skipped N invalid proposal(s): ..."}, so clients match on the prefix.
+   */
   public static final String RESTLI_SUCCESS = "success";
+
+  /**
+   * Start of the error (a 400 over Rest.li and OpenAPI) when no proposal of a write could be
+   * accepted. Rest.li clients match on it to tell a rejected batch from other bad requests.
+   */
+  public static final String ALL_PROPOSALS_REJECTED_MESSAGE = "Every proposal was rejected";
 
   // The emit-mode marker is the same system-metadata key/value convention already
   // published by the Python REST emitter (EMIT_MODE_MARKER_KEY /

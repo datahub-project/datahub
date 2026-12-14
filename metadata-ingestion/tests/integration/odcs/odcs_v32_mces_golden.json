@@ -17,6 +17,7 @@
                 "odcs.sourceFile": "odcs_v32.odcs.yaml"
             },
             "name": "sensor_readings \u2014 readings",
+            "description": "**Guidance for AI and analysts:**\n\nReadings are hourly; never sum col_reading across sensors.\n\nFilter on ${REGION} before aggregating.\n\n**Constraints:**\n- Do not compare readings across firmware versions.\n\n**Verified Q&A:**\n- Q: How many sensors report hourly? A: Every sensor with status ok.",
             "tags": []
         }
     },
@@ -90,6 +91,7 @@
                 {
                     "fieldPath": "col_status",
                     "nullable": true,
+                    "description": "**Allowed values:**\n- `ok` (OK): Reporting normally\n- `faulty`",
                     "type": {
                         "type": {
                             "com.linkedin.schema.StringType": {}
@@ -154,7 +156,17 @@
             "synonyms": [
                 "state",
                 "health"
-            ]
+            ],
+            "attribution": {
+                "time": 0,
+                "actor": "urn:li:corpuser:datahub",
+                "source": "urn:li:dataContract:4695840b3b49c10fdec4c5be9a2c3cbc",
+                "sourceDetail": {
+                    "odcs.id": "00000000-0000-0000-0000-000000000032",
+                    "odcs.file": "odcs_v32.odcs.yaml",
+                    "odcs.version": "1.0.0"
+                }
+            }
         }
     },
     "systemMetadata": {
@@ -272,6 +284,7 @@
                         {
                             "fieldPath": "col_status",
                             "nullable": true,
+                            "description": "**Allowed values:**\n- `ok` (OK): Reporting normally\n- `faulty`",
                             "type": {
                                 "type": {
                                     "com.linkedin.schema.StringType": {}
@@ -354,6 +367,24 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_v32_lenient_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataContract",
     "entityUrn": "urn:li:dataContract:4695840b3b49c10fdec4c5be9a2c3cbc",
     "changeType": "UPSERT",
@@ -409,24 +440,6 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings,PROD)"
-            }
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings_archive,PROD)",
     "changeType": "UPSERT",
     "aspectName": "datasetProperties",
@@ -443,6 +456,7 @@
                 "odcs.sourceFile": "odcs_v32.odcs.yaml"
             },
             "name": "sensor_readings \u2014 readings_archive",
+            "description": "**Guidance for AI and analysts:**\n\nReadings are hourly; never sum col_reading across sensors.\n\n**Constraints:**\n- Do not compare readings across firmware versions.\n\n**Verified Q&A:**\n- Q: How many sensors report hourly? A: Every sensor with status ok.",
             "tags": []
         }
     },
@@ -599,6 +613,24 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings_archive,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings_archive,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_v32_lenient_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataContract",
     "entityUrn": "urn:li:dataContract:6baaf583ffb6ce76b3ea122416289352",
     "changeType": "UPSERT",
@@ -644,24 +676,6 @@
         "json": {
             "customProperties": {},
             "state": "ACTIVE"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings_archive,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings_archive,PROD)"
-            }
         }
     },
     "systemMetadata": {

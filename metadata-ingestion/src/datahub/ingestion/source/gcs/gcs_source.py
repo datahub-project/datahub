@@ -338,6 +338,7 @@ def equivalent_s3_path_specs(path_specs: Sequence[PathSpec]) -> List[PathSpec]:
                 default_extension=path_spec.default_extension,
                 table_name=path_spec.table_name,
                 enable_compression=path_spec.enable_compression,
+                max_zip_entry_size=path_spec.max_zip_entry_size,
                 sample_files=path_spec.sample_files,
                 allow_double_stars=path_spec.allow_double_stars,
                 autodetect_partitions=path_spec.autodetect_partitions,
@@ -440,6 +441,7 @@ class GCSSourceReport(DataLakeSourceReport):
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class GCSSource(StatefulIngestionSourceBase):
     def __init__(self, config: GCSSourceConfig, ctx: PipelineContext):
         super().__init__(config, ctx)

@@ -20,18 +20,21 @@ import com.linkedin.entity.Entity;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.EntityClientConfig;
+import com.linkedin.entity.client.WrittenEntityResponses;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.aspect.EnvelopedAspectArray;
 import com.linkedin.metadata.aspect.VersionedAspect;
-import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.browse.BrowseResult;
 import com.linkedin.metadata.browse.BrowseResultV2;
 import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
+import com.linkedin.metadata.entity.PersistedAspects;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.validation.ValidationUtils;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.LineageDirection;
@@ -50,6 +53,7 @@ import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.search.client.CachingEntitySearchService;
 import com.linkedin.metadata.service.RollbackService;
+import com.linkedin.metadata.service.async.delete.PartialHardDeleteException;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -69,11 +73,15 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -88,8 +96,13 @@ public class JavaEntityClient implements EntityClient {
   private static final int DEFAULT_RETRY_INTERVAL = 2;
   private static final int DEFAULT_RETRY_COUNT = 3;
 
+  // Failures that repeat on every attempt. A partial hard delete would delete against the same
+  // captured versions, and a validator refusal inside the delete stays refused.
   private static final Set<String> NON_RETRYABLE =
-      Set.of("com.linkedin.data.template.RequiredFieldNotPresentException");
+      Set.of(
+          "com.linkedin.data.template.RequiredFieldNotPresentException",
+          PartialHardDeleteException.class.getCanonicalName(),
+          ValidationException.class.getCanonicalName());
 
   private final Clock _clock = Clock.systemUTC();
   private final EntityService<?> entityService;
@@ -248,8 +261,11 @@ public class JavaEntityClient implements EntityClient {
       @Nullable Integer limit,
       @Nullable String field)
       throws RemoteInvocationException {
-    return cachingEntitySearchService.autoComplete(
-        opContext, entityType, query, field, filterOrDefaultEmptyFilter(requestFilters), limit);
+    return ValidationUtils.validateAutoCompleteResult(
+        opContext,
+        cachingEntitySearchService.autoComplete(
+            opContext, entityType, query, field, filterOrDefaultEmptyFilter(requestFilters), limit),
+        entityService);
   }
 
   /**
@@ -270,8 +286,11 @@ public class JavaEntityClient implements EntityClient {
       @Nullable Filter requestFilters,
       @Nullable Integer limit)
       throws RemoteInvocationException {
-    return cachingEntitySearchService.autoComplete(
-        opContext, entityType, query, "", filterOrDefaultEmptyFilter(requestFilters), limit);
+    return ValidationUtils.validateAutoCompleteResult(
+        opContext,
+        cachingEntitySearchService.autoComplete(
+            opContext, entityType, query, "", filterOrDefaultEmptyFilter(requestFilters), limit),
+        entityService);
   }
 
   /**
@@ -683,15 +702,34 @@ public class JavaEntityClient implements EntityClient {
 
   @Override
   @Nonnull
-  public ReferencesCleanup deleteEntityThenReferences(
+  public ReferencesCleanup deleteReferencesThenEntity(
       @Nonnull OperationContext opContext, @Nonnull Urn urn) throws RemoteInvocationException {
     if (hardDeleteService == null) {
-      return EntityClient.super.deleteEntityThenReferences(opContext, urn);
+      return EntityClient.super.deleteReferencesThenEntity(opContext, urn);
     }
-    final Runnable references =
-        hardDeleteService.deleteEntityThenReferences(
+    final HardDeleteService.ReferenceCleanup references =
+        hardDeleteService.deleteReferencesThenEntity(
             opContext, urn, this::referencesCleanupAsToday);
-    return references::run;
+    if (references == HardDeleteService.HANDED_OFF) {
+      return ReferencesCleanup.HANDED_OFF;
+    }
+    return new ReferencesCleanup() {
+      @Override
+      public void run() {
+        references.run();
+      }
+
+      @Override
+      @Nonnull
+      public Choice choice() {
+        return switch (references.choice()) {
+          case PENDING -> Choice.PENDING;
+          case REFERENCES_THEN_ENTITY -> Choice.REFERENCES_THEN_ENTITY;
+          case ENTITY_ONLY -> Choice.ENTITY_ONLY;
+          case HANDED_OFF -> Choice.HANDED_OFF;
+        };
+      }
+    };
   }
 
   /** The reference cleanup run as {@link #deleteEntityReferences} runs it without the service. */
@@ -820,6 +858,10 @@ public class JavaEntityClient implements EntityClient {
    * Implements {@code SystemEntityClient#ingestValidProposals}: one write per {@code
    * batchIngestSize} group, as in {@link #batchIngestProposals}, of the proposals in it that pass
    * proposal validation.
+   *
+   * <p>When a group write is rejected because one of its proposals adds a reference to an entity
+   * type this version doesn't know, that proposal is rejected and the rest of the group is written
+   * one proposal at a time (see {@link #ingestOneAtATime}).
    */
   @Nonnull
   public List<Pair<MetadataChangeProposal, Exception>> ingestValidProposals(
@@ -828,21 +870,127 @@ public class JavaEntityClient implements EntityClient {
     List<Pair<MetadataChangeProposal, Exception>> rejected = new ArrayList<>();
     for (List<MetadataChangeProposal> group :
         Lists.partition(proposals, Math.max(1, entityClientConfig.getBatchIngestSize()))) {
-      AspectsBatchImpl aspectsBatch =
-          AspectsBatchImpl.builder()
-              .mcpsRecordingRejected(
-                  group,
-                  auditStamp,
-                  opContext.getRetrieverContext(),
-                  opContext.getValidationContext().isAlternateValidation(),
-                  opContext.isSystemAuth())
-              .buildSkippingRejected(opContext);
-      rejected.addAll(aspectsBatch.getRejectedProposals());
-      if (!aspectsBatch.getItems().isEmpty()) {
+      AspectsBatchImpl aspectsBatch = buildValid(opContext, group, auditStamp, rejected);
+      if (aspectsBatch.getItems().isEmpty()) {
+        continue;
+      }
+      try {
         entityService.ingestProposal(opContext, aspectsBatch, false);
+      } catch (UnknownReferenceAddedException e) {
+        ingestOneAtATime(
+            opContext, restAfterRejection(group, aspectsBatch, e, rejected), auditStamp, rejected);
       }
     }
     return rejected;
+  }
+
+  /**
+   * The batch of the proposals that pass proposal validation; the others go to {@code rejected}.
+   */
+  @Nonnull
+  private static AspectsBatchImpl buildValid(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MetadataChangeProposal> proposals,
+      @Nonnull AuditStamp auditStamp,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    final AspectsBatchImpl aspectsBatch =
+        AspectsBatchImpl.builder()
+            .mcpsRecordingRejected(
+                proposals,
+                auditStamp,
+                opContext.getRetrieverContext(),
+                opContext.getValidationContext().isAlternateValidation(),
+                opContext.isSystemAuth())
+            .buildSkippingRejected(opContext);
+    rejected.addAll(aspectsBatch.getRejectedProposals());
+    return aspectsBatch;
+  }
+
+  /**
+   * Handles a group write that failed because a proposal adds a reference to an entity type this
+   * version doesn't know. That is only thrown when unknown entity types are tolerated, and found
+   * while the group is written, after proposal validation. The group's versioned aspects are
+   * written in one transaction, so none of them was written: the proposal that adds the reference
+   * is rejected, and the proposals left to write are returned.
+   *
+   * <p>Timeseries aspects were written before that transaction, so they are left out rather than
+   * written again.
+   */
+  @Nonnull
+  private static List<MetadataChangeProposal> restAfterRejection(
+      @Nonnull List<MetadataChangeProposal> group,
+      @Nonnull AspectsBatchImpl attempted,
+      @Nonnull UnknownReferenceAddedException rejection,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    final List<MetadataChangeProposal> rest = new ArrayList<>(group);
+    // By identity, as indexOfAddingProposal matches: proposals with the same content are still
+    // separate proposals.
+    final Set<MetadataChangeProposal> alreadyRejected =
+        Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Pair<MetadataChangeProposal, Exception> rejectedProposal :
+        attempted.getRejectedProposals()) {
+      alreadyRejected.add(rejectedProposal.getFirst());
+    }
+    rest.removeIf(alreadyRejected::contains);
+    attempted.getItems().stream()
+        .filter(item -> item.getAspectSpec() != null && item.getAspectSpec().isTimeseries())
+        .forEach(item -> rest.removeIf(mcp -> writes(mcp, item.getUrn(), item.getAspectName())));
+    final int adding = indexOfAddingProposal(rest, rejection);
+    rejected.add(Pair.of(rest.remove(adding), rejection));
+    return rest;
+  }
+
+  /**
+   * The position in {@code remaining} of the proposal the rejection names. The rejection carries
+   * the proposal its write was built from, matched by identity: a group can hold several proposals
+   * for the same urn and aspect, and only one of them added the reference. When it is none of them,
+   * the write was derived from the group (a side effect or a write hook added the reference), so
+   * the rejection is rethrown and the group fails as a whole, rather than rejecting a proposal that
+   * may be valid.
+   */
+  private static int indexOfAddingProposal(
+      @Nonnull List<MetadataChangeProposal> remaining,
+      @Nonnull UnknownReferenceAddedException rejection) {
+    for (int i = 0; i < remaining.size(); i++) {
+      if (remaining.get(i) == rejection.getProposal()) {
+        return i;
+      }
+    }
+    throw rejection;
+  }
+
+  /**
+   * Writes each proposal in its own transaction, in order, after a group write was rejected for one
+   * of its proposals. Writing the rest as a group again would repeat the whole group for each
+   * further proposal that adds such a reference; one at a time, each proposal is written at most
+   * once more. Each write commits on its own, so a failure, in building the write or in writing it,
+   * rejects only its proposal: failing the group would also send the proposals already written to
+   * the failure topic. That includes an {@link Error} and a checked exception thrown sneakily; only
+   * a failure of the JVM itself ({@link VirtualMachineError}) is rethrown.
+   */
+  private void ingestOneAtATime(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MetadataChangeProposal> proposals,
+      @Nonnull AuditStamp auditStamp,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    for (MetadataChangeProposal proposal : proposals) {
+      try {
+        final AspectsBatchImpl single =
+            buildValid(opContext, List.of(proposal), auditStamp, rejected);
+        if (!single.getItems().isEmpty()) {
+          entityService.ingestProposal(opContext, single, false);
+        }
+      } catch (VirtualMachineError e) {
+        throw e;
+      } catch (Throwable t) {
+        rejected.add(Pair.of(proposal, t instanceof Exception e ? e : new RuntimeException(t)));
+      }
+    }
+  }
+
+  private static boolean writes(
+      @Nonnull MetadataChangeProposal mcp, @Nonnull Urn urn, @Nonnull String aspectName) {
+    return urn.equals(mcp.getEntityUrn()) && aspectName.equals(mcp.getAspectName());
   }
 
   @Override
@@ -851,15 +999,67 @@ public class JavaEntityClient implements EntityClient {
       @Nonnull OperationContext opContext,
       @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals,
       boolean async) {
+    List<String> updatedUrns = new ArrayList<>();
+    ingestInBatches(
+        opContext,
+        metadataChangeProposals,
+        async,
+        (aspectsBatch, results) -> {
+          Map<Pair<Urn, String>, List<IngestResult>> resultMap =
+              results.stream()
+                  .collect(
+                      Collectors.groupingBy(
+                          result ->
+                              Pair.of(
+                                  result.getRequest().getUrn(),
+                                  result.getRequest().getAspectName())));
+
+          // Preserve ordering
+          updatedUrns.addAll(
+              aspectsBatch.getItems().stream()
+                  .map(
+                      requestItem -> {
+                        // Urns generated
+                        List<Urn> urnsForRequest =
+                            resultMap
+                                .getOrDefault(
+                                    Pair.of(requestItem.getUrn(), requestItem.getAspectName()),
+                                    List.of())
+                                .stream()
+                                .map(IngestResult::getUrn)
+                                .filter(Objects::nonNull)
+                                .distinct()
+                                .collect(Collectors.toList());
+
+                        return urnsForRequest.isEmpty() ? null : urnsForRequest.get(0).toString();
+                      })
+                  .collect(Collectors.toList()));
+        });
+    return updatedUrns;
+  }
+
+  /**
+   * Ingests the proposals in groups of {@code batchIngestSize} and hands the results of each
+   * accepted group to {@code onIngested}. A group whose proposals were all rejected is not
+   * ingested. When no group was accepted, the rejection is thrown: callers (GraphQL mutations, the
+   * MCE consumer) would otherwise report a write that did not happen. When only some proposals are
+   * rejected, the others are kept, as each rejection is logged by the batch builder.
+   */
+  private void ingestInBatches(
+      @Nonnull OperationContext opContext,
+      @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals,
+      boolean async,
+      @Nonnull BiConsumer<AspectsBatchImpl, List<IngestResult>> onIngested) {
     final AuditStamp auditStamp = sessionAuditStamp(opContext);
 
-    List<String> updatedUrns = new ArrayList<>();
+    final List<AspectsBatchImpl> rejectedOnly = new ArrayList<>();
+    final AtomicBoolean anyAccepted = new AtomicBoolean(false);
     Iterators.partition(
             metadataChangeProposals.iterator(),
             Math.max(1, entityClientConfig.getBatchIngestSize()))
         .forEachRemaining(
             batch -> {
-              AspectsBatch aspectsBatch =
+              AspectsBatchImpl aspectsBatch =
                   AspectsBatchImpl.builder()
                       .mcps(
                           batch,
@@ -868,43 +1068,41 @@ public class JavaEntityClient implements EntityClient {
                           opContext.getValidationContext().isAlternateValidation(),
                           opContext.isSystemAuth())
                       .build(opContext);
-
-              List<IngestResult> results =
-                  entityService.ingestProposal(opContext, aspectsBatch, async);
-
-              Map<Pair<Urn, String>, List<IngestResult>> resultMap =
-                  results.stream()
-                      .collect(
-                          Collectors.groupingBy(
-                              result ->
-                                  Pair.of(
-                                      result.getRequest().getUrn(),
-                                      result.getRequest().getAspectName())));
-
-              // Preserve ordering
-              updatedUrns.addAll(
-                  aspectsBatch.getItems().stream()
-                      .map(
-                          requestItem -> {
-                            // Urns generated
-                            List<Urn> urnsForRequest =
-                                resultMap
-                                    .getOrDefault(
-                                        Pair.of(requestItem.getUrn(), requestItem.getAspectName()),
-                                        List.of())
-                                    .stream()
-                                    .map(IngestResult::getUrn)
-                                    .filter(Objects::nonNull)
-                                    .distinct()
-                                    .collect(Collectors.toList());
-
-                            return urnsForRequest.isEmpty()
-                                ? null
-                                : urnsForRequest.get(0).toString();
-                          })
-                      .collect(Collectors.toList()));
+              if (aspectsBatch.getItems().isEmpty()) {
+                rejectedOnly.add(aspectsBatch);
+                return;
+              }
+              anyAccepted.set(true);
+              onIngested.accept(
+                  aspectsBatch, entityService.ingestProposal(opContext, aspectsBatch, async));
             });
-    return updatedUrns;
+    if (!anyAccepted.get()) {
+      for (AspectsBatchImpl rejected : rejectedOnly) {
+        rejected.throwIfAllRejected();
+      }
+    }
+  }
+
+  /**
+   * Writes the proposals as {@link #batchIngestProposals} does, and reports the aspects each
+   * synchronous write committed, as stored. A batch whose proposals were all rejected writes
+   * nothing and reports nothing. The call throws only when no batch was accepted, the same way
+   * {@link #batchIngestProposals} does.
+   */
+  @Override
+  @Nonnull
+  public Map<Urn, EntityResponse> batchIngestProposalsReturningWritten(
+      @Nonnull OperationContext opContext,
+      @Nonnull Collection<MetadataChangeProposal> metadataChangeProposals) {
+    final Map<Urn, EntityResponse> written = new LinkedHashMap<>();
+    ingestInBatches(
+        opContext,
+        metadataChangeProposals,
+        false,
+        (aspectsBatch, results) ->
+            WrittenEntityResponses.merge(
+                written, PersistedAspects.fromIngestResults(results).values()));
+    return written;
   }
 
   @SneakyThrows

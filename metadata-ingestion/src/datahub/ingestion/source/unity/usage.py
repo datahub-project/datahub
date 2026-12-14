@@ -12,7 +12,10 @@ from datahub.ingestion.api.source_helpers import (
     auto_workunit,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
+from datahub.ingestion.source.unity.config import (
+    INFORMATION_SCHEMA,
+    UnityCatalogSourceConfig,
+)
 from datahub.ingestion.source.unity.hive_metastore_proxy import HIVE_METASTORE
 from datahub.ingestion.source.unity.identifier_helper import split_databricks_identifier
 from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
@@ -65,13 +68,12 @@ _STATEMENT_TYPE_TO_QUERY_TYPE = {
 }
 
 _SYSTEM_CATALOG = "system"
-_INFORMATION_SCHEMA = "information_schema"
 
 
 def _is_system_table(catalog: str, schema: str) -> bool:
     # The system catalog and each catalog's information_schema hold Databricks
     # metadata views, which are datasets only when a recipe ingests them.
-    return catalog.lower() == _SYSTEM_CATALOG or schema.lower() == _INFORMATION_SCHEMA
+    return catalog.lower() == _SYSTEM_CATALOG or schema.lower() == INFORMATION_SCHEMA
 
 
 class _LineageNameKind(Enum):
@@ -236,8 +238,9 @@ class UnityCatalogUsageExtractor:
         # other catalogs still reach the aggregator as query subjects. A usage-only
         # recipe (include_tables and include_views disabled) is scoped by its filter
         # patterns instead. The mode comes from config rather than from whether any
-        # table was found: metric views always land in table_refs, and a metadata
-        # recipe whose table listing failed must not widen to its patterns.
+        # table was found: a recipe that only finds metric views (left out of
+        # table_refs when they are emitted as semantic models) or whose table
+        # listing failed must not widen to its patterns.
         if not self._is_usage_only_recipe():
             # The aggregator passes the percent-encoded DatasetUrn name with the
             # resolver's platform_instance stripped, so derive the names from the URNs

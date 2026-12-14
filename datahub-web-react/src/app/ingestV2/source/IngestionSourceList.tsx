@@ -2,64 +2,52 @@ import { Pagination, SearchBar, SimpleSelect, toast } from '@components';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory, useLocation } from 'react-router';
-import { useDebounce, usePrevious } from 'react-use';
+import { useDebounce } from 'react-use';
 import styled from 'styled-components';
 
 import analytics, { EventType } from '@app/analytics';
-import EmptySources from '@app/ingestV2/EmptySources';
+import EmptySources, { EmptySourcesReason } from '@app/ingestV2/EmptySources';
 import { useIngestionContext } from '@app/ingestV2/IngestionContext';
 import { CLI_EXECUTOR_ID, DEFAULT_PAGE_SIZE } from '@app/ingestV2/constants';
-import { ExecutionDetailsModal } from '@app/ingestV2/executions/components/ExecutionDetailsModal';
 import CancelExecutionConfirmation from '@app/ingestV2/executions/components/columns/CancelExecutionConfirmation';
 import useCancelExecution from '@app/ingestV2/executions/hooks/useCancelExecution';
 import { ExecutionCancelInfo } from '@app/ingestV2/executions/types';
 import { isExecutionRequestActive } from '@app/ingestV2/executions/utils';
-import { useIngestionOnboardingRedesignV1 } from '@app/ingestV2/hooks/useIngestionOnboardingRedesignV1';
 import RefreshButton from '@app/ingestV2/shared/components/RefreshButton';
+import ResultStatusFilter, {
+    RESULT_STATUS_ALL_VALUE,
+} from '@app/ingestV2/shared/components/filters/ResultStatusFilter';
 import SourceTypeFilter from '@app/ingestV2/shared/components/filters/SourceTypeFilter';
 import useCommandS from '@app/ingestV2/shared/hooks/useCommandS';
+import resetPageWith from '@app/ingestV2/shared/resetPageWith';
 import IngestionSourceRefetcher from '@app/ingestV2/source/IngestionSourceRefetcher';
 import IngestionSourceTable from '@app/ingestV2/source/IngestionSourceTable';
 import RecipeViewerModal from '@app/ingestV2/source/RecipeViewerModal';
-import { IngestionSourceBuilderModal } from '@app/ingestV2/source/builder/IngestionSourceBuilderModal';
-import { SourceBuilderState } from '@app/ingestV2/source/builder/types';
-import {
-    addToListIngestionSourcesCache,
-    removeFromListIngestionSourcesCache,
-    updateListIngestionSourcesCache,
-} from '@app/ingestV2/source/cacheUtils';
-import type { IngestionSourceListDeepLinkState } from '@app/ingestV2/source/multiStepBuilder/ingestionCreatePage.types';
+import { removeFromListIngestionSourcesCache } from '@app/ingestV2/source/cacheUtils';
 import {
     DEFAULT_SOURCE_SORT_CRITERION,
-    buildOwnerEntities,
-    getIngestionSourceMutationInput,
+    LAST_RUN_SORT_FIELD,
     getIngestionSourceSystemFilter,
+    getLastRunControls,
     getSortInput,
-    mapSourceTypeAliases,
-    removeExecutionsFromIngestionSource,
 } from '@app/ingestV2/source/utils';
-import { TabType, tabUrlMap } from '@app/ingestV2/types';
+import { TabType } from '@app/ingestV2/types';
 import { INGESTION_REFRESH_SOURCES_ID } from '@app/onboarding/config/IngestionOnboardingConfig';
 import { Message } from '@app/sharedV2/Message';
+import { useFeatureFlag } from '@app/sharedV2/hooks/useFeatureFlag';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
-import { useAddOwners } from '@app/sharedV2/owners/useAddOwners';
-import { useOwnershipTypes } from '@app/sharedV2/owners/useOwnershipTypes';
-import { useUpdateOwners } from '@app/sharedV2/owners/useUpdateOwners';
 import useUrlParamsPagination from '@app/sharedV2/pagination/useUrlParamsPagination';
 import { scrollToTop } from '@app/sharedV2/searchUtils';
 import { useQueryParamSortCriterion } from '@app/sharedV2/sorting/useQueryParamSortCriterion';
+import { useAppConfig } from '@app/useAppConfig';
 import { PageRoutes } from '@conf/Global';
 
 import {
     useCreateIngestionExecutionRequestMutation,
-    useCreateIngestionSourceMutation,
     useDeleteIngestionSourceMutation,
     useListIngestionSourcesQuery,
-    useUpdateIngestionSourceMutation,
 } from '@graphql/ingestion.generated';
-import { Entity, IngestionSource, Owner, UpdateIngestionSourceInput } from '@types';
-
-const PLACEHOLDER_URN = 'placeholder-urn';
+import { IngestionSource } from '@types';
 
 const SourceContainer = styled.div`
     display: flex;
@@ -116,8 +104,6 @@ enum IngestionSourceType {
 }
 
 interface Props {
-    showCreateModal: boolean;
-    setShowCreateModal: (show: boolean) => void;
     shouldPreserveParams: React.MutableRefObject<boolean>;
     hideSystemSources: boolean;
     setHideSystemSources: (show: boolean) => void;
@@ -129,11 +115,11 @@ interface Props {
     setSearchQuery: (query: string) => void;
     sourceTypes?: string[];
     setSourceTypes: (sourceTypes: string[]) => void;
+    lastRunStatus?: string;
+    setLastRunStatus: (status: string) => void;
 }
 
 export const IngestionSourceList = ({
-    showCreateModal,
-    setShowCreateModal,
     shouldPreserveParams,
     hideSystemSources,
     setHideSystemSources,
@@ -145,10 +131,11 @@ export const IngestionSourceList = ({
     setSearchQuery: setSearchQueryFromUrl,
     sourceTypes: sourceTypesFromUrl,
     setSourceTypes: setSourceTypesFromUrl,
+    lastRunStatus,
+    setLastRunStatus,
 }: Props) => {
     const { t } = useTranslation('ingestion');
     const { t: tc } = useTranslation('common.actions');
-    const { t: tf } = useTranslation('common.feedback');
     const location = useLocation();
 
     const {
@@ -169,8 +156,6 @@ export const IngestionSourceList = ({
     // the timer, so the callback that finally ran saw "no change" and skipped the fetch.
     // A lazy route mounts in a burst of renders, which made that skip reliable.
     const appliedSearchRef = useRef(searchInput);
-
-    const showIngestionOnboardingRedesignV1 = useIngestionOnboardingRedesignV1();
 
     const history = useHistory();
 
@@ -196,7 +181,6 @@ export const IngestionSourceList = ({
 
     const [isViewingRecipe, setIsViewingRecipe] = useState<boolean>(false);
     const [focusSourceUrn, setFocusSourceUrn] = useState<undefined | string>(undefined);
-    const [focusExecutionUrn, setFocusExecutionUrn] = useState<undefined | string>(undefined);
     const [sourcesToRefetch, setSourcesToRefetch] = useState<Set<string>>(new Set());
     const [executedUrns, setExecutedUrns] = useState<Set<string>>(new Set());
     const [finalSources, setFinalSources] = useState<IngestionSource[]>([]);
@@ -204,19 +188,29 @@ export const IngestionSourceList = ({
     const [executionInfoToCancel, setExecutionInfoToCancel] = useState<ExecutionCancelInfo | undefined>();
     const [sourceUrnToExecute, setSourceUrnToExecute] = useState<string | null>();
     const [sourceUrnToDelete, setSourceUrnToDelete] = useState<string | null>(null);
-    const [isModalWaiting, setIsModalWaiting] = useState<boolean>(false);
-    const [createModalInitialState, setCreateModalInitialState] = useState<SourceBuilderState | undefined>();
 
     // Set of removed urns used to account for eventual consistency
     const [removedUrns, setRemovedUrns] = useState<string[]>([]);
 
-    const { sort, setSort } = useQueryParamSortCriterion(redirectQueryInputs?.sort);
+    const { sort: sortFromUrl, setSort } = useQueryParamSortCriterion(redirectQueryInputs?.sort);
+    const showLastRunControls = !!useFeatureFlag('showIngestionSourceLastRunControls');
+    const { sort, lastRunStatus: activeLastRunStatus } = getLastRunControls(
+        showLastRunControls,
+        sortFromUrl,
+        lastRunStatus,
+    );
+    const { loaded: appConfigLoaded } = useAppConfig();
+
+    // With the controls off these params are ignored, so drop them rather than leave them in the URL.
+    useEffect(() => {
+        if (!appConfigLoaded || showLastRunControls) return;
+        if (lastRunStatus) setLastRunStatus('');
+        if (sortFromUrl?.field === LAST_RUN_SORT_FIELD) setSort(undefined);
+    }, [appConfigLoaded, showLastRunControls, lastRunStatus, setLastRunStatus, sortFromUrl, setSort]);
 
     const sourceFilter = useMemo(() => sourceFilterFromUrl ?? IngestionSourceType.ALL, [sourceFilterFromUrl]);
-    const prevSourceFilter = usePrevious(sourceFilter);
 
     const sourceTypes = useMemo(() => sourceTypesFromUrl ?? [], [sourceTypesFromUrl]);
-    const prevSourceTypes = usePrevious(sourceTypes);
 
     // Debounce the search query
     useDebounce(
@@ -233,19 +227,9 @@ export const IngestionSourceList = ({
         [searchInput],
     );
 
-    // When source filter changes, reset page to 1
-    useEffect(() => {
-        if (prevSourceFilter !== undefined && prevSourceFilter !== sourceFilter) {
-            setPage(1);
-        }
-    }, [sourceFilter, setPage, prevSourceFilter]);
-
-    // When source type filter changes, reset page to 1
-    useEffect(() => {
-        if (prevSourceTypes !== undefined && prevSourceTypes !== sourceTypes) {
-            setPage(1);
-        }
-    }, [sourceTypes, setPage, prevSourceTypes]);
+    const onSourceFilterChange = resetPageWith(setSourceFilterFromUrl, setPage);
+    const onSourceTypesChange = resetPageWith(setSourceTypesFromUrl, setPage);
+    const onLastRunStatusChange = resetPageWith(setLastRunStatus, setPage);
 
     /**
      * Show or hide system ingestion sources using a hidden command S command.
@@ -265,8 +249,16 @@ export const IngestionSourceList = ({
         if (sourceTypes.length) {
             draftFilters.push({ field: 'type', values: sourceTypes });
         }
+        if (activeLastRunStatus) {
+            draftFilters.push({ field: 'lastRunStatus', values: [activeLastRunStatus] });
+        }
         return draftFilters;
-    }, [sourceFilter, hideSystemSources, sourceTypes]);
+    }, [sourceFilter, hideSystemSources, sourceTypes, activeLastRunStatus]);
+
+    // A status filter is narrower than a search, so it is the more likely reason for no results.
+    let emptyReason: EmptySourcesReason | undefined;
+    if (activeLastRunStatus) emptyReason = 'lastRunFilter';
+    else if (query) emptyReason = 'search';
 
     const queryInputs = useMemo(
         () => ({
@@ -289,19 +281,11 @@ export const IngestionSourceList = ({
         nextFetchPolicy: 'cache-first',
     });
 
-    const { defaultOwnershipType } = useOwnershipTypes();
-
     useEffect(() => {
         const sources = (data?.listIngestionSources?.ingestionSources || []) as IngestionSource[];
         setFinalSources(sources);
         setTotalSources(data?.listIngestionSources?.total || 0);
     }, [data?.listIngestionSources]);
-
-    const [createIngestionSource] = useCreateIngestionSourceMutation();
-    const [updateIngestionSource] = useUpdateIngestionSourceMutation();
-
-    const addOwners = useAddOwners();
-    const updateOwners = useUpdateOwners();
 
     // Execution Request queries
     const [createExecutionRequestMutation] = useCreateIngestionExecutionRequestMutation();
@@ -309,18 +293,6 @@ export const IngestionSourceList = ({
 
     const focusSource = finalSources.find((s) => s.urn === focusSourceUrn);
     const isLastPage = totalSources <= pageSize * page;
-    // this is required when the ingestion source has not been created
-    const [selectedSourceType, setSelectedSourceType] = useState<string | undefined>(undefined);
-
-    useEffect(() => {
-        const deepLinkState = location.state as IngestionSourceListDeepLinkState | undefined;
-        if (deepLinkState?.openCreateIngestionModal && deepLinkState.initialBuilderState) {
-            setCreateModalInitialState(deepLinkState.initialBuilderState);
-            setSelectedSourceType(deepLinkState.sourceType);
-            setShowCreateModal(true);
-            history.replace({ pathname: location.pathname, search: location.search });
-        }
-    }, [history, location.pathname, location.search, location.state, setShowCreateModal]);
 
     useEffect(() => {
         setFinalSources((prev) => prev.filter((source) => !removedUrns.includes(source.urn)));
@@ -368,124 +340,6 @@ export const IngestionSourceList = ({
         },
         [createExecutionRequestMutation, t],
     );
-
-    const onCreateOrUpdateIngestionSourceSuccess = () => {
-        setShowCreateModal(false);
-        setFocusSourceUrn(undefined);
-    };
-
-    const createOrUpdateIngestionSource = (
-        input: UpdateIngestionSourceInput,
-        resetState: () => void,
-        shouldRun?: boolean,
-        existingOwners?: Owner[],
-        owners?: Entity[],
-    ) => {
-        setIsModalWaiting(true);
-
-        if (focusSourceUrn) {
-            // Update
-            updateIngestionSource({ variables: { urn: focusSourceUrn as string, input } })
-                .then(() => {
-                    updateOwners(owners, existingOwners, focusSourceUrn);
-
-                    const updatedSource = {
-                        config: {
-                            ...input.config,
-                            version: null,
-                        },
-                        name: input.name,
-                        type: input.type,
-                        schedule: input.schedule || null,
-                        urn: focusSourceUrn,
-                        ownership: {
-                            owners: buildOwnerEntities(focusSourceUrn, owners, defaultOwnershipType) || [],
-                        },
-                    };
-                    updateListIngestionSourcesCache(client, updatedSource, queryInputs, false);
-
-                    analytics.event({
-                        type: EventType.UpdateIngestionSourceEvent,
-                        sourceType: input.type,
-                        sourceUrn: focusSourceUrn,
-                        interval: input.schedule?.interval,
-                        numOwners: owners?.length,
-                        outcome: shouldRun ? 'save_and_run' : 'save',
-                    });
-                    toast.success(t('source.updateSuccess'), { duration: 3 });
-                    if (shouldRun) executeIngestionSource(focusSourceUrn);
-                    else setSourcesToRefetch((prev) => new Set(prev).add(focusSourceUrn));
-
-                    onCreateOrUpdateIngestionSourceSuccess();
-                    resetState();
-                })
-                .catch((e) => {
-                    toast.destroy();
-                    toast.error(t('source.updateError', { error: e.message || '' }), { duration: 3 });
-                })
-                .finally(() => {
-                    setIsModalWaiting(false);
-                });
-        } else {
-            // Create
-            createIngestionSource({ variables: { input } })
-                .then((result) => {
-                    toast.loading(tf('loading'), { duration: 2 });
-                    const newUrn = result?.data?.createIngestionSource || PLACEHOLDER_URN;
-
-                    const newSource: IngestionSource = {
-                        urn: newUrn,
-                        name: input.name,
-                        type: input.type,
-                        config: { executorId: '', recipe: '', version: null, debugMode: null, extraArgs: null },
-                        schedule: {
-                            interval: input.schedule?.interval || '',
-                            timezone: input.schedule?.timezone || null,
-                        },
-                        platform: null,
-                        executions: null,
-                        source: input.source || null,
-                        ownership: {
-                            owners: buildOwnerEntities(newUrn, owners, defaultOwnershipType),
-                            lastModified: {
-                                time: 0,
-                            },
-                            __typename: 'Ownership' as const,
-                        },
-                        __typename: 'IngestionSource' as const,
-                    };
-
-                    addOwners(owners, newSource.urn);
-                    addToListIngestionSourcesCache(client, newSource, queryInputs);
-                    setFinalSources((currSources) => [newSource, ...currSources]);
-
-                    analytics.event({
-                        type: EventType.CreateIngestionSourceEvent,
-                        sourceType: input.type,
-                        sourceUrn: newSource.urn,
-                        interval: input.schedule?.interval,
-                        numOwners: owners?.length,
-                        outcome: shouldRun ? 'save_and_run' : 'save',
-                    });
-                    toast.success(t('source.createSuccess'), { duration: 3 });
-                    if (result.data?.createIngestionSource) {
-                        if (shouldRun) {
-                            executeIngestionSource(result.data.createIngestionSource);
-                        } else setSourcesToRefetch((prev) => new Set(prev).add(newSource.urn));
-                    }
-                    onCreateOrUpdateIngestionSourceSuccess();
-                    resetState();
-                })
-                .catch((e) => {
-                    console.error(e);
-                    toast.destroy();
-                    toast.error(t('source.createErrorInterpolated', { error: e.message || '' }), { duration: 3 });
-                })
-                .finally(() => {
-                    setIsModalWaiting(false);
-                });
-        }
-    };
 
     // Handle executing or refetching of a created or updated source via the separated page
     const [isCreatedOrUpdatedSourceHandled, setIsCreatedOrUpdatedSourceHandled] = useState<boolean>(false);
@@ -548,31 +402,14 @@ export const IngestionSourceList = ({
             });
     }, [client, page, pageSize, query, refetch, removeIngestionSourceMutation, removedUrns, sourceUrnToDelete, t]);
 
-    const onSubmit = (recipeBuilderState: SourceBuilderState, resetState: () => void, shouldRun?: boolean) => {
-        const existingOwners: Owner[] = focusSource?.ownership?.owners ?? [];
-
-        createOrUpdateIngestionSource(
-            getIngestionSourceMutationInput(recipeBuilderState, focusSource),
-            resetState,
-            shouldRun,
-            existingOwners,
-            recipeBuilderState.owners,
-        );
-    };
-
     const onEdit = useCallback(
         (urn: string) => {
-            if (showIngestionOnboardingRedesignV1) {
-                history.push(PageRoutes.INGESTION_UPDATE.replace(':urn', urn), {
-                    queryInputs, // The current queryInputs to update apollo cache
-                    backUrl: `${location.pathname}${location.search}`, // The url to come back on cancel or update
-                });
-            } else {
-                setShowCreateModal(true);
-                setFocusSourceUrn(urn);
-            }
+            history.push(PageRoutes.INGESTION_UPDATE.replace(':urn', urn), {
+                queryInputs,
+                backUrl: `${location.pathname}${location.search}`,
+            });
         },
-        [setShowCreateModal, showIngestionOnboardingRedesignV1, history, queryInputs, location],
+        [history, queryInputs, location],
     );
 
     const onView = useCallback((urn: string) => {
@@ -615,10 +452,8 @@ export const IngestionSourceList = ({
     }, []);
 
     const onCancel = () => {
-        setShowCreateModal(false);
         setIsViewingRecipe(false);
         setFocusSourceUrn(undefined);
-        setCreateModalInitialState(undefined);
     };
 
     const onChangeSort = useCallback(
@@ -630,15 +465,11 @@ export const IngestionSourceList = ({
 
     const handleSetFocusExecutionUrn = useCallback(
         (val) => {
-            if (showIngestionOnboardingRedesignV1) {
-                history.push(PageRoutes.INGESTION_RUN_DETAILS.replace(':urn', val), {
-                    fromUrl: tabUrlMap[TabType.Sources],
-                });
-            } else {
-                setFocusExecutionUrn(val);
-            }
+            history.push(PageRoutes.INGESTION_RUN_DETAILS.replace(':urn', val), {
+                fromUrl: `${location.pathname}${location.search}`,
+            });
         },
-        [history, showIngestionOnboardingRedesignV1],
+        [history, location.pathname, location.search],
     );
 
     return (
@@ -662,7 +493,7 @@ export const IngestionSourceList = ({
                                     { label: t('filters.cli'), value: '2' },
                                 ]}
                                 values={[sourceFilter.toString()]}
-                                onUpdate={(values) => setSourceFilterFromUrl(Number(values[0]))}
+                                onUpdate={(values) => onSourceFilterChange(Number(values[0]))}
                                 showClear={false}
                                 width="fit-content"
                                 size="sm"
@@ -670,9 +501,18 @@ export const IngestionSourceList = ({
                             />
                             <SourceTypeFilter
                                 values={sourceTypes}
-                                onUpdate={setSourceTypesFromUrl}
+                                onUpdate={onSourceTypesChange}
                                 hideSystemSources={hideSystemSources}
                             />
+                            {showLastRunControls && (
+                                <ResultStatusFilter
+                                    includePending
+                                    values={activeLastRunStatus ? [activeLastRunStatus] : undefined}
+                                    onUpdate={(values) =>
+                                        onLastRunStatusChange(values[0] === RESULT_STATUS_ALL_VALUE ? '' : values[0])
+                                    }
+                                />
+                            )}
                         </SearchContainer>
                         <FilterButtonsContainer>
                             <RefreshButton onClick={() => refetch()} id={INGESTION_REFRESH_SOURCES_ID} />
@@ -680,7 +520,7 @@ export const IngestionSourceList = ({
                     </StyledTabToolbar>
                 </HeaderContainer>
                 {!loading && data?.listIngestionSources?.total === 0 ? (
-                    <EmptySources sourceType={t('source.sourcesNoun')} isEmptySearchResult={!!query} />
+                    <EmptySources sourceType={t('source.sourcesNoun')} emptyReason={emptyReason} />
                 ) : (
                     <>
                         <TableContainer>
@@ -693,6 +533,7 @@ export const IngestionSourceList = ({
                                 onView={onView}
                                 onDelete={onDelete}
                                 onChangeSort={onChangeSort}
+                                showLastRunControls={showLastRunControls}
                                 isLoading={
                                     loading && (!data || data?.listIngestionSources?.ingestionSources?.length === 0)
                                 }
@@ -717,30 +558,7 @@ export const IngestionSourceList = ({
                     </>
                 )}
             </SourceContainer>
-            <IngestionSourceBuilderModal
-                initialState={
-                    focusSource
-                        ? mapSourceTypeAliases(removeExecutionsFromIngestionSource(focusSource))
-                        : createModalInitialState
-                }
-                open={showCreateModal}
-                onSubmit={onSubmit}
-                onCancel={onCancel}
-                sourceRefetch={() => {
-                    if (focusSource?.urn) {
-                        setSourcesToRefetch((prev) => new Set(prev).add(focusSource.urn));
-                    }
-                    return Promise.resolve();
-                }}
-                selectedSource={focusSource}
-                selectedSourceType={selectedSourceType}
-                setSelectedSourceType={setSelectedSourceType}
-                loading={isModalWaiting}
-            />
             {isViewingRecipe && <RecipeViewerModal recipe={focusSource?.config?.recipe} onCancel={onCancel} />}
-            {focusExecutionUrn && (
-                <ExecutionDetailsModal urn={focusExecutionUrn} open onClose={() => setFocusExecutionUrn(undefined)} />
-            )}
             <CancelExecutionConfirmation
                 isOpen={!!executionInfoToCancel}
                 onCancel={() => setExecutionInfoToCancel(undefined)}

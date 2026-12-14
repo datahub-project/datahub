@@ -1,5 +1,7 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
+
 import com.datahub.authorization.EntityFieldType;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
@@ -22,6 +24,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -50,14 +53,17 @@ public class PolicyFieldTypeValidator extends AspectPayloadValidator {
       @Nonnull RetrieverContext retrieverContext) {
 
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    // Field types are defined in code, so a newer version adding one doesn't bump the schema
+    // version; any stored value at the same criteria field counts.
+    final StoredAspectValues stored = StoredAspectValues.any(operationContext, retrieverContext);
 
     mcpItems.forEach(
         item -> {
           if (ChangeType.PATCH.equals(item.getChangeType()) && item instanceof MCPItem) {
-            validatePatchItem((MCPItem) item, exceptions);
+            validatePatchItem((MCPItem) item, exceptions, stored);
             return;
           }
-          validatePolicyInfo(item, item.getAspect(DataHubPolicyInfo.class), exceptions);
+          validatePolicyInfo(item, item.getAspect(DataHubPolicyInfo.class), exceptions, stored);
         });
 
     return exceptions.streamAllExceptions();
@@ -69,7 +75,8 @@ public class PolicyFieldTypeValidator extends AspectPayloadValidator {
    * and validate the field types it contains. Unparseable values are left to schema validation at
    * merge time.
    */
-  private void validatePatchItem(MCPItem item, ValidationExceptionCollection exceptions) {
+  private void validatePatchItem(
+      MCPItem item, ValidationExceptionCollection exceptions, StoredAspectValues stored) {
     PatchOperationUtils.addAndReplaceValues(item)
         .forEach(
             op ->
@@ -81,7 +88,8 @@ public class PolicyFieldTypeValidator extends AspectPayloadValidator {
                                 item,
                                 RecordUtils.toRecordTemplate(
                                     DataHubPolicyInfo.class, nested.toString()),
-                                exceptions);
+                                exceptions,
+                                stored);
                           } catch (RuntimeException e) {
                             // unparseable delta — schema validation rejects it at merge time
                           }
@@ -89,29 +97,41 @@ public class PolicyFieldTypeValidator extends AspectPayloadValidator {
   }
 
   private void validatePolicyInfo(
-      BatchItem item, DataHubPolicyInfo policyInfo, ValidationExceptionCollection exceptions) {
+      BatchItem item,
+      DataHubPolicyInfo policyInfo,
+      ValidationExceptionCollection exceptions,
+      StoredAspectValues stored) {
     if (policyInfo != null && policyInfo.hasResources()) {
       if (policyInfo.getResources().hasFilter()) {
-        validateFilter(item, policyInfo.getResources().getFilter(), exceptions);
+        validateFilter(
+            item, policyInfo.getResources().getFilter(), "/resources/filter", exceptions, stored);
       }
       if (policyInfo.getResources().hasPrivilegeConstraints()) {
-        validateFilter(item, policyInfo.getResources().getPrivilegeConstraints(), exceptions);
+        validateFilter(
+            item,
+            policyInfo.getResources().getPrivilegeConstraints(),
+            "/resources/privilegeConstraints",
+            exceptions,
+            stored);
       }
     }
   }
 
   private void validateFilter(
-      BatchItem item, PolicyMatchFilter filter, ValidationExceptionCollection exceptions) {
+      BatchItem item,
+      PolicyMatchFilter filter,
+      @Nonnull final String filterPath,
+      ValidationExceptionCollection exceptions,
+      StoredAspectValues stored) {
     if (filter != null && filter.hasCriteria()) {
       for (PolicyMatchCriterion criterion : filter.getCriteria()) {
         String field = criterion.getField();
-        if (!VALID_ENTITY_FIELD_TYPES.contains(field)) {
+        // A field type a newer version added (read after a rollback) that the policy already
+        // stores is kept on re-save; only newly added unknown field types are rejected.
+        if (!VALID_ENTITY_FIELD_TYPES.contains(field)
+            && !stored.contains(item, filterPath + "/criteria/*/field", field)) {
           exceptions.addException(
-              AspectValidationException.forItem(
-                  item,
-                  String.format(
-                      "Invalid field type '%s'. Must be one of: %s",
-                      field, String.join(", ", VALID_ENTITY_FIELD_TYPES))));
+              AspectValidationException.forItem(item, invalidFieldTypeMessage(field)));
         }
       }
     }
@@ -122,6 +142,61 @@ public class PolicyFieldTypeValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.empty();
+    // Index-addressed and append ops on a criteria array (e.g. /resources/filter/criteria/0 or
+    // /criteria/-) cannot be rebuilt as a partial policy at the request stage, so the patched
+    // policy is checked here. Only field types the stored policy did not already have at the same
+    // filter are reported: stored data must not block unrelated patches.
+    ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    changeMCPs.stream()
+        .filter(PatchOperationUtils::isAppliedPatch)
+        .forEach(
+            item -> {
+              DataHubPolicyInfo before = item.getPreviousAspect(DataHubPolicyInfo.class);
+              DataHubPolicyInfo after = item.getAspect(DataHubPolicyInfo.class);
+              reportIntroducedFieldTypes(
+                  item, filter(after, false), filter(before, false), exceptions);
+              reportIntroducedFieldTypes(
+                  item, filter(after, true), filter(before, true), exceptions);
+            });
+    return exceptions.streamAllExceptions();
+  }
+
+  @Nullable
+  private static PolicyMatchFilter filter(
+      @Nullable DataHubPolicyInfo policyInfo, boolean privilegeConstraints) {
+    if (policyInfo == null || !policyInfo.hasResources()) {
+      return null;
+    }
+    return privilegeConstraints
+        ? policyInfo.getResources().getPrivilegeConstraints()
+        : policyInfo.getResources().getFilter();
+  }
+
+  private static Set<String> criteriaFields(@Nullable PolicyMatchFilter filter) {
+    if (filter == null || !filter.hasCriteria()) {
+      return Set.of();
+    }
+    return filter.getCriteria().stream()
+        .map(PolicyMatchCriterion::getField)
+        .collect(Collectors.toSet());
+  }
+
+  private static void reportIntroducedFieldTypes(
+      ChangeMCP item,
+      @Nullable PolicyMatchFilter after,
+      @Nullable PolicyMatchFilter before,
+      ValidationExceptionCollection exceptions) {
+    // Stored unknown field types are kept only while unknown enums are tolerated, as at the request
+    // stage (StoredAspectValues.any).
+    Set<String> stored = handling().toleratesUnknownEnum() ? criteriaFields(before) : Set.of();
+    criteriaFields(after).stream()
+        .filter(field -> !VALID_ENTITY_FIELD_TYPES.contains(field) && !stored.contains(field))
+        .forEach(field -> exceptions.addException(item, invalidFieldTypeMessage(field)));
+  }
+
+  private static String invalidFieldTypeMessage(String field) {
+    return String.format(
+        "Invalid field type '%s'. Must be one of: %s",
+        field, String.join(", ", VALID_ENTITY_FIELD_TYPES));
   }
 }
