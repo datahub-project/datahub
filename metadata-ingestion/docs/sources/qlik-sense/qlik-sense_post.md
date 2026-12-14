@@ -296,6 +296,8 @@ An app is read again when:
 - its app container in DataHub is missing or does not carry the fingerprint of that read (stored as the container's `ingestionFingerprint` custom property, which is visible in the UI)
 - any entity that read produced is missing from DataHub or soft-deleted
 
+On Qlik Cloud, the Engine lists an app's sheets, stories and master items, but not the charts on its sheets. An edit to a chart that leaves its sheet's and its app's last modified times unchanged is picked up when the app is next reloaded or published, or when `skip_unchanged_apps` is off for a run.
+
 Entities of a skipped app stay in place and are not soft-deleted. Aspects that failed to write for an entity that exists are not detected. To read every app again, turn `skip_unchanged_apps` off for one run; `stateful_ingestion.ignore_old_state: true` also does that, but skips stale metadata removal for that run.
 
 Column-level lineage is resolved against the upstream schemas in DataHub at read time. After ingesting an upstream source for the first time, turn `skip_unchanged_apps` off for one run so every app is read again.

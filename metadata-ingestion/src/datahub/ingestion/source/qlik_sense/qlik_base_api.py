@@ -184,7 +184,8 @@ class QlikBaseAPI(ABC):
     def _app_change_inputs(self, app_id: str, listed: Dict) -> Optional[Dict]:
         """What the app's read depends on that is cheap to fetch without reading
         it, from its listing and lighter API calls. None when it can't be had,
-        after recording why in change_check_failures."""
+        after recording why in change_check_failures. It may raise instead:
+        _read_or_skip_app records the error and reads the app."""
 
     def _app_fingerprint(self, app_id: str, listed: Dict) -> Optional[str]:
         inputs = self._app_change_inputs(app_id, listed)
