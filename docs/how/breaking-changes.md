@@ -25,7 +25,7 @@ the one you are on and the one you are moving to, not just the target.
 
 **Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
 
-### Vertex AI: model, model group and training data links are only added ([#PR](https://github.com/datahub-project/datahub/pull/PR))
+### Vertex AI: model, model group and training data links are only added ([#22195](https://github.com/datahub-project/datahub/pull/22195))
 
 **Affected config:** Vertex AI recipes with `include_models: true` (the default).
 
