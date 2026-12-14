@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/dot-notation, no-param-reassign */
 import { AxisLeft } from '@visx/axis';
-import { ParentSize } from '@visx/responsive';
 import { scaleBand, scaleLinear } from '@visx/scale';
 import { Bar, BarStackHorizontal } from '@visx/shape';
 import { Grid, XYChart } from '@visx/xychart';
 import React from 'react';
 import { useTheme } from 'styled-components';
+
+import { ParentWidth } from '@components/components/ParentWidth/ParentWidth';
 
 import { Legend } from '@app/dataviz/Legend';
 import { ChartWrapper } from '@app/dataviz/components';
@@ -46,7 +47,7 @@ export const HorizontalFullBarChart = <Data extends object, DataKeys>({
 
     return (
         <ChartWrapper>
-            <ParentSize>
+            <ParentWidth>
                 {({ width: parentWidth }) => {
                     if (!parentWidth) return null;
 
@@ -143,7 +144,7 @@ export const HorizontalFullBarChart = <Data extends object, DataKeys>({
                         </>
                     );
                 }}
-            </ParentSize>
+            </ParentWidth>
         </ChartWrapper>
     );
 };

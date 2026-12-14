@@ -1,7 +1,7 @@
 /**
  * Tab model, URLs and URL matching for the Platform AI Settings page.
  */
-import type { ReactNode } from 'react';
+import type { JSX, ReactNode } from 'react';
 
 export const AI_SETTINGS_BASE_PATH = '/settings/ai';
 

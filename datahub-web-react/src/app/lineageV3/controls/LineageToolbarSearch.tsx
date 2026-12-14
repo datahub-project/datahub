@@ -114,7 +114,10 @@ function useAssignSearchedEntity(matchedNodes: string[]) {
     return searchIndex;
 }
 
-function useCaptureKeyboardSearch(inputRef: React.RefObject<SearchBarRef>, setIsFocused: (value: boolean) => void) {
+function useCaptureKeyboardSearch(
+    inputRef: React.RefObject<SearchBarRef | null>,
+    setIsFocused: (value: boolean) => void,
+) {
     const { isFocused } = useContext(LineageVisualizationContext);
 
     const handleKeyPress = useCallback(
