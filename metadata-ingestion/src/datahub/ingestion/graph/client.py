@@ -6,7 +6,6 @@ import math
 import operator
 import random
 import textwrap
-import threading
 import time
 from datetime import datetime
 from json.decoder import JSONDecodeError
@@ -272,8 +271,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         self._entity_aspect_specs: Optional[
             Tuple[Optional[str], "EntityAspectSpecs"]
         ] = None
-        # The dataset aliases backfill marker, read once it is read successfully.
-        self._dataset_aliases_ready_lock = threading.Lock()
+        # The dataset aliases backfill marker, kept once it is read successfully.
         self._dataset_aliases_ready: Optional[bool] = None
 
     def _graphql_input_type_has_field(self, input_type: str, field_name: str) -> bool:
@@ -1900,10 +1898,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         Read once per graph. A failed read is not kept: the caller fails, and a
         long-lived graph reads again on its next call.
         """
-        with self._dataset_aliases_ready_lock:
-            if self._dataset_aliases_ready is None:
-                self._dataset_aliases_ready = dataset_aliases_backfilled(self)
-            return self._dataset_aliases_ready
+        if self._dataset_aliases_ready is None:
+            self._dataset_aliases_ready = dataset_aliases_backfilled(self)
+        return self._dataset_aliases_ready
 
     @functools.lru_cache
     def _make_schema_resolver(

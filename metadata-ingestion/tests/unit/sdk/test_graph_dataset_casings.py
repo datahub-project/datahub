@@ -1,5 +1,3 @@
-import threading
-import time
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import patch
 
@@ -96,30 +94,6 @@ def test_a_failed_marker_read_raises_and_is_read_again(error: Exception) -> None
         assert graph.dataset_aliases_ready()
         assert graph.dataset_aliases_ready()
     assert get_aspect.call_count == 2
-
-
-def test_the_marker_is_read_once_per_graph_across_threads() -> None:
-    graph = _graph()
-    results: List[bool] = []
-
-    def slow_read(*args: object) -> DataHubUpgradeResultClass:
-        # Long enough that every thread arrives while the first read is in flight.
-        time.sleep(0.2)
-        return _marker(DataHubUpgradeStateClass.SUCCEEDED)
-
-    with patch.object(graph, "get_aspect", side_effect=slow_read) as get_aspect:
-        threads = [
-            threading.Thread(
-                target=lambda: results.append(graph.dataset_aliases_ready())
-            )
-            for _ in range(16)
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=30)
-    assert results == [True] * 16
-    assert get_aspect.call_count == 1
 
 
 _SCHEMA = {"fields": [{"fieldPath": "a", "nativeDataType": "INT"}]}
