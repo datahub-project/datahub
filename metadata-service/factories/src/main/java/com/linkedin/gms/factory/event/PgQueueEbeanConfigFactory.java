@@ -2,7 +2,6 @@ package com.linkedin.gms.factory.event;
 
 import static com.linkedin.gms.factory.common.LocalEbeanConfigFactory.getListenerToTrackCounts;
 
-import com.linkedin.gms.factory.common.CrossCloudIamUtils;
 import com.linkedin.gms.factory.common.EbeanPoolDefaults;
 import com.linkedin.gms.factory.common.JdbcConnectionContext;
 import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
@@ -145,14 +144,12 @@ public class PgQueueEbeanConfigFactory {
             gcpProject,
             instanceConnectionName);
 
-    CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
-        JdbcConnectionCustomizers.resolve(
-            context, JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
-
-    dataSourceConfig.setUsername(username);
-    dataSourceConfig.setPassword(crossCloudConfig.clearPassword ? "" : password);
-    dataSourceConfig.setUrl(crossCloudConfig.url);
-    dataSourceConfig.setDriver(crossCloudConfig.driver);
+    JdbcConnectionCustomizers.configureDataSource(
+        dataSourceConfig,
+        context,
+        username,
+        password,
+        JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
     dataSourceConfig.setMinConnections(minConnections);
     dataSourceConfig.setMaxConnections(maxConnections);
     dataSourceConfig.setMaxInactiveTimeSecs(maxInactiveTimeSecs);
@@ -161,10 +158,6 @@ public class PgQueueEbeanConfigFactory {
     dataSourceConfig.setWaitTimeoutMillis(waitTimeoutMillis);
     dataSourceConfig.setListener(getListenerToTrackCounts(metricUtils, "pgqueue"));
     EbeanPoolDefaults.applyDefaultTransactionIsolation(dataSourceConfig);
-
-    if (crossCloudConfig.customProperties != null) {
-      dataSourceConfig.setCustomProperties(crossCloudConfig.customProperties);
-    }
 
     return dataSourceConfig;
   }

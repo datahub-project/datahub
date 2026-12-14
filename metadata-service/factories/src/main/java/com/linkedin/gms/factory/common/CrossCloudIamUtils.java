@@ -162,7 +162,10 @@ public class CrossCloudIamUtils {
       String gcpProject,
       String instanceConnectionName) {
 
-    if (!"auto".equalsIgnoreCase(cloudProvider)) {
+    // Unset or blank means auto: a null provider would otherwise be returned as the detected cloud
+    if (cloudProvider != null
+        && !cloudProvider.isBlank()
+        && !"auto".equalsIgnoreCase(cloudProvider)) {
       return cloudProvider;
     }
 

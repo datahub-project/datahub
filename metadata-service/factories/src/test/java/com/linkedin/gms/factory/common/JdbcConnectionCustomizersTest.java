@@ -4,10 +4,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.gms.factory.aws.AwsClientFactory;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer.PoolRole;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.entity.PrimaryStorageResolverFactory;
 import com.linkedin.gms.factory.event.PgQueueEbeanConfigFactory;
@@ -380,6 +383,86 @@ public class JdbcConnectionCustomizersTest {
         System.setProperty("aws.webIdentityTokenFile", prevToken);
       }
     }
+  }
+
+  @Test
+  public void poolRole_ofReturnsOssConstantsAndOpensExtensionRoles() {
+    assertSame(PoolRole.of("PRIMARY"), PoolRole.PRIMARY);
+    assertSame(PoolRole.of("PG_CRON_ADMIN"), PoolRole.PG_CRON_ADMIN);
+
+    PoolRole extension = PoolRole.of("analytics_store");
+    assertEquals(extension, new PoolRole("analytics_store"));
+    assertNotEquals(extension, PoolRole.PRIMARY);
+    assertEquals(extension.toString(), "analytics_store");
+  }
+
+  @Test(expectedExceptions = IllegalArgumentException.class)
+  public void poolRole_rejectsBlankId() {
+    PoolRole.of(" ");
+  }
+
+  @Test
+  public void configureDataSource_extensionPoolIsClaimedAndPasswordCleared() {
+    PoolRole extensionRole = PoolRole.of("analytics_store");
+    JdbcConnectionCustomizer customizer =
+        new JdbcConnectionCustomizer() {
+          @Override
+          public Optional<CrossCloudIamUtils.CrossCloudConfig> configure(
+              @Nonnull JdbcConnectionContext context) {
+            if (!extensionRole.equals(context.poolRole())) {
+              return Optional.empty();
+            }
+            return Optional.of(
+                CrossCloudIamUtils.CrossCloudConfig.of(
+                    "com.example.Driver",
+                    context.originalUrl() + "?sslmode=require",
+                    Map.of("socketFactory", "com.example.SocketFactory"),
+                    true));
+          }
+        };
+    JdbcConnectionContext context =
+        JdbcConnectionContext.fromEbeanSettings(
+            extensionRole,
+            "jdbc:postgresql://db/analytics",
+            "org.postgresql.Driver",
+            false,
+            new MockEnvironment());
+
+    DataSourceConfig ds = new DataSourceConfig();
+    JdbcConnectionCustomizers.configureDataSource(
+        ds, context, "analytics", "static-pass", List.of(customizer));
+
+    assertEquals(ds.getUsername(), "analytics");
+    assertEquals(ds.getPassword(), "");
+    assertEquals(ds.getDriver(), "com.example.Driver");
+    assertEquals(ds.getUrl(), "jdbc:postgresql://db/analytics?sslmode=require");
+    assertEquals(ds.getCustomProperties().get("socketFactory"), "com.example.SocketFactory");
+  }
+
+  @Test
+  public void fromEbeanSettings_readsSharedIamSettings() {
+    MockEnvironment env =
+        new MockEnvironment()
+            .withProperty("ebean.postgresUseIamAuth", "true")
+            .withProperty("ebean.cloudProvider", "aws")
+            .withProperty("AWS_REGION", "us-east-1");
+
+    JdbcConnectionContext context =
+        JdbcConnectionContext.fromEbeanSettings(
+            PoolRole.of("analytics_store"), "jdbc:postgresql://db/a", null, true, env);
+
+    assertTrue(context.shouldUseIam());
+    assertEquals(context.cloudProvider(), "aws");
+    assertEquals(context.awsRegion(), "us-east-1");
+    assertTrue(context.urlInheritedFromPrimary());
+    assertSame(context.environment(), env);
+
+    JdbcConnectionContext defaults =
+        JdbcConnectionContext.fromEbeanSettings(
+            PoolRole.PRIMARY, "jdbc:postgresql://db/a", null, false, new MockEnvironment());
+    assertFalse(defaults.shouldUseIam());
+    assertEquals(defaults.cloudProvider(), "auto");
+    assertNull(defaults.awsRegion());
   }
 
   @SuppressWarnings("unchecked")

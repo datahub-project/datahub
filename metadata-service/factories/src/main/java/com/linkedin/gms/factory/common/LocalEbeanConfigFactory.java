@@ -159,14 +159,14 @@ public class LocalEbeanConfigFactory {
             instanceConnectionName);
 
     CrossCloudIamUtils.CrossCloudConfig crossCloudConfig =
-        JdbcConnectionCustomizers.resolve(
-            context, JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
-
-    dataSourceConfig.setUsername(ebeanDatasourceUsername);
-    dataSourceConfig.setPassword(crossCloudConfig.clearPassword ? "" : ebeanDatasourcePassword);
+        JdbcConnectionCustomizers.configureDataSource(
+            dataSourceConfig,
+            context,
+            ebeanDatasourceUsername,
+            ebeanDatasourcePassword,
+            JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
     dataSourceConfig.setUrl(
         JdbcUrlParser.applyPostgresMetadataSchema(crossCloudConfig.url, postgresMetadataSchema));
-    dataSourceConfig.setDriver(crossCloudConfig.driver);
     dataSourceConfig.setMinConnections(ebeanMinConnections);
     dataSourceConfig.setMaxConnections(ebeanMaxConnections);
     dataSourceConfig.setMaxInactiveTimeSecs(ebeanMaxInactiveTimeSecs);
@@ -176,11 +176,6 @@ public class LocalEbeanConfigFactory {
     dataSourceConfig.setAutoCommit(ebeanAutoCommit);
     dataSourceConfig.setListener(getListenerToTrackCounts(metricUtils, "main"));
     EbeanPoolDefaults.applyDefaultTransactionIsolation(dataSourceConfig);
-
-    // Set custom properties for IAM authentication
-    if (crossCloudConfig.customProperties != null) {
-      dataSourceConfig.setCustomProperties(crossCloudConfig.customProperties);
-    }
 
     return dataSourceConfig;
   }

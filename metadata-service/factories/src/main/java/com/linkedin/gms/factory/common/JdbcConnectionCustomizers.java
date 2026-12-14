@@ -2,6 +2,7 @@ package com.linkedin.gms.factory.common;
 
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.ReadPoolConfiguration;
+import io.ebean.datasource.DataSourceConfig;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -151,6 +152,30 @@ public final class JdbcConnectionCustomizers {
       customizer.postCustomize(mutable, context);
     }
     return mutable.toCrossCloudConfig();
+  }
+
+  /**
+   * Resolve the connection with {@link #resolve} and apply it to {@code target}: driver, URL,
+   * username, custom properties, and the password, which is left empty when the resolved config
+   * clears it. Pool sizing and listeners stay with the caller. Returns the resolved config so the
+   * caller can adjust the URL afterwards.
+   */
+  @Nonnull
+  public static CrossCloudIamUtils.CrossCloudConfig configureDataSource(
+      @Nonnull DataSourceConfig target,
+      @Nonnull JdbcConnectionContext context,
+      @Nullable String username,
+      @Nullable String password,
+      @Nonnull List<JdbcConnectionCustomizer> customizers) {
+    CrossCloudIamUtils.CrossCloudConfig resolved = resolve(context, customizers);
+    target.setUsername(username);
+    target.setPassword(resolved.clearPassword ? "" : password);
+    target.setUrl(resolved.url);
+    target.setDriver(resolved.driver);
+    if (resolved.customProperties != null) {
+      target.setCustomProperties(resolved.customProperties);
+    }
+    return resolved;
   }
 
   /**
