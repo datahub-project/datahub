@@ -119,9 +119,10 @@ public class LineageApiImpl implements LineageApi {
   /**
    * The batch counterpart of {@link #postRunEventRaw(String)}. Each event is checked and converted
    * on its own, so one unusable event does not reject the rest of the array — the point of a batch
-   * for a streaming producer — while the resulting proposals are still submitted as one batch. The
-   * batch is queued asynchronously and queuing is not atomic, so the per-event guarantee holds only
-   * up to validation: an event is queued whole or left out.
+   * for a streaming producer — while the resulting proposals are still submitted as one batch. An
+   * event rejected during proposal-stage validation is omitted before anything is published. The
+   * rest is submitted for asynchronous ingestion one proposal at a time with no rollback, so a
+   * failure while publishing can leave part of an event published.
    *
    * <p>Authorization is not per event: it is a property of the actor, so a batch touching anything
    * the caller may not write is refused whole, exactly as a single event would be. A caller who
@@ -184,8 +185,8 @@ public class LineageApiImpl implements LineageApi {
           converted.values().stream().flatMap(List::stream).collect(Collectors.toList()));
       AspectsBatch batch = buildPerEvent(opContext, converted, failures);
       if (batch != null) {
-        // With async=true the batch is queued for the MCE consumer, so "successful" means accepted
-        // for ingestion, as a 201 does on the single-event path.
+        // With async=true each proposal is published for the MCE consumer, so "successful" means
+        // accepted for ingestion, as a 201 does on the single-event path.
         _entityService.ingestProposal(opContext, batch, true);
       }
     }
@@ -203,11 +204,11 @@ public class LineageApiImpl implements LineageApi {
   }
 
   /**
-   * Builds the batch so that each event is queued whole or left out. A proposal the builder or a
-   * validator rejects fails only its own event rather than the request, and the rest of that
-   * event's proposals are left out too: acknowledging an event with part of its metadata silently
-   * missing would tell the producer it is stored. Events that lose a proposal are removed from
-   * {@code converted} and added to {@code failures}.
+   * Builds the batch so that an event rejected during validation is omitted whole. A proposal the
+   * builder or a validator rejects fails only its own event rather than the request, and the rest
+   * of that event's proposals are left out too: acknowledging an event with part of its metadata
+   * silently missing would tell the producer it is stored. Events that lose a proposal are removed
+   * from {@code converted} and added to {@code failures}.
    *
    * @return the batch to ingest, or null when no event survived
    */
@@ -540,8 +541,9 @@ public class LineageApiImpl implements LineageApi {
               + " aspects that failed validation; nothing was ingested");
     }
 
-    // Submitted as one batch rather than proposal by proposal. With async=true the batch is queued
-    // for the MCE consumer, so 201 means accepted for ingestion, not committed.
+    // One ingestProposal call. With async=true each proposal is published for the MCE consumer on
+    // its own, with no rollback: 201 means accepted for ingestion, not committed, and a failure
+    // partway can leave some proposals published.
     _entityService.ingestProposal(opContext, batch, true);
   }
 

@@ -50,7 +50,7 @@
     "/lineage/batch": {
       "post": {
         "summary": "Send a batch of OpenLineage events",
-        "description": "Accepts a JSON array of RunEvent, JobEvent or DatasetEvent objects, each classified the same way as on /lineage. Events are converted and validated individually so one bad event does not reject the rest, then queued for ingestion together. Queuing is not atomic: after a 500, resend the whole batch. The response reports per-event outcomes. The body is declared as a string for the same reason as on /lineage: the event types are distinguished by a schemaURL discriminator that this generator cannot express as a typed union.",
+        "description": "Accepts a JSON array of RunEvent, JobEvent or DatasetEvent objects, each classified the same way as on /lineage. Events are converted and validated individually so one bad event does not reject the rest, then submitted for asynchronous ingestion. Proposals are submitted separately with no rollback, so a 500 can leave part of the batch, including part of one event, submitted: resend the whole batch. The response reports per-event outcomes. The body is declared as a string for the same reason as on /lineage: the event types are distinguished by a schemaURL discriminator that this generator cannot express as a typed union.",
         "operationId": "postEventBatchRaw",
         "tags": [
           "OpenLineage"
@@ -110,7 +110,7 @@
         },
         "responses": {
           "200": {
-            "description": "Batch received - the body reports which events were accepted for ingestion. Writes are queued and applied asynchronously. An event that converts to no metadata or whose metadata fails validation is reported as failed, and none of its metadata is queued",
+            "description": "Batch received - the body reports which events were accepted for ingestion. Writes are queued and applied asynchronously. An event that converts to no metadata or whose metadata fails proposal-stage validation is reported as failed, and none of its metadata is submitted. Validation during ingestion is not reported here",
             "content": {
               "application/json": {
                 "schema": {

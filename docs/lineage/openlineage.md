@@ -62,7 +62,7 @@ POST GMS_SERVER_HOST:GMS_PORT/openapi/openlineage/api/v1/lineage/batch
 
 The body is a JSON array of the same three event types. Send the array itself, not the array
 encoded as a JSON string. Each event converts on its own, so one unusable event does not reject the
-rest. Everything that converts is then written in a single request to the storage layer. A request
+rest. Everything that converts is then submitted for asynchronous ingestion together. A request
 that is accepted answers `200` and reports what happened:
 
 ```json
@@ -83,21 +83,23 @@ that is accepted answers `200` and reports what happened:
 `partial_success` otherwise. `index` is the event's position in the array you sent. Use it to
 identify which event to fix.
 
-An event counts as `successful` when its metadata was accepted for ingestion. Writes are queued
-and applied asynchronously, so `successful` means queued, not yet stored. An event's aspects are
-validated together before anything is queued: an event is reported in `failed_events`, and none of
-its metadata is queued, when it:
+An event counts as `successful` when its metadata was submitted for ingestion. Writes are applied
+asynchronously, so `successful` means submitted, not yet stored. An event is checked before
+anything is submitted: it is reported in `failed_events`, and none of its metadata is submitted,
+when it:
 
 - is not a JSON object, or does not deserialize as an OpenLineage event
 - is missing a required field (`run.runId`, `job.namespace`, `job.name`, `dataset.namespace`,
   `dataset.name`)
 - cannot be converted, or converts to no metadata at all
-- produces an aspect that DataHub's validation rejects. The event's other aspects are left out too.
+- produces an aspect that DataHub rejects when the proposal is validated. The event's other
+  aspects are left out too. Validation that runs later, during ingestion, is not reported here.
 
 `retriable` is always `false`. Every failure reported here is about the event's own content, so
 the same bytes fail the same way. A failure a resend could fix is a server fault, and those return
-a `500` for the whole request. Queuing is not atomic, so after a `500` part of the batch may already
-be queued: resend the whole batch.
+a `500` for the whole request. Each proposal is submitted separately and there is no rollback, so a
+`500` can leave some proposals submitted, including only part of a single event: resend the whole
+batch.
 
 Some outcomes apply to the batch as a whole rather than per event:
 
