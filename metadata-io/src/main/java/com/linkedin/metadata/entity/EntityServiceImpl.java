@@ -81,6 +81,7 @@ import com.linkedin.metadata.entity.validation.AspectDeletionRequest;
 import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.SyncGraphInvalidationBatch;
 import com.linkedin.metadata.graph.cache.service.EntityGraphSyncInvalidationSupport;
@@ -228,6 +229,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
   private final boolean syncIngestStampingEnabled;
 
+  /** Version snapshots are on; once on, the flag is never turned off. */
+  private final boolean entitySnapshotting;
+
   /**
    * Compiled at startup. Disabled until {@link #setSemanticNoOpComparator} installs rules, so
    * unconfigured writes stay on {@code DataTemplateUtil.areEqual}.
@@ -258,6 +262,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     this.enableBrowseV2 = entityServiceConfiguration.isEnableBrowseV2();
     this.postCommitRetentionEnabled = entityServiceConfiguration.isPostCommitRetentionEnabled();
     this.syncIngestStampingEnabled = entityServiceConfiguration.isSyncIngestStamping();
+    this.entitySnapshotting = entityServiceConfiguration.isEntitySnapshotting();
     this.metricUtils = metricUtils;
     log.info("EntityService cdcModeChangeLog is {}", this.cdcModeChangeLog);
   }
@@ -2960,6 +2965,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return syncIngestStampingEnabled;
   }
 
+  @VisibleForTesting
+  boolean isEntitySnapshottingEnabled() {
+    return entitySnapshotting;
+  }
+
   /**
    * Stamps {@code emitModeMarker=sync} into each item's system metadata. The marker lands in the
    * DURABLY STORED aspect system metadata, not only the emitted MCL — intentionally: it leaves an
@@ -3504,6 +3514,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return opContext.withSpan(
         "alwaysProduceMCLAsync",
         () -> {
+          if (entitySnapshotting) {
+            VersionSnapshotMarkers.stampChangeLog(opContext, urn, metadataChangeLog);
+          }
           boolean preprocessed = preprocessEvent(opContext, metadataChangeLog);
           Future<?> future =
               producer.produceMetadataChangeLog(opContext, urn, aspectSpec, metadataChangeLog);

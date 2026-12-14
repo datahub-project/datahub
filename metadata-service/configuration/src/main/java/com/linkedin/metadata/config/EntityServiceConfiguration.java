@@ -20,6 +20,10 @@ public class EntityServiceConfiguration {
   // QoS of derived writes. Gated by DATAHUB_HONOR_SYNC_INGEST_FLAG.
   private boolean syncIngestStamping = false;
 
+  // featureFlags.entitySnapshotting: stamps the snapshot marker on replayed change logs. Once on,
+  // the flag must stay on while snapshots exist.
+  private boolean entitySnapshotting = false;
+
   /** Startup-bound aspect/path comparison. Stock rules live in application.yaml. */
   private SemanticNoOpConfiguration semanticNoOp = new SemanticNoOpConfiguration();
 }

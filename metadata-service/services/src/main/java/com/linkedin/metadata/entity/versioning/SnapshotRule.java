@@ -15,18 +15,22 @@ import javax.annotation.Nullable;
  * @param columnExcludedAspects schemaField aspects not copied to the column copies; null when the
  *     type's snapshots copy no columns
  * @param writableAspects aspects a non-system caller may still write to an existing snapshot
+ * @param includedRelationships relationships a snapshot keeps in the graph when they point at
+ *     another snapshot; VersionOf is always kept and is not listed
  */
 public record SnapshotRule(
     @Nonnull String urnKeyField,
     @Nonnull Set<String> excludedAspects,
     @Nullable Set<String> columnExcludedAspects,
-    @Nonnull Set<String> writableAspects) {
+    @Nonnull Set<String> writableAspects,
+    @Nonnull Set<String> includedRelationships) {
 
   public SnapshotRule {
     excludedAspects = Set.copyOf(excludedAspects);
     columnExcludedAspects =
         columnExcludedAspects == null ? null : Set.copyOf(columnExcludedAspects);
     writableAspects = Set.copyOf(writableAspects);
+    includedRelationships = Set.copyOf(includedRelationships);
   }
 
   /** Always writable on a snapshot, so it can be soft-deleted, whatever the policy says. */

@@ -15,8 +15,11 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchIndicesService;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.graph.EdgeDiff;
 import com.linkedin.metadata.graph.GraphIndexUtils;
 import com.linkedin.metadata.graph.GraphService;
@@ -43,6 +46,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
@@ -65,6 +69,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
 
   private final GraphService graphService;
 
+  @Nonnull private final VersionSnapshotRules snapshotRules;
+
   /** See {@link #registryDestinationTypes}. */
   private volatile RegistryDestinationTypes registryDestinationTypes;
 
@@ -86,18 +92,24 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           ChangeType.PATCH);
 
   public UpdateGraphIndicesService(GraphService graphService) {
-    this(graphService, true, true, Collections.emptyList());
+    this(graphService, true, true, Collections.emptyList(), entityType -> Optional.empty());
   }
 
+  /**
+   * @param snapshotRules the version snapshot policy, read for the relationships a snapshot keeps
+   *     to other snapshots
+   */
   public UpdateGraphIndicesService(
       GraphService graphService,
       boolean graphDiffMode,
       boolean graphStatusEnabled,
-      List<String> fineGrainedLineageNotAllowedForPlatforms) {
+      List<String> fineGrainedLineageNotAllowedForPlatforms,
+      @Nonnull VersionSnapshotRules snapshotRules) {
     this.graphService = graphService;
     this.graphDiffMode = graphDiffMode;
     this.graphStatusEnabled = graphStatusEnabled;
     this.fineGrainedLineageNotAllowedForPlatforms = fineGrainedLineageNotAllowedForPlatforms;
+    this.snapshotRules = snapshotRules;
   }
 
   @Override
@@ -224,6 +236,13 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       }
     }
 
+    // Version snapshots are inert: their references stay in their aspects as data. The only edges
+    // they draw are VersionOf (version-set membership) and edges to other snapshots whose
+    // relationship their policy lists.
+    final boolean snapshotEvent =
+        VersionSnapshotMarker.isSnapshotEvent(
+            urn, event.getSystemMetadata(), event.getPreviousSystemMetadata());
+
     // For all aspects, attempt to update Graph
     SystemMetadata systemMetadata = event.getSystemMetadata();
     if (graphDiffMode
@@ -238,7 +257,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           graphPrevious,
           graphAspect,
           event.getMetadataChangeLog(),
-          leaveUnknownDestinations);
+          leaveUnknownDestinations,
+          snapshotEvent);
     } else {
       updateGraphService(
           opContext,
@@ -246,7 +266,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           aspectSpec,
           graphAspect,
           event.getMetadataChangeLog(),
-          leaveUnknownDestinations);
+          leaveUnknownDestinations,
+          snapshotEvent);
     }
   }
 
@@ -283,9 +304,18 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
         previousAspect != null ? previousAspect : event.getRecordTemplate();
     Boolean isDeletingKey = event.getAspectName().equals(entitySpec.getKeyAspectName());
 
+    final boolean snapshotEvent =
+        VersionSnapshotMarker.isSnapshotEvent(
+            urn, event.getSystemMetadata(), event.getPreviousSystemMetadata());
     if (!aspectSpec.isTimeseries()) {
       deleteGraphData(
-          opContext, urn, aspectSpec, aspect, isDeletingKey, event.getMetadataChangeLog());
+          opContext,
+          urn,
+          aspectSpec,
+          aspect,
+          isDeletingKey,
+          event.getMetadataChangeLog(),
+          snapshotEvent);
     }
   }
 
@@ -294,6 +324,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
    *
    * @param leaveUnknownDestinations when true, edges to entity types this version doesn't know are
    *     neither removed nor added
+   * @param snapshotEvent when true, only the edges a version snapshot may draw are added
    */
   private void updateGraphService(
       @Nonnull final OperationContext opContext,
@@ -301,7 +332,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       @Nonnull final AspectSpec aspectSpec,
       @Nonnull final RecordTemplate aspect,
       @Nonnull final MetadataChangeLog event,
-      final boolean leaveUnknownDestinations) {
+      final boolean leaveUnknownDestinations,
+      final boolean snapshotEvent) {
     final EntityRegistry registry = opContext.getEntityRegistry();
     Pair<List<Edge>, HashMap<Urn, Set<String>>> edgeAndRelationTypes =
         GraphIndexUtils.getEdgesAndRelationshipTypesFromAspect(
@@ -324,14 +356,18 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
 
     log.debug("Here's the relationship types found {}", urnToRelationshipTypesBeingAdded);
     if (!urnToRelationshipTypesBeingAdded.isEmpty()) {
-      for (Map.Entry<Urn, Set<String>> entry : urnToRelationshipTypesBeingAdded.entrySet()) {
+      for (Urn source : removalSources(urn, urnToRelationshipTypesBeingAdded, snapshotEvent)) {
         graphService.removeEdgesFromNode(
             opContext,
-            entry.getKey(),
-            entry.getValue(),
+            source,
+            urnToRelationshipTypesBeingAdded.get(source),
             newRelationshipFilter(destinationFilter, RelationshipDirection.OUTGOING));
       }
-      edgesToAdd.forEach(edge -> graphService.addEdge(opContext, edge));
+      final List<Edge> edgesToDraw =
+          snapshotEvent
+              ? VersionSnapshotMarkers.snapshotEdges(opContext, snapshotRules, urn, edgesToAdd)
+              : edgesToAdd;
+      edgesToDraw.forEach(edge -> graphService.addEdge(opContext, edge));
     }
   }
 
@@ -342,7 +378,8 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       @Nullable final RecordTemplate oldAspect,
       @Nonnull final RecordTemplate newAspect,
       @Nonnull final MetadataChangeLog event,
-      final boolean leaveUnknownDestinations) {
+      final boolean leaveUnknownDestinations,
+      final boolean snapshotEvent) {
     final EntityRegistry registry = opContext.getEntityRegistry();
     EdgeDiff edgeDiff =
         GraphIndexUtils.computeAspectEdgeDiff(
@@ -353,6 +390,9 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
             event,
             fineGrainedLineageNotAllowedForPlatforms,
             registry);
+    if (snapshotEvent) {
+      edgeDiff = VersionSnapshotMarkers.snapshotEdgeDiff(opContext, snapshotRules, urn, edgeDiff);
+    }
 
     // Edges to add
     final List<Edge> additiveDifference =
@@ -523,13 +563,28 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     return aspect != null && handling().aspectReferencesUnknownEntityType(aspect, registry);
   }
 
+  /**
+   * The sources whose edges an event may clear by relationship type. A snapshot event clears only
+   * its own and its column copies' edges ({@link VersionSnapshotMarkers#snapshotRemovalSources}).
+   */
+  @Nonnull
+  private static Set<Urn> removalSources(
+      @Nonnull Urn urn,
+      @Nonnull Map<Urn, Set<String>> relationshipTypesBySource,
+      boolean snapshotEvent) {
+    return snapshotEvent
+        ? VersionSnapshotMarkers.snapshotRemovalSources(urn, relationshipTypesBySource.keySet())
+        : relationshipTypesBySource.keySet();
+  }
+
   private void deleteGraphData(
       @Nonnull final OperationContext opContext,
       @Nonnull final Urn urn,
       @Nonnull final AspectSpec aspectSpec,
       @Nullable final RecordTemplate aspect,
       @Nonnull final Boolean isKeyAspect,
-      @Nonnull final MetadataChangeLog event) {
+      @Nonnull final MetadataChangeLog event,
+      final boolean snapshotEvent) {
     if (isKeyAspect) {
       graphService.removeNode(opContext, urn);
       return;
@@ -549,11 +604,11 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
       final HashMap<Urn, Set<String>> urnToRelationshipTypesBeingRemoved =
           edgeAndRelationTypes.getSecond();
       if (!urnToRelationshipTypesBeingRemoved.isEmpty()) {
-        for (Map.Entry<Urn, Set<String>> entry : urnToRelationshipTypesBeingRemoved.entrySet()) {
+        for (Urn source : removalSources(urn, urnToRelationshipTypesBeingRemoved, snapshotEvent)) {
           graphService.removeEdgesFromNode(
               opContext,
-              entry.getKey(),
-              entry.getValue(),
+              source,
+              urnToRelationshipTypesBeingRemoved.get(source),
               createRelationshipFilter(
                   new Filter().setOr(new ConjunctiveCriterionArray()),
                   RelationshipDirection.OUTGOING));

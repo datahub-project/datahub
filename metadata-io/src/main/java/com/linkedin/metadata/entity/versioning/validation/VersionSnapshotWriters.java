@@ -67,10 +67,9 @@ public final class VersionSnapshotWriters {
   /**
    * True for a system-update (model migration) rewrite of a snapshot row: the operation is the
    * system actor, the item's system metadata carries {@code appSource=systemUpdate}, and the
-   * snapshot's stored KEY row is marked. Used in two places: the write validator admits such a
-   * write, and the marker mutator copies the key row's marker onto the row (see {@link
-   * VersionSnapshotMarker#copyFrom}). Note this takes the context as well as the item (system actor
-   * is a property of the operation, not of the item).
+   * snapshot's stored KEY row is marked. The write validator admits such a write; the marker
+   * mutator then copies the key row's marker onto the row. Note this takes the context as well as
+   * the item (system actor is a property of the operation, not of the item).
    *
    * @param keyRowSystemMetadata system metadata of the stored key row of the item's URN, or null
    */

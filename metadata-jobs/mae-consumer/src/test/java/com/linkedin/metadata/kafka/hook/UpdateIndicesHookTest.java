@@ -72,6 +72,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Value;
@@ -282,7 +283,12 @@ public class UpdateIndicesHookTest {
 
     updateIndicesService =
         new UpdateIndicesService(
-            new UpdateGraphIndicesService(mockGraphService, false, true, Collections.emptyList()),
+            new UpdateGraphIndicesService(
+                mockGraphService,
+                false,
+                true,
+                Collections.emptyList(),
+                entityType -> Optional.empty()),
             mockEntitySearchService,
             mockSystemMetadataService,
             java.util.Collections.singletonList(testV2Strategy),
