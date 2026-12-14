@@ -1,5 +1,5 @@
 import uuid
-from typing import Dict, Optional, Protocol, Type
+from typing import Dict, List, Optional, Protocol, Type
 
 from datahub.emitter.mce_builder import Aspect
 from datahub.metadata.schema_classes import (
@@ -27,6 +27,10 @@ class DataHubGraphProtocol(Protocol):
         version: int = 0,
     ) -> Optional[Aspect]: ...
 
+    def get_entity_raw(
+        self, entity_urn: str, aspects: Optional[List[str]] = None
+    ) -> Dict: ...
+
 
 class EntityVersioningAPI(DataHubGraphProtocol):
     LINK_VERSION_MUTATION = """
@@ -44,6 +48,31 @@ class EntityVersioningAPI(DataHubGraphProtocol):
             }
         }
     """
+
+    def is_version_set_head_with_snapshots(self, urn: str) -> bool:
+        """True when urn is the live entity (HEAD) of a version set that has snapshots.
+
+        The server refuses to hard delete such an entity; deleting the version set
+        removes it together with its snapshots.
+        """
+        version_properties = self.get_aspect(urn, VersionPropertiesClass)
+        if version_properties is None:
+            return False
+        # Read raw: `head` is newer than the generated class in older SDKs.
+        version_set = self.get_entity_raw(
+            version_properties.versionSet,
+            aspects=[VersionSetPropertiesClass.ASPECT_NAME],
+        )
+        set_properties = (
+            version_set.get("aspects", {})
+            .get(VersionSetPropertiesClass.ASPECT_NAME, {})
+            .get("value", {})
+        )
+        head = set_properties.get("head")
+        latest = set_properties.get("latest")
+        # With no snapshot left, the server points `latest` back at HEAD.
+        has_snapshots = latest is not None and latest != head
+        return urn == head and has_snapshots
 
     def link_asset_to_version_set(
         self,

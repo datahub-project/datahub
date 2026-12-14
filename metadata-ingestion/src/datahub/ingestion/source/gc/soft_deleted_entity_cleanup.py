@@ -16,6 +16,7 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.filters import RemovedStatusFilter, SearchFilterRule
+from datahub.metadata.schema_classes import VersionPropertiesClass
 from datahub.metadata.urns import ContainerUrn
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.stats_collections import TopKDict
@@ -151,6 +152,7 @@ class SoftDeletedEntitiesReport(SourceReport):
     num_soft_deleted_entity_found: int = 0
     num_soft_deleted_entity_invalid_urn: int = 0
     num_soft_deleted_containers_retained_with_children: int = 0
+    num_soft_deleted_retained_as_version_set_head: int = 0
 
 
 class SoftDeletedEntitiesCleanup:
@@ -307,6 +309,17 @@ class SoftDeletedEntitiesCleanup:
                 log=False,
             )
 
+    def _report_version_set_head_retained(self, urn: Urn) -> None:
+        with self._report_lock:
+            self.report.num_soft_deleted_retained_as_version_set_head += 1
+            self.report.info(
+                title="Soft-deleted entity is the live entity of a version set",
+                message="Not hard-deleting soft-deleted entities whose version set still "
+                "has snapshots; the server refuses it. Delete the version set instead.",
+                context=urn.urn(),
+                log=False,
+            )
+
     def delete_soft_deleted_entity(self, urn: Urn) -> None:
         assert self.ctx.graph
 
@@ -315,7 +328,10 @@ class SoftDeletedEntitiesCleanup:
             - self.config.retention_days * 24 * 60 * 60
         )
 
-        aspect = self.ctx.graph.get_entity_raw(entity_urn=urn.urn(), aspects=["status"])
+        aspect = self.ctx.graph.get_entity_raw(
+            entity_urn=urn.urn(),
+            aspects=["status", VersionPropertiesClass.ASPECT_NAME],
+        )
         if "status" in aspect["aspects"]:
             if aspect["aspects"]["status"]["value"]["removed"] and aspect["aspects"][
                 "status"
@@ -342,6 +358,15 @@ class SoftDeletedEntitiesCleanup:
                     if has_children:
                         self._report_container_retained(urn)
                         return
+                is_version_set_member = (
+                    VersionPropertiesClass.ASPECT_NAME in aspect["aspects"]
+                )
+                if (
+                    is_version_set_member
+                    and self.graph.is_version_set_head_with_snapshots(urn.urn())
+                ):
+                    self._report_version_set_head_retained(urn)
+                    return
                 logger.debug(f"Hard deleting {urn}")
                 self.delete_entity(urn)
             else:

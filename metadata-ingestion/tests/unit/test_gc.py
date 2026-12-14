@@ -333,6 +333,43 @@ class TestSoftDeletedEntitiesCleanup2(unittest.TestCase):
             self.report.num_soft_deleted_retained_due_to_age_by_type.get("dataset")
         )
 
+    def _expired_soft_deleted_entity(self, *, in_version_set: bool) -> dict:
+        expired = int(
+            (
+                datetime.now(timezone.utc)
+                - timedelta(days=self.config.retention_days + 1)
+            ).timestamp()
+            * 1000
+        )
+        aspects: Dict[str, dict] = {
+            "status": {"value": {"removed": True}, "created": {"time": expired}}
+        }
+        if in_version_set:
+            aspects["versionProperties"] = {"value": {}}
+        return {"aspects": aspects}
+
+    def test_delete_soft_deleted_entity_retains_version_set_head_with_snapshots(self):
+        # The server refuses to hard delete it; the version set must be deleted instead.
+        self.mock_graph.get_entity_raw.return_value = self._expired_soft_deleted_entity(
+            in_version_set=True
+        )
+        self.mock_graph.is_version_set_head_with_snapshots.return_value = True
+
+        self.cleanup.delete_soft_deleted_entity(self.sample_urn)
+
+        self.mock_graph.delete_entity.assert_not_called()
+        self.assertEqual(self.report.num_soft_deleted_retained_as_version_set_head, 1)
+
+    def test_delete_soft_deleted_entity_outside_version_set_skips_head_check(self):
+        self.mock_graph.get_entity_raw.return_value = self._expired_soft_deleted_entity(
+            in_version_set=False
+        )
+
+        self.cleanup.delete_soft_deleted_entity(self.sample_urn)
+
+        self.mock_graph.is_version_set_head_with_snapshots.assert_not_called()
+        self.mock_graph.delete_entity.assert_called_once()
+
     def test_delete_soft_deleted_entity_too_recent(self):
         """Test that entities are not deleted when they are too recent."""
         # Calculate a timestamp newer than retention days

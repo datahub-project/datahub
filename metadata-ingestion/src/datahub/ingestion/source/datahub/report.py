@@ -27,3 +27,5 @@ class DataHubSourceReport(StatefulIngestionReport):
 
     num_timeseries_deletions_dropped: int = 0
     num_timeseries_soft_deleted_aspects_dropped: int = 0
+
+    num_version_snapshot_aspects_dropped: int = 0
