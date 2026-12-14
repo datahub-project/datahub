@@ -96,7 +96,7 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
         paths: Dict[str, List[BrowsePathEntryClass]] = {}
 
         emitted_urns: Set[str] = set()
-        skipped_urns: Set[str] = set()
+        skips = _NonPrimarySkips(self.report)
         containers_used_as_parent: Set[str] = set()
         for urn, batch in _batch_workunits_by_urn(stream):
             # Do not generate browse path v2 for entities that do not support it
@@ -109,6 +109,8 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
 
             for wu in batch:
                 if not wu.is_primary_source:
+                    if wu.get_aspect_of_type(BrowsePathsV2Class) is not None:
+                        skips.got_non_primary_path(urn)
                     yield wu
                     continue
 
@@ -161,6 +163,7 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
             elif browse_path_v2 is not None:
                 self.report.num_browse_path_v2_emitted += 1
                 emitted_urns.add(urn)
+                skips.got_path(urn)
                 if not self.dry_run:
                     yield MetadataChangeProposalWrapper(
                         entityUrn=urn,
@@ -178,6 +181,7 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
             elif path is not None:
                 self.report.num_container_or_legacy_emitted += 1
                 emitted_urns.add(urn)
+                skips.got_path(urn)
                 if not self.dry_run:
                     yield MetadataChangeProposalWrapper(
                         entityUrn=urn,
@@ -199,12 +203,9 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
                     # (a non-primary workunit) must not give it a fallback path built
                     # from its own platform and platform_instance. A source that owns
                     # such an entity but emits it as non-primary must write its own
-                    # BrowsePathsV2. Count only urns left with no path, once each.
-                    if urn not in skipped_urns and not any(
-                        wu.get_aspect_of_type(BrowsePathsV2Class) for wu in batch
-                    ):
-                        skipped_urns.add(urn)
-                        self.report.num_fallback_skipped_non_primary += 1
+                    # BrowsePathsV2. A later batch for the same urn can still give
+                    # it a path, which takes it back out of the count.
+                    skips.skipped(urn)
                     continue
                 # Emit a browse path for:
                 # - Root containers (no Container aspect, need empty path)
@@ -221,6 +222,7 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
                 # DataJob are safe because they never have Container aspects.
                 self.report.num_fallback_emitted += 1
                 emitted_urns.add(urn)
+                skips.got_path(urn)
                 if not self.dry_run:
                     yield MetadataChangeProposalWrapper(
                         entityUrn=urn,
@@ -240,6 +242,36 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
                 "num_out_of_order": self.report.num_out_of_order,
             }
             telemetry.telemetry_instance.ping("incorrect_browse_path_v2", properties)
+
+
+class _NonPrimarySkips:
+    """Counts urns given no fallback path because only non-primary workunits
+    referenced them, minus those that got a path from a later batch.
+
+    The count is kept up to date as the stream is read, not settled at the
+    end, because preview mode and failed runs stop reading the stream early.
+    """
+
+    def __init__(self, report: AutoBrowsePathV2ProcessorReport) -> None:
+        self.report = report
+        self.skipped_urns: Set[str] = set()
+        # A non-primary BrowsePathsV2 is passed through as is, so it never
+        # reaches emitted_urns.
+        self.non_primary_path_urns: Set[str] = set()
+
+    def skipped(self, urn: str) -> None:
+        if urn not in self.skipped_urns and urn not in self.non_primary_path_urns:
+            self.skipped_urns.add(urn)
+            self.report.num_fallback_skipped_non_primary += 1
+
+    def got_non_primary_path(self, urn: str) -> None:
+        self.non_primary_path_urns.add(urn)
+        self.got_path(urn)
+
+    def got_path(self, urn: str) -> None:
+        if urn in self.skipped_urns:
+            self.skipped_urns.remove(urn)
+            self.report.num_fallback_skipped_non_primary -= 1
 
 
 def _batch_workunits_by_urn(

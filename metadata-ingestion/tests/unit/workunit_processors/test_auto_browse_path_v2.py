@@ -2,6 +2,8 @@ from itertools import zip_longest
 from typing import Any, Dict, Iterable, List, Optional
 from unittest import mock
 
+import pytest
+
 import datahub.metadata.schema_classes as models
 from datahub.configuration.source_common import (
     EnvConfigMixin,
@@ -580,6 +582,87 @@ def test_auto_browse_path_v2_non_primary_with_own_path_not_counted_as_skipped(
 
     assert new_wus == workunits
     assert processor.report.num_fallback_skipped_non_primary == 0
+
+
+@pytest.mark.parametrize("path_first", [True, False])
+@mock.patch(
+    "datahub.ingestion.workunit_processors.auto_browse_path_v2.telemetry.telemetry_instance.ping"
+)
+def test_auto_browse_path_v2_non_primary_path_in_another_batch_not_counted_as_skipped(
+    telemetry_ping_mock, path_first
+):
+    # The urn's batches are split by another urn, so the path and the
+    # path-less reference reach the processor as separate batches.
+    urn = make_container_urn("region")
+    with_path = MetadataChangeProposalWrapper(
+        entityUrn=urn, aspect=BrowsePathsV2Class(path=[])
+    ).as_workunit(is_primary_source=False)
+    without_path = MetadataChangeProposalWrapper(
+        entityUrn=urn, aspect=models.StatusClass(removed=False)
+    ).as_workunit(is_primary_source=False)
+    other = MetadataChangeProposalWrapper(
+        entityUrn=make_container_urn("other"),
+        aspect=BrowsePathsV2Class(path=[]),
+    ).as_workunit()
+    first, last = (with_path, without_path) if path_first else (without_path, with_path)
+
+    processor = _make_processor(platform="sqs")
+    list(processor.process([first, other, last]))
+
+    assert processor.report.num_fallback_skipped_non_primary == 0
+
+
+@mock.patch(
+    "datahub.ingestion.workunit_processors.auto_browse_path_v2.telemetry.telemetry_instance.ping"
+)
+def test_auto_browse_path_v2_later_primary_fallback_not_counted_as_skipped(
+    telemetry_ping_mock,
+):
+    urn = make_container_urn("region")
+    reference = MetadataChangeProposalWrapper(
+        entityUrn=urn, aspect=models.StatusClass(removed=False)
+    ).as_workunit(is_primary_source=False)
+    other = MetadataChangeProposalWrapper(
+        entityUrn=make_container_urn("other"),
+        aspect=BrowsePathsV2Class(path=[]),
+    ).as_workunit()
+    owner = MetadataChangeProposalWrapper(
+        entityUrn=urn, aspect=models.StatusClass(removed=False)
+    ).as_workunit()
+
+    processor = _make_processor(platform="sqs")
+    region_paths = [
+        wu
+        for wu in processor.process([reference, other, owner])
+        if wu.get_urn() == urn and wu.get_aspect_of_type(BrowsePathsV2Class)
+    ]
+
+    assert len(region_paths) == 1
+    assert processor.report.num_fallback_skipped_non_primary == 0
+
+
+@mock.patch(
+    "datahub.ingestion.workunit_processors.auto_browse_path_v2.telemetry.telemetry_instance.ping"
+)
+def test_auto_browse_path_v2_skip_counted_when_stream_is_cut_short(
+    telemetry_ping_mock,
+):
+    # Preview mode stops reading the stream after a set number of workunits.
+    reference = MetadataChangeProposalWrapper(
+        entityUrn=make_container_urn("region"),
+        aspect=models.StatusClass(removed=False),
+    ).as_workunit(is_primary_source=False)
+    other = MetadataChangeProposalWrapper(
+        entityUrn=make_container_urn("other"),
+        aspect=BrowsePathsV2Class(path=[]),
+    ).as_workunit()
+
+    processor = _make_processor(platform="sqs")
+    stream = iter(processor.process([reference, other]))
+    next(stream)
+    next(stream)
+
+    assert processor.report.num_fallback_skipped_non_primary == 1
 
 
 @mock.patch(
