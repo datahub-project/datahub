@@ -1091,7 +1091,7 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
-  public void testUnreadableSnapshotPolicyKeepsOnlyVersionOfAndStillIndexes() {
+  public void testUnreadableSnapshotPolicyKeepsOnlyVersionOf() {
     VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
     try {
       serviceWithRules(unreadableRules("dataProduct"))
@@ -1109,7 +1109,7 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
-  public void testUnreadableSnapshotPolicyLeavesExistingEdgesOnAForceIndex() {
+  public void testUnreadableSnapshotPolicyClearsTheSnapshotsEdgesOnAForceIndex() {
     MetadataChangeLog event =
         snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
             .setAspect(GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT)));
@@ -1117,24 +1117,30 @@ public class UpdateGraphIndicesServiceTest {
 
     serviceWithRules(unreadableRules("dataProduct")).handleChangeEvent(TEST_OP_CONTEXT, event);
 
-    verify(mockWriteDAO, never()).deleteByQuery(any(OperationContext.class), any());
+    verify(mockWriteDAO, times(1)).deleteByQuery(any(OperationContext.class), any());
+    verify(mockWriteDAO, never())
+        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
   }
 
   @Test
-  public void testUnreadableSnapshotPolicyLeavesExistingEdgesOnAnUpdate() {
-    serviceWithRules(unreadableRules("dataProduct"))
-        .handleChangeEvent(
-            TEST_OP_CONTEXT,
-            snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
-                .setPreviousAspectValue(
-                    GenericRecordUtils.serializeAspect(
-                        dataProductWithAssets(LIVE_DATASET, DATASET_SNAPSHOT)))
-                .setAspect(
-                    GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT))));
+  public void testUnreadableSnapshotPolicyRemovesAnIncludedEdgeOnAnUpdate() {
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      serviceWithRules(unreadableRules("dataProduct"))
+          .handleChangeEvent(
+              TEST_OP_CONTEXT,
+              snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+                  .setPreviousAspectValue(
+                      GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT)))
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT))));
 
-    verify(mockWriteDAO, never()).deleteDocument(any(OperationContext.class), any(String.class));
-    verify(mockWriteDAO, never())
-        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+      verify(mockWriteDAO, times(1)).deleteDocument(any(OperationContext.class), any(String.class));
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
   }
 
   private static VersionSnapshotRules unreadableRules(String entityType) {

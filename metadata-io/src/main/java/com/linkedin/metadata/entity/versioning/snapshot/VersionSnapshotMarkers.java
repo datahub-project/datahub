@@ -11,6 +11,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.versioning.SnapshotRule;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.graph.EdgeDiff;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -27,6 +29,7 @@ import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Shared lookup: "is this URN a version snapshot (or a snapshot's column copy), and whose HEAD is
@@ -56,8 +59,10 @@ import javax.annotation.Nullable;
  * </ol>
  *
  * <p>Failure mode: a URN that cannot be read is reported as not a snapshot (callers that need the
- * strict answer for writes must also rely on the write validator).
+ * strict answer for writes must also rely on the write validator). A snapshot whose policy can't be
+ * read draws only its VersionOf edges ({@link #snapshotEdges}).
  */
+@Slf4j
 public final class VersionSnapshotMarkers {
 
   /** Upper bound of the positive cache. */
@@ -206,17 +211,20 @@ public final class VersionSnapshotMarkers {
    * read per entity type.
    *
    * @param ctx context whose aspect retriever reads the destinations' key rows
+   * @param rules the snapshot policy, read for the relationships the snapshot's type keeps
+   * @param snapshotUrn the snapshot the event is on
    * @param edges the edges the event's aspect declares
-   * @param includedRelationships relationships the snapshot's type keeps to other snapshots
    */
   @Nonnull
   public static List<Edge> snapshotEdges(
       @Nonnull OperationContext ctx,
-      @Nonnull List<Edge> edges,
-      @Nonnull Set<String> includedRelationships) {
+      @Nonnull VersionSnapshotRules rules,
+      @Nonnull Urn snapshotUrn,
+      @Nonnull List<Edge> edges) {
     if (edges.isEmpty()) {
       return edges;
     }
+    final Set<String> includedRelationships = includedRelationships(rules, snapshotUrn, edges);
     final Set<Urn> destinations = new HashSet<>();
     for (Edge edge : edges) {
       if (isIncluded(edge, includedRelationships)) {
@@ -244,11 +252,12 @@ public final class VersionSnapshotMarkers {
   @Nonnull
   public static EdgeDiff snapshotEdgeDiff(
       @Nonnull OperationContext ctx,
-      @Nonnull EdgeDiff diff,
-      @Nonnull Set<String> includedRelationships) {
+      @Nonnull VersionSnapshotRules rules,
+      @Nonnull Urn snapshotUrn,
+      @Nonnull EdgeDiff diff) {
     final List<Edge> declared = new ArrayList<>(diff.getEdgesToAdd());
     declared.addAll(diff.getEdgesToUpdate());
-    final Set<Edge> allowed = new HashSet<>(snapshotEdges(ctx, declared, includedRelationships));
+    final Set<Edge> allowed = new HashSet<>(snapshotEdges(ctx, rules, snapshotUrn, declared));
     final List<Edge> toAdd = new ArrayList<>();
     for (Edge edge : diff.getEdgesToAdd()) {
       if (allowed.contains(edge)) {
@@ -264,20 +273,37 @@ public final class VersionSnapshotMarkers {
   }
 
   /**
-   * {@code diff} limited to its VersionOf edges, for a snapshot whose policy can't be read: its
-   * other edges are left as they are rather than removed, since nothing would draw them again.
+   * The relationships a snapshot of {@code snapshotUrn}'s type keeps to other snapshots, read from
+   * its policy only when some edge could use them. The event's type is the right one to read: an
+   * edge whose source isn't the snapshot is either lineage, which no policy can list, or comes from
+   * the snapshot's own columns (e.g. ForeignKeyTo from its fields). Column copies keep only
+   * VersionOf. When the policy can't be read, the snapshot keeps only VersionOf too: it stays
+   * inert, and its other edges come back with a force-indexing restore once the policy is fixed.
    */
   @Nonnull
-  public static EdgeDiff versionOfChangesOnly(@Nonnull EdgeDiff diff) {
-    return new EdgeDiff(
-        versionOfEdges(diff.getEdgesToAdd()),
-        versionOfEdges(diff.getEdgesToRemove()),
-        versionOfEdges(diff.getEdgesToUpdate()));
-  }
-
-  @Nonnull
-  private static List<Edge> versionOfEdges(@Nonnull List<Edge> edges) {
-    return edges.stream().filter(VersionSnapshotMarkers::isVersionOf).toList();
+  private static Set<String> includedRelationships(
+      @Nonnull VersionSnapshotRules rules,
+      @Nonnull Urn snapshotUrn,
+      @Nonnull Collection<Edge> edges) {
+    final boolean onlyVersionOf = edges.stream().allMatch(VersionSnapshotMarkers::isVersionOf);
+    final boolean isColumnCopy = SCHEMA_FIELD_ENTITY_NAME.equals(snapshotUrn.getEntityType());
+    if (onlyVersionOf || isColumnCopy) {
+      return Set.of();
+    }
+    try {
+      return rules
+          .rule(snapshotUrn.getEntityType())
+          .map(SnapshotRule::includedRelationships)
+          .orElse(Set.of());
+    } catch (RuntimeException e) {
+      log.error(
+          "Could not read the version snapshot policy of {}; snapshot {} keeps only its VersionOf"
+              + " edges in the graph",
+          snapshotUrn.getEntityType(),
+          snapshotUrn,
+          e);
+      return Set.of();
+    }
   }
 
   /**

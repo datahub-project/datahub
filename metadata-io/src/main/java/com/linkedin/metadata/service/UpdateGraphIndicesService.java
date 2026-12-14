@@ -1,9 +1,7 @@
 package com.linkedin.metadata.service;
 
 import static com.linkedin.metadata.Constants.FORCE_INDEXING_KEY;
-import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.VERSION_OF_RELATIONSHIP_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.createRelationshipFilter;
 import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
@@ -20,7 +18,6 @@ import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchIndicesService;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
-import com.linkedin.metadata.entity.versioning.SnapshotRule;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.graph.EdgeDiff;
@@ -44,7 +41,6 @@ import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -54,7 +50,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
-import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Getter;
@@ -74,10 +69,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
 
   private final GraphService graphService;
 
-  @Nullable private final VersionSnapshotRules snapshotRules;
-
-  /** Entity types whose snapshot policy couldn't be read, so the failure is logged once. */
-  private final Set<String> unreadableSnapshotPolicies = ConcurrentHashMap.newKeySet();
+  @Nonnull private final VersionSnapshotRules snapshotRules;
 
   /** See {@link #registryDestinationTypes}. */
   private volatile RegistryDestinationTypes registryDestinationTypes;
@@ -100,19 +92,19 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
           ChangeType.PATCH);
 
   public UpdateGraphIndicesService(GraphService graphService) {
-    this(graphService, true, true, Collections.emptyList(), null);
+    this(graphService, true, true, Collections.emptyList(), entityType -> Optional.empty());
   }
 
   /**
    * @param snapshotRules the version snapshot policy, read for the relationships a snapshot keeps
-   *     to other snapshots; null (tests and {@link #withService}) keeps only their VersionOf edges
+   *     to other snapshots
    */
   public UpdateGraphIndicesService(
       GraphService graphService,
       boolean graphDiffMode,
       boolean graphStatusEnabled,
       List<String> fineGrainedLineageNotAllowedForPlatforms,
-      @Nullable VersionSnapshotRules snapshotRules) {
+      @Nonnull VersionSnapshotRules snapshotRules) {
     this.graphService = graphService;
     this.graphDiffMode = graphDiffMode;
     this.graphStatusEnabled = graphStatusEnabled;
@@ -364,28 +356,16 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
 
     log.debug("Here's the relationship types found {}", urnToRelationshipTypesBeingAdded);
     if (!urnToRelationshipTypesBeingAdded.isEmpty()) {
-      final Optional<Set<String>> included =
-          snapshotEvent ? includedRelationships(urn, edgesToAdd) : Optional.of(Set.of());
-      final boolean policyUnreadable = included.isEmpty();
-      final Set<Urn> sources = removalSources(urn, urnToRelationshipTypesBeingAdded, snapshotEvent);
-      for (Urn source : sources) {
-        final Set<String> types =
-            policyUnreadable
-                ? versionOfOnly(urnToRelationshipTypesBeingAdded.get(source))
-                : urnToRelationshipTypesBeingAdded.get(source);
-        // An empty type set would match every relationship of the source.
-        if (!types.isEmpty()) {
-          graphService.removeEdgesFromNode(
-              opContext,
-              source,
-              types,
-              newRelationshipFilter(destinationFilter, RelationshipDirection.OUTGOING));
-        }
+      for (Urn source : removalSources(urn, urnToRelationshipTypesBeingAdded, snapshotEvent)) {
+        graphService.removeEdgesFromNode(
+            opContext,
+            source,
+            urnToRelationshipTypesBeingAdded.get(source),
+            newRelationshipFilter(destinationFilter, RelationshipDirection.OUTGOING));
       }
       final List<Edge> edgesToDraw =
           snapshotEvent
-              ? VersionSnapshotMarkers.snapshotEdges(
-                  opContext, edgesToAdd, included.orElse(Set.of()))
+              ? VersionSnapshotMarkers.snapshotEdges(opContext, snapshotRules, urn, edgesToAdd)
               : edgesToAdd;
       edgesToDraw.forEach(edge -> graphService.addEdge(opContext, edge));
     }
@@ -411,13 +391,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
             fineGrainedLineageNotAllowedForPlatforms,
             registry);
     if (snapshotEvent) {
-      final List<Edge> declared = new ArrayList<>(edgeDiff.getEdgesToAdd());
-      declared.addAll(edgeDiff.getEdgesToUpdate());
-      final Optional<Set<String>> included = includedRelationships(urn, declared);
-      edgeDiff =
-          included.isPresent()
-              ? VersionSnapshotMarkers.snapshotEdgeDiff(opContext, edgeDiff, included.get())
-              : VersionSnapshotMarkers.versionOfChangesOnly(edgeDiff);
+      edgeDiff = VersionSnapshotMarkers.snapshotEdgeDiff(opContext, snapshotRules, urn, edgeDiff);
     }
 
     // Edges to add
@@ -601,46 +575,6 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     return snapshotEvent
         ? VersionSnapshotMarkers.snapshotRemovalSources(urn, relationshipTypesBySource.keySet())
         : relationshipTypesBySource.keySet();
-  }
-
-  /**
-   * The relationships a snapshot of {@code urn}'s type keeps to other snapshots, read from its
-   * policy only when some edge could use them; empty when the policy can't be read. The event's
-   * type is the right one to read: an edge whose source isn't the event's entity is either lineage,
-   * which no policy can list, or comes from the snapshot's own columns (e.g. ForeignKeyTo from its
-   * fields). Column copies keep only VersionOf, and so does a service built without rules (tests).
-   */
-  @Nonnull
-  private Optional<Set<String>> includedRelationships(
-      @Nonnull Urn urn, @Nonnull Collection<Edge> edges) {
-    final boolean onlyVersionOf =
-        edges.stream()
-            .allMatch(edge -> VERSION_OF_RELATIONSHIP_NAME.equals(edge.getRelationshipType()));
-    final boolean isColumnCopy = SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType());
-    if (onlyVersionOf || isColumnCopy || snapshotRules == null) {
-      return Optional.of(Set.of());
-    }
-    final String entityType = urn.getEntityType();
-    try {
-      return Optional.of(
-          snapshotRules.rule(entityType).map(SnapshotRule::includedRelationships).orElse(Set.of()));
-    } catch (RuntimeException e) {
-      if (unreadableSnapshotPolicies.add(entityType)) {
-        log.error(
-            "Could not read the version snapshot policy of {}; its snapshot events change only"
-                + " VersionOf edges and leave their other edges as they are",
-            entityType,
-            e);
-      }
-      return Optional.empty();
-    }
-  }
-
-  @Nonnull
-  private static Set<String> versionOfOnly(@Nonnull Set<String> relationshipTypes) {
-    return relationshipTypes.contains(VERSION_OF_RELATIONSHIP_NAME)
-        ? Set.of(VERSION_OF_RELATIONSHIP_NAME)
-        : Set.of();
   }
 
   private void deleteGraphData(
