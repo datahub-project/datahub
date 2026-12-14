@@ -49,7 +49,11 @@ class QueryEntry(BaseModel):
     @field_validator("timestamp", mode="before")
     @classmethod
     def parse_timestamp(cls, v: Any) -> Any:
-        return None if v is None else parse_user_datetime(str(v))
+        # Log backends write "" for a missing time; like a blank user, that is
+        # no timestamp rather than a reason to drop the query.
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        return parse_user_datetime(str(v))
 
     @field_validator("default_db", "default_schema", mode="before")
     @classmethod
