@@ -2,9 +2,9 @@ package com.linkedin.metadata.graph.cache.client;
 
 import com.datahub.authorization.SessionActorIdentity;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.graph.cache.MembershipNeighborResult;
 import com.linkedin.metadata.graph.cache.TraversalDirection;
+import com.linkedin.metadata.graph.cache.snapshot.EntityGraphEndpoints;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ServicesRegistryContext;
 import java.util.ArrayList;
@@ -43,7 +43,9 @@ public final class BoundMembershipAccess {
       int start,
       int count,
       boolean includeSoftDelete) {
-    if (relationshipTypes.isEmpty() || count <= 0) {
+    // count == 0 is a totals-only page: the group hover asks for the member total and no members.
+    // A negative count is not a read.
+    if (relationshipTypes.isEmpty() || count < 0) {
       return MembershipNeighborResult.fromNeighbors(List.of(), 0);
     }
     if (shouldUseCache(opContext, spec, includeSoftDelete)) {
@@ -252,10 +254,10 @@ public final class BoundMembershipAccess {
 
   @Nonnull
   private static Set<Urn> toNeighborUrns(@Nonnull MembershipNeighborResult result) {
-    return result.neighborsOrEmpty().stream()
-        .map(MembershipNeighborResult.Neighbor::neighborUrn)
-        .map(UrnUtils::getUrn)
-        .collect(Collectors.toCollection(LinkedHashSet::new));
+    return EntityGraphEndpoints.toUrnSet(
+        result.neighborsOrEmpty().stream()
+            .map(MembershipNeighborResult.Neighbor::neighborUrn)
+            .collect(Collectors.toCollection(LinkedHashSet::new)));
   }
 
   private static boolean shouldUseCache(

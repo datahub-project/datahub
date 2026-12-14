@@ -1,8 +1,20 @@
 import re
-from typing import Dict, Optional, Union
+from typing import Dict, List, Optional, Union
 
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.sql.elements import TextClause
+
+# Databases Postgres/RDS always excludes from enumeration, independent of
+# database_pattern -- template databases can't be connected to (see
+# https://www.postgresql.org/docs/current/manage-ag-templatedbs.html) and
+# rdsadmin is AWS RDS's internal administrative database. Single source of
+# truth for PostgresQuery.list_databases() below and the agent probe
+# (PostgresConfig.default_databases()).
+POSTGRES_SYSTEM_DATABASES = ("template0", "template1", "rdsadmin")
+_SYSTEM_DATABASE_EXCLUSION = ", ".join(
+    f"'{name}'" for name in POSTGRES_SYSTEM_DATABASES
+)
 
 
 class PostgresQuery:
@@ -36,6 +48,27 @@ class PostgresQuery:
         return " AND ".join(filters)
 
     @staticmethod
+    def get_table_partitions() -> TextClause:
+        """List tables in a schema that are partitions of a partitioned table.
+
+        relispartition was added in Postgres 10, alongside declarative
+        partitioning. It is also set on partitions of partitioned indexes, so
+        relkind limits the result to the kinds SQLAlchemy's get_table_names
+        lists: ordinary (r) and partitioned (p) tables. A p row here is a
+        partition that has its own partitions.
+        """
+        return text(
+            """
+        SELECT c.relname AS table_name
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = :schema
+          AND c.relispartition
+          AND c.relkind IN ('r', 'p')
+        """
+        )
+
+    @staticmethod
     def check_pg_stat_statements_enabled() -> TextClause:
         """Check if pg_stat_statements extension is installed."""
         return text(
@@ -67,6 +100,19 @@ class PostgresQuery:
         return text(
             "SELECT current_setting('server_version_num')::integer as version_num"
         )
+
+    @staticmethod
+    def list_databases(conn: Connection) -> List[str]:
+        """List databases visible on this connection, minus Postgres/RDS
+        system databases (see POSTGRES_SYSTEM_DATABASES). Does not apply
+        database_pattern: the caller does.
+        """
+        rows = conn.execute(
+            text(
+                f"SELECT datname from pg_database where datname not in ({_SYSTEM_DATABASE_EXCLUSION})"
+            )
+        ).mappings()
+        return [str(row["datname"]) for row in rows]
 
     @staticmethod
     def get_query_history(

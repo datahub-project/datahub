@@ -8,12 +8,9 @@ The connector also supports Amazon DocumentDB through its MongoDB-compatible API
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept | DataHub Concept                                                          | Notes                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `"mongodb"`    | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)   | `"documentdb"` when `platform` is set to `documentdb` (requires `hostingEnvironment: AWS_DOCUMENTDB`).                              |
+| Database       | [Container](../../metamodel/entities/container.md) (subtype: `Database`) | The `admin`, `config` and `local` databases are always skipped.                                                                     |
+| Collection     | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)              | Named `<database>.<collection>`; `system.*` collections are skipped when `excludeSystemCollections` is enabled.                     |
+| Document field | [Schema Field](../../metamodel/entities/schemaField.md) (subtype: —)     | When `enableSchemaInference` is enabled; inferred from sampled documents, nested fields joined with `.`, capped at `maxSchemaSize`. |

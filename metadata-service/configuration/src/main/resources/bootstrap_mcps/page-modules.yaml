@@ -73,6 +73,18 @@
     params: {}
     created: {{&auditStamp}}
     lastModified: {{&auditStamp}}
+- entityUrn: urn:li:dataHubPageModule:sub_data_products
+  entityType: dataHubPageModule
+  aspectName: dataHubPageModuleProperties
+  changeType: UPSERT
+  aspect:
+    name: "Sub-products"
+    type: SUB_DATA_PRODUCTS
+    visibility:
+      scope: GLOBAL
+    params: {}
+    created: {{&auditStamp}}
+    lastModified: {{&auditStamp}}
 - entityUrn: urn:li:dataHubPageModule:related_terms
   entityType: dataHubPageModule
   aspectName: dataHubPageModuleProperties
@@ -116,6 +128,18 @@
   aspect:
     name: "Columns"
     type: COLUMNS
+    visibility:
+      scope: GLOBAL
+    params: {}
+    created: {{&auditStamp}}
+    lastModified: {{&auditStamp}}
+- entityUrn: urn:li:dataHubPageModule:mcp
+  entityType: dataHubPageModule
+  aspectName: dataHubPageModuleProperties
+  changeType: UPSERT
+  aspect:
+    name: "Connect AI Tools"
+    type: MCP
     visibility:
       scope: GLOBAL
     params: {}

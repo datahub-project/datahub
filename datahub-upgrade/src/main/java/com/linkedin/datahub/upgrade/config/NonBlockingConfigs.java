@@ -11,14 +11,20 @@ import com.linkedin.datahub.upgrade.system.browsepaths.BackfillIcebergBrowsePath
 import com.linkedin.datahub.upgrade.system.dataplatforminstances.IngestDataPlatformInstances;
 import com.linkedin.datahub.upgrade.system.dataplatforms.IndexDataPlatforms;
 import com.linkedin.datahub.upgrade.system.dataprocessinstances.BackfillDataProcessInstances;
+import com.linkedin.datahub.upgrade.system.dataproducts.ResyncDataProductAssets;
+import com.linkedin.datahub.upgrade.system.documents.DeleteOrphanedDocumentChildren;
 import com.linkedin.datahub.upgrade.system.entities.RemoveQueryEdges;
 import com.linkedin.datahub.upgrade.system.entityconsistency.FixEntityConsistency;
 import com.linkedin.datahub.upgrade.system.homepagelinks.MigrateHomePageLinks;
 import com.linkedin.datahub.upgrade.system.ingestion.BackfillIngestionSourceInfoIndices;
+import com.linkedin.datahub.upgrade.system.ingestion.BackfillIngestionSourceRunEvents;
 import com.linkedin.datahub.upgrade.system.ingestion.IngestEntityTypes;
 import com.linkedin.datahub.upgrade.system.kafka.KafkaNonBlockingSetup;
+import com.linkedin.datahub.upgrade.system.lifecycle.AddDataContractToLifecycleStages;
 import com.linkedin.datahub.upgrade.system.migrations.MigrateAspects;
 import com.linkedin.datahub.upgrade.system.policyfields.BackfillPolicyFields;
+import com.linkedin.datahub.upgrade.system.policyprivileges.BackfillViewAllQueriesPrivilege;
+import com.linkedin.datahub.upgrade.system.policyprivileges.BackfillViewEntityQueriesPrivilege;
 import com.linkedin.datahub.upgrade.system.restoreindices.RestoreDbtSiblingsIndices;
 import com.linkedin.datahub.upgrade.system.restoreindices.columnlineage.RestoreColumnLineageIndices;
 import com.linkedin.datahub.upgrade.system.restoreindices.forminfo.RestoreFormInfoIndices;
@@ -26,6 +32,7 @@ import com.linkedin.datahub.upgrade.system.restoreindices.glossary.RestoreGlossa
 import com.linkedin.datahub.upgrade.system.retention.IngestRetentionPolicies;
 import com.linkedin.datahub.upgrade.system.schemafield.GenerateSchemaFieldsFromSchemaMetadata;
 import com.linkedin.datahub.upgrade.system.schemafield.MigrateSchemaFieldDocIds;
+import com.linkedin.gms.factory.aws.AwsClientFactory;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.search.BaseElasticSearchComponentsFactory;
 import com.linkedin.metadata.aspect.consistency.ConsistencyService;
@@ -36,13 +43,16 @@ import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.AspectMigrationsDao;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.RetentionService;
+import com.linkedin.metadata.graph.GraphService;
+import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
-import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
+import com.linkedin.metadata.service.DocumentService;
 import com.linkedin.metadata.version.GitVersion;
 import io.datahubproject.metadata.context.OperationContext;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -50,9 +60,15 @@ import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
+import org.springframework.context.annotation.Import;
 
+@Slf4j
 @Configuration
 @Conditional(SystemUpdateCondition.NonBlockingSystemUpdateCondition.class)
+// kafkaSetupNonBlocking steps build admin clients, which under MSK IAM need the shared AWS
+// credentials.
+@Import(AwsClientFactory.class)
 public class NonBlockingConfigs {
 
   @Bean
@@ -61,13 +77,56 @@ public class NonBlockingConfigs {
       final ConfigurationProvider configurationProvider,
       EntityService<?> entityService,
       ESWriteDAO esWriteDao,
+      final GraphService graphService,
       @Value("${systemUpdate.removeQueryEdges.enabled}") final boolean enabled,
       @Value("${systemUpdate.removeQueryEdges.numRetries}") final int numRetries) {
     BulkDeleteConfiguration override =
         configurationProvider.getElasticSearch().getBulkDelete().toBuilder()
             .numRetries(numRetries)
             .build();
-    return new RemoveQueryEdges(opContext, entityService, esWriteDao, enabled, override);
+    // The step deletes edges from the Elasticsearch graph index, which only holds the graph when
+    // the graph service is on Elasticsearch (not, for example, on Neo4j).
+    // Gate on the concrete class: the step hard-codes the ES graph index name and ESWriteDAO.
+    final boolean graphOnElasticsearch = graphService instanceof ElasticSearchGraphService;
+    if (enabled && !graphOnElasticsearch) {
+      log.info(
+          "RemoveQueryEdges disabled: graph service {} is not on Elasticsearch; query edges stay"
+              + " in the configured graph store",
+          graphService.getClass().getSimpleName());
+    }
+    return new RemoveQueryEdges(
+        opContext, entityService, esWriteDao, enabled && graphOnElasticsearch, override);
+  }
+
+  @Bean
+  public NonBlockingSystemUpgrade deleteOrphanedDocumentChildren(
+      final OperationContext opContext,
+      EntityService<?> entityService,
+      SearchService searchService,
+      DocumentService documentService,
+      @Value("${systemUpdate.deleteOrphanedDocumentChildren.enabled}") final boolean enabled,
+      @Value("${systemUpdate.deleteOrphanedDocumentChildren.reprocess.enabled}")
+          final boolean reprocessEnabled,
+      @Value("${systemUpdate.deleteOrphanedDocumentChildren.batchSize}") final Integer batchSize) {
+    return new DeleteOrphanedDocumentChildren(
+        opContext,
+        entityService,
+        searchService,
+        documentService,
+        enabled,
+        reprocessEnabled,
+        batchSize);
+  }
+
+  @Bean
+  public NonBlockingSystemUpgrade addDataContractToLifecycleStages(
+      final OperationContext opContext,
+      EntityService<?> entityService,
+      @Value("${systemUpdate.lifecycleStagesDataContracts.enabled}") final boolean enabled,
+      @Value("${systemUpdate.lifecycleStagesDataContracts.reprocess.enabled}")
+          final boolean reprocessEnabled) {
+    return new AddDataContractToLifecycleStages(
+        opContext, entityService, enabled, reprocessEnabled);
   }
 
   @Bean
@@ -80,6 +139,21 @@ public class NonBlockingConfigs {
       @Value("${systemUpdate.browsePathsV2.batchSize}") final Integer batchSize) {
     return new BackfillBrowsePathsV2(
         opContext, entityService, searchService, enabled, reprocessEnabled, batchSize);
+  }
+
+  @Bean
+  public NonBlockingSystemUpgrade resyncDataProductAssets(
+      final OperationContext opContext,
+      EntityService<?> entityService,
+      AspectDao aspectDao,
+      @Value("${systemUpdate.dataProductAssets.enabled}") final boolean enabled,
+      @Value("${systemUpdate.dataProductAssets.batchSize}") final Integer batchSize,
+      @Value("${systemUpdate.dataProductAssets.delayMs}") final Integer delayMs,
+      @Value("${systemUpdate.dataProductAssets.limit}") final Integer limit,
+      @Value("${systemUpdate.dataProductAssets.reprocess.enabled}")
+          final boolean reprocessEnabled) {
+    return new ResyncDataProductAssets(
+        opContext, entityService, aspectDao, enabled, batchSize, delayMs, limit, reprocessEnabled);
   }
 
   @Bean
@@ -98,7 +172,6 @@ public class NonBlockingConfigs {
       final OperationContext opContext,
       EntityService<?> entityService,
       ElasticSearchService elasticSearchService,
-      SearchClientShim<?> restHighLevelClient,
       @Value("${systemUpdate.processInstanceHasRunEvents.enabled}") final boolean enabled,
       @Value("${systemUpdate.processInstanceHasRunEvents.reprocess.enabled}")
           boolean reprocessEnabled,
@@ -110,7 +183,6 @@ public class NonBlockingConfigs {
         opContext,
         entityService,
         elasticSearchService,
-        restHighLevelClient,
         enabled,
         reprocessEnabled,
         batchSize,
@@ -133,6 +205,26 @@ public class NonBlockingConfigs {
   }
 
   @Bean
+  public NonBlockingSystemUpgrade backfillIngestionSourceRunEvents(
+      @Qualifier("systemOperationContext") final OperationContext opContext,
+      final EntityService<?> entityService,
+      final SearchService searchService,
+      @Qualifier("entitySearchService") final EntitySearchService entitySearchService,
+      @Value("${systemUpdate.ingestionSourceRunEvents.enabled}") final boolean enabled,
+      @Value("${systemUpdate.ingestionSourceRunEvents.reprocess.enabled}")
+          final boolean reprocessEnabled,
+      @Value("${systemUpdate.ingestionSourceRunEvents.batchSize}") final Integer batchSize) {
+    return new BackfillIngestionSourceRunEvents(
+        opContext,
+        entityService,
+        searchService,
+        entitySearchService,
+        enabled,
+        reprocessEnabled,
+        batchSize);
+  }
+
+  @Bean
   public BackfillPolicyFields backfillPolicyFields(
       final OperationContext opContext,
       EntityService<?> entityService,
@@ -141,6 +233,32 @@ public class NonBlockingConfigs {
       @Value("${systemUpdate.policyFields.reprocess.enabled}") final boolean reprocessEnabled,
       @Value("${systemUpdate.policyFields.batchSize}") final Integer batchSize) {
     return new BackfillPolicyFields(
+        opContext, entityService, searchService, enabled, reprocessEnabled, batchSize);
+  }
+
+  @Bean
+  public BackfillViewEntityQueriesPrivilege backfillViewEntityQueriesPrivilege(
+      final OperationContext opContext,
+      EntityService<?> entityService,
+      SearchService searchService,
+      @Value("${systemUpdate.viewEntityQueriesPrivilege.enabled}") final boolean enabled,
+      @Value("${systemUpdate.viewEntityQueriesPrivilege.reprocess.enabled}")
+          final boolean reprocessEnabled,
+      @Value("${systemUpdate.viewEntityQueriesPrivilege.batchSize}") final Integer batchSize) {
+    return new BackfillViewEntityQueriesPrivilege(
+        opContext, entityService, searchService, enabled, reprocessEnabled, batchSize);
+  }
+
+  @Bean
+  public BackfillViewAllQueriesPrivilege backfillViewAllQueriesPrivilege(
+      final OperationContext opContext,
+      EntityService<?> entityService,
+      SearchService searchService,
+      @Value("${systemUpdate.viewAllQueriesPrivilege.enabled}") final boolean enabled,
+      @Value("${systemUpdate.viewAllQueriesPrivilege.reprocess.enabled}")
+          final boolean reprocessEnabled,
+      @Value("${systemUpdate.viewAllQueriesPrivilege.batchSize}") final Integer batchSize) {
+    return new BackfillViewAllQueriesPrivilege(
         opContext, entityService, searchService, enabled, reprocessEnabled, batchSize);
   }
 
@@ -240,7 +358,8 @@ public class NonBlockingConfigs {
           final BaseElasticSearchComponentsFactory.BaseElasticSearchComponents components,
       final EntityService<?> entityService,
       // ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED
-      @Value("${elasticsearch.index.docIds.schemaField.hashIdEnabled}") final boolean hashEnabled,
+      @Value("${elasticsearch.entityIndex.v2.docIds.schemaField.hashIdEnabled}")
+          final boolean hashEnabled,
       // SYSTEM_UPDATE_SCHEMA_FIELDS_DOC_IDS_ENABLED
       @Value("${systemUpdate.schemaFieldsDocIds.enabled}") final boolean enabled,
       // SYSTEM_UPDATE_SCHEMA_FIELDS_DOC_IDS_BATCH_SIZE
@@ -257,6 +376,7 @@ public class NonBlockingConfigs {
 
   @Bean
   @Conditional(KafkaMessagingEnabledCondition.class)
+  @DependsOn("defaultAwsCredentialsProvider")
   public NonBlockingSystemUpgrade kafkaSetupNonBlocking(
       final ConfigurationProvider configurationProvider, KafkaProperties properties) {
     return new KafkaNonBlockingSetup(opContext, configurationProvider.getKafka(), properties);

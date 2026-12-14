@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, List, Optional, Sequence, Set, Type, Union
+from typing import Dict, List, Optional, Sequence, Set, Type, Union, cast
 
 from typing_extensions import Self, TypeAlias
 
@@ -16,6 +17,7 @@ from datahub.metadata.schema_classes import (
     ChangeTypeClass,
     DimensionClass,
     GlobalTagsClass,
+    GlossaryTermsClass,
     MetricExpressionClass,
     SchemaFieldClass,
     SemanticFieldAnnotationClass,
@@ -24,11 +26,14 @@ from datahub.metadata.schema_classes import (
     SemanticModelPropertiesClass,
     SemanticModelRelationshipClass,
     StatusClass,
+    StructuredPropertiesClass,
+    StructuredPropertyValueAssignmentClass,
 )
 from datahub.metadata.urns import (
     DatasetUrn,
     SchemaFieldUrn,
     SemanticModelUrn,
+    StructuredPropertyUrn,
     Urn,
 )
 from datahub.sdk._semantic_shared import (
@@ -42,22 +47,28 @@ from datahub.sdk._semantic_shared import (
     validate_semantic_model_urn,
 )
 from datahub.sdk._shared import (
+    BrowsePathInputType,
     DomainInputType,
+    HasAiContext,
+    HasBrowsePath,
     HasDomain,
     HasInstitutionalMemory,
     HasOwnership,
     HasPlatformInstance,
     HasStructuredProperties,
+    HasSubtype,
     HasTags,
     HasTerms,
     LinksInputType,
     OwnersInputType,
+    ParentContainerInputType,
     StructuredPropertyInputType,
     TagsInputType,
     TermsInputType,
 )
 from datahub.sdk.dataset import Dataset, UpstreamLineageInputType
 from datahub.sdk.entity import Entity, ExtraAspectsType
+from datahub.utilities.sentinels import Unset, unset
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +108,10 @@ class SemanticFieldInput:
     ``expression`` is required on the emitted ``semanticFieldAnnotation``; when
     omitted it is auto-synthesized as ``f"{alias}.{field_path}"`` so the field
     references its own logical dataset by alias.
+
+    ``terms`` are stored on the schema field. ``structured_properties`` are
+    emitted on the field's ``schemaField`` entity and, like the annotation and
+    ``ai_context``, are create-only (see :class:`SemanticModelDataset`).
     """
 
     field_path: str
@@ -110,11 +125,11 @@ class SemanticFieldInput:
     aggregation_function: Optional[str] = None
     is_time_dimension: bool = False
     ai_context: Optional[AiContextInput] = None
+    terms: Optional[TermsInputType] = None
+    structured_properties: Optional[StructuredPropertyInputType] = None
 
 
-SemanticModelDatasetInputType: TypeAlias = Union[
-    str, DatasetUrn, "SemanticModelDataset"
-]
+SemanticModelDatasetInputType: TypeAlias = "SemanticModelDataset"
 
 
 @dataclass
@@ -123,34 +138,40 @@ class _FieldAnnotation:
 
     annotation: SemanticFieldAnnotationClass
     ai_context: Optional[AiContextClass] = None
+    structured_properties: Optional[StructuredPropertiesClass] = None
 
 
 class SemanticModel(
     HasPlatformInstance,
+    HasSubtype,
+    HasBrowsePath,
     HasOwnership,
     HasInstitutionalMemory,
     HasTags,
     HasTerms,
     HasDomain,
     HasStructuredProperties,
+    HasAiContext,
     Entity,
 ):
-    """A semantic model: a logical grouping of datasets with dimensional context.
+    """A semantic model: a container of logical datasets, relationships, and metrics.
 
-    The semantic model is the bridge between raw datasets and the business
-    metrics calculated over them. Each logical dataset it exposes is its own
-    ``dataset`` entity (subtype ``Semantic Model Dataset``) carrying a
-    ``semanticModelProperties`` back-reference; metrics point back at the model
-    via ``metricInfo.semanticModel`` (the ``ModeledBy`` lineage edge).
+    The semantic model groups logical datasets (with dimensional context) and
+    the business metrics calculated over them. Membership is member-side only:
+    each logical dataset carries ``semanticModelProperties.semanticModel``
+    (``IsPartOf``), and each metric carries ``metricInfo.semanticModel``
+    (``ModeledBy``). There are no ``datasets`` / ``metrics`` arrays on
+    ``semanticModelInfo``.
 
     The canonical lineage chain is::
 
-        Metric -> SemanticModel -> Logical Dataset -> Physical Dataset
+        Metric -> Logical Dataset -> Physical Dataset
 
-    expressed entirely by ``metricInfo.semanticModel`` (ModeledBy),
-    ``semanticModelInfo.datasets`` (Contains), and each logical dataset's own
-    ``upstreamLineage``. Do not populate ``metricUpstreams`` for
-    semantic-model-backed metrics.
+    expressed by ``metricUpstreams.datasetUpstreams`` (Metric → SMD) and each
+    logical dataset's own ``upstreamLineage`` (SMD → Physical).
+
+    Semantic models cannot have a ``container`` aspect; use ``browse_path``
+    to place the model in the browse tree.
 
     Server compatibility: requires a server build that includes the
     semanticModel/metric model (operator's responsibility — no automatic
@@ -173,12 +194,15 @@ class SemanticModel(
         platform_instance: Optional[str] = None,
         name: Optional[str] = None,
         description: Optional[str] = None,
+        external_url: Optional[str] = None,
         created: Optional[datetime] = None,
         last_modified: Optional[datetime] = None,
         native_definition: Optional[str] = None,
         datasets: Optional[Sequence[SemanticModelDatasetInputType]] = None,
         relationships: Optional[Sequence[SemanticModelRelationshipInput]] = None,
         ai_context: Optional[AiContextInput] = None,
+        subtype: Optional[str] = None,
+        browse_path: Optional[BrowsePathInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -200,10 +224,16 @@ class SemanticModel(
             self.set_name(name)
         if description is not None:
             self.set_description(description)
+        if external_url is not None:
+            self.set_external_url(external_url)
         if created is not None:
             self.set_created(created)
         if last_modified is not None:
             self.set_last_modified(last_modified)
+        if subtype is not None:
+            self.set_subtype(subtype)
+        if browse_path is not None:
+            self.set_browse_path(browse_path)
         if native_definition is not None:
             self.set_native_definition(native_definition)
         if relationships is not None:
@@ -221,8 +251,7 @@ class SemanticModel(
         if domain is not None:
             self.set_domain(domain)
         if structured_properties is not None:
-            for key, value in structured_properties.items():
-                self.set_structured_property(property_urn=key, values=value)
+            self._set_structured_properties_input(structured_properties)
         # datasets last so add_dataset can reconcile back-refs against the
         # already-populated alias on each SemanticModelDataset.
         if datasets is not None:
@@ -266,6 +295,13 @@ class SemanticModel(
         self._ensure_model_props().description = description
 
     @property
+    def external_url(self) -> Optional[str]:
+        return self._ensure_model_props().externalUrl
+
+    def set_external_url(self, external_url: str) -> None:
+        self._ensure_model_props().externalUrl = external_url
+
+    @property
     def created(self) -> Optional[datetime]:
         stamp = self._ensure_model_props().created
         if stamp is None or stamp.time == 0:
@@ -294,35 +330,48 @@ class SemanticModel(
 
     @property
     def datasets(self) -> List[str]:
-        props = self._ensure_model_props()
-        return list(props.datasets) if props.datasets else []
+        """URNs of logical datasets attached via :meth:`add_dataset` / ``datasets=``.
+
+        Membership itself is stored on each dataset's
+        ``semanticModelProperties.semanticModel``, not on this model.
+        """
+        # Order-preserving dedupe — duplicates may be attached but collapse for
+        # the public membership list (and for relationship coverage checks).
+        return list(
+            dict.fromkeys(str(ds.urn) for ds in self._attached_logical_datasets)
+        )
 
     def add_dataset(self, dataset: SemanticModelDatasetInputType) -> None:
         """Attach a logical dataset to this model.
 
-        If ``dataset`` is a :class:`SemanticModelDataset`, its
-        ``semanticModelProperties.semanticModel`` back-reference is reconciled
-        to this model's URN (so the caller does not have to set it twice) and
-        its alias is left as the source of truth for relationship join paths.
+        Reconciles ``semanticModelProperties.semanticModel`` to this model's URN
+        (so the caller does not have to set it twice) and leaves the dataset's
+        alias as the source of truth for relationship join paths.
 
         Insertion order is preserved across re-emits.
         """
-        if isinstance(dataset, SemanticModelDataset):
-            ds_urn = str(dataset.urn)
-            dataset._set_semantic_model_back_ref(self.urn)
-            self._attached_logical_datasets.append(dataset)
-        else:
-            ds_urn = str(dataset)
-        props = self._ensure_model_props()
-        if props.datasets is None:
-            props.datasets = []
-        if ds_urn not in props.datasets:
-            props.datasets.append(ds_urn)
+        # The annotation already excludes anything else, but untyped callers
+        # (e.g. a bare URN string) must still fail loudly rather than silently
+        # attaching an object with no alias or schema.
+        if not isinstance(cast(object, dataset), SemanticModelDataset):
+            raise SdkUsageError(
+                "SemanticModel.add_dataset requires a SemanticModelDataset; "
+                "bare dataset URNs are not supported. Membership is authored on "
+                "the logical dataset via semanticModelProperties."
+            )
+        dataset._set_semantic_model_back_ref(self.urn)
+        self._attached_logical_datasets.append(dataset)
 
     def set_datasets(self, datasets: Sequence[SemanticModelDatasetInputType]) -> None:
-        self._ensure_model_props().datasets = []
+        """Replace the logical datasets attached to this model in this session.
+
+        Membership is stored on each logical dataset, not on the model, so
+        leaving a dataset out of this list does not detach it in DataHub, and
+        the SDK has no call to detach one. To remove a logical dataset from a
+        model, soft-delete it with ``client.entities.delete(dataset_urn)``.
+        That hides the dataset from the whole catalog, not only from the model.
+        """
         self._attached_logical_datasets = []
-        # Normalize so a bare dataset URN string isn't iterated character-by-char.
         for dataset in as_input_list(datasets):
             self.add_dataset(dataset)
 
@@ -360,8 +409,7 @@ class SemanticModel(
         )
 
     def _attached_datasets_by_urn(self) -> Dict[str, "SemanticModelDataset"]:
-        # Keyed by URN so duplicate attachments of the same dataset collapse,
-        # matching how props.datasets dedupes URNs.
+        # Keyed by URN so duplicate attachments of the same dataset collapse.
         return {str(ds.urn): ds for ds in self._attached_logical_datasets}
 
     def _attached_dataset_aliases(self) -> Set[str]:
@@ -376,11 +424,10 @@ class SemanticModel(
         time this can only flag what it can see. Re-run with ``strict=True`` at
         emit time (:meth:`as_mcps`).
 
-        Alias checks raise (under ``strict``) only under *full* alias coverage:
-        every declared dataset URN is an attached :class:`SemanticModelDataset`,
-        so all aliases are known. Datasets attached as raw URN strings carry no
-        alias/schema, so mismatches there downgrade to a warning. Column checks
-        run only for aliases whose dataset is attached with a non-empty schema.
+        Alias checks raise (under ``strict``) whenever datasets are attached as
+        :class:`SemanticModelDataset` objects (all aliases known), including the
+        empty-attachment case (relationships with no datasets). Column checks
+        run only for aliases whose dataset has a non-empty schema.
         """
         props = self._ensure_model_props()
         rels = props.relationships
@@ -437,12 +484,9 @@ class SemanticModel(
         # relationships-without-datasets case is caught.
         if not known_aliases and not strict:
             return
-        # Subset check (not a length comparison): duplicates and instance/URN
-        # mixes no longer break coverage detection. An empty declared set with
-        # relationships present is full coverage too — the aliases can't match
-        # anything, which is exactly the broken case we want to raise on.
-        declared_urns = set(props.datasets or [])
-        full_coverage = declared_urns <= set(attached_by_urn)
+        # Graph-hydrated models do not reverse-lookup member datasets.
+        # Structural checks above stay definitive; alias/column checks warn.
+        hydrated = self._prev_aspects is not None
 
         for rel in rels:
             for alias, columns in (
@@ -457,7 +501,7 @@ class SemanticModel(
                         f"{alias!r} does not match any attached dataset alias "
                         f"(known: {sorted(known_aliases)}). Join path may be "
                         f"broken.",
-                        definitive=full_coverage,
+                        definitive=not hydrated,
                     )
                     continue
                 field_paths = {f.field_path for f in by_alias[alias].schema}
@@ -469,26 +513,8 @@ class SemanticModel(
                         f"SemanticModel {str(self.urn)}: relationship join "
                         f"column(s) {missing} not found in dataset {alias!r} "
                         f"(known: {sorted(field_paths)}).",
-                        definitive=True,
+                        definitive=not hydrated,
                     )
-
-    @property
-    def ai_context(self) -> Optional[AiContextClass]:
-        return self._get_aspect(AiContextClass)
-
-    def set_ai_context(self, ai_context: AiContextInput) -> None:
-        built = build_ai_context(ai_context)
-        if built is not None:
-            self._set_aspect(built)
-            return
-        # Empty input clears it. On a graph-hydrated model that previously had
-        # an aiContext, emit an empty aspect to overwrite the server value —
-        # as_mcps only emits present aspects, so a plain pop would leave the
-        # server copy intact.
-        if AiContextClass.ASPECT_NAME in (self._prev_aspects or {}):
-            self._set_aspect(AiContextClass())
-        else:
-            self._aspects.pop(AiContextClass.ASPECT_NAME, None)  # type: ignore
 
     def as_mcps(
         self,
@@ -498,6 +524,32 @@ class SemanticModel(
         # join-path aliases against the full picture (a construction-time check
         # sees an incomplete set when datasets are attached after relationships).
         self._validate_relationships(strict=True)
+
+        aspect_name = SemanticModelInfoClass.ASPECT_NAME
+        prev = (self._prev_aspects or {}).get(aspect_name)
+        curr = self._aspects.get(aspect_name)
+
+        if prev is not None and curr is not None and curr == prev:
+            # Hydrated, user did not touch semanticModelInfo. Skip emit so stored
+            # datasets is preserved for migration read-back.
+            popped = self._aspects.pop(aspect_name)  # type: ignore[misc]
+            try:
+                return super().as_mcps(change_type=change_type)
+            finally:
+                self._aspects[aspect_name] = popped  # type: ignore[literal-required]
+
+        if isinstance(curr, SemanticModelInfoClass) and (curr.datasets or []):
+            # Touched (or authored from scratch with stale datasets): strip
+            # datasets on the emit copy so we do not write to the deprecated
+            # field. Do not mutate the persistent aspect.
+            emit_copy = copy.deepcopy(curr)
+            emit_copy.datasets = []
+            self._aspects[aspect_name] = emit_copy  # type: ignore[literal-required]
+            try:
+                return super().as_mcps(change_type=change_type)
+            finally:
+                self._aspects[aspect_name] = curr  # type: ignore[literal-required]
+
         return super().as_mcps(change_type=change_type)
 
 
@@ -514,11 +566,12 @@ class SemanticModelDataset(Dataset):
     The dataset ``name`` should encode ``<sm_path>.<sm_id>.<view_name>`` so
     logical datasets stay unique across semantic models.
 
-    Per-field ``semanticFieldAnnotation`` and field-level ``aiContext`` are
-    **create-only**: they are field-anchored (on ``schemaField`` URNs), not part
-    of the dataset aspect bag. A logical dataset shares the ``dataset`` entity
-    type, so ``client.entities.get(...)`` hydrates it as a base :class:`Dataset`
-    and the annotations are not carried back on a read. To update one, rebuild a
+    Per-field ``semanticFieldAnnotation``, field-level ``aiContext`` and
+    field-level ``structuredProperties`` are **create-only**: they are
+    field-anchored (on ``schemaField`` URNs), not part of the dataset aspect
+    bag. A logical dataset shares the ``dataset`` entity type, so
+    ``client.entities.get(...)`` hydrates it as a base :class:`Dataset` and
+    these field aspects are not carried back on a read. To update one, rebuild a
     fresh ``SemanticModelDataset`` and re-attach its fields via the ``schema``
     constructor kwarg rather than read-modify-writing the fetched ``Dataset``.
 
@@ -541,8 +594,15 @@ class SemanticModelDataset(Dataset):
         platform_instance: Optional[str] = None,
         env: str = DEFAULT_ENV,
         description: Optional[str] = None,
+        display_name: Optional[str] = None,
+        qualified_name: Optional[str] = None,
+        external_url: Optional[str] = None,
+        custom_properties: Optional[Dict[str, str]] = None,
+        created: Optional[datetime] = None,
+        last_modified: Optional[datetime] = None,
         view_definition: Optional[str] = None,
         upstreams: Optional[UpstreamLineageInputType] = None,
+        parent_container: ParentContainerInputType | Unset = unset,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -561,8 +621,15 @@ class SemanticModelDataset(Dataset):
             env=env,
             subtype=DatasetSubTypes.SEMANTIC_MODEL_DATASET,
             description=description,
+            display_name=display_name,
+            qualified_name=qualified_name,
+            external_url=external_url,
+            custom_properties=custom_properties,
+            created=created,
+            last_modified=last_modified,
             view_definition=view_definition,
             upstreams=upstreams,
+            parent_container=parent_container,
             owners=owners,
             links=links,
             tags=tags,
@@ -624,6 +691,9 @@ class SemanticModelDataset(Dataset):
             self._semantic_field_annotations[spec.field_path] = _FieldAnnotation(
                 annotation=self._build_field_annotation(spec, alias=alias),
                 ai_context=build_ai_context(spec.ai_context),
+                structured_properties=self._build_field_structured_properties(
+                    spec.structured_properties
+                ),
             )
         # Use the private schema setter so the schema is recorded exactly as
         # we built it (with per-field tags/isPartOfKey preserved).
@@ -648,6 +718,15 @@ class SemanticModelDataset(Dataset):
                 for tag in spec.tags
             ]
             global_tags = GlobalTagsClass(tags=parsed)
+        glossary_terms = None
+        if spec.terms is not None:
+            glossary_terms = GlossaryTermsClass(
+                terms=[
+                    SemanticModelDataset._parse_glossary_term_association_class(term)
+                    for term in spec.terms
+                ],
+                auditStamp=SemanticModelDataset._terms_audit_stamp(),
+            )
         return SchemaFieldClass(
             fieldPath=spec.field_path,
             type=SchemaFieldDataTypeClass(field_type),
@@ -656,6 +735,27 @@ class SemanticModelDataset(Dataset):
             nullable=spec.nullable,
             isPartOfKey=spec.is_part_of_key,
             globalTags=global_tags,
+            glossaryTerms=glossary_terms,
+        )
+
+    @staticmethod
+    def _build_field_structured_properties(
+        structured_properties: Optional[StructuredPropertyInputType],
+    ) -> Optional[StructuredPropertiesClass]:
+        if not structured_properties:
+            return None
+        # Same audit stamps as HasStructuredProperties.set_structured_property.
+        stamp = make_audit_stamp(datetime.now())
+        return StructuredPropertiesClass(
+            properties=[
+                StructuredPropertyValueAssignmentClass(
+                    propertyUrn=str(StructuredPropertyUrn.from_string(str(key))),
+                    values=list(values),
+                    created=stamp,
+                    lastModified=stamp,
+                )
+                for key, values in structured_properties.items()
+            ]
         )
 
     @staticmethod
@@ -715,6 +815,14 @@ class SemanticModelDataset(Dataset):
                     MetadataChangeProposalWrapper(
                         entityUrn=field_urn,
                         aspect=field_ann.ai_context,
+                        changeType=change_type,
+                    )
+                )
+            if field_ann.structured_properties is not None:
+                mcps.append(
+                    MetadataChangeProposalWrapper(
+                        entityUrn=field_urn,
+                        aspect=field_ann.structured_properties,
                         changeType=change_type,
                     )
                 )

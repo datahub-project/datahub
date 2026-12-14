@@ -10,15 +10,23 @@ Coverage:
     same upstream schemaField → two FGLs, one upstream)
   - _build_dm_element_fine_grained_lineages: mixed intra-DM + warehouse refs
   - URN identity: schemaField parent Dataset URN matches entity-level warehouse URN
+  - _build_dm_element_fine_grained_lineages: a column with no ref to follow
+    (only an empty formula gets the columnId edge)
+  - _try_emit_warehouse_table_name_fgl: a ref naming a warehouse table the
+    element reads, for a column with no inode columnId
 
 Counters verified:
   data_model_element_fgl_warehouse_resolved
   data_model_element_fgl_warehouse_passthrough_deferred
+  data_model_element_fgl_warehouse_table_name_resolved
+  data_model_element_fgl_warehouse_table_name_declined
 """
 
 import datetime as dt
 from typing import Dict, List, Optional, Set
 from unittest.mock import patch
+
+import pytest
 
 from datahub.emitter import mce_builder as builder
 from datahub.ingestion.api.common import PipelineContext
@@ -31,6 +39,7 @@ from datahub.ingestion.source.sigma.connection_registry import (
     SigmaConnectionRegistry,
 )
 from datahub.ingestion.source.sigma.data_classes import (
+    ConnectionPath,
     SigmaDataModel,
     SigmaDataModelColumn,
     SigmaDataModelElement,
@@ -78,6 +87,7 @@ _UNMAPPABLE_RECORD = SigmaConnectionRecord(
 # Snowflake warehouse table fixture
 _SF_URL_ID = "7k3e6T4RK9oix71Nm2umE6"
 _SF_INODE_SOURCE = f"inode-{_SF_URL_ID}"
+_SF_INODE_ID = "f09fe362-828a-42e6-9f8f-3f0feeb2fb3e"
 _SF_REF = _WarehouseTableRef(
     connection_id=_SF_CONN_ID,
     db="PROD_DB",
@@ -179,6 +189,7 @@ def _build_fgls(
         entity_level_upstream_urns=entity_level_upstream_urns or set(),
         data_model=_dm(all_elements),
         warehouse_url_id_map=warehouse_map or {},
+        discovered_upstreams=set(),
     )
 
 
@@ -223,12 +234,40 @@ class TestTryEmitPreflightFailures:
         elem = _element("el-1", "CUSTOMERS", [col], [_SF_INODE_SOURCE])
         assert _try_emit(source, col, elem, _SF_WAREHOUSE_MAP) is None
 
-    def test_url_id_not_in_warehouse_map(self):
-        """url_id matches source_ids but /files lookup failed (not in map)."""
+    def test_url_id_in_neither_the_map_nor_files(self):
         source = _make_source()
         col = _column(f"inode-{_SF_URL_ID}/EMAIL", "email", "[CUSTOMERS/Email]")
         elem = _element("el-1", "CUSTOMERS", [col], [_SF_INODE_SOURCE])
-        assert _try_emit(source, col, elem, {}) is None
+        with patch.object(source.sigma_api, "get_file_metadata", return_value=None):
+            assert _try_emit(source, col, elem, {}) is None
+
+    def _try_emit_via_files(
+        self, source: SigmaSource, connection_id: str
+    ) -> Optional[FineGrainedLineageClass]:
+        col = _column(f"inode-{_SF_URL_ID}/EMAIL", "email", "[CUSTOMERS/Email]")
+        elem = _element("el-1", "CUSTOMERS", [col], [_SF_INODE_SOURCE])
+        entry = {"id": _SF_INODE_ID, "type": "table", "name": "CUSTOMERS"}
+        conn_path = ConnectionPath(
+            connection_id=connection_id, path=["PROD_DB", "PUBLIC", "CUSTOMERS"]
+        )
+        with (
+            patch.object(source.sigma_api, "get_file_metadata", return_value=entry),
+            patch.object(
+                source.sigma_api, "get_connection_path", return_value=conn_path
+            ),
+        ):
+            return _try_emit(source, col, elem, {})
+
+    def test_url_id_missing_from_the_map_is_found_via_files(self):
+        fgl = self._try_emit_via_files(_make_source(), _SF_CONN_ID)
+        assert fgl is not None
+        assert fgl.upstreams == [
+            builder.make_schema_field_urn(_SF_DATASET_URN, "email")
+        ]
+
+    def test_url_id_missing_from_the_map_on_an_unmappable_connection(self):
+        # The mappable Snowflake connection in the registry is not borrowed.
+        assert self._try_emit_via_files(_make_source(), _UNMAPPABLE_CONN_ID) is None
 
     def test_unmappable_connection(self):
         source = _make_source()
@@ -350,26 +389,6 @@ class TestBuildFglWarehouseIntegration:
         assert (
             source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 0
         )
-
-    def test_deferred_when_no_warehouse_source(self):
-        """When the element has no warehouse-backed inode, deferred counter bumps."""
-        source = _make_source()
-        col = _column("bare-col-id", "Email", "[CUSTOMERS/Email]")
-        elem = _element("el-customers", "CUSTOMERS", [col], [])  # no source_ids
-        name_to_eids = {"customers": [elem.elementId]}
-
-        fgls = _build_fgls(
-            source,
-            elem,
-            warehouse_map={},
-            element_name_to_eids=name_to_eids,
-        )
-
-        assert fgls == []
-        assert (
-            source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 1
-        )
-        assert source.reporter.data_model_element_fgl_warehouse_resolved == 0
 
     def test_diamond_two_downstream_columns_same_upstream(self):
         """Two columns on the same element both reference the same warehouse column.
@@ -558,3 +577,651 @@ class TestBuildFglWarehouseIntegration:
         assert fgls[0].upstreams is not None
         expected_upstream = builder.make_schema_field_urn(_SF_DATASET_URN, "email")
         assert fgls[0].upstreams[0] == expected_upstream
+
+
+# An empty formula, a formula whose source is the warehouse table rather than
+# an element, and one naming the element itself; all read the columnId and
+# must count it the same way.
+_FORMULAS_READING_THE_COLUMN_ID = [
+    pytest.param(None, id="empty-formula"),
+    pytest.param("[CUSTOMERS_TABLE/Email]", id="table-formula"),
+    pytest.param("[Customers/Email]", id="self-named-formula"),
+]
+_SELF_NAME_TO_EIDS = {"customers": ["el-customers"]}
+
+
+class TestColumnWithNoRefToFollow:
+    """A column with an empty formula gets its edge from columnId alone."""
+
+    @pytest.mark.parametrize(
+        "formula", [None, "", "  "], ids=["absent", "empty", "whitespace"]
+    )
+    def test_an_inode_column_id_alone_gives_the_warehouse_edge(
+        self, formula: Optional[str]
+    ) -> None:
+        source = _make_source()
+        col = _column(f"inode-{_SF_URL_ID}/EMAIL", "Email", formula)
+        elem = _element("el-customers", "Customers", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert [f.upstreams for f in fgls] == [
+            [builder.make_schema_field_urn(_SF_DATASET_URN, "email")]
+        ]
+        assert source.reporter.data_model_element_fgl_warehouse_resolved == 1
+
+    @pytest.mark.parametrize(
+        "formula",
+        ["42", "[P_Markup]", "[Cost] * 1.2"],
+        ids=["constant", "parameter", "bare-ref-to-another-column"],
+    )
+    def test_a_non_empty_formula_without_a_ref_gets_no_edge(self, formula: str) -> None:
+        # The formula no longer reads the column its columnId names, so the
+        # columnId edge would be wrong.
+        source = _make_source()
+        cols = [
+            _column(f"inode-{_SF_URL_ID}/PRICE", "Price", formula),
+            _column(f"inode-{_SF_URL_ID}/COST", "Cost", "[CUSTOMERS/Cost]"),
+        ]
+        elem = _element("el-customers", "Customers", cols, [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert [f.downstreams for f in fgls] == [
+            [
+                builder.make_schema_field_urn(
+                    "urn:li:dataset:(urn:li:dataPlatform:sigma,el-customers,PROD)",
+                    "Cost",
+                )
+            ]
+        ]
+
+    def test_an_opaque_column_id_gets_no_edge(self) -> None:
+        # A sibling has a column of the same name; matching on name alone
+        # would fabricate an edge to it.
+        source = _make_source()
+        sibling_urn = "urn:li:dataset:(urn:li:dataPlatform:sigma,el-sibling,PROD)"
+        sibling = _element("el-sibling", "Sibling", [_column("s-email", "Email", None)])
+        col = _column("opaque-col-id", "Email", None)
+        elem = _element("el-customers", "Customers", [col], ["el-sibling"])
+
+        fgls = _build_fgls(
+            source,
+            elem,
+            element_name_to_eids={"sibling": ["el-sibling"]},
+            elementId_to_dataset_urn={"el-sibling": sibling_urn},
+            entity_level_upstream_urns={sibling_urn},
+            upstream_elements=[sibling],
+        )
+
+        assert fgls == []
+        assert (
+            source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 0
+        )
+
+    @pytest.mark.parametrize(
+        "column_id",
+        [
+            "opaque-col-id",
+            "inode-OtherUrlId0000000001/EMAIL",
+            f"inode-{_SF_URL_ID}/",
+            _SF_INODE_SOURCE,
+        ],
+        ids=["opaque", "not-own-source", "no-column", "no-slash"],
+    )
+    @pytest.mark.parametrize("formula", _FORMULAS_READING_THE_COLUMN_ID)
+    def test_a_column_id_not_naming_an_own_source_column_is_not_counted(
+        self, column_id: str, formula: Optional[str]
+    ) -> None:
+        source = _make_source()
+        # As the element-level upstream lookup has done by now in a real run.
+        source._warehouse_ref_by_url_id[_SF_URL_ID] = None
+        col = _column(column_id, "Email", formula)
+        elem = _element("el-customers", "Customers", [col], [_SF_INODE_SOURCE])
+
+        with patch.object(source.sigma_api, "get_file_metadata") as files:
+            fgls = _build_fgls(
+                source,
+                elem,
+                warehouse_map={},
+                element_name_to_eids=_SELF_NAME_TO_EIDS,
+            )
+
+        assert fgls == []
+        files.assert_not_called()
+        assert (
+            source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 0
+        )
+
+    @pytest.mark.parametrize("formula", _FORMULAS_READING_THE_COLUMN_ID)
+    def test_an_unresolvable_inode_column_id_is_counted(
+        self, formula: Optional[str]
+    ) -> None:
+        source = _make_source()
+        col = _column(f"inode-{_SF_URL_ID}/EMAIL", "Email", formula)
+        elem = _element("el-customers", "Customers", [col], [_SF_INODE_SOURCE])
+
+        with patch.object(source.sigma_api, "get_file_metadata", return_value=None):
+            fgls = _build_fgls(
+                source,
+                elem,
+                warehouse_map={},
+                element_name_to_eids=_SELF_NAME_TO_EIDS,
+            )
+
+        assert fgls == []
+        assert (
+            source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 1
+        )
+
+    @pytest.mark.parametrize("formula", _FORMULAS_READING_THE_COLUMN_ID)
+    def test_an_ingested_sigma_dataset_column_id_is_not_counted(
+        self, formula: Optional[str]
+    ) -> None:
+        source = _make_source()
+        sd_url_id = "sdUrlId0000000000000001"
+        source.sigma_dataset_urn_by_url_id[sd_url_id] = (
+            "urn:li:dataset:(urn:li:dataPlatform:sigma,sd-1,PROD)"
+        )
+        col = _column(f"inode-{sd_url_id}/EMAIL", "Email", formula)
+        elem = _element("el-customers", "Customers", [col], [f"inode-{sd_url_id}"])
+
+        fgls = _build_fgls(
+            source, elem, warehouse_map={}, element_name_to_eids=_SELF_NAME_TO_EIDS
+        )
+
+        assert fgls == []
+        assert (
+            source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 0
+        )
+
+    def test_a_duplicate_name_keeps_the_formula_row_and_drops_the_empty_twin(
+        self,
+    ) -> None:
+        # Pins dedup: the row with a formula wins, so the empty-formula twin's
+        # columnId edge is not emitted.
+        source = _make_source()
+        cols = [
+            _column(f"inode-{_SF_URL_ID}/EMAIL", "Email", None),
+            _column("calc-email", "Email", "42"),
+        ]
+        elem = _element("el-customers", "Customers", cols, [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert fgls == []
+        assert source.reporter.data_model_element_fgl_warehouse_resolved == 0
+
+    def test_a_whitespace_formula_does_not_outrank_an_empty_twin(self) -> None:
+        # Both rows have no formula, so columnId breaks the tie and the inode
+        # row's edge is emitted.
+        source = _make_source()
+        cols = [
+            _column(f"inode-{_SF_URL_ID}/EMAIL", "Email", None),
+            _column("z-blank-email", "Email", "  "),
+        ]
+        elem = _element("el-customers", "Customers", cols, [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert [f.upstreams for f in fgls] == [
+            [builder.make_schema_field_urn(_SF_DATASET_URN, "email")]
+        ]
+
+    def test_a_column_with_a_sibling_ref_gets_no_extra_warehouse_edge(self) -> None:
+        source = _make_source()
+        upstream_urn = "urn:li:dataset:(urn:li:dataPlatform:sigma,el-upstream,PROD)"
+        upstream = _element("el-upstream", "Upstream", [_column("up-x", "x", None)])
+        col = _column(f"inode-{_SF_URL_ID}/EMAIL", "Email", "[Upstream/x]")
+        elem = _element(
+            "el-customers", "Customers", [col], [_SF_INODE_SOURCE, "el-upstream"]
+        )
+
+        fgls = _build_fgls(
+            source,
+            elem,
+            warehouse_map=_SF_WAREHOUSE_MAP,
+            element_name_to_eids={"upstream": ["el-upstream"]},
+            elementId_to_dataset_urn={"el-upstream": upstream_urn},
+            entity_level_upstream_urns={upstream_urn},
+            upstream_elements=[upstream],
+        )
+
+        assert [f.upstreams for f in fgls] == [
+            [builder.make_schema_field_urn(upstream_urn, "x")]
+        ]
+        assert source.reporter.data_model_element_fgl_warehouse_resolved == 0
+
+
+class TestExplicitCaseFlagScope:
+    """The DM passthrough route must ignore an explicitly-set
+    convert_urns_to_lowercase on non-Snowflake platforms -- table and column
+    alike -- because only the Sigma Dataset route opts in.
+
+    Deliberately exercises _try_emit_warehouse_passthrough_fgl rather than
+    _normalize_warehouse_identifier: a helper-level assertion passes whatever
+    the route passes for `explicit`, which is how a column-side leak survived a
+    review round.
+    """
+
+    def test_explicit_flag_moves_neither_table_nor_column(self) -> None:
+        # Mixed-case table, unlike _RS_REF, so a regression shows both halves of
+        # the schemaField URN side by side rather than only the column.
+        mixed_ref = _WarehouseTableRef(
+            connection_id=_RS_CONN_ID,
+            db="Analytics",
+            schema="Demo",
+            table="BaseTable",
+        )
+        source = _make_source(
+            conn_overrides={
+                _RS_CONN_ID: WarehouseConnectionConfig.model_validate(
+                    {"convert_urns_to_lowercase": True}
+                )
+            }
+        )
+        col = _column(f"inode-{_RS_URL_ID}/CustomerId", "Customer Id", None)
+        elem = _element("el-1", "BaseTable", [col], [_RS_INODE_SOURCE])
+        result = _try_emit(source, col, elem, {_RS_URL_ID: mixed_ref})
+
+        assert result is not None and result.upstreams is not None
+        assert result.upstreams[0] == builder.make_schema_field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:redshift,Analytics.Demo.BaseTable,PROD)",
+            "CustomerId",
+        )
+
+
+class TestWarehouseTableNameRef:
+    """A ref naming a warehouse table the element reads, on a column with no
+    ``inode-<url_id>/<COL>`` columnId."""
+
+    @staticmethod
+    def _upstreams(fgls: List[FineGrainedLineageClass]) -> List[tuple]:
+        return [(f.upstreams, f.confidenceScore) for f in fgls]
+
+    def test_a_calculated_column_gets_a_derived_column_edge(self) -> None:
+        source = _make_source()
+        col = _column("opaque-1", "Upper Email", "Upper([Customers/Email Address])")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email_address")], 0.5)
+        ]
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_resolved == 1
+        assert source.reporter.data_model_element_fgl_cross_dm_deferred == 0
+
+    def test_a_self_named_element_uses_the_native_name_in_its_column_id(
+        self,
+    ) -> None:
+        """Sigma spells this pass-through's columnId ``<url_id>/<NATIVE>``."""
+        source = _make_source()
+        col = _column(f"{_SF_URL_ID}/E_MAIL", "Email", "[CUSTOMERS/Email]")
+        elem = _element("el-customers", "CUSTOMERS", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(
+            source,
+            elem,
+            warehouse_map=_SF_WAREHOUSE_MAP,
+            element_name_to_eids={"customers": [elem.elementId]},
+        )
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "e_mail")], 1.0)
+        ]
+        assert (
+            source.reporter.data_model_element_fgl_warehouse_passthrough_deferred == 0
+        )
+
+    def test_each_column_a_formula_names_gets_an_edge(self) -> None:
+        source = _make_source()
+        col = _column(
+            "opaque-1", "Name", 'Concat([CUSTOMERS/First Name], " ", [CUSTOMERS/Last])'
+        )
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert sorted(u for f in fgls for u in f.upstreams or []) == [
+            builder.make_schema_field_urn(_SF_DATASET_URN, "first_name"),
+            builder.make_schema_field_urn(_SF_DATASET_URN, "last"),
+        ]
+
+    def test_a_case_preserving_platform_gets_no_derived_column(self) -> None:
+        """The derived name's case is a guess, so it is only used where
+        identifiers are lowercased."""
+        source = _make_source()
+        col = _column("opaque-1", "Upper Id", "Upper([base_table/Customer Id])")
+        elem = _element("el-summary", "Summary", [col], [_RS_INODE_SOURCE])
+
+        assert _build_fgls(source, elem, warehouse_map=_RS_WAREHOUSE_MAP) == []
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 1
+
+    @pytest.mark.parametrize(
+        "ref",
+        ["[CUSTOMERS/Revenue (USD)]", "[CUSTOMERS/Rev\\/Cost]", "[CUSTOMERS/9 Day]"],
+    )
+    def test_a_derived_name_that_is_no_identifier_gets_no_edge(self, ref: str) -> None:
+        source = _make_source()
+        col = _column("opaque-1", "Value", f"Sum({ref})")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        assert _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP) == []
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 1
+
+    def test_a_case_preserving_platform_still_gets_an_exact_column(self) -> None:
+        source = _make_source()
+        col = _column(
+            f"{_RS_URL_ID}/customer_id", "Customer Id", "[base_table/Customer Id]"
+        )
+        elem = _element("el-base", "base_table", [col], [_RS_INODE_SOURCE])
+
+        fgls = _build_fgls(
+            source,
+            elem,
+            warehouse_map=_RS_WAREHOUSE_MAP,
+            element_name_to_eids={"base_table": [elem.elementId]},
+        )
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_RS_DATASET_URN, "customer_id")], 1.0)
+        ]
+
+    def test_a_column_id_naming_the_element_is_not_exact(self) -> None:
+        source = _make_source()
+        col = _column("el-summary/E_MAIL", "Email", "[CUSTOMERS/Email]")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 0.5)
+        ]
+
+    def test_a_native_name_with_a_slash_is_still_exact(self) -> None:
+        source = _make_source()
+        col = _column(f"{_SF_URL_ID}/REV/COST", "Cost", "[CUSTOMERS/Cost]")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "rev/cost")], 1.0)
+        ]
+
+    def test_a_calculated_column_id_is_not_a_native_name(self) -> None:
+        """Only a formula that is just the ref passes the column through."""
+        source = _make_source()
+        col = _column("el-summary/UPPER_EMAIL", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 0.5)
+        ]
+
+    def test_an_inode_column_id_is_left_to_the_passthrough_path(self) -> None:
+        """A second ref on a passthrough column gains no derived edge."""
+        source = _make_source()
+        col = _column(
+            f"inode-{_SF_URL_ID}/EMAIL",
+            "Email",
+            "Coalesce([CUSTOMERS/Email], [CUSTOMERS/Alt])",
+        )
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 1.0)
+        ]
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_resolved == 0
+
+    def test_a_table_the_element_does_not_read_gets_no_edge(self) -> None:
+        source = _make_source()
+        col = _column("opaque-1", "Email", "[ORDERS/Email]")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        assert _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP) == []
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_resolved == 0
+
+    def test_two_read_tables_with_the_name_get_no_edge(self) -> None:
+        other = _WarehouseTableRef(
+            connection_id=_SF_CONN_ID, db="PROD_DB", schema="STAGING", table="CUSTOMERS"
+        )
+        source = _make_source()
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element(
+            "el-summary", "Summary", [col], [_SF_INODE_SOURCE, "inode-other"]
+        )
+
+        fgls = _build_fgls(
+            source, elem, warehouse_map={**_SF_WAREHOUSE_MAP, "other": other}
+        )
+
+        assert fgls == []
+
+    def test_a_guessed_column_on_a_self_named_element(self) -> None:
+        source = _make_source()
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element("el-customers", "CUSTOMERS", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(
+            source,
+            elem,
+            warehouse_map=_SF_WAREHOUSE_MAP,
+            element_name_to_eids={"customers": [elem.elementId]},
+        )
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 0.5)
+        ]
+
+    def test_the_table_name_matches_case_insensitively(self) -> None:
+        source = _make_source()
+        col = _column("opaque-1", "Email", "Upper([customers/Email])")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 0.5)
+        ]
+
+    def test_a_three_part_ref_gets_no_edge(self) -> None:
+        """``[Element/Relationship/Column]``: the column belongs to the
+        relationship's target table, not the one the ref names."""
+        source = _make_source()
+        outside = _column("opaque-1", "Email", "Upper([CUSTOMERS/Orders/Email])")
+        summary = _element("el-summary", "Summary", [outside], [_SF_INODE_SOURCE])
+        self_named = _column("opaque-2", "Total", "[CUSTOMERS/Orders/Total]")
+        customers = _element(
+            "el-customers", "CUSTOMERS", [self_named], [_SF_INODE_SOURCE]
+        )
+
+        assert _build_fgls(source, summary, warehouse_map=_SF_WAREHOUSE_MAP) == []
+        assert (
+            _build_fgls(
+                source,
+                customers,
+                warehouse_map=_SF_WAREHOUSE_MAP,
+                element_name_to_eids={"customers": [customers.elementId]},
+            )
+            == []
+        )
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 2
+
+    def test_a_source_whose_name_is_unknown_blocks_the_edge(self) -> None:
+        """The table that resolved is not known to be the only one by that name."""
+        source = _make_source()
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element(
+            "el-summary", "Summary", [col], [_SF_INODE_SOURCE, "inode-gone"]
+        )
+
+        with patch.object(source.sigma_api, "get_file_metadata", return_value=None):
+            fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert fgls == []
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 1
+
+    def test_a_sigma_dataset_by_the_same_name_blocks_the_edge(self) -> None:
+        source = _make_source()
+        source.sigma_dataset_urn_by_url_id["sd-1"] = "urn:li:dataset:sd-1"
+        source.sigma_dataset_name_by_url_id["sd-1"] = "Customers"
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element(
+            "el-summary", "Summary", [col], [_SF_INODE_SOURCE, "inode-sd-1"]
+        )
+
+        assert _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP) == []
+
+    def test_a_sigma_dataset_by_another_name_does_not_block_the_edge(self) -> None:
+        source = _make_source()
+        source.sigma_dataset_urn_by_url_id["sd-1"] = "urn:li:dataset:sd-1"
+        source.sigma_dataset_name_by_url_id["sd-1"] = "Orders"
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element(
+            "el-summary", "Summary", [col], [_SF_INODE_SOURCE, "inode-sd-1"]
+        )
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 0.5)
+        ]
+
+    def test_a_sigma_dataset_on_the_tables_own_inode_does_not_block_the_edge(
+        self,
+    ) -> None:
+        source = _make_source()
+        source.sigma_dataset_name_by_url_id[_SF_URL_ID] = "Customers"
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 0.5)
+        ]
+
+    @staticmethod
+    def _with_cross_dm_customers(source: SigmaSource, columns: Dict[str, str]) -> str:
+        other = "urn:li:dataset:(urn:li:dataPlatform:sigma,dm-other.el-cust,PROD)"
+        source.dm_element_urn_by_name = {"dm-other": {"customers": [other]}}
+        source.dm_element_urn_to_cols = {other: columns}
+        return other
+
+    def test_another_data_models_element_by_the_name_keeps_its_edge(self) -> None:
+        """Both paths keep the checked cross-DM edge over the table's guess."""
+        source = _make_source()
+        other = self._with_cross_dm_customers(source, {"email": "Email"})
+        sources = [_SF_INODE_SOURCE, "dm-other/el-cust"]
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        summary = _element("el-summary", "Summary", [col], sources)
+        customers = _element("el-customers", "CUSTOMERS", [col], sources)
+
+        expected = [([builder.make_schema_field_urn(other, "Email")], 1.0)]
+        assert (
+            self._upstreams(
+                _build_fgls(source, summary, warehouse_map=_SF_WAREHOUSE_MAP)
+            )
+            == expected
+        )
+        assert (
+            self._upstreams(
+                _build_fgls(
+                    source,
+                    customers,
+                    warehouse_map=_SF_WAREHOUSE_MAP,
+                    element_name_to_eids={"customers": [customers.elementId]},
+                )
+            )
+            == expected
+        )
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_resolved == 0
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 0
+
+    def test_another_data_models_element_by_the_name_blocks_the_table(self) -> None:
+        """Its column is not there, but the name is still ambiguous."""
+        source = _make_source()
+        self._with_cross_dm_customers(source, {"phone": "Phone"})
+        sources = [_SF_INODE_SOURCE, "dm-other/el-cust"]
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        summary = _element("el-summary", "Summary", [col], sources)
+        customers = _element("el-customers", "CUSTOMERS", [col], sources)
+
+        assert _build_fgls(source, summary, warehouse_map=_SF_WAREHOUSE_MAP) == []
+        assert (
+            _build_fgls(
+                source,
+                customers,
+                warehouse_map=_SF_WAREHOUSE_MAP,
+                element_name_to_eids={"customers": [customers.elementId]},
+            )
+            == []
+        )
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 2
+
+    def test_an_unloaded_data_model_blocks_the_table(self) -> None:
+        """Its element names are unknown, so one may be the ref's."""
+        source = _make_source()
+        sources = [_SF_INODE_SOURCE, "dm-gone/el-x"]
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        summary = _element("el-summary", "Summary", [col], sources)
+        customers = _element("el-customers", "CUSTOMERS", [col], sources)
+
+        assert _build_fgls(source, summary, warehouse_map=_SF_WAREHOUSE_MAP) == []
+        assert (
+            _build_fgls(
+                source,
+                customers,
+                warehouse_map=_SF_WAREHOUSE_MAP,
+                element_name_to_eids={"customers": [customers.elementId]},
+            )
+            == []
+        )
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 2
+
+    def test_a_loaded_data_model_without_the_name_keeps_the_edge(self) -> None:
+        source = _make_source()
+        source.dm_element_urn_by_name = {
+            "dm-other": {"orders": ["urn:li:dataset:dm-other.el-orders"]}
+        }
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element(
+            "el-summary", "Summary", [col], [_SF_INODE_SOURCE, "dm-other/el-orders"]
+        )
+
+        fgls = _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP)
+
+        assert self._upstreams(fgls) == [
+            ([builder.make_schema_field_urn(_SF_DATASET_URN, "email")], 0.5)
+        ]
+
+    def test_unlowercased_snowflake_gets_no_derived_column(self) -> None:
+        override = WarehouseConnectionConfig.model_validate(
+            {"convert_urns_to_lowercase": False}
+        )
+        source = _make_source(conn_overrides={_SF_CONN_ID: override})
+        # A ref repeated in one formula is declined once.
+        col = _column(
+            "opaque-1", "Email", "Coalesce([CUSTOMERS/Email], Upper([CUSTOMERS/Email]))"
+        )
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        assert _build_fgls(source, elem, warehouse_map=_SF_WAREHOUSE_MAP) == []
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 1
+
+    def test_an_unmappable_connection_gets_no_edge(self) -> None:
+        table = _WarehouseTableRef(
+            connection_id=_UNMAPPABLE_CONN_ID, db="DB", schema="S", table="CUSTOMERS"
+        )
+        source = _make_source()
+        col = _column("opaque-1", "Email", "Upper([CUSTOMERS/Email])")
+        elem = _element("el-summary", "Summary", [col], [_SF_INODE_SOURCE])
+
+        assert _build_fgls(source, elem, warehouse_map={_SF_URL_ID: table}) == []
+        assert source.reporter.data_model_element_fgl_warehouse_table_name_declined == 1

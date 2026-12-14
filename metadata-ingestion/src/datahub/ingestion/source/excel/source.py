@@ -130,7 +130,7 @@ class UriType(Enum):
 
 @platform_name("Excel")
 @config_class(ExcelSourceConfig)
-@support_status(SupportStatus.INCUBATING)
+@support_status(SupportStatus.ALPHA)
 @capability(SourceCapability.CONTAINERS, "Enabled by default")
 @capability(SourceCapability.DATA_PROFILING, "Optionally enabled via configuration")
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
@@ -139,6 +139,7 @@ class UriType(Enum):
     "Optionally enabled via `stateful_ingestion.remove_stale_metadata`",
     supported=True,
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class ExcelSource(StatefulIngestionSourceBase):
     config: ExcelSourceConfig
     report: ExcelSourceReport

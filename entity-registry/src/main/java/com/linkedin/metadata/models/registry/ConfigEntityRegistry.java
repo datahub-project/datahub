@@ -18,6 +18,7 @@ import com.linkedin.metadata.models.EntitySpecBuilder;
 import com.linkedin.metadata.models.EventSpec;
 import com.linkedin.metadata.models.EventSpecBuilder;
 import com.linkedin.metadata.models.annotation.EntityAnnotation;
+import com.linkedin.metadata.models.annotation.SearchableAnnotationValidator;
 import com.linkedin.metadata.models.registry.config.Entities;
 import com.linkedin.metadata.models.registry.config.Entity;
 import com.linkedin.metadata.models.registry.config.Event;
@@ -61,6 +62,7 @@ public class ConfigEntityRegistry implements EntityRegistry {
   private final List<EntitySpec> entitySpecs;
   private final String identifier;
   private final Map<String, AspectSpec> _aspectNameToSpec;
+  private final List<DeclaredUrnFieldReference> urnFieldReferences;
 
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper(new YAMLFactory());
 
@@ -206,6 +208,11 @@ public class ConfigEntityRegistry implements EntityRegistry {
     } else {
       identifier = "Unknown";
     }
+    try {
+      this.urnFieldReferences = DeclaredUrnFieldReference.read(entities.getEntities());
+    } catch (UrnFieldReferenceException e) {
+      throw new IllegalArgumentException(e.getMessage(), e);
+    }
 
     // Build Entity Specs
     entityNameToSpec = new HashMap<>();
@@ -220,9 +227,9 @@ public class ConfigEntityRegistry implements EntityRegistry {
       EntitySpec entitySpec;
       Optional<DataSchema> entitySchema = dataSchemaFactory.getEntitySchema(entity.getName());
       String searchGroup =
-          entity.getSearchGroup() != null
-              ? entity.getSearchGroup()
-              : EntityAnnotation.DEFAULT_SEARCH_GROUP;
+          EntityAnnotation.isSearchGroupUnset(entity.getSearchGroup())
+              ? null
+              : entity.getSearchGroup();
       // YAML is the authoring source of truth; null means leave PDL default (false) / config false
       Boolean viewUnrestricted = entity.getViewUnrestricted();
 
@@ -251,12 +258,19 @@ public class ConfigEntityRegistry implements EntityRegistry {
       }
     }
     entitySpecs = new ArrayList<>(entityNameToSpec.values());
+    SearchableAnnotationValidator.validateSharedLabels(entitySpecs);
     _aspectNameToSpec = populateAspectMap(entitySpecs);
   }
 
   @Override
   public String getIdentifier() {
     return this.identifier;
+  }
+
+  @Nonnull
+  @Override
+  public List<DeclaredUrnFieldReference> getUrnFieldReferences() {
+    return urnFieldReferences;
   }
 
   private AspectSpec buildAspectSpec(String aspectName, EntitySpecBuilder entitySpecBuilder) {
@@ -285,6 +299,13 @@ public class ConfigEntityRegistry implements EntityRegistry {
           String.format("Failed to find entity with name %s in EntityRegistry", entityName));
     }
     return entityNameToSpec.get(lowercaseEntityName);
+  }
+
+  /** Looks the name up in this registry's map, so a miss doesn't build an exception. */
+  @Nonnull
+  @Override
+  public Optional<EntitySpec> findEntitySpec(@Nonnull final String entityName) {
+    return Optional.ofNullable(entityNameToSpec.get(entityName.toLowerCase()));
   }
 
   @Nonnull

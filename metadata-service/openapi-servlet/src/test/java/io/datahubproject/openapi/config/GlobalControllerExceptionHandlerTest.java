@@ -19,6 +19,7 @@ import graphql.parser.InvalidSyntaxException;
 import io.datahubproject.metadata.exception.ActorAccessException;
 import io.datahubproject.openapi.exception.InvalidUrnException;
 import io.datahubproject.openapi.exception.UnauthorizedException;
+import io.datahubproject.openapi.exception.UnprocessableEntityException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -29,12 +30,15 @@ import java.util.Set;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.springframework.core.MethodParameter;
 import org.springframework.core.convert.ConversionFailedException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MissingPathVariableException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.NoHandlerFoundException;
@@ -86,6 +90,31 @@ public class GlobalControllerExceptionHandlerTest {
   }
 
   @Test
+  public void testHandleMissingRequestParameterIsBadRequest() {
+    MissingServletRequestParameterException ex =
+        new MissingServletRequestParameterException("entityType", "String");
+
+    ResponseEntity<Map<String, String>> response =
+        GlobalControllerExceptionHandler.handleRequestBindingException(ex);
+
+    assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
+    assertNotNull(response.getBody());
+    assertTrue(response.getBody().get("error").contains("entityType"));
+  }
+
+  @Test
+  public void testHandleMissingPathVariableIsServerError() throws NoSuchMethodException {
+    MethodParameter parameter =
+        new MethodParameter(String.class.getMethod("valueOf", Object.class), 0);
+    MissingPathVariableException ex = new MissingPathVariableException("urn", parameter);
+
+    ResponseEntity<Map<String, String>> response =
+        GlobalControllerExceptionHandler.handleRequestBindingException(ex);
+
+    assertEquals(response.getStatusCode(), HttpStatus.INTERNAL_SERVER_ERROR);
+  }
+
+  @Test
   public void testHandleInvalidUrnException() {
     InvalidUrnException ex =
         new InvalidUrnException(
@@ -100,6 +129,19 @@ public class GlobalControllerExceptionHandlerTest {
     assertEquals(
         response.getBody().get("error"),
         "Invalid URN: urn:li:dataset:(urn:li:dataPlatform:dbt,calm-pagoda-323403.jaffle_shop.orders,PROD");
+  }
+
+  @Test
+  public void testHandleUnprocessableEntityExceptionReturns422WithSanitizedBody() {
+    UnprocessableEntityException ex =
+        new UnprocessableEntityException(
+            "OpenLineage event could not be converted: java.net.URISyntaxException: bad urn");
+
+    ResponseEntity<Map<String, String>> response =
+        GlobalControllerExceptionHandler.handleUnprocessableEntityException(ex);
+
+    assertEquals(response.getStatusCode(), HttpStatus.UNPROCESSABLE_ENTITY);
+    assertFalse(response.getBody().get("error").contains("java.net"));
   }
 
   @Test

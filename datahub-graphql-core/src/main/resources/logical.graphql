@@ -9,14 +9,14 @@ extend type Dataset implements HasLogicalParent {
   """
   If this entity represents a physical asset, this is its logical parent, from which metadata can propagate.
   """
-  logicalParent: Entity
+  logicalParent: Entity @aspectMapping(aspects: ["logicalParent"])
 }
 
 extend type SchemaFieldEntity implements HasLogicalParent {
   """
   If this entity represents a physical asset, this is its logical parent, from which metadata can propagate.
   """
-  logicalParent: Entity
+  logicalParent: Entity @aspectMapping(aspects: ["logicalParent"])
 }
 
 input SetLogicalParentInput {
@@ -39,6 +39,12 @@ input CreateLogicalModelInput {
   The environment/fabric for the logical model. Defaults to PROD.
   """
   env: FabricType = PROD
+
+  """
+  The environment as a string: a FabricType value or the id of a registered CustomFabricType.
+  Takes precedence over env when set.
+  """
+  envName: String
 
   """
   Optional data platform URN to create the logical model on (e.g. a custom platform).

@@ -1,14 +1,14 @@
-import { PlusOutlined } from '@ant-design/icons';
-import { Dropdown, message } from 'antd';
+import { Button, Dropdown, toast } from '@components';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { CreateButton, SiblingSelectionDropdownLink } from '@app/entityV2/shared/tabs/Incident/styledComponents';
+import { SiblingSelectionDropdownLink } from '@app/entityV2/shared/tabs/Incident/styledComponents';
 import { CreateIncidentButtonProps, EntityStagedForIncident } from '@app/entityV2/shared/tabs/Incident/types';
 import { useSiblingOptionsForIncidentBuilder } from '@app/entityV2/shared/tabs/Incident/utils';
 import { Tooltip } from '@src/alchemy-components';
-import { useEntityData } from '@src/app/entity/shared/EntityContext';
-import { useIsSeparateSiblingsMode } from '@src/app/entity/shared/siblingUtils';
+import { useEntityData } from '@src/app/entityV2/shared/EntityContext';
+import { useIsSeparateSiblingsMode } from '@src/app/entityV2/shared/siblingUtils';
 import PlatformIcon from '@src/app/sharedV2/icons/PlatformIcon';
 
 export const CreateIncidentButton = ({ privileges, setShowIncidentBuilder, setEntity }: CreateIncidentButtonProps) => {
@@ -27,7 +27,7 @@ export const CreateIncidentButton = ({ privileges, setShowIncidentBuilder, setEn
     const onCreateIncidentForEntity = ({ urn, platform, entityType }: Partial<EntityStagedForIncident>) => {
         if (!urn || !platform || !entityType) {
             console.error(`Params missing necessary data to author incidents:`, { urn, platform, entityType });
-            message.error(t('toast.platformLoadFailed'));
+            toast.error(t('toast.platformLoadFailed'));
             return;
         }
         if (!canEditIncidents) return;
@@ -65,24 +65,26 @@ export const CreateIncidentButton = ({ privileges, setShowIncidentBuilder, setEn
         <>
             {isSiblingMode ? (
                 <Dropdown placement="bottom" menu={{ items: siblingSelectionOptions }}>
-                    <CreateButton
+                    <Button
                         disabled={!canEditIncidents}
                         data-testid={getTestId()}
                         className="create-incident-button"
+                        icon={{ icon: Plus }}
                     >
-                        <PlusOutlined /> {tc('create')}
-                    </CreateButton>
+                        {tc('create')}
+                    </Button>
                 </Dropdown>
             ) : (
                 <Tooltip showArrow={false} title={!canEditIncidents ? t('permission.noEditIncidents') : null}>
-                    <CreateButton
+                    <Button
                         onClick={() => setShowIncidentBuilder(true)}
                         disabled={!canEditIncidents}
                         data-testid={getTestId()}
                         className="create-incident-button"
+                        icon={{ icon: Plus }}
                     >
-                        <PlusOutlined /> {tc('create')}
-                    </CreateButton>
+                        {tc('create')}
+                    </Button>
                 </Tooltip>
             )}
         </>

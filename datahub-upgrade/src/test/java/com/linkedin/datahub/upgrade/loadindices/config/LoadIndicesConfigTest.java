@@ -4,8 +4,12 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 
 import com.linkedin.datahub.upgrade.loadindices.LoadIndices;
+import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
+import com.linkedin.metadata.systemmetadata.SystemMetadataService;
+import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
@@ -23,6 +27,10 @@ public class LoadIndicesConfigTest {
   @Mock private SearchContext mockSearchContext;
   @Mock private OperationContext mockOperationContext;
   @Mock private ESIndexBuilder mockIndexBuilder;
+  @Mock private GraphService mockGraphService;
+  @Mock private EntitySearchService mockEntitySearchService;
+  @Mock private SystemMetadataService mockSystemMetadataService;
+  @Mock private TimeseriesAspectService mockTimeseriesAspectService;
 
   private LoadIndicesConfig config;
 
@@ -59,7 +67,15 @@ public class LoadIndicesConfigTest {
     // Test that createIndexManager method creates LoadIndicesIndexManager successfully
     // This test verifies that the method works with proper mocks
     var result =
-        config.createIndexManager(mockOperationContext, mockSearchClient, mockIndexBuilder);
+        config.createIndexManager(
+            mockOperationContext,
+            mockSearchClient,
+            mockIndexBuilder,
+            null,
+            mockGraphService,
+            mockEntitySearchService,
+            mockSystemMetadataService,
+            mockTimeseriesAspectService);
     assertNotNull(result);
 
     // Verify that the operation context methods were called
@@ -70,7 +86,15 @@ public class LoadIndicesConfigTest {
   public void testCreateIndexManagerWithCustomRefreshInterval() throws Exception {
     // Test that createIndexManager method works with custom index builder
     var result =
-        config.createIndexManager(mockOperationContext, mockSearchClient, mockIndexBuilder);
+        config.createIndexManager(
+            mockOperationContext,
+            mockSearchClient,
+            mockIndexBuilder,
+            null,
+            mockGraphService,
+            mockEntitySearchService,
+            mockSystemMetadataService,
+            mockTimeseriesAspectService);
     assertNotNull(result);
 
     // Verify that the operation context methods were called
@@ -82,7 +106,15 @@ public class LoadIndicesConfigTest {
     // Test that the operation context is properly used in createIndexManager
     // This verifies that the method correctly accesses the search context
     var result =
-        config.createIndexManager(mockOperationContext, mockSearchClient, mockIndexBuilder);
+        config.createIndexManager(
+            mockOperationContext,
+            mockSearchClient,
+            mockIndexBuilder,
+            null,
+            mockGraphService,
+            mockEntitySearchService,
+            mockSystemMetadataService,
+            mockTimeseriesAspectService);
     assertNotNull(result);
 
     // Verify that the operation context methods were called

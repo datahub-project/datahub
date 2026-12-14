@@ -1,9 +1,10 @@
 """Emit a semantic model with two logical datasets and two metrics.
 
 This example builds the full lineage chain
-``Metric -> SemanticModel -> Logical Dataset -> Physical Dataset`` using the
-high-level ``datahub.sdk`` builders, then writes every emitted MCP to a JSON
-file so the resulting aspect shapes can be inspected.
+``Metric -> Logical Dataset -> Physical Dataset`` (with SemanticModel as a
+container of its datasets and metrics) using the high-level ``datahub.sdk``
+builders, then writes every emitted MCP to a JSON file so the resulting
+aspect shapes can be inspected.
 
 Run with::
 
@@ -12,23 +13,27 @@ Run with::
 The output is written to ``semantic_model_create.json`` in the current
 directory. Inspect it to confirm the aspect shapes match the producer contract:
 URN patterns, the ``Semantic Model Dataset`` subtype, the
-``semanticModelProperties`` back-refs, the schemaField-anchored
-``semanticFieldAnnotation`` MCPs, the required-expression fallback
-(``ORDERS.order_id``), aiContext-only-when-non-empty, and the absence of
-``metricUpstreams`` for semantic-model-backed metrics.
+``semanticModelProperties`` / ``metricInfo.semanticModel`` membership pointers,
+the schemaField-anchored ``semanticFieldAnnotation`` MCPs, the required-expression
+fallback (``ORDERS.order_id``), aiContext-only-when-non-empty, and
+``metricUpstreams`` pointing at SMDs and their columns.
+
+Column-level lineage takes two hops: ``total_revenue`` reads the logical
+column ``ORDERS.amount`` (``metricUpstreams.fieldUpstreams``), and the logical
+dataset maps ``amount`` to the physical ``raw.orders.amount`` column
+(``upstreamLineage.fineGrainedLineages``).
 """
 
 import json
 from typing import Any, List
 
 from datahub.emitter.mce_builder import make_dataset_urn
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.metadata.schema_classes import (
     DialectClass,
     ERModelRelationshipCardinalityClass,
     SemanticFieldTypeClass,
 )
-from datahub.metadata.urns import SemanticModelUrn
+from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk import (
     AiContextInput,
     DialectExpressionInput,
@@ -78,9 +83,19 @@ def build_graph() -> tuple[SemanticModel, List[Entity]]:
                 ),
                 aggregation_function="SUM",
                 ai_context=AiContextInput(synonyms=["revenue"]),
+                terms=["urn:li:glossaryTerm:Revenue"],
             ),
         ],
-        upstreams=[make_dataset_urn(platform, "raw.orders")],
+        # Logical -> physical lineage, at table and column level:
+        # { physical dataset: { logical column: [physical columns] } }
+        upstreams={
+            make_dataset_urn(platform, "raw.orders"): {
+                "order_id": ["order_id"],
+                "customer_id": ["customer_id"],
+                "order_ts": ["created_at"],
+                "amount": ["amount"],
+            }
+        },
     )
 
     customers_ds = SemanticModelDataset(
@@ -102,6 +117,31 @@ def build_graph() -> tuple[SemanticModel, List[Entity]]:
             ),
         ],
         upstreams=[make_dataset_urn(platform, "raw.customers")],
+    )
+
+    total_revenue = Metric(
+        platform=platform,
+        path="analytics",
+        id="total_revenue",
+        semantic_model=str(model_urn),
+        name="Total Revenue",
+        description="Sum of all order amounts.",
+        expression=DialectExpressionInput(
+            expression="SUM(ORDERS.amount)", dialect=DialectClass.SNOWFLAKE
+        ),
+        # The parent logical dataset is added to the upstream datasets
+        # automatically, as the server requires.
+        upstream_fields=[SchemaFieldUrn(orders_ds.urn, "amount")],
+        ai_context=AiContextInput(synonyms=["revenue"]),
+    )
+    double_revenue = Metric(
+        platform=platform,
+        path="analytics",
+        id="double_revenue",
+        semantic_model=str(model_urn),
+        name="Double Revenue",
+        expression="2 * total_revenue",
+        derived_from=[total_revenue.urn],
     )
 
     model = SemanticModel(
@@ -127,43 +167,20 @@ def build_graph() -> tuple[SemanticModel, List[Entity]]:
         ),
     )
 
-    total_revenue = Metric(
-        platform=platform,
-        path="analytics",
-        id="total_revenue",
-        semantic_model=str(model.urn),
-        name="Total Revenue",
-        description="Sum of all order amounts.",
-        expression=DialectExpressionInput(
-            expression="SUM(ORDERS.amount)", dialect=DialectClass.SNOWFLAKE
-        ),
-        ai_context=AiContextInput(synonyms=["revenue"]),
-    )
-    double_revenue = Metric(
-        platform=platform,
-        path="analytics",
-        id="double_revenue",
-        semantic_model=str(model.urn),
-        name="Double Revenue",
-        expression="2 * total_revenue",
-        derived_from=[total_revenue.urn],
-    )
-
     return model, [orders_ds, customers_ds, total_revenue, double_revenue]
 
 
 def main() -> None:
     model, entities = build_graph()
 
-    all_mcps: list[MetadataChangeProposalWrapper] = []
-    all_mcps.extend(model.as_mcps())
-    for entity in entities:
-        all_mcps.extend(entity.as_mcps())
-
-    records: list[dict[str, Any]] = [dict(mcp.to_obj()) for mcp in all_mcps]
+    # as_workunits, not as_mcps: a Metric also sends a patch that makes sure
+    # its metricRelationships aspect exists, and only as_workunits includes it.
+    records: list[dict[str, Any]] = []
+    for entity in [model, *entities]:
+        records.extend(dict(wu.metadata.to_obj()) for wu in entity.as_workunits())
     with open("semantic_model_create.json", "w") as f:
         json.dump(records, f, indent=2, default=str)
-    print(f"Wrote {len(all_mcps)} MCPs to semantic_model_create.json")
+    print(f"Wrote {len(records)} MCPs to semantic_model_create.json")
 
     # When emitting to a live server instead of a file, call the opt-in
     # preflight helper first to get a clear error on an unsupported server:

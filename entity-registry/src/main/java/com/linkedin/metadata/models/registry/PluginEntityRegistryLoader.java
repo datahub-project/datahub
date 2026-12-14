@@ -104,9 +104,11 @@ public class PluginEntityRegistryLoader {
                     .filter(x -> x.getNameCount() - rootDepth == 2)
                     .collect(Collectors.toList());
             log.debug("Size of list {}", paths.size());
-            log.debug(
-                "Paths : {}",
-                paths.stream().map(x -> x.toString() + ";").collect(Collectors.joining()));
+            if (log.isDebugEnabled()) {
+              log.debug(
+                  "Paths : {}",
+                  paths.stream().map(x -> x.toString() + ";").collect(Collectors.joining()));
+            }
             List<Path> versionedPaths =
                 paths.stream()
                     .filter(
@@ -134,9 +136,11 @@ public class PluginEntityRegistryLoader {
                           }
                         })
                     .collect(Collectors.toList());
-            log.debug(
-                "Will be loading paths in this order {}",
-                versionedPaths.stream().map(p -> p.toString()).collect(Collectors.joining(";")));
+            if (log.isDebugEnabled()) {
+              log.debug(
+                  "Will be loading paths in this order {}",
+                  versionedPaths.stream().map(p -> p.toString()).collect(Collectors.joining(";")));
+            }
 
             for (Path x : versionedPaths) {
               try {
@@ -229,7 +233,7 @@ public class PluginEntityRegistryLoader {
       log.info("Loaded registry {} successfully", entityRegistry);
     } catch (RelationshipEdgeUniquenessException e) {
       log.error(
-          "{}: Failed to load registry {} due to relationship edge uniqueness violation: {}",
+          "{}: Failed to load registry {} due to a relationship edge uniqueness conflict: {}",
           this,
           registryName,
           e.getMessage(),
@@ -238,7 +242,9 @@ public class PluginEntityRegistryLoader {
       PrintWriter pw = new PrintWriter(sw);
       e.printStackTrace(pw);
       loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
-      // Always rethrow — soft-ignore must not swallow edge ownership conflicts
+      // Record before rethrowing so a hot-loaded plugin counts toward the retry cap and shows as
+      // failed. Always rethrow — soft-ignore must not swallow edge ownership conflicts.
+      addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
       throw e;
     } catch (Exception | EntityRegistryException e) {
       log.error("{}: Failed to load registry {} with {}", this, registryName, e.getMessage(), e);
@@ -247,6 +253,7 @@ public class PluginEntityRegistryLoader {
       e.printStackTrace(pw);
       loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
       if (!ignoreFailureWhenLoadingRegistry) {
+        addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
         throw e;
       }
     }

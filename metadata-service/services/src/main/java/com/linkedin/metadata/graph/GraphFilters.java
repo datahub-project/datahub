@@ -1,15 +1,20 @@
 package com.linkedin.metadata.graph;
 
+import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.LineageRegistry;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.query.filter.RelationshipFilter;
+import com.linkedin.metadata.search.utils.QueryUtils;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -22,9 +27,9 @@ import org.apache.commons.lang3.tuple.Pair;
 @AllArgsConstructor
 public class GraphFilters {
   public static RelationshipFilter OUTGOING_FILTER =
-      new RelationshipFilter().setDirection(RelationshipDirection.OUTGOING);
+      QueryUtils.newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.OUTGOING);
   public static RelationshipFilter INCOMING_FILTER =
-      new RelationshipFilter().setDirection(RelationshipDirection.INCOMING);
+      QueryUtils.newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING);
 
   public static GraphFilters incomingFilter(Filter sourceEntityFilter) {
     return new GraphFilters(sourceEntityFilter, EMPTY_FILTER, null, null, null, INCOMING_FILTER);
@@ -52,6 +57,30 @@ public class GraphFilters {
       new GraphFilters(EMPTY_FILTER, EMPTY_FILTER, null, null, null, INCOMING_FILTER);
 
   /**
+   * Returns the registered names for {@code entityTypes}, matched case-insensitively. Null or empty
+   * input returns null, meaning no filter. Throws one {@link IllegalArgumentException} naming every
+   * entry that is not a registered entity type.
+   */
+  @Nullable
+  public static Set<String> canonicalEntityTypes(
+      @Nonnull final EntityRegistry entityRegistry, @Nullable final Set<String> entityTypes) {
+    if (entityTypes == null || entityTypes.isEmpty()) {
+      return null;
+    }
+    final Set<String> canonical = new HashSet<>();
+    final Set<String> unknown = new TreeSet<>();
+    for (String type : entityTypes) {
+      entityRegistry
+          .findEntitySpec(type)
+          .ifPresentOrElse(spec -> canonical.add(spec.getName()), () -> unknown.add(type));
+    }
+    if (!unknown.isEmpty()) {
+      throw new IllegalArgumentException("Unknown entityTypes: " + unknown);
+    }
+    return canonical;
+  }
+
+  /**
    * Build a GraphFilters that matches all lineage edges across all entity types. The result uses
    * triplet-based filtering so that only (sourceType, destType, relType) combinations that are
    * actually annotated as lineage in the registry are matched.
@@ -67,10 +96,33 @@ public class GraphFilters {
         triplets.add(Pair.of(entityType, edge));
       }
     }
+    triplets.addAll(schemaFieldLineageTriplets(lineageRegistry));
     GraphFilters filters =
         new GraphFilters(EMPTY_FILTER, EMPTY_FILTER, null, null, Set.of(), INCOMING_FILTER);
     filters.setAllowedEdgeTriplets(triplets);
     return filters;
+  }
+
+  /**
+   * Column-level lineage (schemaField DownstreamOf schemaField). {@code fineGrainedLineages} has no
+   * {@code isLineage} annotation, so these edges are missing from the registry's lineage specs and
+   * are added here. Chart/dashboard {@code consumesField} edges are not: the scroll endpoint would
+   * orient them backwards.
+   */
+  private static Set<Pair<String, LineageRegistry.EdgeInfo>> schemaFieldLineageTriplets(
+      @Nonnull LineageRegistry lineageRegistry) {
+    return Stream.of(LineageDirection.UPSTREAM, LineageDirection.DOWNSTREAM)
+        .flatMap(
+            direction ->
+                lineageRegistry
+                    .getLineageRelationships(SCHEMA_FIELD_ENTITY_NAME, direction)
+                    .stream())
+        .filter(
+            edge ->
+                "DownstreamOf".equals(edge.getType())
+                    && SCHEMA_FIELD_ENTITY_NAME.equals(edge.getOpposingEntityType()))
+        .map(edge -> Pair.of(SCHEMA_FIELD_ENTITY_NAME.toLowerCase(), edge))
+        .collect(Collectors.toSet());
   }
 
   @Nonnull private Filter sourceEntityFilter;
@@ -109,8 +161,19 @@ public class GraphFilters {
     this.sourceTypes = sourceTypes;
     this.destinationTypes = destinationTypes;
     this.relationshipTypes = relationshipTypes != null ? relationshipTypes : Set.of();
-    this.relationshipFilter = relationshipFilter;
+    this.relationshipFilter = normalizeRelationshipFilter(relationshipFilter);
     this.relationshipDirection = relationshipFilter.getDirection();
+  }
+
+  @Nonnull
+  private static RelationshipFilter normalizeRelationshipFilter(
+      @Nonnull RelationshipFilter filter) {
+    if (filter.getOr() != null) {
+      return filter;
+    }
+    return new RelationshipFilter()
+        .setDirection(filter.getDirection())
+        .setOr(new ConjunctiveCriterionArray());
   }
 
   public boolean isSourceTypesFilterEnabled() {

@@ -55,17 +55,19 @@ class JobMetrics:
         names it "Caller (matrix) / Inner job" — the matrix lives on the caller
         segment, so we parse that and drop the inner-job suffix (whose own name
         may itself end in parens, e.g. "(Shard 1/5)", and would otherwise be
-        mis-parsed as the matrix). Otherwise returns (full_name, []).
+        mis-parsed as the matrix). Callers above it without a matrix stay in
+        the name, so "docker / Pytest Smoke Tests (Batch 0/5)" from a lane
+        called by a parent workflow gives ("docker / Pytest Smoke Tests",
+        ["Batch 0/5"]). Otherwise returns (full_name, []).
         """
-        # Collapses multiple inner jobs under one caller to the caller
-        # name; fine while each caller has a single inner job (the case here).
-        caller = full_name.split(" / ", 1)[0]
-        match = re.match(r"^(.+?)\s*\((.+)\)$", caller)
-        if match:
-            base_name = match.group(1).strip()
-            matrix_values = [v.strip() for v in match.group(2).split(",")]
-            return base_name, matrix_values
-        return caller, []
+        segments = full_name.split(" / ")
+        for i, segment in enumerate(segments):
+            match = re.match(r"^(.+?)\s*\((.+)\)$", segment)
+            if match:
+                base_name = " / ".join([*segments[:i], match.group(1).strip()])
+                matrix_values = [v.strip() for v in match.group(2).split(",")]
+                return base_name, matrix_values
+        return full_name, []
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> "JobMetrics":
@@ -107,12 +109,27 @@ class WorkflowMetrics:
     base_branch: str | None
     head_branch: str | None
     head_sha: str | None
+    is_community_contribution: bool
     conclusion: str | None
     created_at: str | None
     started_at: str | None
     completed_at: str | None
     duration_seconds: int | None
     attempt: AttemptInfo
+
+    @staticmethod
+    def _is_community_contribution(
+        trigger_event: str | None, data: dict[str, Any], repository: str
+    ) -> bool:
+        """True for PR runs whose head repo differs from the workflow repo (fork PRs).
+
+        Mirrors IS_FORK in docker-unified.yml:
+        event is a PR trigger and head.repo.full_name != github.repository.
+        """
+        if trigger_event not in _PR_TRIGGER_EVENTS:
+            return False
+        head_repo = (data.get("head_repository") or {}).get("full_name")
+        return head_repo is not None and head_repo != repository
 
     @classmethod
     def from_api(
@@ -121,6 +138,7 @@ class WorkflowMetrics:
         run_id: int,
         attempt: int,
         rerun_type: str,
+        repository: str,
     ) -> "WorkflowMetrics":
         run_started = parse_dt(data.get("run_started_at"))
         run_completed = parse_dt(data.get("updated_at"))
@@ -146,6 +164,9 @@ class WorkflowMetrics:
             base_branch=base_branch,
             head_branch=data.get("head_branch"),
             head_sha=data.get("head_sha"),
+            is_community_contribution=cls._is_community_contribution(
+                trigger_event, data, repository
+            ),
             conclusion=data.get("conclusion"),
             created_at=data.get("created_at"),
             started_at=data.get("run_started_at"),

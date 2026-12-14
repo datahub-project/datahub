@@ -5,27 +5,29 @@ type DataHubPageModule implements Entity {
   """
   A primary key associated with the Page Module
   """
-  urn: String!
+  urn: String! @noAspects
 
   """
   A standard Entity Type
   """
-  type: EntityType!
+  type: EntityType! @noAspects
 
   """
   Whether or not this module exists on DataHub
   """
-  exists: Boolean
+  exists: Boolean @noAspects
 
   """
   The main properties of a DataHub page module
   """
   properties: DataHubPageModuleProperties!
+    @aspectMapping(aspects: ["dataHubPageModuleProperties"])
 
   """
   Granular API for querying edges extending from this entity
   """
   relationships(input: RelationshipsInput!): EntityRelationshipsResult
+    @noAspects
 }
 
 extend type Mutation {
@@ -248,6 +250,10 @@ enum DataHubPageModuleType {
   """
   DATA_PRODUCTS
   """
+  Module displaying the child data products of a data product
+  """
+  SUB_DATA_PRODUCTS
+  """
   Module displaying the related terms of a given glossary term
   """
   RELATED_TERMS
@@ -291,6 +297,10 @@ enum DataHubPageModuleType {
   Module displaying related metrics
   """
   RELATED_METRICS
+  """
+  Module showing how to connect AI tools such as Claude and Cursor to DataHub via MCP
+  """
+  MCP
   """
   Unknown module type - this can occur with corrupted data or rolling back to versions without new modules
   """

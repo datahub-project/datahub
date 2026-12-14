@@ -27,10 +27,7 @@ import org.springframework.util.StringUtils;
 @Slf4j
 public class EntityGraphCacheConfigLoader {
 
-  /**
-   * JSON overlay env var — merged after Spring defaults and optional config file (see rate
-   * limiter).
-   */
+  /** JSON overlay env var — merged after Spring defaults and the optional config file. */
   public static final String ENTITY_GRAPH_CACHE_CONFIG_JSON_ENV = "ENTITY_GRAPH_CACHE_CONFIG_JSON";
 
   private final ObjectMapper jsonMapper;
@@ -354,6 +351,32 @@ public class EntityGraphCacheConfigLoader {
       } else if (graph.getScope() == null || graph.getScope().getMode() != ScopeMode.FULL) {
         errors.add("graph " + graphId + ": rebuildExecution BACKGROUND requires FULL scope");
       }
+    }
+
+    if (graph.getPopulation() != null
+        && graph.getPopulation().getRebuildExecution() == RebuildExecution.STALE_WHILE_REVALIDATE) {
+      if (graph.getPopulation().getStrategy() != PopulationStrategy.LAZY) {
+        errors.add(
+            "graph "
+                + graphId
+                + ": rebuildExecution STALE_WHILE_REVALIDATE requires LAZY strategy");
+      } else if (graph.getScope() == null || graph.getScope().getMode() != ScopeMode.PARTIAL) {
+        errors.add(
+            "graph "
+                + graphId
+                + ": rebuildExecution STALE_WHILE_REVALIDATE requires PARTIAL scope");
+      }
+    }
+
+    if (graph.getInvalidation() != null
+        && graph.getInvalidation().getMarginSeconds() != null
+        && graph.getInvalidation().getMarginSeconds() < 0) {
+      errors.add("graph " + graphId + ": invalidation.marginSeconds must be >= 0");
+    }
+    if (graph.getInvalidation() != null
+        && graph.getInvalidation().getMaxWalkSeconds() != null
+        && graph.getInvalidation().getMaxWalkSeconds() <= 0) {
+      errors.add("graph " + graphId + ": invalidation.maxWalkSeconds must be > 0");
     }
 
     if (hasLineage) {

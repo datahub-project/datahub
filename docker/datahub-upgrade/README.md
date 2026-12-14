@@ -10,15 +10,16 @@ each time DataHub is deployed. More on this below. (TODO)
 
 The following jobs are supported:
 
-1. **SystemUpdate**: Performs any tasks required to update to a new version of DataHub. For example, applying new configurations to the search & graph indexes, ingesting default settings, and more. Once completed, emits a message to the DataHub Upgrade History Kafka (`DataHubUpgradeHistory_v1`) topic, which signals to other pods that DataHub is ready to start.
-   Note that this _must_ be executed any time the DataHub version is incremented before starting or restarting other system containers. Dependent services will wait until the Kafka message is emitted corresponding to the code they are running.
-   A unique "version id" is generated based on a combination of the a) embedded git tag corresponding to the version of DataHub running and b) an optional revision number, provided via the `DATAHUB_REVISION` environment variable. Helm uses
-   the latter to ensure that the system upgrade job is executed every single time a deployment of DataHub is performed, even if the container version has not changed.
+1. **SystemUpdate**: Performs any tasks required to update to a new version of DataHub. For example, applying new configurations to the search & graph indexes, ingesting default settings, and more.
+   Note that this _must_ be executed any time the DataHub version is incremented before starting or restarting other system containers. Deploy ordering (Helm pre-install hooks / Compose `depends_on` for the blocking system-update job) is the gate; GMS, MAE, and MCE no longer wait on a Kafka upgrade-history message.
+   Upgrade bookkeeping uses a version id from the embedded git tag of the running DataHub version. The chart still sets `DATAHUB_REVISION` from the Helm release revision. That value used to be sent on `DataHubUpgradeHistory_v1`, which GMS, MAE, and MCE no longer consume. Leave `DATAHUB_REVISION` as the chart renders it.
    Important: This job runs as a pre-install hook via the DataHub Helm Charts, i.e. before deploying new version tags for each container.
 
 2. **SystemUpdateBlocking**: Performs any _blocking_ tasks required to update to a new version of DataHub, as a subset of **SystemUpdate**.
 
 3. **SystemUpdateNonBlocking**: Performs any _nonblocking_ tasks required to update to a new version of DataHub, as a subset of **SystemUpdate**.
+
+   Pipelines that render the Helm chart and apply the YAML with Spinnaker, Kustomize, or `kubectl` must run **SystemUpdateBlocking**, roll out components, then run **SystemUpdateNonBlocking**. See [Upgrading with rendered manifests](../../docs/deploy/rendered-manifest-upgrade.md).
 
    Notable non-blocking steps include **GenerateSchemaFieldsFromSchemaMetadata** (`SYSTEM_UPDATE_SCHEMA_FIELDS_FROM_SCHEMA_METADATA_ENABLED`), which scans dataset `schemaMetadata`/`status`, builds RESTATE MCLItems (`APP_SOURCE=SYSTEM_UPDATE`), and invokes post-MCP `SchemaFieldSideEffect` via async `ingestProposal` (not a no-op parent upsert) so schemaField entities are materialized. Its upgrade id is fingerprinted by the effective MCP domain/ownership mirror flags (`schema-field-from-schema-metadata-v2-d{0|1}-o{0|1}`): a **first-time** change to a new fingerprint schedules a pass that backfills when enabling and, when disabling, deletes field `domains`/`ownership` for the off flag(s) on **every** schemaField under each scanned dataset — including manually written field aspects, not only mirrored copies. **Toggling flags in a cycle** back to a fingerprint that already SUCCEEDED does **not** re-run — use **manual reprocess** (`SYSTEM_UPDATE_SCHEMA_FIELDS_FROM_SCHEMA_METADATA_REPROCESS=true`) or clear/modify that fingerprint's `dataHubUpgradeResult` (either is valid). Keep MCP side-effect flags aligned on GMS, MCE, and the upgrade job. See `docs/how/updating-datahub.md` and `docs/deploy/environment-vars.md`.
 
@@ -65,8 +66,8 @@ To run the `datahub-upgrade` container, some environment variables must be provi
 where the running DataHub containers reside.
 
 Below details the required configurations. By default, these configs are provided for local docker-compose deployments of
-DataHub within `docker/datahub-upgrade/env/docker.env`. They assume that there is a Docker network called datahub_network
-where the DataHub containers can be found.
+DataHub within `env/docker/system-update.env` and the `env/docker/shared/` files loaded before it (`datastore`, `search`, `neo4j`, `indexing`). They assume that there is a Docker network called datahub_network
+where the DataHub containers can be found. Some lines in those files use `${KEY:-default}` or `${KEY}`, which `docker run --env-file` does not resolve. `datahub-upgrade.sh` loads the files into a one-service compose project, which resolves them as the stack's compose files do (the shell value; an unset or empty key takes the default). The `docker run` examples below drop those lines (`grep -v '${'`), so those keys are not set; to set them, run the script or pass a copy with the values filled in.
 
 These are also the variables used when the provided `datahub-upgrade.sh` script is executed. To run the upgrade CLI for non-local deployments,
 follow these steps:
@@ -80,7 +81,7 @@ The following variables may be provided:
 EBEAN_DATASOURCE_USERNAME=datahub
 EBEAN_DATASOURCE_PASSWORD=datahub
 EBEAN_DATASOURCE_HOST=<your-ebean-host>:3306
-EBEAN_DATASOURCE_URL=jdbc:mysql://<your-ebean-host>:3306/datahub?verifyServerCertificate=false&useSSL=true&useUnicode=yes&characterEncoding=UTF-8
+EBEAN_DATASOURCE_URL=jdbc:mysql://<your-ebean-host>:3306/datahub?verifyServerCertificate=false&useSSL=true&useUnicode=yes&characterEncoding=UTF-8&rewriteBatchedStatements=true
 EBEAN_DATASOURCE_DRIVER=com.mysql.jdbc.Driver
 
 KAFKA_BOOTSTRAP_SERVER=<your-kafka-host>:29092
@@ -138,10 +139,10 @@ For example, to run the migration named "NoCodeDataMigration", you would do exec
 ./datahub-upgrade.sh -u NoCodeDataMigration
 ```
 
-OR
+OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file env/docker.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -hv '${' ../../env/docker/shared/{datastore,search,neo4j,indexing}.env ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
 ```
 
 ### Provided Arguments for a Given Upgrade Job
@@ -156,8 +157,8 @@ To specify these, you can use a combination of `-a` arguments and of the form _a
 ./datahub-upgrade.sh -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000 // Small batches with 1 second delay.
 ```
 
-OR
+OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file env/docker.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -hv '${' ../../env/docker/shared/{datastore,search,neo4j,indexing}.env ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
 ```

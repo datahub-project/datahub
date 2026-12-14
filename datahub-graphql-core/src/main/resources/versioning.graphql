@@ -2,28 +2,31 @@ type VersionSet implements Entity {
   """
   The primary key of the VersionSet
   """
-  urn: String!
+  urn: String! @noAspects
 
   """
   The standard Entity Type
   """
-  type: EntityType!
+  type: EntityType! @noAspects
 
   """
   Granular API for querying edges extending from this entity
   """
   relationships(input: RelationshipsInput!): EntityRelationshipsResult
+    @noAspects
 
   """
   The latest versioned entity linked to in this version set
   """
-  latestVersion: Entity
+  latestVersion: Entity @aspectMapping(aspects: ["versionSetProperties"])
 
   """
   Executes a search on all versioned entities linked to this version set
   By default sorts by sortId in descending order
+  Searches the types and entityTypeNames given; when neither is given, the version set's own
+  entity type, including a type a model plugin defines.
   """
-  versionsSearch(input: SearchAcrossEntitiesInput!): SearchResults
+  versionsSearch(input: SearchAcrossEntitiesInput!): SearchResults @noAspects
 }
 
 type VersionProperties {
@@ -72,10 +75,17 @@ interface SupportsVersions {
 
 extend type Dataset implements SupportsVersions {
   versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
 }
 
 extend type MLModel implements SupportsVersions {
   versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
+}
+
+extend type GlossaryTerm implements SupportsVersions {
+  versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
 }
 
 extend type Query {
@@ -145,4 +155,9 @@ extend type Mutation {
   Unlink a versioned entity from a Version Set
   """
   unlinkAssetVersion(input: UnlinkVersionInput!): VersionSet
+}
+
+extend type Api implements SupportsVersions {
+  versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
 }

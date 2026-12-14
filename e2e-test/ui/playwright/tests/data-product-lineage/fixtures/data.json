@@ -1,0 +1,844 @@
+[
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_00,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_00",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_01,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_01",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_02,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_02",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_03,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_03",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_04,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_04",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_05,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_05",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_06,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_06",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_07,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_07",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_08,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_08",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_09,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_09",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_10,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_10",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_11",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_12",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_13,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_13",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_14,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_14",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_15,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_15",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_16,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_16",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_17,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_17",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_18,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_18",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_19,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_19",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_20,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_20",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_21,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_21",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_customers_a,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_customers_a",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_customers_b,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_dpbx_customers_b",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_00,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_01,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_01,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_02,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_02,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_03,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_03,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_04,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_04,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_05,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_05,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_06,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_06,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_07,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_07,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_08,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_08,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_09,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_09,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_10,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_10,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_11,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_12,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_13,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_13,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_14,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_14,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_15,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_15,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_16,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_16,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_17,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_17,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_18,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_18,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_19,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_19,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_20,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_20,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
+          {
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:datahub"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_21,PROD)",
+            "type": "TRANSFORMED"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataProduct",
+    "entityUrn": "urn:li:dataProduct:pw_dpbx_product",
+    "changeType": "UPSERT",
+    "aspectName": "dataProductProperties",
+    "aspect": {
+      "json": {
+        "name": "PW Bounding Box Product",
+        "description": "Data product for bounding box search e2e tests",
+        "assets": [
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_00,PROD)",
+            "outputPort": true
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_01,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_02,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_03,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_04,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_05,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_06,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_07,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_08,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_09,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_10,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_11,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_12,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_13,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_14,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_15,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_16,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_17,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_18,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_19,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_20,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_21,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_customers_a,PROD)",
+            "outputPort": false
+          },
+          {
+            "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_dpbx.pw_dpbx_customers_b,PROD)",
+            "outputPort": false
+          }
+        ]
+      }
+    }
+  }
+]

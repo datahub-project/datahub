@@ -2,6 +2,7 @@ package com.linkedin.datahub.graphql.types.semanticmodel.mappers;
 
 import static com.linkedin.datahub.graphql.authorization.AuthorizationUtils.canView;
 
+import com.linkedin.application.Applications;
 import com.linkedin.common.BrowsePathsV2;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.Deprecation;
@@ -15,12 +16,12 @@ import com.linkedin.common.SubTypes;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.DataPlatform;
-import com.linkedin.datahub.graphql.generated.Dataset;
 import com.linkedin.datahub.graphql.generated.ERModelRelationshipCardinality;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.SemanticModel;
 import com.linkedin.datahub.graphql.generated.SemanticModelInfo;
 import com.linkedin.datahub.graphql.generated.SemanticModelRelationship;
+import com.linkedin.datahub.graphql.types.application.ApplicationAssociationMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.AiContextMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.BrowsePathsV2Mapper;
 import com.linkedin.datahub.graphql.types.common.mappers.DataPlatformInstanceAspectMapper;
@@ -47,7 +48,6 @@ import com.linkedin.metadata.key.SemanticModelKey;
 import com.linkedin.structured.StructuredProperties;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
@@ -80,7 +80,7 @@ public class SemanticModelMapper {
     if (envelopedInfo != null) {
       final com.linkedin.semanticmodel.SemanticModelInfo pdlInfo =
           new com.linkedin.semanticmodel.SemanticModelInfo(envelopedInfo.getValue().data());
-      result.setInfo(mapSemanticModelInfo(pdlInfo));
+      result.setInfo(mapSemanticModelInfo(context, pdlInfo));
     }
 
     final EnvelopedAspect envelopedUpstreamLineage =
@@ -123,6 +123,16 @@ public class SemanticModelMapper {
       if (domains.hasDomains() && !domains.getDomains().isEmpty()) {
         result.setDomain(DomainAssociationMapper.map(context, domains, entityUrn.toString()));
       }
+    }
+
+    final EnvelopedAspect envelopedApplications =
+        aspects.get(Constants.APPLICATION_MEMBERSHIP_ASPECT_NAME);
+    if (envelopedApplications != null) {
+      result.setApplications(
+          ApplicationAssociationMapper.mapList(
+              context,
+              new Applications(envelopedApplications.getValue().data()),
+              entityUrn.toString()));
     }
 
     final EnvelopedAspect envelopedInstitutionalMemory =
@@ -183,7 +193,7 @@ public class SemanticModelMapper {
     if (envelopedAiContext != null) {
       result.setAiContext(
           AiContextMapper.map(
-              new com.linkedin.common.AiContext(envelopedAiContext.getValue().data())));
+              context, new com.linkedin.common.AiContext(envelopedAiContext.getValue().data())));
     }
 
     final EnvelopedAspect envelopedBrowsePathsV2 =
@@ -202,6 +212,7 @@ public class SemanticModelMapper {
   }
 
   private static SemanticModelInfo mapSemanticModelInfo(
+      @Nullable final QueryContext context,
       final com.linkedin.semanticmodel.SemanticModelInfo pdl) {
     final SemanticModelInfo result = new SemanticModelInfo();
     result.setName(pdl.getName());
@@ -219,35 +230,23 @@ public class SemanticModelMapper {
       result.setNativeDefinition(pdl.getNativeDefinition());
     }
 
-    final List<Dataset> datasets;
-    if (pdl.hasDatasets() && pdl.getDatasets() != null) {
-      datasets =
-          pdl.getDatasets().stream()
-              .map(SemanticModelMapper::mapDatasetStub)
-              .collect(Collectors.toList());
-    } else {
-      datasets = Collections.emptyList();
-    }
-    result.setDatasets(datasets);
+    // Membership lives on members (semanticModelProperties / metricInfo.semanticModel).
+    // GraphQL still exposes SemanticModelInfo.datasets for compatibility; return empty
+    // until a field resolver hydrates members via reverse lookup.
+    result.setDatasets(Collections.emptyList());
 
     if (pdl.hasRelationships() && pdl.getRelationships() != null) {
       result.setRelationships(
           pdl.getRelationships().stream()
-              .map(SemanticModelMapper::mapSemanticModelRelationship)
+              .map(relationship -> mapSemanticModelRelationship(context, relationship))
               .collect(Collectors.toList()));
     }
 
     return result;
   }
 
-  private static Dataset mapDatasetStub(final Urn datasetUrn) {
-    final Dataset result = new Dataset();
-    result.setUrn(datasetUrn.toString());
-    result.setType(EntityType.DATASET);
-    return result;
-  }
-
   private static SemanticModelRelationship mapSemanticModelRelationship(
+      @Nullable final QueryContext context,
       final com.linkedin.semanticmodel.SemanticModelRelationship pdl) {
     final SemanticModelRelationship result = new SemanticModelRelationship();
 
@@ -265,7 +264,7 @@ public class SemanticModelMapper {
     }
 
     if (pdl.hasAiContext() && pdl.getAiContext() != null) {
-      result.setAiContext(AiContextMapper.map(pdl.getAiContext()));
+      result.setAiContext(AiContextMapper.map(context, pdl.getAiContext()));
     }
 
     return result;

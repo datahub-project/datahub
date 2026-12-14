@@ -8,8 +8,18 @@ from datahub_agent_context.mcp_tools.ask_datahub import (
     get_datahub_chat,
 )
 from datahub_agent_context.mcp_tools.assertions import get_dataset_assertions
+from datahub_agent_context.mcp_tools.data_products import (
+    add_assets_to_data_product,
+    create_data_product,
+    remove_assets_from_data_product,
+)
 from datahub_agent_context.mcp_tools.documents import grep_documents, search_documents
-from datahub_agent_context.mcp_tools.domains import remove_domains, set_domains
+from datahub_agent_context.mcp_tools.domains import (
+    create_domain,
+    move_domain,
+    remove_domains,
+    set_domains,
+)
 from datahub_agent_context.mcp_tools.structured_properties import (
     add_structured_properties,
     remove_structured_properties,
@@ -30,6 +40,11 @@ except ImportError as e:
 
 from datahub_agent_context.mcp_tools.descriptions import update_description
 from datahub_agent_context.mcp_tools.entities import get_entities, list_schema_fields
+from datahub_agent_context.mcp_tools.incidents import (
+    list_incidents,
+    raise_incident,
+    resolve_incident,
+)
 from datahub_agent_context.mcp_tools.lineage import (
     get_lineage,
     get_lineage_paths_between,
@@ -86,12 +101,20 @@ def build_langchain_tools(
 
     tools.append(tool(create_context_wrapper(get_dataset_queries, client)))
     tools.append(tool(create_context_wrapper(get_dataset_assertions, client)))
+    tools.append(tool(create_context_wrapper(list_incidents, client)))
     tools.append(tool(create_context_wrapper(search, client)))
 
     if include_mutations:
         tools.append(tool(create_context_wrapper(update_description, client)))
         tools.append(tool(create_context_wrapper(set_domains, client)))
         tools.append(tool(create_context_wrapper(remove_domains, client)))
+        tools.append(tool(create_context_wrapper(create_domain, client)))
+        tools.append(tool(create_context_wrapper(move_domain, client)))
+        tools.append(tool(create_context_wrapper(create_data_product, client)))
+        tools.append(tool(create_context_wrapper(add_assets_to_data_product, client)))
+        tools.append(
+            tool(create_context_wrapper(remove_assets_from_data_product, client))
+        )
         tools.append(tool(create_context_wrapper(add_owners, client)))
         tools.append(tool(create_context_wrapper(remove_owners, client)))
         tools.append(tool(create_context_wrapper(add_structured_properties, client)))
@@ -101,6 +124,8 @@ def build_langchain_tools(
         tools.append(tool(create_context_wrapper(add_glossary_terms, client)))
         tools.append(tool(create_context_wrapper(remove_glossary_terms, client)))
         tools.append(tool(create_context_wrapper(save_document, client)))
+        tools.append(tool(create_context_wrapper(raise_incident, client)))
+        tools.append(tool(create_context_wrapper(resolve_incident, client)))
 
     return tools
 

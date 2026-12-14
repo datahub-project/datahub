@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import threading
 from functools import partial
 from typing import ClassVar, Dict, FrozenSet, Iterable, List, Optional, Tuple, Union
 
@@ -81,11 +82,15 @@ CORPUSER_DATAHUB = "urn:li:corpuser:datahub"
 
 @platform_name("Fivetran")
 @config_class(FivetranSourceConfig)
-@support_status(SupportStatus.CERTIFIED)
+@support_status(SupportStatus.GA)
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @capability(
     SourceCapability.LINEAGE_FINE,
     "Enabled by default, can be disabled via configuration `include_column_lineage`",
+)
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
 class FivetranSource(StatefulIngestionSourceBase):
     """
@@ -199,6 +204,9 @@ class FivetranSource(StatefulIngestionSourceBase):
         # exactly one warning per destination per ingest, and the
         # individual edges are still skipped silently after the first.
         self._destinations_with_urn_warning: set[str] = set()
+        # Once-per-ingest dedup for blank-column CLL skip warnings. The counter
+        # still tracks every skipped edge; only the first emits a warning.
+        self._blank_column_lineage_warning_emitted: bool = False
         # Per-pair DataJob URNs are derived from table names, so a dropped or
         # renamed pair leaves an orphan DataJob carrying stale lineage. Stale
         # removal soft-deletes primary-source entities missing from this run.
@@ -239,8 +247,11 @@ class FivetranSource(StatefulIngestionSourceBase):
             # Metadata API is plan-restricted. REST still owns connector
             # listing, schemas, users; DB plays both jobs+lineage backup
             # roles via the same instance.
+            # In hybrid mode both readers write into self.report from the
+            # REST reader's worker threads, so they must share one lock.
+            report_lock = threading.Lock()
             db_log_reader: Optional[FivetranLogDbReader] = (
-                self._build_db_log_reader()
+                self._build_db_log_reader(report_lock)
                 if self.config.fivetran_log_config is not None
                 else None
             )
@@ -253,10 +264,11 @@ class FivetranSource(StatefulIngestionSourceBase):
                 per_connector_timeout_sec=self.config.rest_api_per_connector_timeout_sec,
                 db_log_reader=db_log_reader,
                 db_lineage_reader=db_log_reader,
+                report_lock=report_lock,
             )
-        return self._build_db_log_reader()
+        return self._build_db_log_reader(threading.Lock())
 
-    def _build_db_log_reader(self) -> FivetranLogDbReader:
+    def _build_db_log_reader(self, report_lock: threading.Lock) -> FivetranLogDbReader:
         assert self.config.fivetran_log_config is not None  # validated upstream
         return FivetranLogDbReader(
             self.config.fivetran_log_config,
@@ -264,6 +276,8 @@ class FivetranSource(StatefulIngestionSourceBase):
             max_jobs_per_connector=self.config.max_jobs_per_connector,
             max_table_lineage_per_connector=self.config.max_table_lineage_per_connector,
             max_column_lineage_per_connector=self.config.max_column_lineage_per_connector,
+            include_column_lineage=self.config.include_column_lineage,
+            report_lock=report_lock,
         )
 
     def _resolve_source_details(self, connector: Connector) -> PlatformDetail:
@@ -350,20 +364,45 @@ class FivetranSource(StatefulIngestionSourceBase):
             return []
         fine_grained_lineage: List[FineGrainedLineage] = []
         for column_lineage in lineage.column_lineage:
+            # Blank names → invalid schemaField URNs → GMS 422 kills the batch.
+            # Keep raw values for URNs; strip only for the emptiness check.
+            # `or ""`: DB-log reader can pass SQL NULL through as None.
+            source_col = column_lineage.source_column or ""
+            dest_col = column_lineage.destination_column or ""
+            if not source_col.strip() or not dest_col.strip():
+                self.report.num_column_lineage_edges_skipped_blank_name += 1
+                if not self._blank_column_lineage_warning_emitted:
+                    self._blank_column_lineage_warning_emitted = True
+                    self.report.warning(
+                        title="Column lineage skipped due to blank column name",
+                        message=(
+                            "Skipping column lineage edges with blank source or "
+                            "destination column names. Subsequent occurrences will "
+                            "be skipped silently (see "
+                            "num_column_lineage_edges_skipped_blank_name for the total)."
+                        ),
+                        context=(
+                            f"source_table={lineage.source_table}, "
+                            f"destination_table={lineage.destination_table}, "
+                            f"source_column={source_col!r}, "
+                            f"destination_column={dest_col!r}"
+                        ),
+                    )
+                continue
             fine_grained_lineage.append(
                 FineGrainedLineage(
                     upstreamType=FineGrainedLineageUpstreamType.FIELD_SET,
                     upstreams=[
                         builder.make_schema_field_urn(
                             str(input_dataset_urn),
-                            column_lineage.source_column,
+                            source_col,
                         )
                     ],
                     downstreamType=FineGrainedLineageDownstreamType.FIELD,
                     downstreams=[
                         builder.make_schema_field_urn(
                             str(output_dataset_urn),
-                            column_lineage.destination_column,
+                            dest_col,
                         )
                     ],
                 )
@@ -985,15 +1024,6 @@ class FivetranSource(StatefulIngestionSourceBase):
         )
         owner_email = self.log_reader.get_user_email(connector.user_id)
         owners = [CorpUserUrn(owner_email)] if owner_email else None
-
-        max_table_lineage = self.config.max_table_lineage_per_connector
-        if len(connector.lineage) >= max_table_lineage:
-            self.report.warning(
-                title="Table lineage truncated",
-                message="The connector had more table lineage entries than the configured limit. "
-                "Only the most recent entries were ingested.",
-                context=f"{connector.connector_name} (connector_id: {connector.connector_id}), max_table_lineage={max_table_lineage}",
-            )
 
         # Connector-level DataJob: anchors sync run-history and connector
         # metadata, with no dataset I/O (lineage lives on the per-table jobs).

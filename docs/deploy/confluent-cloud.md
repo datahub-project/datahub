@@ -22,8 +22,6 @@ First, you'll need to create following new topics in the [Confluent Control Cent
 8. (Deprecated) **FailedMetadataChangeEvent_v4**: Failed to process #1 event
 9. **MetadataGraphEvent_v4**:
 10. **PlatformEvent_v1**
-11. **DataHubUpgradeHistory_v1**: Notifies the end of DataHub Upgrade job so dependants can act accordingly (_eg_, startup).
-    Note this topic requires special configuration: **Infinite retention**. Also, 1 partition is enough for the occasional traffic.
 
 The first five are the most important, and are explained in more depth in [MCP/MCL](../advanced/mcp-mcl.md). The final topics are
 those which are deprecated but still used under certain circumstances. It is likely that in the future they will be completely
@@ -42,7 +40,7 @@ match your preferences.
 
 If you are deploying DataHub via docker compose, enabling connection to Confluent is a matter of a) creating topics in the Confluent Control Center and b) changing the default container environment variables.
 
-First, configure GMS to connect to Confluent Cloud by changing `docker/gms/env/docker.env`:
+First, configure GMS to connect to Confluent Cloud by changing `env/docker/gms.env`:
 
 ```
 KAFKA_BOOTSTRAP_SERVER=pkc-g4ml2.eu-west-2.aws.confluent.cloud:9092
@@ -57,7 +55,7 @@ SPRING_KAFKA_PROPERTIES_BASIC_AUTH_CREDENTIALS_SOURCE=USER_INFO
 SPRING_KAFKA_PROPERTIES_BASIC_AUTH_USER_INFO=P2ETAN5QR2LCWL14:RTjqw7AfETDl0RZo/7R0123LhPYs2TGjFKmvMWUFnlJ3uKubFbB1Sfs7aOjjNi1m23
 ```
 
-Next, configure datahub-frontend to connect to Confluent Cloud by changing `docker/datahub-frontend/env/docker.env`:
+Next, configure datahub-frontend to connect to Confluent Cloud by changing `env/docker/frontend.env`:
 
 ```
 KAFKA_BOOTSTRAP_SERVER=pkc-g4ml2.eu-west-2.aws.confluent.cloud:9092
@@ -101,7 +99,7 @@ which will use the same username and API Key you generated for the JAAS config.
 
 See [Overwriting a System Action Config](https://github.com/datahub-project/datahub/blob/master/docker/datahub-actions/README.md#overwriting-a-system-action-config) for detailed reflection procedures.
 
-Next, configure datahub-actions to connect to Confluent Cloud by changing `docker/datahub-actions/env/docker.env`:
+Next, configure datahub-actions to connect to Confluent Cloud by changing `env/docker/actions.env`:
 
 ```
 KAFKA_BOOTSTRAP_SERVER=pkc-g4ml2.eu-west-2.aws.confluent.cloud:9092

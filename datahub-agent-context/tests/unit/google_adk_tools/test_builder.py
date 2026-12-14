@@ -21,6 +21,7 @@ READ_ONLY_TOOLS = {
     "get_lineage_paths_between",
     "get_dataset_queries",
     "get_dataset_assertions",
+    "list_incidents",
     "search",
 }
 
@@ -28,6 +29,11 @@ MUTATION_TOOLS = {
     "update_description",
     "set_domains",
     "remove_domains",
+    "create_domain",
+    "move_domain",
+    "create_data_product",
+    "add_assets_to_data_product",
+    "remove_assets_from_data_product",
     "add_owners",
     "remove_owners",
     "add_structured_properties",
@@ -37,6 +43,8 @@ MUTATION_TOOLS = {
     "add_glossary_terms",
     "remove_glossary_terms",
     "save_document",
+    "raise_incident",
+    "resolve_incident",
 }
 
 CLOUD_TOOLS = {

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Shared apk-based Java runtime setup for DataHub service images:
 #   datahub-gms, datahub-mce-consumer, datahub-mae-consumer, datahub-upgrade, datahub-frontend-react.
-# Container JRE major (apk openjdk-*-jre). Bump JAVA_MAJOR below; datahub-actions parses this line too.
+# Container JRE major (apk openjdk-*-jre-headless). Bump JAVA_MAJOR below; datahub-actions parses this line too.
 # Environment:
 #   INSTALL_JATTACH — set to 0 to skip jattach (e.g. datahub-upgrade base)
 #   OTEL_JMX_DIR    — directory for OTEL + JMX agent JARs (default /)
@@ -28,7 +28,9 @@ case "$JAVA_MAJOR" in '' | *[!0-9]*)
   ;;
 esac
 
-JAVA_JRE_PKG="openjdk-${JAVA_MAJOR}-jre"
+# Headless JRE: the full openjdk-*-jre only adds X11 AWT, sound and splash-screen libraries
+# (and pulls alsa-lib, libx11/libxcb and ttf-dejavu), which a server JVM in a container never uses.
+JAVA_JRE_PKG="openjdk-${JAVA_MAJOR}-jre-headless"
 JAVA_VM_HOME="/usr/lib/jvm/java-${JAVA_MAJOR}-openjdk"
 
 apk add --no-cache \
@@ -41,7 +43,7 @@ apk add --no-cache \
   unzip \
   "$JAVA_JRE_PKG"
 
-# apk openjdk-*-jre here does not ship /usr/bin/java; all service start.sh entrypoints invoke `java`.
+# apk openjdk-*-jre-headless here does not ship /usr/bin/java; all service start.sh entrypoints invoke `java`.
 if [ ! -x /usr/bin/java ] && [ -x "${JAVA_VM_HOME}/bin/java" ]; then
   ln -sf "${JAVA_VM_HOME}/bin/java" /usr/bin/java
 fi
@@ -70,7 +72,7 @@ fi
 
 mkdir -p "$OTEL_JMX_DIR"
 
-wget --no-verbose "${GITHUB_REPO_URL}/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.27.0/opentelemetry-javaagent.jar" \
+wget --no-verbose "${GITHUB_REPO_URL}/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.28.0/opentelemetry-javaagent.jar" \
   -O "${OTEL_JMX_DIR}/opentelemetry-javaagent.jar"
 
 wget --no-verbose \

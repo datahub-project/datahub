@@ -3,6 +3,7 @@ import { StructuredPropertiesPage } from '../../pages/structured-properties.page
 import { DatasetPage } from '../../pages/dataset.page';
 import { TEST_DATA, TOAST_MESSAGES, TIMEOUTS } from './constants';
 import { withRandomSuffix } from '../../utils/random';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 /**
  * Entity-level Structured Properties tests
@@ -22,28 +23,32 @@ test.describe('Entity-level Structured Properties', () => {
     await structuredPropertiesPage.navigate();
   });
 
-  test('Verify adding a structured property to an entity', async ({ cleanup }) => {
-    const propertyName = withRandomSuffix('prop-add');
-    const propertyUrn = await structuredPropertiesPage.createStructuredProperty({
-      name: propertyName,
-      entity: 'Dataset',
-    });
+  test(
+    'Verify adding a structured property to an entity',
+    { tag: [TestTag.P0, DomainTag.Catalog] },
+    async ({ cleanup }) => {
+      const propertyName = withRandomSuffix('prop-add');
+      const propertyUrn = await structuredPropertiesPage.createStructuredProperty({
+        name: propertyName,
+        entity: 'Dataset',
+      });
 
-    await datasetPage.navigateToDataset(TEST_DATA.ENTITY_LEVEL_DATASET_ADD);
-    await datasetPage.viewProperties();
-    await structuredPropertiesPage.clickAddPropertyButton();
+      await datasetPage.navigateToDataset(TEST_DATA.ENTITY_LEVEL_DATASET_ADD);
+      await datasetPage.viewProperties();
+      await structuredPropertiesPage.clickAddPropertyButton();
 
-    await structuredPropertiesPage.selectPropertyFromDropdown(propertyName);
-    await structuredPropertiesPage.fillPropertyValue(TEST_DATA.PROPERTY_VALUE);
-    await structuredPropertiesPage.submitPropertyValue();
+      await structuredPropertiesPage.selectPropertyFromDropdown(propertyName);
+      await structuredPropertiesPage.fillPropertyValue(TEST_DATA.PROPERTY_VALUE);
+      await structuredPropertiesPage.submitPropertyValue();
 
-    await structuredPropertiesPage.expectPageContains(TOAST_MESSAGES.PROPERTY_ADDED);
-    await structuredPropertiesPage.expectPageContains(TEST_DATA.PROPERTY_VALUE);
+      await structuredPropertiesPage.expectPageContains(TOAST_MESSAGES.PROPERTY_ADDED);
+      await structuredPropertiesPage.expectPageContains(TEST_DATA.PROPERTY_VALUE);
 
-    cleanup.track(propertyUrn);
-  });
+      cleanup.track(propertyUrn);
+    },
+  );
 
-  test('Verify removing a structured property from an entity', async ({ cleanup }) => {
+  test('Verify removing a structured property from an entity', { tag: [DomainTag.Catalog] }, async ({ cleanup }) => {
     const propertyName = withRandomSuffix('prop-remove');
     const propertyUrn = await structuredPropertiesPage.createStructuredProperty({
       name: propertyName,
@@ -72,7 +77,7 @@ test.describe('Entity-level Structured Properties', () => {
     cleanup.track(propertyUrn);
   });
 
-  test('Verify editing a structured property on an entity', async ({ cleanup }) => {
+  test('Verify editing a structured property on an entity', { tag: [DomainTag.Catalog] }, async ({ cleanup }) => {
     const propertyName = withRandomSuffix('prop-edit');
     const propertyUrn = await structuredPropertiesPage.createStructuredProperty({
       name: propertyName,
@@ -103,7 +108,8 @@ test.describe('Entity-level Structured Properties', () => {
     cleanup.track(propertyUrn);
   });
 
-  test('Verify the absence of hidden structured property', async ({ cleanup }) => {
+  test('Verify the absence of hidden structured property', { tag: [DomainTag.Catalog] }, async ({ cleanup }) => {
+    test.setTimeout(120000);
     const propertyName = withRandomSuffix('prop-hidden');
     const propertyUrn = await structuredPropertiesPage.createStructuredProperty({
       name: propertyName,

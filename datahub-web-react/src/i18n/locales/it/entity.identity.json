@@ -45,6 +45,7 @@
     "inviteToken.copyTooltip": "Copia link di invito.",
     "inviteToken.createError": "Creazione del token di invito per il ruolo {{roleName}} non riuscita: \n {{error}}",
     "inviteToken.footerText": "Copia un link di invito da inviare agli utenti. Al momento dell'accesso, gli utenti verranno assegnati automaticamente al ruolo selezionato.",
+    "inviteToken.footerTextNoRole": "Copia un link di invito da inviare agli utenti. Gli utenti potranno creare un account, ma non verrà loro assegnato alcun ruolo.",
     "inviteToken.generateNewLinkTooltip": "Genera un nuovo link. I link precedenti non saranno più validi.",
     "inviteToken.generateSuccess": "Nuovo link di invito generato",
     "inviteToken.modalTitle": "Condividi link di invito",
@@ -118,6 +119,7 @@
     "users.columns.name": "Nome",
     "users.columns.role": "Ruolo",
     "users.columns.status": "Stato",
+    "users.copyUrn": "Copia URN",
     "users.deleteUser": "Elimina utente",
     "users.emptyTitle": "Nessun utente!",
     "users.groups.overflowTitle": "Gruppi",
@@ -146,5 +148,6 @@
     "users.statusFilter.placeholder": "Stato",
     "users.statusFilter.suspended": "Sospeso",
     "users.statusInactive": "Inattivo",
-    "users.statusNoUrn": "Nessun URN"
+    "users.statusNoUrn": "Nessun URN",
+    "users.urnCopied": "URN copiato negli appunti"
 }

@@ -1,49 +1,45 @@
-import { Empty, Table } from 'antd';
-import React, { useState } from 'react';
+import { EmptyState, Table } from '@components';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { useEntityData } from '@app/entity/shared/EntityContext';
-import TabHeader from '@app/entity/shared/tabs/Properties/TabHeader';
-import { PropertyRow } from '@app/entity/shared/tabs/Properties/types';
-import useUpdateExpandedRowsFromFilter from '@app/entity/shared/tabs/Properties/useUpdateExpandedRowsFromFilter';
-import {
-    getFilteredCustomProperties,
-    mapCustomPropertiesToPropertyRows,
-} from '@app/entity/shared/tabs/Properties/utils';
-import ExpandIcon from '@app/entityV2/shared/tabs/Dataset/Schema/components/ExpandIcon';
+import type { Column, TableTreeDataProps } from '@components/components/Table/types';
+
+import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import NameColumn from '@app/entityV2/shared/tabs/Properties/NameColumn';
+import TabHeader from '@app/entityV2/shared/tabs/Properties/TabHeader';
 import ValuesColumn from '@app/entityV2/shared/tabs/Properties/ValuesColumn';
-import { useHydratedEntityMap } from '@app/entityV2/shared/tabs/Properties/useHydratedEntityMap';
+import { PropertyRow } from '@app/entityV2/shared/tabs/Properties/types';
 import useStructuredProperties from '@app/entityV2/shared/tabs/Properties/useStructuredProperties';
+import useUpdateExpandedRowsFromFilter from '@app/entityV2/shared/tabs/Properties/useUpdateExpandedRowsFromFilter';
+import {
+    filterHiddenProperties,
+    getFilteredCustomProperties,
+    getPropertyRowKey,
+    mapCustomPropertiesToPropertyRows,
+} from '@app/entityV2/shared/tabs/Properties/utils';
 import { TabRenderType } from '@app/entityV2/shared/types';
-import { useEntityRegistryV2 } from '@app/useEntityRegistry';
-import { EditColumn } from '@src/app/entity/shared/tabs/Properties/Edit/EditColumn';
-import { Maybe, StructuredProperties } from '@src/types.generated';
+import Loading from '@app/sharedV2/Loading';
+import { useEntityRegistry } from '@app/useEntityRegistry';
+import { EditColumn } from '@src/app/entityV2/shared/tabs/Properties/Edit/EditColumn';
+import { canEditDisplayedStructuredProperties } from '@src/app/entityV2/shared/tabs/Properties/structuredPropertyPrivileges';
+import { Maybe, SchemaFieldEntity } from '@src/types.generated';
 
-const PROPERTY_ROW_KEY = 'qualifiedName';
+// Same inset as the search bar above, like the Columns tab.
+const TableContainer = styled.div`
+    padding: 0 16px 16px 16px;
+`;
 
-const StyledTable = styled(Table)`
-    &&& .ant-table-cell-with-append {
-        padding: 16px;
-    }
-    &&& .ant-table-tbody > tr > td {
-        border: none;
-    }
-    &&& .row-icon-container {
-        margin-bottom: 4px;
-    }
-` as typeof Table;
-
-const EmptyText = styled(Empty)`
-    font-size: 14px;
+const EmptyStateContainer = styled.div`
+    padding: 48px 20px;
 `;
 
 interface Props {
     properties?: {
         fieldPath?: string;
         fieldUrn?: string;
-        fieldProperties?: Maybe<StructuredProperties>;
+        fieldEntity?: Maybe<SchemaFieldEntity>;
         refetch?: () => void;
         disableEdit?: boolean;
         disableSearch?: boolean;
@@ -56,22 +52,27 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
     const { t: tc } = useTranslation('common.labels');
     const fieldPath = properties?.fieldPath;
     const fieldUrn = properties?.fieldUrn;
-    const fieldProperties = properties?.fieldProperties;
+    const fieldEntity = properties?.fieldEntity;
+    const fieldProperties = fieldEntity?.structuredProperties;
     const refetch = properties?.refetch;
     const [filterText, setFilterText] = useState('');
     const { entityData } = useEntityData();
-    const entityRegistry = useEntityRegistryV2();
+    const entityRegistry = useEntityRegistry();
 
-    const { structuredPropertyRows, expandedRowsFromFilter, structuredPropertyRowsRaw } = useStructuredProperties(
-        entityRegistry,
-        fieldPath || null,
-        filterText,
-    );
+    const {
+        structuredPropertyRows,
+        expandedRowsFromFilter,
+        loading: structuredPropertiesLoading,
+    } = useStructuredProperties(entityRegistry, fieldPath || null, filterText, fieldEntity);
+
+    // avoid flashing an empty table when revisiting this tab before the parent drawer's
+    // field entity has loaded
+    const isLoadingFieldProperties = !!fieldPath && !fieldEntity && structuredPropertiesLoading;
 
     // only show entity custom properties on entity level, not on field level
     const customProperties = !fieldPath ? getFilteredCustomProperties(filterText, entityData) || [] : [];
     const customPropertyRows = mapCustomPropertiesToPropertyRows(customProperties);
-    const dataSource: PropertyRow[] = structuredPropertyRows
+    const dataSource: PropertyRow[] = filterHiddenProperties(structuredPropertyRows)
         .concat(customPropertyRows)
         .filter((row) => !row.structuredProperty?.settings?.isHidden);
 
@@ -79,41 +80,35 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
 
     useUpdateExpandedRowsFromFilter({ expandedRowsFromFilter, setExpandedRows });
 
-    const entityUrnsToHydrate = structuredPropertyRowsRaw
-        .flatMap((row) => row?.values?.map((v) => (typeof v?.value === 'string' ? v.value : null)))
-        .filter(Boolean);
+    const canEditProperties = canEditDisplayedStructuredProperties(entityData, !!fieldPath) && !properties?.disableEdit;
 
-    const hydratedEntityMap = useHydratedEntityMap(entityUrnsToHydrate);
-
-    const propertyTableColumns = [
+    const propertyTableColumns: Column<PropertyRow>[] = [
         {
             width: '40%',
             title: tc('name'),
-            render: (propertyRow: PropertyRow) => <NameColumn propertyRow={propertyRow} filterText={filterText} />,
+            key: 'name',
+            render: (propertyRow) => <NameColumn propertyRow={propertyRow} filterText={filterText} />,
         },
         {
             title: tc('value'),
-            ellipsis: true,
-            render: (propertyRow: PropertyRow) => (
+            key: 'value',
+            render: (propertyRow) => (
                 <ValuesColumn
                     propertyRow={propertyRow}
                     filterText={filterText}
-                    hydratedEntityMap={hydratedEntityMap}
                     renderType={renderType}
+                    scopeKey={fieldPath ? `${entityData?.urn}:${fieldPath}` : (entityData?.urn ?? '')}
                 />
             ),
         },
     ];
 
-    const canEditProperties =
-        (entityData?.parent?.privileges?.canEditProperties || entityData?.privileges?.canEditProperties) &&
-        !properties?.disableEdit;
-
     if (canEditProperties) {
         propertyTableColumns.push({
             title: '',
+            key: 'edit',
             width: '10%',
-            render: (propertyRow: PropertyRow) => (
+            render: (propertyRow) => (
                 <EditColumn
                     structuredProperty={propertyRow.structuredProperty}
                     associatedUrn={propertyRow.associatedUrn}
@@ -121,8 +116,17 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                     refetch={refetch}
                 />
             ),
-        } as any);
+        });
     }
+
+    const treeData = useMemo(
+        (): TableTreeDataProps<PropertyRow> => ({
+            getChildren: (row) => row.children,
+            expandedRowKeys: Array.from(expandedRows),
+            onExpandedRowsChange: (keys) => setExpandedRows(new Set(keys)),
+        }),
+        [expandedRows],
+    );
 
     return (
         <>
@@ -134,39 +138,22 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                     refetch={refetch}
                 />
             )}
-            <div data-testid="entity-properties-table">
-                <StyledTable
-                    pagination={false}
-                    // typescript is complaining that default sort order is not a valid column field- overriding this here
-                    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-                    // @ts-ignore
-                    columns={propertyTableColumns}
-                    dataSource={dataSource}
-                    locale={{
-                        emptyText: (
-                            <EmptyText description={t('properties.empty')} image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                        ),
-                    }}
-                    rowKey={PROPERTY_ROW_KEY}
-                    expandable={{
-                        expandedRowKeys: [...Array.from(expandedRows)],
-                        defaultExpandAllRows: false,
-                        expandRowByClick: false,
-                        expandIcon: (props) => <ExpandIcon {...props} isCompact />,
-                        onExpand: (expanded, record) => {
-                            if (expanded) {
-                                setExpandedRows((previousRows) => new Set(previousRows.add(record.qualifiedName)));
-                            } else {
-                                setExpandedRows((previousRows) => {
-                                    previousRows.delete(record.qualifiedName);
-                                    return new Set(previousRows);
-                                });
-                            }
-                        },
-                        indentSize: 16,
-                    }}
-                />
-            </div>
+            <TableContainer data-testid="entity-properties-table">
+                {isLoadingFieldProperties && <Loading />}
+                {!isLoadingFieldProperties && dataSource.length === 0 && (
+                    <EmptyStateContainer>
+                        <EmptyState icon={ListBullets} title={t('properties.empty')} size="sm" />
+                    </EmptyStateContainer>
+                )}
+                {!isLoadingFieldProperties && dataSource.length > 0 && (
+                    <Table<PropertyRow>
+                        columns={propertyTableColumns}
+                        data={dataSource}
+                        rowKey={getPropertyRowKey}
+                        treeData={treeData}
+                    />
+                )}
+            </TableContainer>
         </>
     );
 };

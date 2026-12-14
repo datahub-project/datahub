@@ -73,7 +73,9 @@ DataHub's asynchronous APIs provide trace ID information through two distinct me
   `telemetryTraceId` property within systemMetadata
 
 While these two trace ID formats differ structurally—with the `traceparent` adhering to W3C's Trace Context
-specification—both formats are fully compatible with the Trace API for operation tracking purposes.
+specification—both work with the Trace API. Full write-status tracking needs a trace ID that DataHub issued,
+because it encodes when the request was made. See
+[Trace IDs from outside DataHub](#trace-ids-from-outside-datahub) for what is reported for other trace IDs.
 
 Header Example:
 
@@ -104,6 +106,49 @@ traceparent: 00-00062c53a468cbd8077e7dd079846870-9199effb49910b4e-01
 ]
 ```
 
+#### Trace ID format
+
+A DataHub trace ID is 32 hex characters. The first 16 are the request time in epoch microseconds and the last 16
+are random. Tracing relies on the timestamp: it is how the Trace API locates a write in the queue and in the
+failure record, and how hook latency is measured. For read-side parsing (the Trace API and Python emitter), a
+timestamp counts when it falls between 2020-01-01 and 24 hours from now; anything else is treated as having none.
+
+DataHub issues IDs in this format for every request, and the web UI does the same. The Python emitter can only read
+the timestamp from IDs in this format.
+
+#### Trace IDs from outside DataHub
+
+A request can already carry a `traceparent` header, for example one added by a service mesh such as Istio or by an
+OpenTelemetry-instrumented client. Such an ID is random, so it carries no DataHub timestamp. By default DataHub
+therefore does not continue that trace. It starts a new trace with a DataHub-issued ID and records the caller's
+span as a [link](https://opentelemetry.io/docs/concepts/signals/traces/#span-links) while preserving the caller's
+sampling decision (`sampled=0` requests still receive a DataHub trace ID for API tracing without exporting spans).
+The response `traceparent` header and `telemetryTraceId` carry the new ID, so use those with the Trace API. Your
+tracing backend shows the link from the new trace to the caller's span. An inbound ID that carries a DataHub
+timestamp within ±1 hour of server time, for example one the web UI sends, continues as before.
+
+Set `TRACE_INGRESS_PARENT_MODE` to choose:
+
+| Value            | Inbound trace ID without a DataHub timestamp                               |
+| ---------------- | -------------------------------------------------------------------------- |
+| `link` (default) | A new DataHub trace that links to the caller's span.                       |
+| `honor`          | The caller's trace continues, and its trace ID is the one DataHub reports. |
+
+With `honor`, a write is found only by its trace ID, which limits what the Trace API can tell you:
+
+- A write is found only by its trace ID, in both primary storage and search. A match is reported as
+  `ACTIVE_STATE` (or `NO_OP`); anything else is `UNKNOWN`. Timeseries aspects are reported as for any
+  other trace ID.
+- Failures, overwrites and ordering aren't detected. A write that fails before it reaches primary storage stays
+  `UNKNOWN`, so `ASYNC_WAIT` keeps polling until its `wait_timeout`. The Python emitter stops waiting after an
+  hour for such a trace ID and logs a warning.
+- One trace can span several requests. If it includes more than one write to the same aspect, the first write
+  already matches, so `ASYNC_WAIT` can return before the later writes are done.
+- Search reports `UNKNOWN` rather than `PENDING` until the write is indexed, and a failed search write also
+  stays `UNKNOWN`. `ASYNC_WAIT` returns once primary storage has the write, so the write may not be searchable
+  yet, or at all.
+- The hook latency metric skips these writes.
+
 ### Write States
 
 As mentioned earlier, there are multiple states for an aspect write both storage systems. These states are as follows:
@@ -117,6 +162,9 @@ As mentioned earlier, there are multiple states for an aspect write both storage
 | `NO_OP`                 | The write is not applicable for a given storage system.                                                |
 | `UNKNOWN`               | We are unable to determine the state of the write and no record of its failure exists either.          |
 | `TRACE_NOT_IMPLEMENTED` | We have not yet implemented tracing a particular aspect type. This applies to Timeseries aspects.      |
+
+With `TRACE_INGRESS_PARENT_MODE=honor`, `UNKNOWN` is more common; see
+[Trace IDs from outside DataHub](#trace-ids-from-outside-datahub).
 
 ### Using the Trace API
 
@@ -435,3 +483,36 @@ the system metadata index is used as a proxy to determine a successful write to 
 The tracing feature will additionally fetch messages from the kafka topics (including the failed MCP topic) for
 more detailed error information. Pending states are derived from offsets of the message vs the current offsets of the
 consumer groups.
+
+## Trace Performance Configuration
+
+Kafka-backed trace reads borrow long-lived consumers from a per-reader pool instead of creating ephemeral consumers
+on every request. This reduces consumer-group rebalance churn under sustained trace traffic.
+
+| Property                                         | Environment variable                                | Default                       | Description                                                                        |
+| ------------------------------------------------ | --------------------------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------- |
+| `trace.kafka.consumerPool.enabled`               | `TRACE_KAFKA_CONSUMER_POOL_ENABLED`                 | `true`                        | Master switch; set `false` to restore ephemeral consumers for emergency rollback   |
+| `trace.kafka.consumerPool.initialSize`           | `TRACE_KAFKA_CONSUMER_POOL_INITIAL_SIZE`            | `4`                           | Consumers created at pool startup, per reader type                                 |
+| `trace.kafka.consumerPool.maxSize`               | `TRACE_KAFKA_CONSUMER_POOL_MAX_SIZE`                | `16`                          | Hard cap on live consumers per pool per pod                                        |
+| `trace.kafka.consumerPool.borrowTimeoutMs`       | `TRACE_KAFKA_CONSUMER_POOL_BORROW_TIMEOUT_MS`       | `5000`                        | Max wait when borrowing from an exhausted pool                                     |
+| `trace.kafka.consumerPool.groupId.mcp`           | `TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCP`            | `trace-reader-mcp`            | Stable consumer group for MCP trace reads                                          |
+| `trace.kafka.consumerPool.groupId.mcpFailed`     | `TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCP_FAILED`     | `trace-reader-mcp-failed`     | Stable consumer group for failed MCP trace reads                                   |
+| `trace.kafka.consumerPool.groupId.mclVersioned`  | `TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCL_VERSIONED`  | `trace-reader-mcl-versioned`  | Stable consumer group for versioned MCL trace reads                                |
+| `trace.kafka.consumerPool.groupId.mclTimeseries` | `TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCL_TIMESERIES` | `trace-reader-mcl-timeseries` | Stable consumer group for timeseries MCL trace reads                               |
+| `trace.executor.thread-pool-size`                | `TRACE_EXECUTOR_THREAD_POOL_SIZE`                   | `10`                          | Worker threads for parallel per-URN trace scans                                    |
+| `trace.executor.queue-size`                      | `TRACE_EXECUTOR_QUEUE_SIZE`                         | same as `thread-pool-size`    | Max queued per-URN tasks; overflow runs on the servlet thread (`CallerRunsPolicy`) |
+| `trace.executor.keep-alive-seconds`              | `TRACE_EXECUTOR_KEEP_ALIVE_SECONDS`                 | `60`                          | Idle worker threads are reclaimed after this interval                              |
+| `trace.timeout-seconds`                          | `TRACE_TIMEOUT_SECONDS`                             | `30`                          | Deadline for parallel trace batch waits                                            |
+| `trace.futures.cancel-on-timeout`                | `TRACE_FUTURES_CANCEL_ON_TIMEOUT`                   | `true`                        | Cancel outstanding per-URN work when the batch deadline elapses                    |
+
+Micrometer metrics:
+
+- `trace_kafka_consumer_pool_active` — consumers currently borrowed (tag: `type`)
+- `trace_kafka_consumer_pool_available` — idle live consumers ready to borrow (tag: `type`)
+- `trace_kafka_consumer_pool_total_created` — live consumers in the pool (tag: `type`)
+- Executor metrics registered under `api-trace` (queue depth, active threads)
+
+When the consumer pool is exhausted, trace requests fail fast with an error rather than
+blocking indefinitely or returning empty partial results. Increase
+`trace.kafka.consumerPool.maxSize` or reduce parallel demand via
+`trace.executor.thread-pool-size` / `trace.executor.queue-size` if borrow timeouts occur.

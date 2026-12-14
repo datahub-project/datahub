@@ -12,7 +12,10 @@ from datahub.emitter.mce_builder import (
     make_ts_millis,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import add_structured_properties_to_entity_wu
+from datahub.emitter.mcp_builder import (
+    add_domain_to_entity_wu,
+    add_structured_properties_to_entity_wu,
+)
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.snowflake.constants import SemanticViewColumnSubtype
@@ -27,7 +30,10 @@ from datahub.ingestion.source.snowflake.snowflake_utils import (
     SNOWFLAKE_FIELD_TYPE_MAPPINGS,
     SnowflakeIdentifierBuilder,
 )
-from datahub.ingestion.source.sql.sql_utils import get_domain_wu
+from datahub.ingestion.source.sql.sql_utils import (
+    add_table_to_schema_container,
+    gen_domain_urn,
+)
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     DateType,
     NullType,
@@ -41,7 +47,6 @@ from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
     DatasetPropertiesClass,
-    DerivedMetricInputClass,
     DialectClass,
     DialectExpressionClass,
     DimensionClass,
@@ -49,8 +54,6 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageClass,
     GlobalTagsClass,
     MetricExpressionClass,
-    MetricInfoClass,
-    MetricRelationshipsClass,
     MySqlDDLClass,
     SchemaFieldClass,
     SchemaFieldDataTypeClass,
@@ -68,14 +71,19 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import (
     DataPlatformUrn,
+    MetricUrn,
     SchemaFieldUrn,
     StructuredPropertyUrn,
 )
+from datahub.sdk.metric import AiContextInput, Metric
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
 
-_UNKNOWN_ACTOR_URN = "urn:li:corpuser:unknown"
+# Snowflake reports no actor for semantic views. Same actor as the SDK's
+# DEFAULT_ACTOR_URN (datahub.sdk._utils), which stamps the metrics, so the
+# semantic model and its metrics agree.
+_INGESTION_ACTOR_URN = "urn:li:corpuser:__ingestion"
 
 
 @dataclass(frozen=True)
@@ -84,11 +92,63 @@ class _MetricKey:
 
     Snowflake allows the same metric name on different logical tables, so a
     table-bound metric is identified by (name, logical table); a view-scoped
-    (derived) metric has ``logical_table_upper=None``.
+    (derived) metric has ``logical_table=None``.
     """
 
-    name_upper: str
-    logical_table_upper: Optional[str]
+    name_key: str
+    logical_table: Optional[str]
+
+
+@dataclass(frozen=True)
+class _MetricUpstreamUrns:
+    """Sorted Semantic Model Dataset and schema-field URNs a metric reads."""
+
+    datasets: List[str]
+    fields: List[str]
+
+
+@dataclass(frozen=True)
+class FoldedColumnRef:
+    """A column reference in a semantic-view expression, in stored spelling.
+
+    ``table`` is the logical-table qualifier, or ``None`` when unqualified.
+    """
+
+    table: Optional[str]
+    name: str
+
+    def display(self) -> str:
+        return f"{self.table}.{self.name}" if self.table else self.name
+
+
+def fold_column_ref(column: sqlglot.expressions.Column) -> FoldedColumnRef:
+    """Fold a parsed column reference to the spelling Snowflake resolves it to.
+
+    An unquoted identifier folds to uppercase; a quoted one is already the
+    stored spelling. The qualifier folds the same way. sqlglot does not fold:
+    it reports what was written plus a ``quoted`` flag, and
+    ``SEMANTIC_METRICS.EXPRESSION`` returns the DDL text with quotes intact, so
+    the flag survives to here.
+
+    There is exactly one spelling a reference can resolve to. Verified against
+    Snowflake: an unquoted reference to a metric stored ``Order_Count`` is
+    rejected at CREATE SEMANTIC VIEW with "invalid identifier 'ORDER_COUNT'".
+    So there is no second candidate to fall back to.
+
+    Every expression walk (metric upstreams, derivedFrom, and the
+    dimension/fact column lineage in ``snowflake_schema_gen``) must fold through
+    this one function. Metric ``fieldUpstreams`` are only valid while their
+    parents are in ``datasetUpstreams``, and both are resolved from these refs.
+    """
+    name = column.name if getattr(column.this, "quoted", False) else column.name.upper()
+    table: Optional[str] = None
+    if column.table:
+        table = (
+            column.table
+            if getattr(column.args.get("table"), "quoted", False)
+            else column.table.upper()
+        )
+    return FoldedColumnRef(table=table, name=name)
 
 
 class SnowflakeSemanticModelMapper:
@@ -99,8 +159,12 @@ class SnowflakeSemanticModelMapper:
     back-reference and a ``schemaMetadata`` projection of its dimension/fact
     columns; per-field semantic metadata is layered on each column's
     ``schemaField`` via ``semanticFieldAnnotation``. ``METRIC`` columns become
-    first-class ``metric`` entities linked back to the model (``ModeledBy``).
-    Lineage flows ``Metric -> SemanticModel -> Logical Dataset -> Physical Dataset``.
+    first-class ``metric`` entities linked back to the model (``ModeledBy``,
+    containment). The SemanticModel is a container of its datasets and metrics;
+    lineage flows ``Metric -> Logical Dataset -> Physical Dataset`` via
+    ``metricUpstreams`` and each logical dataset's ``upstreamLineage``. A
+    metric's column edges (``fieldUpstreams``) name logical schema fields only;
+    the logical-to-physical column mapping stays on the logical dataset.
     """
 
     platform = "snowflake"
@@ -128,23 +192,34 @@ class SnowflakeSemanticModelMapper:
             semantic_view.name, schema_name, db_name
         )
         distinct_metrics = self._distinct_metrics(semantic_view)
-        # Indices for resolving derivedFrom references in derived-metric
-        # expressions: a qualified `table.metric` resolves to a table-bound metric,
-        # an unqualified `metric` to a view-scoped (derived) metric.
-        table_bound_metrics = {
-            (key.logical_table_upper, key.name_upper): occ
-            for key, occ in distinct_metrics.items()
-            if key.logical_table_upper is not None
-        }
-        view_scoped_metrics = {
-            key.name_upper: occ
-            for key, occ in distinct_metrics.items()
-            if key.logical_table_upper is None
-        }
-        shadowed_metric_names = self._shadowed_metric_names(semantic_view)
         logical_dataset_urns = self._build_logical_dataset_urns(
             semantic_view, schema_name, db_name
         )
+        # Tables whose URN was already claimed by an earlier one, so they got no
+        # dataset; their metrics would otherwise point at a model that omits them.
+        collided_logical_tables = set(semantic_view.logical_to_physical_table) - set(
+            logical_dataset_urns
+        )
+        # Indices for resolving derivedFrom references in derived-metric
+        # expressions: a qualified `table.metric` resolves to a table-bound metric,
+        # an unqualified `metric` to a view-scoped (derived) metric.
+        # Excludes metrics on logical tables discarded for a URN collision: those
+        # entities are never emitted, so resolving a reference against them would
+        # produce a derivedFrom edge to a metric that does not exist.
+        table_bound_metrics = {
+            (key.logical_table, key.name_key): occ
+            for key, occ in distinct_metrics.items()
+            if key.logical_table is not None
+            and key.logical_table not in collided_logical_tables
+        }
+        view_scoped_metrics = {
+            key.name_key: occ
+            for key, occ in distinct_metrics.items()
+            if key.logical_table is None
+        }
+        table_columns = self._table_columns(semantic_view)
+        shadowed_metric_names = self._shadowed_metric_names(semantic_view)
+        shadowed_table_metrics = self._shadowed_table_metrics(semantic_view)
         lineages_by_dataset = self._route_lineages(
             fine_grained_lineages,
             logical_dataset_urns,
@@ -173,10 +248,10 @@ class SnowflakeSemanticModelMapper:
         )
 
         # One dataset entity per logical table.
-        for logical_table_upper, logical_dataset_urn in logical_dataset_urns.items():
+        for logical_table, logical_dataset_urn in logical_dataset_urns.items():
             yield from self._gen_logical_dataset_workunits(
                 semantic_view=semantic_view,
-                logical_table_upper=logical_table_upper,
+                logical_table=logical_table,
                 logical_dataset_urn=logical_dataset_urn,
                 model_urn=model_urn,
                 schema_name=schema_name,
@@ -190,13 +265,21 @@ class SnowflakeSemanticModelMapper:
         # name on different logical tables (distinct, table-qualified metrics) plus
         # view-scoped derived metrics, so metrics are keyed by (logical table, name).
         for key, occurrence in distinct_metrics.items():
+            # Only tables _build_logical_dataset_urns discarded for a URN
+            # collision. A table simply absent from logical_to_physical_table is a
+            # different case -- its metrics have always been emitted.
+            if key.logical_table in collided_logical_tables:
+                continue
             yield from self._gen_metric_workunits(
                 occurrence=occurrence,
-                logical_table=key.logical_table_upper,
+                logical_table=key.logical_table,
                 table_bound_metrics=table_bound_metrics,
                 view_scoped_metrics=view_scoped_metrics,
                 shadowed_metric_names=shadowed_metric_names,
+                shadowed_table_metrics=shadowed_table_metrics,
+                table_columns=table_columns,
                 model_urn=model_urn,
+                logical_dataset_urns=logical_dataset_urns,
                 semantic_view=semantic_view,
                 schema_name=schema_name,
                 db_name=db_name,
@@ -207,6 +290,8 @@ class SnowflakeSemanticModelMapper:
         semantic_view: SnowflakeSemanticView,
         logical_dataset_urns: "Dict[str, str]",
     ) -> SemanticModelInfoClass:
+        # Membership lives on members (metricInfo.semanticModel /
+        # semanticModelProperties.semanticModel), not on this aspect.
         return SemanticModelInfoClass(
             name=semantic_view.name,
             description=semantic_view.comment,
@@ -217,8 +302,9 @@ class SnowflakeSemanticModelMapper:
                 if self.config.include_view_definitions
                 else None
             ),
-            datasets=list(logical_dataset_urns.values()),
-            relationships=self._build_relationships(semantic_view),
+            relationships=self._build_relationships(
+                semantic_view, logical_dataset_urns
+            ),
         )
 
     def _build_logical_dataset_urns(
@@ -227,13 +313,37 @@ class SnowflakeSemanticModelMapper:
         schema_name: str,
         db_name: str,
     ) -> "Dict[str, str]":
-        # Preserve declaration order so SemanticModelInfo.datasets is stable
+        # Preserve declaration order so logical-dataset URN maps stay stable
         # across re-ingestions (dict iteration order == insertion order).
         urns: Dict[str, str] = {}
-        for logical_table_upper in semantic_view.logical_to_physical_table:
-            urns[logical_table_upper] = self.identifiers.gen_semantic_model_dataset_urn(
-                semantic_view.name, logical_table_upper, schema_name, db_name
+        claimed_by: Dict[str, str] = {}
+        for logical_table in semantic_view.logical_to_physical_table:
+            urn = self.identifiers.gen_semantic_model_dataset_urn(
+                semantic_view.name, logical_table, schema_name, db_name
             )
+            # Logical tables keep their stored casing, but the URN lowercases it
+            # under convert_urns_to_lowercase, so `"orders"` and `"ORDERS"` can
+            # still land on one dataset. Emitting both would write two tables'
+            # schema, alias and lineage to it with the last one winning -- a
+            # silent merge. Keep the first and say so instead.
+            if urn in claimed_by:
+                self.report.warning(
+                    title="Semantic view logical tables share one dataset",
+                    message="A semantic view declares logical tables that differ "
+                    "only by case. DataHub lowercases the dataset name, so they "
+                    "resolve to the same dataset and only the first is kept; the "
+                    "rest are omitted along with their columns, metrics and column-level "
+                    "lineage. Set "
+                    "`convert_urns_to_lowercase: false` to keep them apart, or "
+                    "rename them to differ by more than case.",
+                    context=(
+                        f"{semantic_view.name}: {logical_table!r} collides with "
+                        f"{claimed_by[urn]!r}"
+                    ),
+                )
+                continue
+            claimed_by[urn] = logical_table
+            urns[logical_table] = urn
         return urns
 
     def _warn_unplaced_columns(
@@ -245,27 +355,22 @@ class SnowflakeSemanticModelMapper:
         # in logical_to_physical_table can't be re-homed onto a logical dataset,
         # so it (and its semanticFieldAnnotation) is silently dropped. Surface
         # that to operators so the column isn't lost without a trace.
-        placed: Set[str] = set()
-        for col_name_upper, occurrences in semantic_view.column_occurrences.items():
-            for occurrence in occurrences:
-                if occurrence.subtype == SemanticViewColumnSubtype.METRIC:
-                    continue
-                if (
-                    occurrence.table_name
-                    and occurrence.table_name.upper() in logical_dataset_urns
-                ):
-                    placed.add(col_name_upper)
-        unplaced = set(semantic_view.column_occurrences.keys()) - placed
-        # Columns that are only metrics (no non-metric occurrence) are not
-        # "unplaced" — they're emitted as metric entities, not fields.
-        unplaced = {
-            col
-            for col in unplaced
-            if any(
-                o.subtype != SemanticViewColumnSubtype.METRIC
-                for o in semantic_view.column_occurrences[col]
-            )
-        }
+        # Judged per group, off the occurrences' own names rather than the dict
+        # key, so a group filed under any other label reports identically.
+        unplaced: Set[str] = set()
+        for occurrences in semantic_view.column_occurrences.values():
+            non_metric = [
+                o for o in occurrences if o.subtype != SemanticViewColumnSubtype.METRIC
+            ]
+            # A group that is only metrics is not "unplaced" -- it is emitted as
+            # metric entities, not as fields.
+            if not non_metric:
+                continue
+            if not any(
+                o.table_name and o.table_name in logical_dataset_urns
+                for o in non_metric
+            ):
+                unplaced.add(non_metric[0].name)
         if unplaced:
             self.report.warning(
                 title="Semantic view columns without a logical table",
@@ -278,28 +383,47 @@ class SnowflakeSemanticModelMapper:
             )
 
     def _build_relationships(
-        self, semantic_view: SnowflakeSemanticView
+        self,
+        semantic_view: SnowflakeSemanticView,
+        logical_dataset_urns: "Dict[str, str]",
     ) -> Optional[List[SemanticModelRelationshipClass]]:
         if not semantic_view.relationships:
             return None
         relationships: List[SemanticModelRelationshipClass] = []
+        # A join names its tables by stored alias, not by URN, so a relationship
+        # touching a logical table that was discarded for a URN collision points at
+        # an alias no logical dataset carries -- the join silently never resolves.
+        # Metrics and column lineage are already excluded for those tables; this is
+        # the third place the collision reaches.
+        dropped: List[str] = []
         for relationship in semantic_view.relationships:
-            from_table_upper = relationship.from_table.upper()
+            from_table = relationship.from_table
+            absent = [
+                table
+                for table in (from_table, relationship.to_table)
+                if table not in logical_dataset_urns
+            ]
+            if absent:
+                dropped.append(
+                    f"{relationship.name or 'unnamed'}: {', '.join(sorted(absent))}"
+                )
+                continue
             # Snowflake does not store cardinality; it infers one-to-one when the
             # from-side join columns uniquely identify a row - i.e. they are that
             # table's COMPLETE primary key or a COMPLETE declared unique key. A
             # subset of a composite key does not uniquely identify a row, so many
             # rows can share the value -> many-to-one.
-            from_columns_upper = {col.upper() for col in relationship.from_columns}
-            from_pk = semantic_view.primary_key_columns_by_table.get(
-                from_table_upper, set()
-            )
+            from_columns_key = {
+                self.identifiers.column_identity_key(col)
+                for col in relationship.from_columns
+            }
+            from_pk = semantic_view.primary_key_columns_by_table.get(from_table, set())
             from_unique_keys = semantic_view.unique_key_column_sets_by_table.get(
-                from_table_upper, []
+                from_table, []
             )
-            is_one_to_one = bool(from_columns_upper) and (
-                from_columns_upper == from_pk
-                or any(from_columns_upper == uk for uk in from_unique_keys)
+            is_one_to_one = bool(from_columns_key) and (
+                from_columns_key == from_pk
+                or any(from_columns_key == uk for uk in from_unique_keys)
             )
             cardinality = (
                 ERModelRelationshipCardinalityClass.ONE_ONE
@@ -309,27 +433,93 @@ class SnowflakeSemanticModelMapper:
             relationships.append(
                 SemanticModelRelationshipClass(
                     name=relationship.name,
-                    # Uppercased to match each logical dataset's
+                    # The stored name, matching each logical dataset's
                     # semanticModelProperties.alias, so join references resolve.
-                    from_=from_table_upper,
-                    # Join columns must match the logical-dataset schemaField paths,
-                    # which are built as snowflake_identifier(name.upper()) and so
-                    # get lowercased under convert_urns_to_lowercase=True. Apply the
-                    # same normalization here or the join keys stay uppercase and
-                    # never resolve against the lowercased field paths.
+                    from_=from_table,
+                    # A relationship key names the base-table column, while the
+                    # logical dataset's field is named after the dimension defined
+                    # over it, and the two can differ in casing. Resolve to the
+                    # dimension name first, then apply the field-path rule.
                     fromColumns=[
-                        self.identifiers.snowflake_identifier(col.upper())
+                        self.identifiers.logical_dataset_field_path(
+                            semantic_view.dimension_name_for_join_key(col, from_table),
+                        )
                         for col in relationship.from_columns
                     ],
-                    to=relationship.to_table.upper(),
+                    to=relationship.to_table,
                     toColumns=[
-                        self.identifiers.snowflake_identifier(col.upper())
+                        self.identifiers.logical_dataset_field_path(
+                            semantic_view.dimension_name_for_join_key(
+                                col, relationship.to_table
+                            ),
+                        )
                         for col in relationship.to_columns
                     ],
                     cardinality=cardinality,
                 )
             )
+        if dropped:
+            self.report.warning(
+                title="Semantic view relationship dropped for an absent table",
+                message="A relationship referenced a logical table that has no "
+                "dataset, so it was dropped rather than emitted as a join that "
+                "cannot resolve. This happens when two logical tables differ only "
+                "by case and collapse onto one dataset: the discarded table keeps "
+                "its alias in the view's relationships, but nothing carries that "
+                "alias.",
+                context=f"{semantic_view.name}: {sorted(dropped)}",
+            )
+        self._warn_dangling_join_keys(semantic_view, relationships)
         return relationships
+
+    def _warn_dangling_join_keys(
+        self,
+        semantic_view: SnowflakeSemanticView,
+        relationships: List[SemanticModelRelationshipClass],
+    ) -> None:
+        # dimension_name_for_join_key falls through to the raw key when it cannot
+        # resolve one, which anchors the relationship on a field path the logical
+        # dataset never declares. Harmless-looking and invisible: the join simply
+        # never resolves in the UI. Folding used to hide most mismatches; matching
+        # on the stored name exactly means a disagreement now shows up here, so
+        # say so rather than emit an edge that goes nowhere.
+        declared: Dict[str, Set[str]] = {}
+        for occurrences in semantic_view.column_occurrences.values():
+            for occurrence in occurrences:
+                # Metrics become their own entities, never fields on the logical
+                # dataset, so a join key matching a metric name still dangles.
+                if occurrence.subtype == SemanticViewColumnSubtype.METRIC:
+                    continue
+                if occurrence.table_name:
+                    declared.setdefault(occurrence.table_name, set()).add(
+                        self.identifiers.logical_dataset_field_path(occurrence.name)
+                    )
+
+        dangling: Set[str] = set()
+        for relationship in relationships:
+            for table, columns in (
+                (relationship.from_, relationship.fromColumns),
+                (relationship.to, relationship.toColumns),
+            ):
+                # Only judge tables we actually have columns for; a table with no
+                # occurrences tells us nothing about whether the key is valid.
+                known = declared.get(table)
+                if not known:
+                    continue
+                for column in columns or []:
+                    if column not in known:
+                        dangling.add(f"{table}.{column}")
+
+        if dangling:
+            self.report.warning(
+                title="Semantic view join key does not match any field",
+                message="A relationship's join column could not be matched to a "
+                "field on the logical dataset it references, so the join will not "
+                "resolve. This happens when the dimension over the base-table "
+                "column is renamed, or when Snowflake reports the column with "
+                "different casing than the dimension that covers it.",
+                context=f"{semantic_view.name}: {sorted(dangling)}",
+            )
 
     def _route_lineages(
         self,
@@ -339,9 +529,10 @@ class SnowflakeSemanticModelMapper:
         semantic_view: SnowflakeSemanticView,
     ) -> Dict[str, List[FineGrainedLineageClass]]:
         # Group non-metric FGLs by their downstream schemaField's parent dataset
-        # (the logical dataset that owns the column). Metric FGLs are dropped:
-        # metric lineage flows Metric -> SemanticModel -> Logical Dataset, with
-        # no metricUpstreams for semantic-model-backed metrics.
+        # (the logical dataset that owns the column). Metric FGLs are dropped
+        # here: metric lineage is authored on the metric entity's
+        # metricUpstreams aspect (Metric -> Logical Dataset), not as a
+        # schemaField FGL on the logical dataset.
         #
         # A column that is a METRIC on a given logical table is emitted as a metric
         # entity, not a schemaField on that logical dataset, so an FGL onto it would
@@ -359,29 +550,34 @@ class SnowflakeSemanticModelMapper:
                 if occ.subtype is not SemanticViewColumnSubtype.METRIC:
                     continue
                 if occ.table_name:
-                    dataset_urn = logical_dataset_urns.get(occ.table_name.upper())
+                    dataset_urn = logical_dataset_urns.get(occ.table_name)
                     if dataset_urn:
                         metric_cols_by_urn.setdefault(dataset_urn, set()).add(
-                            occ.name.upper()
+                            self.identifiers.logical_dataset_field_path(occ.name)
                         )
                 else:
-                    view_scoped_metric_names.add(occ.name.upper())
+                    view_scoped_metric_names.add(
+                        self.identifiers.logical_dataset_field_path(occ.name)
+                    )
 
         by_dataset: Dict[str, List[FineGrainedLineageClass]] = {}
         for lineage in fine_grained_lineages:
             if not lineage.downstreams:
                 continue
+            # Compared as emitted field paths, not uppercased. The downstream is
+            # already a logical-dataset field path, so folding both sides made a
+            # dimension "col" match a metric "COL" and dropped the dimension's
+            # lineage as if it were the metric's.
             downstream_field = self._downstream_field_name(lineage)
-            downstream_upper = downstream_field.upper() if downstream_field else None
             parent_urn = SchemaFieldUrn.from_string(lineage.downstreams[0]).parent
-            if downstream_upper and downstream_upper in metric_cols_by_urn.get(
+            if downstream_field and downstream_field in metric_cols_by_urn.get(
                 parent_urn, set()
             ):
                 # Metric column on this logical table: lineage flows via the metric
                 # entity, and the logical dataset has no schemaField for it.
                 continue
             if parent_urn == model_urn:
-                if downstream_upper and downstream_upper in view_scoped_metric_names:
+                if downstream_field and downstream_field in view_scoped_metric_names:
                     # View-scoped (derived) metric: lineage flows via the metric
                     # entity's derivedFrom, not a schemaField FGL. Drop silently.
                     continue
@@ -414,22 +610,34 @@ class SnowflakeSemanticModelMapper:
         schema_name: str,
         db_name: str,
     ) -> Iterable[MetadataWorkUnit]:
+        domain_urn = self._domain_urn(semantic_view, schema_name, db_name)
+        if domain_urn:
+            yield from add_domain_to_entity_wu(
+                entity_urn=entity_urn, domain_urn=domain_urn
+            )
+
+    def _domain_urn(
+        self,
+        semantic_view: SnowflakeSemanticView,
+        schema_name: str,
+        db_name: str,
+    ) -> Optional[str]:
         # Match the domain pattern against the view identifier so the model,
         # its metrics, and its logical datasets all land in the same domain.
-        if self.domain_registry and self.config.domain:
-            yield from get_domain_wu(
-                dataset_name=self.identifiers.get_dataset_identifier(
-                    semantic_view.name, schema_name, db_name
-                ),
-                entity_urn=entity_urn,
-                domain_config=self.config.domain,
-                domain_registry=self.domain_registry,
-            )
+        if not (self.domain_registry and self.config.domain):
+            return None
+        return gen_domain_urn(
+            self.identifiers.get_dataset_identifier(
+                semantic_view.name, schema_name, db_name
+            ),
+            self.config.domain,
+            self.domain_registry,
+        )
 
     def _gen_logical_dataset_workunits(
         self,
         semantic_view: SnowflakeSemanticView,
-        logical_table_upper: str,
+        logical_table: str,
         logical_dataset_urn: str,
         model_urn: str,
         schema_name: str,
@@ -437,7 +645,7 @@ class SnowflakeSemanticModelMapper:
         fine_grained_lineages: List[FineGrainedLineageClass],
     ) -> Iterable[MetadataWorkUnit]:
         physical_db, physical_schema, physical_table_name = (
-            semantic_view.logical_to_physical_table[logical_table_upper]
+            semantic_view.logical_to_physical_table[logical_table]
         )
         base_table_urn = self.identifiers.gen_dataset_urn(
             self.identifiers.get_dataset_identifier(
@@ -457,12 +665,42 @@ class SnowflakeSemanticModelMapper:
         yield MetadataChangeProposalWrapper(
             entityUrn=logical_dataset_urn,
             aspect=SemanticModelPropertiesClass(
-                alias=logical_table_upper,
+                alias=logical_table,
                 semanticModel=model_urn,
             ),
         ).as_workunit()
 
-        schema_fields = self._build_schema_fields(semantic_view, logical_table_upper)
+        schema_fields = self._build_schema_fields(semantic_view, logical_table)
+        # A logical table discarded for a URN collision still has columns, and the
+        # producer anchored their lineage on the URN -- which is this one. Those
+        # downstreams name field paths this dataset never declares, so the edge
+        # resolves to nothing. Metrics are excluded upstream of here; lineage has
+        # to be filtered against what actually got declared.
+        declared_paths = {field.fieldPath for field in schema_fields}
+        dangling = {
+            path
+            for path in (
+                self._downstream_field_name(lineage)
+                for lineage in fine_grained_lineages
+            )
+            if path is not None and path not in declared_paths
+        }
+        if dangling:
+            fine_grained_lineages = [
+                lineage
+                for lineage in fine_grained_lineages
+                if self._downstream_field_name(lineage) in declared_paths
+            ]
+            self.report.warning(
+                title="Semantic view column lineage dropped for an absent field",
+                message="Column-level lineage named a field the logical dataset "
+                "does not declare, so it was dropped rather than emitted against "
+                "nothing. This happens when two logical tables differ only by case "
+                "and collapse onto one dataset: the discarded table's columns are "
+                "not fields here, but its lineage still resolves to this URN.",
+                context=f"{semantic_view.name}.{logical_table}: {sorted(dangling)}",
+            )
+
         if schema_fields:
             yield MetadataChangeProposalWrapper(
                 entityUrn=logical_dataset_urn,
@@ -478,12 +716,11 @@ class SnowflakeSemanticModelMapper:
 
             yield from self._gen_semantic_field_annotation_workunits(
                 semantic_view=semantic_view,
-                logical_table_upper=logical_table_upper,
+                logical_table=logical_table,
                 logical_dataset_urn=logical_dataset_urn,
             )
 
-        # Re-home the base-table lineage that previously hung off the model:
-        # one table-level Upstream to the physical base table for this logical
+        # One table-level Upstream to the physical base table for this logical
         # table, plus the column-level FGLs routed to this logical dataset.
         yield MetadataChangeProposalWrapper(
             entityUrn=logical_dataset_urn,
@@ -497,6 +734,11 @@ class SnowflakeSemanticModelMapper:
             ),
         ).as_workunit()
 
+        yield from add_table_to_schema_container(
+            dataset_urn=logical_dataset_urn,
+            parent_container_key=self.identifiers.gen_schema_key(db_name, schema_name),
+        )
+
         yield from self._gen_common_entity_aspects(
             entity_urn=logical_dataset_urn,
             browse_path=self._browse_path_entries(db_name, schema_name)
@@ -506,7 +748,7 @@ class SnowflakeSemanticModelMapper:
                     urn=model_urn,
                 ),
                 BrowsePathEntryClass(
-                    id=self.identifiers.snowflake_identifier(logical_table_upper),
+                    id=self.identifiers.snowflake_identifier(logical_table),
                     urn=logical_dataset_urn,
                 ),
             ],
@@ -517,21 +759,19 @@ class SnowflakeSemanticModelMapper:
         )
 
         yield from self._gen_field_structured_property_workunits(
-            semantic_view, logical_table_upper, logical_dataset_urn
+            semantic_view, logical_table, logical_dataset_urn
         )
 
         # Table-level synonyms have no aiContext home (aiContext is not
         # registered on dataset), so preserve them on the logical dataset's
         # datasetProperties.customProperties under the legacy key convention.
-        table_synonyms = semantic_view.table_synonyms.get(logical_table_upper, [])
+        table_synonyms = semantic_view.table_synonyms.get(logical_table, [])
         if table_synonyms:
             yield MetadataChangeProposalWrapper(
                 entityUrn=logical_dataset_urn,
                 aspect=DatasetPropertiesClass(
                     customProperties={
-                        f"TABLE_SYNONYM_{logical_table_upper}": ", ".join(
-                            table_synonyms
-                        )
+                        f"TABLE_SYNONYM_{logical_table}": ", ".join(table_synonyms)
                     }
                 ),
             ).as_workunit()
@@ -539,41 +779,47 @@ class SnowflakeSemanticModelMapper:
     def _build_schema_fields(
         self,
         semantic_view: SnowflakeSemanticView,
-        logical_table_upper: str,
+        logical_table: str,
     ) -> List[SchemaFieldClass]:
         fields: List[SchemaFieldClass] = []
-        seen_columns_upper: Set[str] = set()
-        for col_name_upper, occurrences in semantic_view.column_occurrences.items():
+        seen_field_paths: Set[str] = set()
+        for occurrences in semantic_view.column_occurrences.values():
             for occurrence in occurrences:
                 if occurrence.subtype == SemanticViewColumnSubtype.METRIC:
                     continue
                 if not (
-                    occurrence.table_name
-                    and occurrence.table_name.upper() == logical_table_upper
+                    occurrence.table_name and occurrence.table_name == logical_table
                 ):
                     continue
-                if col_name_upper in seen_columns_upper:
+                # Dedupe on the path actually emitted, not on the dict key. The
+                # key is the stored name and the path may fold it, so whether two
+                # keys land on one field depends on preserve_column_case -- a
+                # decision made in _group_occurrences_by_case, far from here.
+                # Keying the dedupe on the emitted value makes that irrelevant:
+                # one field path, one field, however the bucketing changes.
+                field_path = self.identifiers.logical_dataset_field_path(
+                    occurrence.name
+                )
+                if field_path in seen_field_paths:
                     continue
-                seen_columns_upper.add(col_name_upper)
+                seen_field_paths.add(field_path)
                 type_class = SNOWFLAKE_FIELD_TYPE_MAPPINGS.get(
                     _base_type(occurrence.data_type), NullType
                 )
                 fields.append(
                     SchemaFieldClass(
-                        # Must match the col_name_upper anchor in
+                        # Must match the anchor in
                         # snowflake_schema_gen.py::_generate_column_lineage_for_semantic_view
                         # so column-level lineage resolves.
-                        fieldPath=self.identifiers.snowflake_identifier(
-                            occurrence.name.upper()
-                        ),
+                        fieldPath=field_path,
                         type=SchemaFieldDataTypeClass(type_class()),
                         nativeDataType=occurrence.data_type,
                         description=occurrence.comment,
                         nullable=True,
                         isPartOfKey=(
-                            occurrence.name.upper()
+                            occurrence.identity_key
                             in semantic_view.primary_key_columns_by_table.get(
-                                logical_table_upper, set()
+                                logical_table, set()
                             )
                         ),
                         globalTags=self._column_tags(occurrence.name, semantic_view),
@@ -584,22 +830,27 @@ class SnowflakeSemanticModelMapper:
     def _gen_semantic_field_annotation_workunits(
         self,
         semantic_view: SnowflakeSemanticView,
-        logical_table_upper: str,
+        logical_table: str,
         logical_dataset_urn: str,
     ) -> Iterable[MetadataWorkUnit]:
-        seen_columns_upper: Set[str] = set()
-        for col_name_upper, occurrences in semantic_view.column_occurrences.items():
+        seen_field_paths: Set[str] = set()
+        for occurrences in semantic_view.column_occurrences.values():
             for occurrence in occurrences:
                 if occurrence.subtype == SemanticViewColumnSubtype.METRIC:
                     continue
                 if not (
-                    occurrence.table_name
-                    and occurrence.table_name.upper() == logical_table_upper
+                    occurrence.table_name and occurrence.table_name == logical_table
                 ):
                     continue
-                if col_name_upper in seen_columns_upper:
+                # Same dedupe rule as _build_schema_fields, for the same reason:
+                # two annotations on one field URN is what a folded pair produces
+                # if the key is trusted instead of the emitted path.
+                field_path = self.identifiers.logical_dataset_field_path(
+                    occurrence.name
+                )
+                if field_path in seen_field_paths:
                     continue
-                seen_columns_upper.add(col_name_upper)
+                seen_field_paths.add(field_path)
                 field_type = (
                     SemanticFieldTypeClass.DIMENSION
                     if occurrence.subtype == SemanticViewColumnSubtype.DIMENSION
@@ -608,16 +859,13 @@ class SnowflakeSemanticModelMapper:
                 type_class = SNOWFLAKE_FIELD_TYPE_MAPPINGS.get(
                     _base_type(occurrence.data_type), NullType
                 )
-                field_urn = SchemaFieldUrn(
-                    logical_dataset_urn,
-                    self.identifiers.snowflake_identifier(occurrence.name.upper()),
-                ).urn()
+                field_urn = SchemaFieldUrn(logical_dataset_urn, field_path).urn()
                 yield MetadataChangeProposalWrapper(
                     entityUrn=field_urn,
                     aspect=SemanticFieldAnnotationClass(
                         type=field_type,
                         expression=self._expression_for_field(
-                            occurrence, logical_table_upper
+                            occurrence, logical_table
                         ),
                         dimension=(
                             DimensionClass(isTime=type_class in (DateType, TimeType))
@@ -626,11 +874,9 @@ class SnowflakeSemanticModelMapper:
                         ),
                     ),
                 ).as_workunit()
-                # Column synonyms live on the first-class aiContext aspect of
-                # the same schemaField (the model no longer embeds them on the
-                # field). Read from this table's own occurrence rather than the
-                # view-merged map so synonyms don't leak across same-named columns
-                # on different logical tables. Emit only when non-empty.
+                # Read synonyms from this table's own occurrence rather than the
+                # view-merged map so they don't leak across same-named columns on
+                # different logical tables. Emit aiContext only when non-empty.
                 synonyms = occurrence.synonyms or []
                 if synonyms:
                     yield MetadataChangeProposalWrapper(
@@ -645,7 +891,10 @@ class SnowflakeSemanticModelMapper:
         table_bound_metrics: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         view_scoped_metrics: Dict[str, SemanticViewColumnMetadata],
         shadowed_metric_names: Set[str],
+        shadowed_table_metrics: "Set[Tuple[str, str]]",
+        table_columns: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         model_urn: str,
+        logical_dataset_urns: "Dict[str, str]",
         semantic_view: SnowflakeSemanticView,
         schema_name: str,
         db_name: str,
@@ -658,74 +907,228 @@ class SnowflakeSemanticModelMapper:
             logical_table=logical_table,
         )
 
-        yield MetadataChangeProposalWrapper(
-            entityUrn=metric_urn, aspect=StatusClass(removed=False)
-        ).as_workunit()
-
-        yield MetadataChangeProposalWrapper(
-            entityUrn=metric_urn,
-            aspect=MetricInfoClass(
-                name=occurrence.name,
-                description=occurrence.comment,
-                created=self._audit_stamp(make_ts_millis(semantic_view.created)),
-                lastModified=self._audit_stamp(
-                    make_ts_millis(semantic_view.last_altered)
-                ),
-                expression=self._metric_expression(occurrence),
-                semanticModel=model_urn,
+        # Parse and fold once; derivedFrom and metricUpstreams read the same refs.
+        refs = self._metric_column_refs(occurrence, semantic_view)
+        upstreams = self._metric_upstreams(
+            logical_table=logical_table,
+            logical_dataset_urns=logical_dataset_urns,
+            table_columns=table_columns,
+            refs=refs,
+            context=f"{semantic_view.name}.{occurrence.name}",
+            include_fields=self.config.semantic_views.column_lineage,
+        )
+        tags = semantic_view.column_tags.get(occurrence.name, [])
+        tags_as_properties = self.config.extract_tags_as_structured_properties
+        urn = MetricUrn.from_string(metric_urn)
+        # The SDK always writes metricRelationships and metricUpstreams, so an
+        # empty derivedFrom still indexes hasParentMetric as false (the /metrics
+        # sidebar lists root metrics that way). No reverse upstreamMetrics edge
+        # is written on the logical datasets: the logical dataset is already
+        # this metric's upstream, so a dataset -> metric edge would close a
+        # dataset-metric lineage cycle, which the server rejects.
+        metric = Metric(
+            platform=urn.platform,
+            path=urn.path,
+            id=urn.id,
+            semantic_model=model_urn,
+            platform_instance=self.config.platform_instance,
+            name=occurrence.name,
+            description=occurrence.comment,
+            created=semantic_view.created,
+            last_modified=semantic_view.last_altered,
+            expression=self._metric_expression(occurrence),
+            derived_from=self._derived_from_metrics(
+                occurrence=occurrence,
+                logical_table=logical_table,
+                table_bound_metrics=table_bound_metrics,
+                view_scoped_metrics=view_scoped_metrics,
+                shadowed_metric_names=shadowed_metric_names,
+                shadowed_table_metrics=shadowed_table_metrics,
+                semantic_view=semantic_view,
+                schema_name=schema_name,
+                db_name=db_name,
+                refs=refs,
             ),
-        ).as_workunit()
-
-        # Metric synonyms live on the first-class aiContext aspect of the
-        # metric entity (the model no longer embeds them on metricInfo). Read from
-        # this metric's own occurrence rather than the view-merged map so synonyms
-        # don't leak across same-named metrics on different logical tables.
-        metric_synonyms = occurrence.synonyms or []
-        if metric_synonyms:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=metric_urn,
-                aspect=AiContextClass(synonyms=list(metric_synonyms)),
-            ).as_workunit()
-
-        yield from self._gen_common_entity_aspects(
-            entity_urn=metric_urn,
-            browse_path=self._browse_path_entries(db_name, schema_name)
-            + [
-                BrowsePathEntryClass(
-                    id=self.identifiers.snowflake_identifier(semantic_view.name),
-                    urn=model_urn,
+            upstream_datasets=upstreams.datasets,
+            # None, not [], when there are no columns: the aspect is replaced
+            # whole on upsert, so stale column edges are cleared either way.
+            upstream_fields=upstreams.fields or None,
+            # Read synonyms from this metric's own occurrence rather than the
+            # view-merged map so they don't leak across same-named metrics on
+            # different logical tables.
+            ai_context=AiContextInput(synonyms=occurrence.synonyms or None),
+            tags=(
+                self._tag_associations(tags)
+                if tags and not tags_as_properties
+                else None
+            ),
+            domain=self._domain_urn(semantic_view, schema_name, db_name),
+            # The platform-instance and view entries are named by the instance
+            # and view name, not by their URN, which the SDK's browse_path
+            # input cannot express.
+            extra_aspects=[
+                BrowsePathsV2Class(
+                    path=self._browse_path_entries(db_name, schema_name)
+                    + [
+                        BrowsePathEntryClass(
+                            id=self.identifiers.snowflake_identifier(
+                                semantic_view.name
+                            ),
+                            urn=model_urn,
+                        )
+                    ]
                 )
             ],
         )
+        yield from metric.as_workunits()
+        # Structured properties go through the shared helper, which honours
+        # structured_properties_write_mode (PATCH or UPSERT).
+        if tags_as_properties:
+            yield from self._emit_tags_for_entity(metric_urn, tags)
 
-        yield from self._emit_tags_for_entity(
-            metric_urn, semantic_view.column_tags.get(occurrence.name, [])
+    def _metric_column_refs(
+        self,
+        occurrence: SemanticViewColumnMetadata,
+        semantic_view: SnowflakeSemanticView,
+    ) -> List[FoldedColumnRef]:
+        """Distinct folded column refs of a metric expression, in order.
+
+        Warns and increments the parse-failure counter on ``SqlglotError``;
+        an unparseable expression yields no refs, so no expression-derived
+        edges.
+        """
+        expression = _non_blank_expression(occurrence)
+        if expression is None:
+            return []
+        try:
+            parsed = sqlglot.parse_one(expression, dialect="snowflake")
+        except sqlglot.errors.SqlglotError as e:
+            # Catch the SqlglotError base, not just ParseError: parse_one tokenizes
+            # first and can raise TokenError (e.g. an unclosed quote), which would
+            # otherwise escape and abort the remaining metrics for this view.
+            self.report.warning(
+                title="Could not parse semantic view metric expression",
+                message=(
+                    "A metric expression failed to parse, so its metric-to-metric "
+                    "derivedFrom lineage and any expression-derived Metric → SMD "
+                    "upstreams were skipped. The metric is still emitted."
+                ),
+                context=f"{semantic_view.name}.{occurrence.name}: {e}",
+            )
+            self.report.num_semantic_view_metric_expr_parse_failures += 1
+            return []
+        # De-duplicated on the folded spelling, so `SUM(T.X) / COUNT(t.x)` is
+        # one ref. A qualified star (`COUNT(t.*)`) parses as a Column over a Star;
+        # it names no column, so it is not a ref.
+        return list(
+            dict.fromkeys(
+                fold_column_ref(column)
+                for column in parsed.find_all(sqlglot.expressions.Column)
+                if column.name and not isinstance(column.this, sqlglot.expressions.Star)
+            )
         )
 
-        yield from self._gen_domain_workunits(
-            metric_urn, semantic_view, schema_name, db_name
-        )
+    def _metric_upstreams(
+        self,
+        logical_table: Optional[str],
+        logical_dataset_urns: "Dict[str, str]",
+        table_columns: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
+        refs: List[FoldedColumnRef],
+        context: str,
+        include_fields: bool,
+    ) -> _MetricUpstreamUrns:
+        """Resolve the Semantic Model Datasets and their fields a metric reads.
 
-        derived_from = self._derived_from_metrics(
-            occurrence=occurrence,
-            logical_table=logical_table,
-            table_bound_metrics=table_bound_metrics,
-            view_scoped_metrics=view_scoped_metrics,
-            shadowed_metric_names=shadowed_metric_names,
-            semantic_view=semantic_view,
-            schema_name=schema_name,
-            db_name=db_name,
+        Dataset and column edges come from one walk, so every field's parent is
+        a dataset upstream, as MetricUpstreamsValidator requires.
+
+        A table-bound metric always reads its own logical table. Each column ref
+        that is not a metric ref adds the logical dataset it names: a qualified
+        ``TABLE.col`` names ``TABLE``; an unqualified ``col`` in a table-bound
+        metric names the metric's own table. A cross-table ref adds that table's
+        dataset rather than losing the column edge. Unqualified refs in a
+        view-scoped metric are metric refs (or ambiguous) and add nothing;
+        derivedFrom covers them. A ref that is a fact or dimension of that table
+        also becomes a column edge on the logical dataset's schema field. Any
+        other ref reads the table's base-table column directly (Snowflake
+        rejects an expression whose refs resolve nowhere), which has no logical
+        field to point at, so only its dataset edge is kept.
+
+        Column edges, and the report counters about them, are produced only when
+        ``include_fields`` (``semantic_views.column_lineage``) is set; dataset
+        edges do not depend on it.
+        """
+        dataset_urns: Set[str] = set()
+        field_urns: Set[str] = set()
+        without_dataset: List[str] = []
+        base_table_columns: List[str] = []
+        # `x` and `ORDERS.x` in an ORDERS metric are one column: count it once.
+        seen: Set[Tuple[str, str]] = set()
+        if logical_table is not None and logical_table in logical_dataset_urns:
+            dataset_urns.add(logical_dataset_urns[logical_table])
+        for ref in refs:
+            parent_table = ref.table if ref.table is not None else logical_table
+            if parent_table is None:
+                continue
+            name_key = self.identifiers.column_identity_key(ref.name)
+            if (parent_table, name_key) in seen:
+                continue
+            seen.add((parent_table, name_key))
+            column = table_columns.get((parent_table, name_key))
+            if (
+                column is not None
+                and column.subtype == SemanticViewColumnSubtype.METRIC
+            ):
+                continue
+            dataset_urn = logical_dataset_urns.get(parent_table)
+            if dataset_urn is None:
+                if include_fields:
+                    without_dataset.append(ref.display())
+                continue
+            dataset_urns.add(dataset_urn)
+            if not include_fields:
+                continue
+            if column is None:
+                base_table_columns.append(ref.display())
+                continue
+            field_urns.add(
+                SchemaFieldUrn(
+                    dataset_urn,
+                    self.identifiers.logical_dataset_field_path(column.name),
+                ).urn()
+            )
+
+        if without_dataset:
+            self.report.num_semantic_view_metric_field_refs_without_logical_dataset += (
+                len(without_dataset)
+            )
+            # Info, not a warning: a collided logical table is reported where the
+            # logical datasets are built; the message names the other cause.
+            self.report.info(
+                title="Semantic view metric column refs on a table without a dataset",
+                message="A metric expression referenced columns of a logical table "
+                "that has no Semantic Model Dataset, so no lineage was emitted for "
+                "those references. The table may be missing from the view's table "
+                "list, or it may differ from another logical table only by case.",
+                context=f"{context}: {sorted(without_dataset)}",
+            )
+        if base_table_columns:
+            self.report.num_semantic_view_metric_field_refs_to_base_table_columns += (
+                len(base_table_columns)
+            )
+            # Info, not a warning: reading base-table columns directly is valid
+            # Snowflake (e.g. `customer_count AS COUNT(c_custkey)`).
+            self.report.info(
+                title="Semantic view metric reads base-table columns directly",
+                message="A metric expression referenced base-table columns that are "
+                "not facts or dimensions of the logical table. Metric column lineage "
+                "points only at facts and dimensions, so no column edge was emitted "
+                "for them. The table-level lineage is kept.",
+                context=f"{context}: {sorted(base_table_columns)}",
+            )
+        return _MetricUpstreamUrns(
+            datasets=sorted(dataset_urns), fields=sorted(field_urns)
         )
-        # Always emit metricRelationships (even with empty derivedFrom) so
-        # hasParentMetric is indexed as false - the /metrics sidebar lists root
-        # metrics via hasParentMetric=false. These metrics have no parent, so
-        # parentMetric is left unset. metricUpstreams is intentionally not
-        # emitted: lineage flows Metric -> SemanticModel (ModeledBy) -> Logical
-        # Dataset (Contains) -> Physical Dataset (upstreamLineage).
-        yield MetadataChangeProposalWrapper(
-            entityUrn=metric_urn,
-            aspect=MetricRelationshipsClass(derivedFrom=derived_from),
-        ).as_workunit()
 
     def _derived_from_metrics(
         self,
@@ -734,38 +1137,24 @@ class SnowflakeSemanticModelMapper:
         table_bound_metrics: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         view_scoped_metrics: Dict[str, SemanticViewColumnMetadata],
         shadowed_metric_names: Set[str],
+        shadowed_table_metrics: "Set[Tuple[str, str]]",
         semantic_view: SnowflakeSemanticView,
         schema_name: str,
         db_name: str,
-    ) -> List[DerivedMetricInputClass]:
+        refs: List[FoldedColumnRef],
+    ) -> List[str]:
         # A derived metric references other metrics. Snowflake qualifies a
         # table-bound metric reference by its logical table (ORDERS.GROSS_REVENUE)
         # and leaves a view-scoped derived metric unqualified. So:
         #   - qualified TABLE.NAME resolves to a table-bound metric iff (TABLE, NAME)
         #     is a known metric; otherwise it is a fact/dimension column ref, skipped.
-        #   - unqualified NAME resolves to a view-scoped metric; ambiguous names
-        #     (also a column) are omitted - derivedFrom is isLineage:true, so a wrong
-        #     edge is worse than a missing one. sqlglot skips string literals.
-        if not occurrence.expression:
-            return []
-        try:
-            parsed = sqlglot.parse_one(occurrence.expression, dialect="snowflake")
-        except sqlglot.errors.SqlglotError as e:
-            # Catch the SqlglotError base, not just ParseError: parse_one tokenizes
-            # first and can raise TokenError (e.g. an unclosed quote), which would
-            # otherwise escape and abort the remaining metrics for this view.
-            # A metric whose expression won't parse loses its derivedFrom lineage.
-            # Surface it (not just a debug log + counter) so operators can see which
-            # metric was affected; the metric itself is still emitted without edges.
-            self.report.warning(
-                title="Could not parse semantic view metric expression",
-                message=(
-                    "A metric expression failed to parse, so its metric-to-metric "
-                    "derivedFrom lineage was skipped. The metric is still emitted."
-                ),
-                context=f"{semantic_view.name}.{occurrence.name}: {e}",
-            )
-            self.report.num_semantic_view_metric_expr_parse_failures += 1
+        #   - unqualified NAME in a table-bound metric resolves to a metric of the
+        #     same logical table first: Snowflake lets a name go unqualified when
+        #     it is not ambiguous.
+        #   - otherwise unqualified NAME resolves to a view-scoped metric; ambiguous
+        #     names (also a column) are omitted - derivedFrom is isLineage:true, so
+        #     a wrong edge is worse than a missing one. sqlglot skips string literals.
+        if not refs:
             return []
         self_urn = self.identifiers.gen_metric_urn(
             occurrence.name,
@@ -775,49 +1164,87 @@ class SnowflakeSemanticModelMapper:
             logical_table=logical_table,
         )
         # Deduplicate by destination URN, keeping deterministic ordering.
-        edges: Dict[str, DerivedMetricInputClass] = {}
-        for column in parsed.find_all(sqlglot.expressions.Column):
-            name_upper = column.name.upper()
-            if column.table:
-                ref_table = column.table.upper()
-                ref = table_bound_metrics.get((ref_table, name_upper))
-                if ref is None:
+        edges: Set[str] = set()
+        for ref in refs:
+            name_key = self.identifiers.column_identity_key(ref.name)
+            metric_table = ref.table
+            if ref.table is not None:
+                metric = table_bound_metrics.get((ref.table, name_key))
+                if metric is None:
                     # Qualified fact/dimension column reference, not a metric.
                     continue
+            elif (
+                logical_table is not None
+                and (logical_table, name_key) in table_bound_metrics
+            ):
+                # Also a fact or dimension of the same table: ambiguous, so no
+                # edge. A column of another table does not make it ambiguous.
+                if (logical_table, name_key) in shadowed_table_metrics:
+                    continue
+                metric = table_bound_metrics[(logical_table, name_key)]
+                metric_table = logical_table
             else:
-                if name_upper in shadowed_metric_names:
+                # A name that is both a metric and a dimension/fact column of the
+                # same view is genuinely ambiguous, so it gets no edge.
+                if name_key in shadowed_metric_names:
                     continue
-                ref = view_scoped_metrics.get(name_upper)
-                if ref is None:
+                metric = view_scoped_metrics.get(name_key)
+                if metric is None:
                     continue
-                ref_table = None
             dest_urn = self.identifiers.gen_metric_urn(
                 # Use the referenced metric's original-case name so the URN matches
                 # when convert_urns_to_lowercase=False.
-                ref.name,
+                metric.name,
                 semantic_view.name,
                 schema_name,
                 db_name,
-                logical_table=ref_table,
+                logical_table=metric_table,
             )
             if dest_urn == self_urn:
                 continue
-            edges.setdefault(dest_urn, DerivedMetricInputClass(destinationUrn=dest_urn))
-        return [edges[urn] for urn in sorted(edges)]
+            edges.add(dest_urn)
+        return sorted(edges)
+
+    def _table_columns(
+        self, semantic_view: SnowflakeSemanticView
+    ) -> "Dict[Tuple[str, str], SemanticViewColumnMetadata]":
+        """Every table-bound fact, dimension and metric, by (table, identity key).
+
+        Includes metrics on collided tables: a ref to one is a metric ref even
+        though its entity is not emitted, so it must never become a column edge.
+        A metric wins over a same-named column of the same table for that reason.
+        """
+        index: "Dict[Tuple[str, str], SemanticViewColumnMetadata]" = {}
+        for occurrences in semantic_view.column_occurrences.values():
+            for occurrence in occurrences:
+                if not occurrence.table_name:
+                    continue
+                key = (occurrence.table_name, occurrence.identity_key)
+                if (
+                    key not in index
+                    or occurrence.subtype == SemanticViewColumnSubtype.METRIC
+                ):
+                    index[key] = occurrence
+        return index
 
     def _gen_common_entity_aspects(
         self, entity_urn: str, browse_path: List[BrowsePathEntryClass]
     ) -> Iterable[MetadataWorkUnit]:
-        if self.config.platform_instance:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=entity_urn,
-                aspect=DataPlatformInstanceClass(
-                    platform=str(DataPlatformUrn(self.platform)),
-                    instance=make_dataplatform_instance_urn(
+        # Always written, with the instance only when one is configured, as the
+        # SDK does for the metrics: GMS derives no default for semanticModel.
+        yield MetadataChangeProposalWrapper(
+            entityUrn=entity_urn,
+            aspect=DataPlatformInstanceClass(
+                platform=str(DataPlatformUrn(self.platform)),
+                instance=(
+                    make_dataplatform_instance_urn(
                         self.platform, self.config.platform_instance
-                    ),
+                    )
+                    if self.config.platform_instance
+                    else None
                 ),
-            ).as_workunit()
+            ),
+        ).as_workunit()
 
         yield MetadataChangeProposalWrapper(
             entityUrn=entity_urn, aspect=BrowsePathsV2Class(path=browse_path)
@@ -836,12 +1263,12 @@ class SnowflakeSemanticModelMapper:
                     ),
                 )
             )
-        entries.append(
-            BrowsePathEntryClass(id=self.identifiers.snowflake_identifier(db_name))
-        )
-        entries.append(
-            BrowsePathEntryClass(id=self.identifiers.snowflake_identifier(schema_name))
-        )
+        # Id-only db/schema entries render as separate browse folders, and an
+        # explicit browsePathsV2 wins over the path derived from container.
+        db_urn = self.identifiers.gen_database_key(db_name).as_urn()
+        entries.append(BrowsePathEntryClass(id=db_urn, urn=db_urn))
+        schema_urn = self.identifiers.gen_schema_key(db_name, schema_name).as_urn()
+        entries.append(BrowsePathEntryClass(id=schema_urn, urn=schema_urn))
         return entries
 
     def _gen_view_tags(
@@ -905,7 +1332,7 @@ class SnowflakeSemanticModelMapper:
     def _gen_field_structured_property_workunits(
         self,
         semantic_view: SnowflakeSemanticView,
-        logical_table_upper: str,
+        logical_table: str,
         logical_dataset_urn: str,
     ) -> Iterable[MetadataWorkUnit]:
         # In structured-properties mode there is no field aspect to carry column
@@ -914,14 +1341,14 @@ class SnowflakeSemanticModelMapper:
         # tables emits SPs on each logical dataset's schemaField.
         if not self.config.extract_tags_as_structured_properties:
             return
-        for col_name_upper, occurrences in semantic_view.column_occurrences.items():
+        for _column_name, occurrences in semantic_view.column_occurrences.items():
             occurrence = next(
                 (
                     o
                     for o in occurrences
                     if o.subtype != SemanticViewColumnSubtype.METRIC
                     and o.table_name
-                    and o.table_name.upper() == logical_table_upper
+                    and o.table_name == logical_table
                     and o.name in semantic_view.column_tags
                 ),
                 None,
@@ -930,7 +1357,7 @@ class SnowflakeSemanticModelMapper:
                 continue
             field_urn = SchemaFieldUrn(
                 logical_dataset_urn,
-                self.identifiers.snowflake_identifier(col_name_upper),
+                self.identifiers.logical_dataset_field_path(occurrence.name),
             ).urn()
             yield from add_structured_properties_to_entity_wu(
                 field_urn,
@@ -943,7 +1370,7 @@ class SnowflakeSemanticModelMapper:
     def _expression_for_field(
         self,
         occurrence: SemanticViewColumnMetadata,
-        logical_table_upper: str,
+        logical_table: str,
     ) -> MetricExpressionClass:
         # SemanticFieldAnnotation.expression is required, so synthesize a
         # trivial qualified column reference when Snowflake reports no
@@ -953,8 +1380,7 @@ class SnowflakeSemanticModelMapper:
                 DialectExpressionClass(
                     dialect=DialectClass.SNOWFLAKE,
                     expression=(
-                        occurrence.expression
-                        or f"{logical_table_upper}.{occurrence.name}"
+                        occurrence.expression or f"{logical_table}.{occurrence.name}"
                     ),
                 )
             ]
@@ -963,14 +1389,16 @@ class SnowflakeSemanticModelMapper:
     def _metric_expression(
         self, occurrence: SemanticViewColumnMetadata
     ) -> Optional[MetricExpressionClass]:
-        # MetricInfo.expression is optional - omit it rather than fabricating a name.
-        if not occurrence.expression:
+        # MetricInfo.expression is optional - omit it rather than fabricating a
+        # name. A blank expression is omitted too: the SDK rejects it.
+        expression = _non_blank_expression(occurrence)
+        if expression is None:
             return None
         return MetricExpressionClass(
             dialects=[
                 DialectExpressionClass(
                     dialect=DialectClass.SNOWFLAKE,
-                    expression=occurrence.expression,
+                    expression=expression,
                 )
             ]
         )
@@ -988,10 +1416,11 @@ class SnowflakeSemanticModelMapper:
                 if occurrence.subtype != SemanticViewColumnSubtype.METRIC:
                     continue
                 key = _MetricKey(
-                    name_upper=occurrence.name.upper(),
-                    logical_table_upper=(
-                        occurrence.table_name.upper() if occurrence.table_name else None
-                    ),
+                    name_key=occurrence.identity_key,
+                    # The stored name, matching logical_to_physical_table and the
+                    # logical dataset URNs. Uppercasing here collapsed the metrics
+                    # of two logical tables that differ only by case.
+                    logical_table=occurrence.table_name or None,
                 )
                 grouped.setdefault(key, []).append(occurrence)
 
@@ -1013,41 +1442,36 @@ class SnowflakeSemanticModelMapper:
                 )
         return metrics
 
-    def _split_lineages_by_metric(
-        self,
-        fine_grained_lineages: List[FineGrainedLineageClass],
-        metric_names_upper: Set[str],
-        shadowed_metric_names: Set[str],
-    ) -> Tuple[List[FineGrainedLineageClass], Dict[str, List[FineGrainedLineageClass]]]:
-        # Retained for the unit test that exercises the routing heuristic in
-        # isolation; production routing goes through _route_lineages, which
-        # drops metric FGLs (no metricUpstreams) and groups the rest by their
-        # downstream schemaField's parent logical dataset.
-        model_lineages: List[FineGrainedLineageClass] = []
-        metric_lineages: Dict[str, List[FineGrainedLineageClass]] = {}
-        for lineage in fine_grained_lineages:
-            downstream_field = self._downstream_field_name(lineage)
-            downstream_upper = downstream_field.upper() if downstream_field else None
-            if (
-                downstream_upper
-                and downstream_upper in metric_names_upper
-                and downstream_upper not in shadowed_metric_names
-            ):
-                metric_lineages.setdefault(downstream_upper, []).append(lineage)
-            else:
-                model_lineages.append(lineage)
-        return model_lineages, metric_lineages
+    def _shadowed_metric_names(self, semantic_view: SnowflakeSemanticView) -> Set[str]:
+        # A column name that is both a metric and a dimension/fact column of the
+        # same view is ambiguous; used by _derived_from_metrics to avoid emitting
+        # a wrong derivedFrom edge (isLineage:true, so a wrong edge is worse than
+        # a missing one).
+        # Read from each occurrence's own name, not the bucket key: the key is
+        # only the first occurrence's spelling, which need not be the spelling
+        # the shadowing column is actually stored under.
+        # Keyed the same way the metric indices are, so the comparison is
+        # like-for-like -- with casing preserved a dimension "col" must not
+        # shadow a metric "COL", which are two different objects.
+        return {
+            occurrence.identity_key
+            for occurrences in semantic_view.column_occurrences.values()
+            for occurrence in occurrences
+            if occurrence.subtype != SemanticViewColumnSubtype.METRIC
+        }
 
     @staticmethod
-    def _shadowed_metric_names(semantic_view: SnowflakeSemanticView) -> Set[str]:
-        # A column name that is both a metric and a dimension/fact column of the
-        # same view is ambiguous; used by _derived_from_metrics (avoid a wrong
-        # derivedFrom edge) and _route_lineages (keep the column's own lineage on
-        # its logical dataset rather than dropping it as a metric).
+    def _shadowed_table_metrics(
+        semantic_view: SnowflakeSemanticView,
+    ) -> "Set[Tuple[str, str]]":
+        # (table, identity key) of every table-bound fact and dimension, so an
+        # unqualified ref that is also a metric of that table can be told apart.
         return {
-            col_upper
-            for col_upper, occs in semantic_view.column_occurrences.items()
-            if any(o.subtype != SemanticViewColumnSubtype.METRIC for o in occs)
+            (occurrence.table_name, occurrence.identity_key)
+            for occurrences in semantic_view.column_occurrences.values()
+            for occurrence in occurrences
+            if occurrence.table_name
+            and occurrence.subtype != SemanticViewColumnSubtype.METRIC
         }
 
     @staticmethod
@@ -1070,7 +1494,18 @@ class SnowflakeSemanticModelMapper:
     def _audit_stamp(time_millis: Optional[int]) -> Optional[AuditStampClass]:
         if time_millis is None:
             return None
-        return AuditStampClass(time=time_millis, actor=_UNKNOWN_ACTOR_URN)
+        return AuditStampClass(time=time_millis, actor=_INGESTION_ACTOR_URN)
+
+
+def _non_blank_expression(occurrence: SemanticViewColumnMetadata) -> Optional[str]:
+    """The column's expression, or ``None`` when it is missing or blank.
+
+    Emitting and parsing the expression both go through this, so a blank one is
+    neither emitted nor reported as a parse failure.
+    """
+    if occurrence.expression and occurrence.expression.strip():
+        return occurrence.expression
+    return None
 
 
 def _base_type(data_type: str) -> str:

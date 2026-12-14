@@ -28,6 +28,47 @@ public class DataHubAppConfigurationTest extends AbstractTestNGSpringContextTest
   }
 
   @Test
+  public void testEntityGraphCacheDefaultsOnWithoutProcessProfile() {
+    assertTrue(
+        testApplication
+            .getDataHubAppConfig()
+            .getDatahub()
+            .getGms()
+            .getEntityGraphCache()
+            .isEnabled(),
+        "shared application.yaml defaults entityGraphCache.enabled to true");
+  }
+
+  @Test
+  public void testPreProcessHooksDefaults() {
+    PreProcessHooks hooks =
+        testApplication.getDataHubAppConfig().getFeatureFlags().getPreProcessHooks();
+    assertNotNull(hooks);
+    assertTrue(hooks.isUiEnabled(), "PRE_PROCESS_HOOKS_UI_ENABLED defaults to true");
+    assertFalse(
+        hooks.isReprocessEnabled(),
+        "PRE_PROCESS_HOOKS_REPROCESS_ENABLED defaults to false when unset");
+  }
+
+  /**
+   * SYSTEM_UPDATE_ENTITY_CONSISTENCY_REPROCESS=true scans every entity in this list with no
+   * incremental filter, through the orphan pass. Without assertion in the list, or with the orphan
+   * pass off by default, assertions left behind by hard deletes before the upgrade are never
+   * rechecked.
+   */
+  @Test
+  public void testEntityConsistencyReprocessScanCoversAssertions() {
+    EntityConsistencyConfiguration consistency =
+        testApplication.getDataHubAppConfig().getSystemUpdate().getEntityConsistency();
+    assertTrue(consistency.getSystemMetadataFilterConfig().getEntityTypes().contains("assertion"));
+    assertFalse(
+        consistency
+            .getCheckMode(EntityConsistencyConfiguration.ORPHAN_INDEX_DOCUMENT_CHECK_ID)
+            .isDisabled());
+    assertTrue(consistency.getCheckMode("assertion-entity-not-found").shouldApplyFixes());
+  }
+
+  @Test
   public void testCustomSearchConfiguration() throws IOException {
     assertNotNull(testApplication.getDataHubAppConfig());
     assertNotNull(testApplication.getDataHubAppConfig().getElasticSearch());

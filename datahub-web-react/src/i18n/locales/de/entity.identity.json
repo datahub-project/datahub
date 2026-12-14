@@ -45,6 +45,7 @@
     "inviteToken.copyTooltip": "Einladungslink kopieren.",
     "inviteToken.createError": "Einladungstoken für Rolle {{roleName}} konnte nicht erstellt werden: \n {{error}}",
     "inviteToken.footerText": "Kopiere einen Einladungslink und sende ihn an deine Benutzer. Bei der Anmeldung werden Benutzer automatisch der ausgewählten Rolle zugewiesen.",
+    "inviteToken.footerTextNoRole": "Kopiere einen Einladungslink und sende ihn an deine Benutzer. Sie können ein Konto erstellen, erhalten aber keine Rolle.",
     "inviteToken.generateNewLinkTooltip": "Neuen Link generieren. Alte Links sind nicht mehr gültig.",
     "inviteToken.generateSuccess": "Neuer Einladungslink generiert",
     "inviteToken.modalTitle": "Einladungslink teilen",
@@ -118,6 +119,7 @@
     "users.columns.name": "Name",
     "users.columns.role": "Rolle",
     "users.columns.status": "Status",
+    "users.copyUrn": "URN kopieren",
     "users.deleteUser": "Benutzer löschen",
     "users.emptyTitle": "Keine Benutzer!",
     "users.groups.overflowTitle": "Gruppen",
@@ -146,5 +148,6 @@
     "users.statusFilter.placeholder": "Status",
     "users.statusFilter.suspended": "Gesperrt",
     "users.statusInactive": "Inaktiv",
-    "users.statusNoUrn": "Kein URN"
+    "users.statusNoUrn": "Kein URN",
+    "users.urnCopied": "URN in die Zwischenablage kopiert"
 }

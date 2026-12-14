@@ -45,6 +45,10 @@ enum DataHubPageModuleType {
    */
   DATA_PRODUCTS
   /**
+   * Module displaying the child data products of a data product
+   */
+  SUB_DATA_PRODUCTS
+  /**
    * Module displaying the related terms of a given glossary term
    */
   RELATED_TERMS
@@ -88,6 +92,10 @@ enum DataHubPageModuleType {
    * Module displaying related metrics
    */
   RELATED_METRICS
+  /**
+   * Module showing how to connect AI tools such as Claude and Cursor to DataHub via MCP
+   */
+  MCP
   /**
    * Unknown module type - this can occur with corrupted data or rolling back to versions without new modules
    */

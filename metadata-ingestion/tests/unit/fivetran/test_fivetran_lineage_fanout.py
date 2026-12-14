@@ -3,8 +3,10 @@ connector emits one DataJob per source->destination pair (one inlet, one
 outlet) instead of a single node connecting every source to every destination.
 """
 
+import threading
 from functools import partial
-from unittest.mock import patch
+from typing import Dict, List
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,6 +15,7 @@ from datahub.ingestion.source.fivetran.config import (
     Constant,
     FivetranLogConfig,
     FivetranSourceConfig,
+    FivetranSourceReport,
     PlatformDetail,
 )
 from datahub.ingestion.source.fivetran.data_classes import (
@@ -21,13 +24,27 @@ from datahub.ingestion.source.fivetran.data_classes import (
     TableLineage,
 )
 from datahub.ingestion.source.fivetran.fivetran import FivetranSource
+from datahub.ingestion.source.fivetran.fivetran_log_db_reader import (
+    COLUMN_LINEAGE_TRUNCATED_TITLE,
+    TABLE_LINEAGE_TRUNCATED_TITLE,
+)
+from datahub.ingestion.source.fivetran.fivetran_log_rest_reader import (
+    LINEAGE_FROM_DB_LOG,
+    FivetranLogRestReader,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
 )
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
-from datahub.metadata.urns import DataFlowUrn
+from datahub.metadata.urns import DataFlowUrn, DatasetUrn
+from tests.unit.fivetran.fivetran_log_duckdb import (
+    LogConnector,
+    create_log,
+    log_db_reader,
+    run_pipeline,
+)
 
 CONNECTOR_ID = "my_connector_id"
 DESTINATION_ID = "test_destination"
@@ -56,8 +73,13 @@ def source():
         },
     )
     ctx = PipelineContext(run_id="test_fanout")
-    with patch(
-        "datahub.ingestion.source.fivetran.fivetran_log_db_reader.create_engine"
+    # event.listens_for is patched too: SA 2.0 registers a connect-listener on
+    # the engine, which rejects the MagicMock the patched create_engine returns.
+    with (
+        patch("datahub.ingestion.source.fivetran.fivetran_log_db_reader.create_engine"),
+        patch(
+            "datahub.ingestion.source.fivetran.fivetran_log_db_reader.event.listens_for"
+        ),
     ):
         src = FivetranSource(config, ctx)
         src.api_client = None
@@ -242,21 +264,6 @@ def test_column_lineage_disabled_produces_no_fine_grained(source):
         assert not datajob.fine_grained_lineages
 
 
-def test_table_lineage_truncation_warns(source):
-    """Exceeding max_table_lineage_per_connector emits a truncation warning."""
-    source.config.max_table_lineage_per_connector = 2
-    connector = _connector(3)
-
-    list(source._get_connector_workunits(connector))
-
-    warnings = [
-        w
-        for w in source.report._structured_logs.warnings
-        if w.title == "Table lineage truncated"
-    ]
-    assert len(warnings) == 1
-
-
 def test_undetermined_destination_urn_skips_edges_with_one_warning(source):
     """When the destination URN can't be built (e.g. a path-style destination
     with no database), all pairs are skipped and exactly one dedup'd warning
@@ -298,6 +305,49 @@ def test_no_column_lineage_when_source_urn_unresolved(source):
     assert fgls == []
 
 
+def test_empty_column_names_skipped_from_fine_grained_lineage(source):
+    """Blank Fivetran column names build invalid schemaField URNs that GMS
+    rejects with 422, failing the whole ingest batch (including table lineage).
+    Skip those edges; keep padded names unchanged for URN fidelity."""
+    lineage = TableLineage(
+        source_table="dbo.orders",
+        destination_table="dbo.orders",
+        column_lineage=[
+            ColumnLineage(source_column="", destination_column=""),
+            ColumnLineage(source_column="  ", destination_column="id"),
+            ColumnLineage(source_column="id", destination_column=""),
+            ColumnLineage(source_column=None, destination_column="id"),  # type: ignore[arg-type]
+            ColumnLineage(source_column=" id ", destination_column="id"),
+            ColumnLineage(source_column="id", destination_column="id"),
+            ColumnLineage(source_column="name", destination_column="name"),
+        ],
+    )
+    input_urn = DatasetUrn.create_from_ids(
+        platform_id="mssql",
+        table_name="src_db.dbo.orders",
+        env="PROD",
+    )
+    destination_details = source.resolve_destination_details(DESTINATION_ID)
+    output_urn = source.build_destination_urn("dbo.orders", destination_details)
+
+    fgls = source._build_fine_grained_lineages(lineage, input_urn, output_urn)
+
+    assert source.report.num_column_lineage_edges_skipped_blank_name == 4
+    warnings = [
+        w
+        for w in source.report._structured_logs.warnings
+        if w.title == "Column lineage skipped due to blank column name"
+    ]
+    assert len(warnings) == 1
+    assert len(fgls) == 3
+    assert fgls[0].upstreams == [f"urn:li:schemaField:({input_urn}, id )"]
+    assert fgls[0].downstreams == [f"urn:li:schemaField:({output_urn},id)"]
+    assert fgls[1].upstreams == [f"urn:li:schemaField:({input_urn},id)"]
+    assert fgls[1].downstreams == [f"urn:li:schemaField:({output_urn},id)"]
+    assert fgls[2].upstreams == [f"urn:li:schemaField:({input_urn},name)"]
+    assert fgls[2].downstreams == [f"urn:li:schemaField:({output_urn},name)"]
+
+
 def test_stale_removal_processor_is_wired(source):
     """Per-pair DataJob URNs churn as table pairs are added/dropped, so stale
     removal must be active: the manual processor is registered and the
@@ -310,3 +360,207 @@ def test_stale_removal_processor_is_wired(source):
     ]
     assert len(manual) == 1
     assert manual[0].args == (source.stale_entity_removal_handler,)
+
+
+# Per-connector lineage limits, against a real log schema. Which rows the
+# limits keep is intended (they bound warehouse cost and run time); what is
+# tested is that truncation is reported, exactly.
+
+WIDE_CONNECTOR = LogConnector(
+    connection_id="wide_connection_id",
+    connection_name="wide_connection",
+    index=1,
+    num_tables=60,
+    columns_per_table=50,
+)
+NARROW_CONNECTOR = LogConnector(
+    connection_id="narrow_connection_id",
+    connection_name="narrow_connection",
+    index=2,
+    num_tables=15,
+    columns_per_table=50,
+)
+
+
+def _warned_contexts(report: FivetranSourceReport, title: str) -> List[str]:
+    """Contexts of the warnings with `title`; one per truncated connector."""
+    return [c for w in report.warnings if w.title == title for c in w.context]
+
+
+def _table_jobs_io(records: List[Dict], connector: LogConnector) -> List[Dict]:
+    """`dataJobInputOutput` of the connector's per-table DataJobs (the
+    connector-level job has no inputs)."""
+    return [
+        r
+        for r in records
+        if r.get("aspectName") == "dataJobInputOutput"
+        and connector.connection_id in r["entityUrn"]
+        and r["aspect"]["json"]["inputDatasets"]
+    ]
+
+
+def _fine_grained_count(jobs: List[Dict]) -> int:
+    return sum(len(r["aspect"]["json"].get("fineGrainedLineages") or []) for r in jobs)
+
+
+def test_column_lineage_limit_reports_each_truncated_connector(tmp_path):
+    """With the default limits, a connector with 3000 column pairs keeps
+    1000: one warning names it and the counter holds the 2000 dropped; a
+    connector under the limit is not named."""
+    connectors = [WIDE_CONNECTOR, NARROW_CONNECTOR]
+    records, report = run_pipeline(
+        create_log(connectors), tmp_path / "out.json", connectors
+    )
+
+    [context] = _warned_contexts(report, COLUMN_LINEAGE_TRUNCATED_TITLE)
+    assert WIDE_CONNECTOR.connection_id in context
+    assert report.num_column_lineage_entries_dropped_by_limit == 2000
+    assert not _warned_contexts(report, TABLE_LINEAGE_TRUNCATED_TITLE)
+    assert report.num_table_lineage_entries_dropped_by_limit == 0
+
+    # Every table pair is still emitted; the warning is what tells the user
+    # why 40 of the wide connector's 60 carry no column lineage.
+    wide_jobs = _table_jobs_io(records, WIDE_CONNECTOR)
+    assert len(wide_jobs) == 60
+    assert _fine_grained_count(wide_jobs) == 1000
+    # Only the column limit cut this connector, so only it is named.
+    assert "max_table_lineage_per_connector" not in context
+
+
+def test_column_warning_names_the_table_limit_when_both_limits_truncate(tmp_path):
+    """Column pairs are emitted only for table pairs that survive the table
+    limit: here the query keeps 1000 column pairs of tables 41-60 but only
+    tables 51-60 survive, so 500 are emitted, and the column warning points
+    at the table limit as well."""
+    connectors = [WIDE_CONNECTOR]
+    records, report = run_pipeline(
+        create_log(connectors),
+        tmp_path / "out.json",
+        connectors,
+        extra_config={"max_table_lineage_per_connector": 10},
+    )
+
+    [context] = _warned_contexts(report, COLUMN_LINEAGE_TRUNCATED_TITLE)
+    assert WIDE_CONNECTOR.connection_id in context
+    assert "max_table_lineage_per_connector" in context
+    assert report.num_column_lineage_entries_dropped_by_limit == 2000
+    assert _fine_grained_count(_table_jobs_io(records, WIDE_CONNECTOR)) == 500
+
+
+def test_no_truncation_warning_when_connectors_fit_the_limits(tmp_path):
+    connectors = [NARROW_CONNECTOR]
+    _, report = run_pipeline(create_log(connectors), tmp_path / "out.json", connectors)
+
+    assert not _warned_contexts(report, COLUMN_LINEAGE_TRUNCATED_TITLE)
+    assert not _warned_contexts(report, TABLE_LINEAGE_TRUNCATED_TITLE)
+    assert report.num_column_lineage_entries_dropped_by_limit == 0
+    assert report.num_table_lineage_entries_dropped_by_limit == 0
+
+
+def test_no_truncation_warning_when_a_connector_exactly_fills_the_limit(tmp_path):
+    """Reaching the limit is not exceeding it: nothing is dropped."""
+    connectors = [NARROW_CONNECTOR]
+    records, report = run_pipeline(
+        create_log(connectors),
+        tmp_path / "out.json",
+        connectors,
+        extra_config={
+            "max_table_lineage_per_connector": 15,
+            "max_column_lineage_per_connector": 750,
+        },
+    )
+
+    assert not _warned_contexts(report, COLUMN_LINEAGE_TRUNCATED_TITLE)
+    assert not _warned_contexts(report, TABLE_LINEAGE_TRUNCATED_TITLE)
+    assert report.num_column_lineage_entries_dropped_by_limit == 0
+    assert report.num_table_lineage_entries_dropped_by_limit == 0
+    jobs = _table_jobs_io(records, NARROW_CONNECTOR)
+    assert len(jobs) == 15
+    assert _fine_grained_count(jobs) == 750
+
+
+def test_table_lineage_limit_reports_each_truncated_connector(tmp_path):
+    connectors = [WIDE_CONNECTOR, NARROW_CONNECTOR]
+    records, report = run_pipeline(
+        create_log(connectors),
+        tmp_path / "out.json",
+        connectors,
+        extra_config={"max_table_lineage_per_connector": 10},
+    )
+
+    contexts = _warned_contexts(report, TABLE_LINEAGE_TRUNCATED_TITLE)
+    assert len(contexts) == 2
+    assert {
+        connector.connection_id
+        for connector in connectors
+        for context in contexts
+        if connector.connection_id in context
+    } == {WIDE_CONNECTOR.connection_id, NARROW_CONNECTOR.connection_id}
+    # 50 of the wide connector's 60 pairs and 5 of the narrow one's 15.
+    assert report.num_table_lineage_entries_dropped_by_limit == 55
+    assert len(_table_jobs_io(records, WIDE_CONNECTOR)) == 10
+    assert len(_table_jobs_io(records, NARROW_CONNECTOR)) == 10
+
+
+def test_no_column_lineage_truncation_reported_when_column_lineage_is_off(tmp_path):
+    """With include_column_lineage off no column lineage is read, so none is
+    reported as dropped, however wide the connector."""
+    connectors = [WIDE_CONNECTOR]
+    records, report = run_pipeline(
+        create_log(connectors),
+        tmp_path / "out.json",
+        connectors,
+        extra_config={"include_column_lineage": False},
+    )
+
+    assert not _warned_contexts(report, COLUMN_LINEAGE_TRUNCATED_TITLE)
+    assert report.num_column_lineage_entries_dropped_by_limit == 0
+    assert _fine_grained_count(_table_jobs_io(records, WIDE_CONNECTOR)) == 0
+
+
+@pytest.mark.parametrize(
+    "title, limits, counter, dropped",
+    [
+        pytest.param(
+            TABLE_LINEAGE_TRUNCATED_TITLE,
+            {"max_table_lineage_per_connector": 10},
+            "num_table_lineage_entries_dropped_by_limit",
+            50,
+            id="table",
+        ),
+        pytest.param(
+            COLUMN_LINEAGE_TRUNCATED_TITLE,
+            {"max_column_lineage_per_connector": 1000},
+            "num_column_lineage_entries_dropped_by_limit",
+            2000,
+            id="column",
+        ),
+    ],
+)
+def test_limit_is_reported_when_rest_mode_reads_lineage_from_the_log(
+    title, limits, counter, dropped
+):
+    """REST-primary hybrid mode reads lineage from the log too, and reports
+    its truncation the same way, naming the connector as REST lists it."""
+    report = FivetranSourceReport()
+    report_lock = threading.Lock()
+    reader_limits = {
+        "max_table_lineage_per_connector": 120,
+        "max_column_lineage_per_connector": 5000,
+        **limits,
+    }
+    with log_db_reader(
+        create_log([WIDE_CONNECTOR]), report, report_lock, **reader_limits
+    ) as db_reader:
+        rest_reader = FivetranLogRestReader(
+            MagicMock(), report, db_lineage_reader=db_reader, report_lock=report_lock
+        )
+        fetched = rest_reader.fetch_lineage_with_source(
+            WIDE_CONNECTOR.connection_id, WIDE_CONNECTOR.connection_name
+        )
+
+    assert fetched.source == LINEAGE_FROM_DB_LOG
+    [context] = _warned_contexts(report, title)
+    assert WIDE_CONNECTOR.connection_id in context
+    assert WIDE_CONNECTOR.connection_name in context
+    assert getattr(report, counter) == dropped
