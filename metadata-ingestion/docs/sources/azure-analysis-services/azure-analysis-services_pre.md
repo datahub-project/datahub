@@ -23,6 +23,7 @@ The connector talks to the server's XMLA endpoint over HTTPS using an Azure AD b
    metadata through the `$SYSTEM.TMSCHEMA_*` Dynamic Management Views and `DISCOVER_CALC_DEPENDENCY`,
    which a Read role cannot query.
 3. Choose an `auth_type`:
+
    - `service_principal` (default, recommended): `tenant_id`, `client_id` and `client_secret`.
    - `username_password`: `tenant_id`, `client_id`, `username` and `password`. It uses the resource
      owner password flow, which cannot complete MFA or conditional-access prompts, so the account
@@ -31,3 +32,17 @@ The connector talks to the server's XMLA endpoint over HTTPS using an Azure AD b
    - `device_code` and `interactive`: a person must finish the sign-in at a terminal or in a browser,
      so use them only for local runs of the `datahub` CLI. They are not offered in the managed
      ingestion form, because a managed executor has no one to complete the sign-in.
+
+   Or set `credential` instead of `auth_type`, with the same options as the Azure Data Factory
+   connector: `managed_identity` (system- or user-assigned), `cli`, `default`
+   (`DefaultAzureCredential`) or `service_principal`. A scheduled run inside Azure can then sign in
+   with managed or workload identity and store no client secret:
+
+   ```yaml
+   credential:
+     authentication_method: managed_identity
+     # managed_identity_client_id: "<client id of a user-assigned identity>"
+   ```
+
+   `credential` cannot be combined with `auth_type` or the top-level `tenant_id`, `client_id`,
+   `client_secret`, `username` and `password`.

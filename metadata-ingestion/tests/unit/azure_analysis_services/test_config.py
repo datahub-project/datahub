@@ -377,3 +377,29 @@ def test_workspace_prefix_requires_powerbi_platform():
         )
     )
     assert config.include_workspace_name_in_dataset_urn is True
+
+
+def test_shared_credential_needs_no_connector_auth_fields():
+    config = AzureAnalysisServicesConfig.model_validate(
+        {
+            "server": _ASAZURE,
+            "credential": {"authentication_method": "managed_identity"},
+        }
+    )
+    assert config.credential is not None
+    assert config.client_id is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"client_id": "c"}, {"auth_type": AasAuthType.DEVICE_CODE}],
+)
+def test_shared_credential_rejects_connector_auth_fields(extra):
+    with pytest.raises(ValidationError, match="credential cannot be combined"):
+        AzureAnalysisServicesConfig.model_validate(
+            {
+                "server": _ASAZURE,
+                "credential": {"authentication_method": "cli"},
+                **extra,
+            }
+        )

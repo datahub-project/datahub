@@ -9,6 +9,7 @@ from datahub.configuration.source_common import (
     PlatformDetail,
     PlatformInstanceConfigMixin,
 )
+from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.endpoint import (
     normalize_server,
@@ -40,6 +41,12 @@ class AasAuthType(StrEnum):
     DEVICE_CODE = "device_code"
     INTERACTIVE = "interactive"
     USERNAME_PASSWORD = "username_password"
+
+
+# The connector's own sign-in fields, which ``credential`` replaces.
+_AUTH_FIELDS = frozenset(
+    {"auth_type", "tenant_id", "client_id", "client_secret", "username", "password"}
+)
 
 
 class IngestHiddenMetricsConfig(ConfigModel):
@@ -145,6 +152,18 @@ class AzureAnalysisServicesConfig(
         ),
     )
 
+    credential: Optional[AzureCredentialConfig] = Field(
+        default=None,
+        description=(
+            "Shared Azure credential, as the Azure Data Factory connector takes: "
+            "'default' (DefaultAzureCredential), 'service_principal', "
+            "'managed_identity' or 'cli'. Use it for scheduled runs inside Azure, "
+            "where managed or workload identity avoids storing a client secret. "
+            "When set, leave ``auth_type`` and the top-level ``tenant_id``, "
+            "``client_id``, ``client_secret``, ``username`` and ``password`` "
+            "unset."
+        ),
+    )
     auth_type: AasAuthType = Field(
         default=AasAuthType.SERVICE_PRINCIPAL,
         description=(
@@ -155,7 +174,9 @@ class AzureAnalysisServicesConfig(
             "'username_password' uses the resource owner password flow, which "
             "azure-identity deprecates and which cannot satisfy MFA or "
             "conditional access; it also needs ``tenant_id``. Prefer "
-            "'service_principal'."
+            "'service_principal', or ``credential`` for managed identity, "
+            "Azure CLI or DefaultAzureCredential. Ignored when ``credential`` "
+            "is set."
         ),
     )
     tenant_id: Optional[str] = Field(
@@ -371,6 +392,14 @@ class AzureAnalysisServicesConfig(
 
     @model_validator(mode="after")
     def _validate_auth(self) -> "AzureAnalysisServicesConfig":
+        if self.credential is not None:
+            # Two sources of identity would leave it unclear which one signs in.
+            conflicting = sorted(_AUTH_FIELDS & self.model_fields_set)
+            if conflicting:
+                raise ValueError(
+                    "credential cannot be combined with: " + ", ".join(conflicting)
+                )
+            return self
         if self.auth_type == AasAuthType.SERVICE_PRINCIPAL:
             missing = [
                 name

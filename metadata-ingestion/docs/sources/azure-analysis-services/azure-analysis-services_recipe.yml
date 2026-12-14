@@ -9,7 +9,10 @@ source:
     # Service-principal authentication (recommended for automation).
     # username_password also needs tenant_id and cannot satisfy MFA or
     # conditional access. device_code and interactive need a person to finish
-    # the sign-in, so use them only for local CLI runs.
+    # the sign-in, so use them only for local CLI runs. To use managed identity,
+    # Azure CLI or DefaultAzureCredential, replace these five lines with:
+    #   credential:
+    #     authentication_method: managed_identity
     auth_type: "service_principal"
     tenant_id: "a949d688-67c0-4bf1-a344-e939411c6c0a"
     client_id: "12345678-abcd-abcd-abcd-123456789012"

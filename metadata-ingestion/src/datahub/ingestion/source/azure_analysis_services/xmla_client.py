@@ -172,6 +172,15 @@ class XmlaClient:
             )
 
     def _build_credential(self) -> TokenCredential:
+        if self.config.credential is not None:
+            # The shared credential always signs in through the public
+            # authority, so it cannot serve an endpoint in another cloud.
+            if self._endpoint.authority != constants.AUTHORITY_PUBLIC:
+                raise XmlaClientError(
+                    "credential supports only endpoints that sign in through "
+                    f"{constants.AUTHORITY_PUBLIC}; use auth_type for this server"
+                )
+            return self.config.credential.get_credential()
         auth = self.config.auth_type
         if auth == AasAuthType.SERVICE_PRINCIPAL:
             # tenant/client/secret presence is enforced by config validation.

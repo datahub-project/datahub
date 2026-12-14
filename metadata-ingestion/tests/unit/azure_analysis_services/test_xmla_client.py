@@ -2,6 +2,7 @@ from typing import Dict, List, Optional
 from unittest import mock
 
 import pytest
+from azure.identity import ManagedIdentityCredential
 from requests.adapters import HTTPAdapter
 
 from datahub.ingestion.source.azure_analysis_services import constants
@@ -729,3 +730,14 @@ def test_model_definition_redacts_json_credentials(client: XmlaClient) -> None:
     assert "hunter2" not in definition
     assert "ab;c" not in definition
     assert '"Username":"u"' in definition
+
+
+def test_shared_credential_is_used_for_the_bearer_token() -> None:
+    config = AzureAnalysisServicesConfig.model_validate(
+        {
+            "server": _POWERBI_SERVER,
+            "credential": {"authentication_method": "managed_identity"},
+        }
+    )
+    client = XmlaClient(config, AzureAnalysisServicesReport())
+    assert isinstance(client._build_credential(), ManagedIdentityCredential)
