@@ -266,14 +266,10 @@ public class ESUtilsTest {
                     .setAnd(new CriterionArray(buildCriterion("urn", Condition.EQUAL, urns)))));
   }
 
-  private static String filterQueryWithLatestFlags(Filter filter, Boolean useHead) {
+  private static String filterQueryWithLatestFlags(Filter filter) {
     OperationContext opContext =
         TestOperationContexts.systemContextNoSearchAuthorization()
-            .withSearchFlags(
-                flags -> {
-                  flags.setFilterNonLatestVersions(true);
-                  return useHead == null ? flags : flags.setUseHeadInsteadOfLatestSnapshot(useHead);
-                });
+            .withSearchFlags(flags -> flags.setFilterNonLatestVersions(true));
     return ESUtils.buildFilterQuery(
             filter,
             false,
@@ -312,13 +308,10 @@ public class ESUtilsTest {
   }
 
   @Test
-  public void testLatestVersionClauseHidesSnapshotsByDefaultAndWhenFlagTrue() {
-    for (Boolean useHead : new Boolean[] {null, true}) {
-      String query = compact(filterQueryWithLatestFlags(null, useHead));
-      assertTrue(
-          query.matches(".*\"must_not\":\\[.*\"term\":\\{\"isSnapshot\":\\{\"value\":true.*"),
-          query);
-    }
+  public void testLatestVersionClauseHidesSnapshots() {
+    String query = compact(filterQueryWithLatestFlags(null));
+    assertTrue(
+        query.matches(".*\"must_not\":\\[.*\"term\":\\{\"isSnapshot\":\\{\"value\":true.*"), query);
   }
 
   @Test
@@ -332,16 +325,9 @@ public class ESUtilsTest {
                             new CriterionArray(
                                 buildCriterion(
                                     "platform", Condition.EQUAL, "urn:li:dataPlatform:hive")))));
-    String query = compact(filterQueryWithLatestFlags(filter, null));
+    String query = compact(filterQueryWithLatestFlags(filter));
     assertTrue(query.contains("\"isSnapshot\":{\"value\":true"), query);
     assertTrue(query.contains("dataPlatform:hive"), query);
-  }
-
-  @Test
-  public void testLatestVersionClauseKeepsSnapshotsWhenFlagFalse() {
-    String query = filterQueryWithLatestFlags(null, false);
-    assertFalse(query.contains("isSnapshot"), query);
-    assertTrue(query.contains("isLatest"), query);
   }
 
   private static OperationContext snapshotting(boolean on) {
@@ -389,7 +375,10 @@ public class ESUtilsTest {
 
     // visible OR isSnapshot: the filter already limits hits to the named URNs.
     assertEquals(clause.should().size(), 2, clause.toString());
-    assertEquals(clause.should().get(1), ESUtils.snapshotTermQuery());
+    assertEquals(
+        clause.should().get(1),
+        ESUtils.buildSnapshotQuery(
+            snapshotting(true), QueryFilterRewriteChain.EMPTY, new HashMap<>()));
     assertFalse(clause.toString().contains(urn), clause.toString());
   }
 
@@ -416,7 +405,10 @@ public class ESUtilsTest {
     BoolQueryBuilder clause = (BoolQueryBuilder) latestVersionClause(lineageStyle, true);
 
     assertEquals(clause.should().size(), 2, clause.toString());
-    assertEquals(clause.should().get(1), ESUtils.snapshotTermQuery());
+    assertEquals(
+        clause.should().get(1),
+        ESUtils.buildSnapshotQuery(
+            snapshotting(true), QueryFilterRewriteChain.EMPTY, new HashMap<>()));
     String compiled = clause.toString();
     assertFalse(compiled.contains("urn:li:mlModel"), compiled);
     assertFalse(compiled.contains("schemaField:("), compiled);

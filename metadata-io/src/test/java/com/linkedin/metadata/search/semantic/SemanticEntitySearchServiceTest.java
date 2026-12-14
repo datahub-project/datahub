@@ -236,7 +236,6 @@ public class SemanticEntitySearchServiceTest {
   public void testNullFilterStillCarriesLatestVersionAndSnapshotClause() throws IOException {
     when(mockEntityRegistry.getEntitySpec(TEST_ENTITY_NAME)).thenReturn(mockEntitySpec);
     when(mockSearchFlags.isFilterNonLatestVersions()).thenReturn(true);
-    when(mockSearchFlags.isUseHeadInsteadOfLatestSnapshot()).thenReturn(true);
     setupMockKnnResponse(
         List.of("urn:li:dataset:(urn:li:dataPlatform:hive,test.table,PROD)"), List.of(0.85));
 
