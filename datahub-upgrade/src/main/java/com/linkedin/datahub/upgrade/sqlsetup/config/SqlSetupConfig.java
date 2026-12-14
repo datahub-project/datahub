@@ -2,6 +2,7 @@ package com.linkedin.datahub.upgrade.sqlsetup.config;
 
 import com.linkedin.datahub.upgrade.sqlsetup.SqlSetup;
 import com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgs;
+import com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepContributor;
 import com.linkedin.gms.factory.auth.SystemAuthenticationFactory;
 import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
 import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
@@ -265,7 +266,9 @@ public class SqlSetupConfig {
   @ConditionalOnProperty(name = "entityService.impl", havingValue = "ebean", matchIfMissing = true)
   @Nonnull
   public SqlSetup createInstance(
-      final Database ebeanServer, @Qualifier("sqlSetupArgs") final SqlSetupArgs setupArgs) {
+      final Database ebeanServer,
+      @Qualifier("sqlSetupArgs") final SqlSetupArgs setupArgs,
+      final ObjectProvider<SqlSetupStepContributor> stepContributors) {
     PostgresSqlSetupProperties pg = setupArgs.getPostgres();
     if (pg != null) {
       if (environment == null || !environment.containsProperty("postgres.schema")) {
@@ -282,7 +285,8 @@ public class SqlSetupConfig {
         ebeanUrl,
         environment,
         JdbcConnectionCustomizers.load(jdbcConnectionCustomizers),
-        SqlSetupIamUserHandlers.load(sqlSetupIamUserHandlers));
+        SqlSetupIamUserHandlers.load(sqlSetupIamUserHandlers),
+        stepContributors.stream().toList());
   }
 
   @Bean(name = "sqlSetupCassandra")

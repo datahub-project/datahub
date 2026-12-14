@@ -1,6 +1,7 @@
 package com.linkedin.datahub.upgrade.sqlsetup;
 
 import com.linkedin.datahub.upgrade.config.OpenTelemetryConfig;
+import com.linkedin.datahub.upgrade.extension.SqlSetupExtensions;
 import com.linkedin.gms.factory.aws.AwsClientFactory;
 import com.linkedin.gms.factory.common.LocalEbeanConfigFactory;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
@@ -36,9 +37,11 @@ import org.springframework.context.annotation.Import;
  * application context is bootstrapped via {@link
  * org.springframework.boot.builder.SpringApplicationBuilder} on a plain {@code @Configuration}
  * primary source (no {@code @EnableAutoConfiguration}), so a {@code MeterRegistry} would otherwise
- * be missing for {@code MetricUtilsFactory}.
+ * be missing for {@code MetricUtilsFactory}. For the same reason extension configuration is loaded
+ * through {@link SqlSetupExtensions} rather than {@code AutoConfiguration.imports}.
  */
 @Configuration
+@SqlSetupExtensions
 @Import({
   MetricsAutoConfiguration.class,
   CompositeMeterRegistryAutoConfiguration.class,

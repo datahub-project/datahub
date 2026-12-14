@@ -1,0 +1,2 @@
+# Read only by the test-only TestUpgradeExtensions marker; no upgrade context uses that marker.
+com.linkedin.datahub.upgrade.extension.TestExtensionConfiguration

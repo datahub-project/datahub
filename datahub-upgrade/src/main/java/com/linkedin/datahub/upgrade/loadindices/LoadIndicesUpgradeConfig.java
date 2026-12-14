@@ -1,6 +1,7 @@
 package com.linkedin.datahub.upgrade.loadindices;
 
 import com.linkedin.datahub.upgrade.config.OpenTelemetryConfig;
+import com.linkedin.datahub.upgrade.extension.LoadIndicesExtensions;
 import com.linkedin.datahub.upgrade.shared.NoOpKafkaEventProducerConfig;
 import com.linkedin.gms.factory.entity.RetentionBufferFactory;
 import com.linkedin.gms.factory.entity.RetentionBufferSchedulingConfig;
@@ -15,8 +16,12 @@ import org.springframework.context.annotation.Import;
 /**
  * Configuration for LoadIndices upgrade that excludes Kafka components to prevent connection
  * attempts during index loading.
+ *
+ * <p>This context has no auto-configuration; extension configuration is loaded through {@link
+ * LoadIndicesExtensions}.
  */
 @Configuration
+@LoadIndicesExtensions
 @Import({
   MetricsAutoConfiguration.class,
   OpenTelemetryConfig.class,

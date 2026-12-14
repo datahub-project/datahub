@@ -6,8 +6,10 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.sqlsetup.SqlSetup;
 import com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgs;
+import com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepContributor;
 import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.metadata.config.postgres.PgQueueSetupOptions;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
@@ -16,7 +18,10 @@ import io.ebean.Database;
 import java.lang.reflect.Field;
 import java.util.List;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -191,10 +196,61 @@ public class SqlSetupConfigTest {
             false, // createSchemaVersionIndex
             null);
 
-    SqlSetup sqlSetup = sqlSetupConfig.createInstance(mockDatabase, setupArgs);
+    SqlSetup sqlSetup = sqlSetupConfig.createInstance(mockDatabase, setupArgs, noContributors());
 
     assertNotNull(sqlSetup);
     assertTrue(sqlSetup instanceof SqlSetup);
+  }
+
+  @Test
+  public void testCreateInstanceAddsContributedSteps() {
+    SqlSetupArgs setupArgs =
+        new SqlSetupArgs(
+            true, // createTables
+            true, // createDatabase
+            true, // createSchema
+            false, // createUser
+            false, // iamAuthEnabled
+            DatabaseType.MYSQL, // dbType
+            false, // cdcEnabled
+            "datahub_cdc", // cdcUser
+            "datahub_cdc", // cdcPassword
+            null, // createUserUsername
+            null, // createUserPassword
+            "localhost", // host
+            0, // port
+            "datahub", // databaseName
+            null, // postgresMetadataSchema
+            false, // createSchemaVersionIndex
+            null);
+    UpgradeStep contributedStep = Mockito.mock(UpgradeStep.class);
+    Mockito.when(contributedStep.id()).thenReturn("ContributedStep");
+    DefaultListableBeanFactory beanFactory = new DefaultListableBeanFactory();
+    beanFactory.registerSingleton(
+        "testContributor",
+        new SqlSetupStepContributor() {
+          @Override
+          public int order() {
+            return 0;
+          }
+
+          @Override
+          public List<UpgradeStep> steps(Database server, SqlSetupArgs args) {
+            return List.of(contributedStep);
+          }
+        });
+
+    SqlSetup sqlSetup =
+        sqlSetupConfig.createInstance(
+            mockDatabase, setupArgs, beanFactory.getBeanProvider(SqlSetupStepContributor.class));
+
+    assertEquals(
+        sqlSetup.steps().stream().map(UpgradeStep::id).toList(),
+        List.of("CreateTablesStep", "ContributedStep"));
+  }
+
+  private static ObjectProvider<SqlSetupStepContributor> noContributors() {
+    return new DefaultListableBeanFactory().getBeanProvider(SqlSetupStepContributor.class);
   }
 
   @Test(expectedExceptions = IllegalStateException.class)

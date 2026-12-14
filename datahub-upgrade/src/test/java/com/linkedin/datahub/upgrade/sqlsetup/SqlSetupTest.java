@@ -6,9 +6,12 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.datahub.upgrade.UpgradeStep;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandlers;
 import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import io.ebean.Database;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.mockito.Mock;
@@ -230,6 +233,88 @@ public class SqlSetupTest {
 
   @Test
   public void testBuildStepsIncludesPgQueueWhenPostgresAndEnabled() {
+    SqlSetupArgs setupArgs = postgresArgsWithPgQueue(false, false);
+
+    sqlSetup = new SqlSetup(mockDatabase, setupArgs);
+    List<String> stepIds =
+        sqlSetup.steps().stream().map(UpgradeStep::id).collect(Collectors.toList());
+    assertTrue(stepIds.stream().anyMatch(s -> s.equals("PgQueueSchemaStep")));
+  }
+
+  @Test
+  public void testNoContributorsKeepsDefaultSteps() {
+    SqlSetupArgs setupArgs = postgresArgsWithPgQueue(true, true);
+
+    List<String> stepIds = stepIds(createWithContributors(setupArgs, List.of()));
+
+    assertEquals(
+        stepIds,
+        List.of("CreateTablesStep", "PgQueueSchemaStep", "CreateUsersStep", "CreateCdcUserStep"));
+    assertEquals(stepIds, stepIds(new SqlSetup(mockDatabase, setupArgs)));
+  }
+
+  @Test
+  public void testContributorStepsRunBeforeUserStepsInOrder() {
+    SqlSetupArgs setupArgs = postgresArgsWithPgQueue(true, true);
+    List<SqlSetupStepContributor> contributors =
+        List.of(
+            contributor(20, "late"),
+            contributor(10, "early-1", "early-2"),
+            contributor(20, "late-tie"));
+
+    List<String> stepIds = stepIds(createWithContributors(setupArgs, contributors));
+
+    assertEquals(
+        stepIds,
+        List.of(
+            "CreateTablesStep",
+            "PgQueueSchemaStep",
+            "early-1",
+            "early-2",
+            "late",
+            "late-tie",
+            "CreateUsersStep",
+            "CreateCdcUserStep"));
+  }
+
+  private SqlSetup createWithContributors(
+      SqlSetupArgs setupArgs, List<SqlSetupStepContributor> contributors) {
+    return SqlSetup.create(
+        mockDatabase,
+        setupArgs,
+        null,
+        null,
+        JdbcConnectionCustomizers.load(null),
+        SqlSetupIamUserHandlers.load(null),
+        contributors);
+  }
+
+  private static List<String> stepIds(SqlSetup setup) {
+    return setup.steps().stream().map(UpgradeStep::id).collect(Collectors.toList());
+  }
+
+  private static SqlSetupStepContributor contributor(int order, String... stepIds) {
+    return new SqlSetupStepContributor() {
+      @Override
+      public int order() {
+        return order;
+      }
+
+      @Override
+      public List<UpgradeStep> steps(Database server, SqlSetupArgs args) {
+        return Arrays.stream(stepIds)
+            .map(
+                id -> {
+                  UpgradeStep step = mock(UpgradeStep.class);
+                  when(step.id()).thenReturn(id);
+                  return step;
+                })
+            .collect(Collectors.toList());
+      }
+    };
+  }
+
+  private static SqlSetupArgs postgresArgsWithPgQueue(boolean createUser, boolean cdcEnabled) {
     PostgresSqlSetupProperties pg = PostgresSqlSetupProperties.disabled();
     PostgresSqlSetupProperties.PgQueue pq = pg.getPgQueue();
     pq.setEnabled(true);
@@ -246,29 +331,23 @@ public class SqlSetupTest {
     pq.getMaintenance().setIntervalSeconds(3600);
     pq.getMaintenance().setBatchDeleteLimit(5000);
 
-    SqlSetupArgs setupArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            5432,
-            "datahub",
-            "datahub",
-            false,
-            pg);
-
-    sqlSetup = new SqlSetup(mockDatabase, setupArgs);
-    List<String> stepIds =
-        sqlSetup.steps().stream().map(UpgradeStep::id).collect(Collectors.toList());
-    assertTrue(stepIds.stream().anyMatch(s -> s.equals("PgQueueSchemaStep")));
+    return new SqlSetupArgs(
+        true,
+        true,
+        true, // createSchema
+        createUser,
+        false,
+        DatabaseType.POSTGRES,
+        cdcEnabled,
+        "datahub_cdc",
+        "datahub_cdc",
+        createUser ? "testuser" : null,
+        createUser ? "testpass" : null,
+        "localhost",
+        5432,
+        "datahub",
+        "datahub",
+        false,
+        pg);
   }
 }
