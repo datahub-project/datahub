@@ -14,7 +14,12 @@ from typing import List, Optional, Tuple
 import pytest
 
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
-from tests.e2e.utils import TestSessionWrapper, with_test_retry
+from tests.e2e.utils import (
+    TestSessionWrapper,
+    reads_search_v3,
+    wait_for_browse_path_entity,
+    with_test_retry,
+)
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
@@ -105,13 +110,17 @@ def browse_folder(
     """A browse folder that holds orders, set before one more snapshot is taken.
 
     The upserted dataset has no browse path of its own, so the test gives it one.
+    Legacy browse returns nothing once reads use Search V3 (browseV2 replaces it).
     """
+    if reads_search_v3(auth_session):
+        pytest.skip("Legacy browse returns no entities once reads use Search V3")
     folder = _name(orders)
     response = sh.upsert(
         auth_session, "dataset", orders, {"browsePaths": {"paths": [f"/{folder}"]}}
     )
     assert response.status_code == 200, response.text
     sh.snapshot_ok(auth_session, orders, expected_latest="2")
+    wait_for_browse_path_entity(auth_session, path=[folder], expected_urn=orders)
     return [folder]
 
 
