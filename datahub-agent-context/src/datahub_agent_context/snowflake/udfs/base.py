@@ -2,6 +2,20 @@
 
 import textwrap
 
+from datahub_agent_context._version import __package_name__, __version__
+
+
+def udf_package_requirement(version: str = __version__) -> str:
+    """The package the generated UDFs install.
+
+    Pinned to the release that generated them, since a handler only exists from
+    the release that added it. Dev builds aren't on PyPI, so they take the latest
+    release.
+    """
+    if version.endswith(("dev0", "dev1")) or "docker" in version:
+        return __package_name__
+    return f"{__package_name__}=={version}"
+
 
 def generate_python_udf_code(
     function_name: str,
@@ -24,12 +38,13 @@ def generate_python_udf_code(
     param_signature = ", ".join(f"{name} {type_}" for name, type_ in parameters)
     py_param_names = ", ".join(name for name, _ in parameters)
 
+    package = udf_package_requirement()
     udf_template = f"""CREATE OR REPLACE FUNCTION {function_name}({param_signature})
 RETURNS {return_type}
 LANGUAGE PYTHON
 RUNTIME_VERSION = '3.11'
 ARTIFACT_REPOSITORY = snowflake.snowpark.pypi_shared_repository
-PACKAGES = ('datahub-agent-context==1.4.0.5')
+PACKAGES = ('{package}')
 SECRETS = ('datahub_url_secret' = datahub_url, 'datahub_token_secret' = datahub_token)
 EXTERNAL_ACCESS_INTEGRATIONS = (datahub_access)
 HANDLER = '{function_name.lower()}'

@@ -15,6 +15,31 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
+
+**Before:** a QVD path whose folders or file name hold variables set at reload, such as
+`ItemsAggr_$(vYearMonth).qvd`, or a `LOAD` wildcard got no lineage and was listed in
+`unresolved_qvd_paths`.
+
+**Now:** such a path is linked as one QVD dataset named by the path with a `*` for each such part,
+such as `.../dw/*/itemsaggr_*.qvd`, so the app that stores it and the apps that load it are linked
+through it. On the first on-prem run after upgrading, these datasets appear in the catalog.
+
+**Action:** nothing, to get the new lineage. To keep the old behavior and create no datasets with
+`*` in their names, set `on_prem.link_qvd_path_patterns: false` in your Qlik Sense ingestion recipe.
+Pattern datasets an earlier run created are then soft-deleted only with stateful ingestion's stale
+metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
+unresolved `STORE` path leaves the QVDs the app writes unknown.
+
+### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
+
+AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
+after upgrading, previously ingested dropped columns appear as removals in the dataset's
+schema history.
+
+**Action:** No change is needed to ingest the current schema. To keep the old behavior, set
+`include_non_current_iceberg_columns: true` in your Glue ingestion recipe.
+
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
 The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false` or `0` as off, ignoring case and surrounding spaces. An empty value counts as not set and leaves the setting on. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, only a case-insensitive exact `true` turned the setting on; other values, including an empty value and values with surrounding spaces, turned it off.
@@ -409,6 +434,25 @@ schema_pattern:
     - ".*MY_INFORMATION_SCHEMA$"
 ```
 
+### OpenLineage endpoint accepts JobEvent and DatasetEvent, and exposes the remaining converter options ([#19736](https://github.com/datahub-project/datahub/pull/19736))
+
+- **(OpenLineage endpoint)** The endpoint now accepts all three OpenLineage event types and exposes the converter's remaining configuration. **(1) `JobEvent` and `DatasetEvent` are supported.** Previously every payload was parsed as a `RunEvent`, so the spec's static-lineage events — a producer describing a job or a table it did not just execute or write — deserialized with a null run and returned `500`. A `JobEvent` now creates the DataFlow, DataJob and lineage edges without a DataProcessInstance, and a `DatasetEvent` creates dataset aspects alone. The event type is taken from `schemaURL`, falling back to the event's shape when a producer omits it. A `JobEvent` patches the job's and flow's info aspects rather than replacing them, so it does not erase what a `RunEvent` stored for the same job. A `DatasetEvent`'s facets are written even when `materialize-dataset` is `false`. **(2) Nine configuration options that the converter supported but the endpoint never passed through are now settable**: `path-specs`, `connections` (per-connection platform instance and env), `lower-case-dataset-urns`, `hive-platform-alias`, `disable-symlink-resolution`, `remove-legacy-lineage`, `include-indirect-column-lineage`, `enhanced-merge-into-extraction`, and `pipeline-name`. `pipeline-name` was previously declared but never wired, so `DATAHUB_OPENLINEAGE_PIPELINE_NAME` silently did nothing. `path-specs` and `connections` take structured values and must be set in `application.yml` rather than through environment variables, because their keys contain characters environment variable names cannot express. **(3) Error handling now covers every event type.** A missing required field (`run.runId`, `job.namespace`, `job.name`, `dataset.namespace`, `dataset.name`) returns `422`, and so does an event that produces no metadata at all, rather than a `201` with nothing stored. **(4) A path spec's `env` now takes effect (endpoint and Spark agent).** It is matched case-insensitively, and the env of the path spec a storage path matches is applied to that dataset's URN; previously a lower-case value was ignored and a matched path spec's env never reached the dataset URN, which always used the global env. **Action:** none — every new option keeps its previous effective default. If you set `env` on a path spec, the matching datasets' URNs now use that env. Deployments spanning multiple accounts, regions or hosts should set `connections` so OpenLineage URNs match what each platform's own connector stamps.
+
+- **(OpenLineage / Spark lineage)** Column-level lineage now records each source column's **own** transformation rather than a transformation shared across every column feeding the same output field. OpenLineage states transformations per (output column, input column) pair, but the converter built one `fineGrainedLineages` entry per output field and gave every input column in it the union of them all. A column that only appeared in a `GROUP BY` was therefore recorded as `DIRECT:IDENTITY` whenever a sibling column produced the value, which reads in the UI as though the output came from that column. The same set of column-to-column edges is emitted as before — only the transformation recorded against each one narrows to what the producer actually declared for it. Note that `transformOperation` is part of the key identifying a fine-grained lineage entry, so entries written by earlier versions are keyed on the old combined value and are **not** updated in place by new events; they remain alongside the new ones, so an edge written before the upgrade shows twice, until the aspect is rewritten. When the job facet carries SQL, each entry's `transformOperation` also holds that SQL, and there is now one entry per input column of an output field rather than one per output field, so a wide job with long SQL stores its SQL more times than before. `include-indirect-column-lineage` is unaffected: when indirect-only columns are excluded there is no entry left to carry their role, so those transformations continue to be folded into the columns that remain. **Action:** none for new lineage. To remove the duplicates on a dataset, rewrite its `upstreamLineage` once: delete the aspect and let the next run rebuild it, or send the job's next events with patching off (`DATAHUB_OPENLINEAGE_USE_PATCH=false` for the endpoint) so the aspect is replaced rather than patched. Re-sending events with patching on does not remove them, because a patch only adds entries.
+
+### OpenLineage facet coverage extended to ten more facets ([#19734](https://github.com/datahub-project/datahub/pull/19734))
+
+- **(OpenLineage)** The converter now reads ten OpenLineage facets it previously discarded, so more metadata arrives from the same events with no recipe change. On **output datasets**, `outputStatistics` and `lifecycleStateChange` become an `Operation` aspect carrying row counts and the operation type, which gives datasets a write history and a freshness signal from OpenLineage alone. On **any dataset**, `dataQualityMetrics` becomes a `DatasetProfile` (row count, size, per-column null and distinct counts), `tags` and `ownership` become the dataset's `GlobalTags` and `Ownership`, `storage`, `datasetType` and `version` become `DatasetProperties` custom properties, and `documentation` becomes an entry in the dataset's `Documentation` aspect, attributed to `urn:li:dataPlatform:openlineage`. The documentation is not written as the dataset's description, so it never replaces the description a connector or a user wrote; each run replaces only its own entry. The dataset page does not show this entry yet, but it is searchable. The documentation patch needs a GMS that includes [#16906](https://github.com/datahub-project/datahub/pull/16906). On the **run**, `nominalTime` (which distinguishes a backfill from a scheduled run), `externalQuery` (the warehouse-side query id, which joins an OpenLineage run to the warehouse's own query history) and `extractionError` become `DataProcessInstance` custom properties; an `extractionError` also logs a warning, because it is the producer reporting that its own lineage is incomplete. On the **job**, `jobType` becomes custom properties (so `BATCH` vs `STREAMING` is finally recorded) and `sourceCodeLocation` becomes an `InstitutionalMemory` link. With patching on (the default for the `/openapi/openlineage` endpoint, opt-in for the Spark agent through `spark.datahub.patch.enabled`), a run's inputs, outputs, parent run link and properties are now written as patches, so they accumulate across the run's events instead of showing only what the last event reported. **Action:** upgrade GMS before or together with any client that sends these patches. An older GMS has no patch support for these run aspects and rejects them, and then the run loses its inputs, outputs and properties. The `sourceCodeLocation` link is always a patch and needs a GMS that includes [#18869](https://github.com/datahub-project/datahub/pull/18869). Clients with patching off are otherwise unaffected. Dataset-level aspects follow the existing schema gating, so they are emitted only when dataset materialization is enabled.
+
+### OpenLineage endpoint enforces authorization and changes its response contract ([#19733](https://github.com/datahub-project/datahub/pull/19733))
+
+- **(OpenLineage endpoint)** The `/openapi/openlineage/api/v1/lineage` endpoint now enforces authorization, changes its success status code, and applies lineage additively. **(1) Authorization is enforced.** The endpoint previously accepted any authenticated token and wrote lineage without checking privileges. It now requires `Edit Entity` and `Edit Lineage` on the entity types an event touches (DataFlow, DataJob, DataProcessInstance, Dataset) and returns `403` otherwise. **Action:** if your OpenLineage producer authenticates with a non-admin personal access token, grant that user a policy covering those privileges, or it will start receiving `403`. **(2) Status codes changed.** Success is now `201` instead of `200`, a malformed payload returns `400` instead of `500`, and an event that is well-formed but cannot be converted returns `422` instead of `500`. Error responses now carry a JSON body with an `error` field. The OpenLineage HTTP transport and Marquez-compatible clients already treat `201` as success. **Action:** none unless you assert on an exact `200`. **(3) Lineage is applied additively.** OpenLineage producers split a run's metadata across `START`, `RUNNING` and a terminal event; the endpoint previously let the last event overwrite the earlier ones, so a producer declaring inputs at `START` and outputs at `COMPLETE` kept only the outputs. Both are now retained. As a consequence job lineage is append-only: an input a job no longer reads keeps its edge until removed by hand. **Action:** set `DATAHUB_OPENLINEAGE_USE_PATCH=false` to restore the previous last-event-wins behaviour. **(4) Event payloads are no longer logged at INFO.** Request bodies, deserialized events and generated proposals moved to `DEBUG`, so table names, column names and SQL text no longer reach shipped logs by default.
+
+### OpenLineage converter correctness fixes ([#18175](https://github.com/datahub-project/datahub/pull/18175))
+
+- **(Spark lineage / OpenLineage endpoint)** Several fixes to the shared OpenLineage→DataHub converter (used by both the Spark agent and the `/openapi/openlineage/api/v1/lineage` REST endpoint). **New metadata now captured:** the standard `TagsJobFacet` and `OwnershipJobFacet` are emitted on the DataJob (#14458 — previously tags were read only from the Airflow run facet and ownership was computed but never emitted); nested schema struct fields are now emitted (as dotted `fieldPath`s, or v2 `[version=2.0]…` fieldPaths when the schema contains `array`/`union` types, matching DataHub's convention); uppercase OpenLineage column types (e.g. `STRING`, `INT` from Trino/JDBC producers) now resolve to the correct DataHub type instead of `NullType`; and `ErrorMessageRunFacet` diagnostics (message / programmingLanguage / stackTrace) are captured as `DataProcessInstance` custom properties on failed runs. **Behavior changes:** (1) the job's `DocumentationJobFacet` description is now written only to the DataJob, not also to the parent DataFlow — a job-level description does not describe the flow, and multi-job flows previously overwrote each other. For Airflow, the DataFlow (DAG) description is instead sourced from the DAG's own description in the Airflow run facet (`run.facets.airflow.dag.description`); non-Airflow producers carry no flow-level description, so their DataFlow entities no longer receive one from a (mis-placed) job facet. (2) a `RunEvent` with `eventType=OTHER` (or no `eventType`) no longer emits a `dataProcessInstanceRunEvent` — it previously produced a `RunResultType.$UNKNOWN` aspect that failed validation and was silently dropped. **Known limitation:** schema extraction is opt-in in the Spark agent (both `spark.datahub.metadata.dataset.materialize` and `spark.datahub.metadata.dataset.include_schema_metadata` must be enabled — off by default), so default users are unaffected by the schema changes. For users who do enable it, a dataset that contains an `array` or `union` column now emits its schema with v2 (`[version=2.0]…`) `fieldPath`s while column-level lineage still references flat field paths, so column-level lineage on those specific datasets may not line up with the schema until CLL is migrated to v2 `fieldPath`s (planned follow-up); flat and struct-only schemas are unaffected. **Action:** none required for most users — the new metadata is additive and recipes need no changes; only note that if you relied on the OpenLineage job description appearing on the parent DataFlow entity, it now appears only on the DataJob.
+- **(Spark lineage / OpenLineage endpoint)** Two more output changes from the same converter. (1) A Hive or Glue table read through its storage location (for example an `hdfs://` or `s3://` path) already got a `hive` or `glue` dataset, but its schema was labelled with the storage platform (`hdfs`, `s3`, `file`). The schema now carries the same platform as the dataset. (2) A run whose event names a parent run (the OpenLineage `ParentRunFacet`, for example an Airflow task inside a DAG run) is now linked to that parent run, so the run page shows the run it belongs to. **Action:** none required.
+
 ### `gitlab-documents` takes its projects from `repositories`; `repository` is deprecated
 
 The `gitlab-documents` source now reads a list of projects from `repositories` ([PR #21683](https://github.com/datahub-project/datahub/pull/21683)), and can read every project in a `group`. The single-project `repository` option still works and logs a deprecation warning, but it is no longer documented and will be removed.
@@ -557,11 +601,37 @@ reported success. These now fail with an error that names the write and the reas
   an unsupported change type, now fail with HTTP 400 instead of HTTP 500.
 
 Ingestion recipes and scripts now report a rejected write as a failure when it is sent on its own
-or when every write in its batch is rejected. With the default settings, ingestion sends writes in
-batches, and the Python SDK does not yet read the list of rejected writes in the response. So a
-rejected write that shares a batch with accepted ones is still dropped without a failure in the
-ingestion report; it shows only in the DataHub server log. A follow-up SDK change will report these.
-Upgrade and bootstrap jobs are not affected.
+or when every write in its batch is rejected. A rejected write that shares a batch with accepted
+ones is reported by the Python SDK, as described below. Upgrade and bootstrap
+jobs are not affected.
+
+### Ingestion reports writes the server rejected in a batch ([#21582](https://github.com/datahub-project/datahub/pull/21582))
+
+With the default settings, ingestion sends writes to DataHub in batches. When DataHub saves a batch
+without some of its writes, it lists the rejected ones in its response. The Python SDK and the
+`datahub-rest` sink used to ignore that list, so these writes were missing from DataHub with no sign
+in the ingestion report.
+
+They are now reported:
+
+- The `datahub-rest` sink adds each rejected write to the ingestion report, against its workunit,
+  and no longer counts it as written. A rejection it cannot match to a record gets one report entry
+  for its request, and no record of that request is counted as written.
+- In the sink's `SYNC` mode, a record that fails to be written is now reported as a failure, as in
+  the other modes, so a run with such failures no longer succeeds.
+- A request DataHub refuses because it can accept none of its writes still fails the run, as before.
+  In `ASYNC_BATCH` mode only the records of that request are failed, and the rest of the batch is
+  still sent. The report has one entry per refused request with the server's message.
+- `DataHubRestEmitter.emit_mcps` now sends the remaining requests of a call after one DataHub
+  refuses, and then raises that request's error. Previously it stopped at the refused request, so
+  more writes of the call are now saved.
+- `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes.
+
+For this release, writes left out of a saved request are reported as warnings, so a run that succeeded before still succeeds. To
+report them as failures, and have `emit_mcps` raise `RejectedProposalsError`, set the environment
+variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`, or set
+`fail_on_rejected_proposals: true` in the `datahub-rest` sink config or the client config. A later release will make failure
+the default. Older DataHub servers do not list rejected writes, so nothing changes with them.
 
 ### Kafka Connect: conflicting Confluent Cloud settings now fail
 
@@ -770,7 +840,7 @@ Requirements:
   "Moving a non-entity index family to another cluster" section of `docs/deploy/environment-vars.md`.
   **Action:** none; off by default.
 - CLI / Python SDK: 1.9.0.3
-- Helm Chart: (TBD)
+- Helm Chart: 1.1.16
 
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 

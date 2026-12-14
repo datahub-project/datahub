@@ -1,8 +1,8 @@
-"""Domain tools: create_domain makes a domain; set_domains puts assets in a
-domain; remove_domains takes them out."""
+"""Domain tools: create_domain makes a domain; move_domain changes its parent;
+set_domains puts assets in a domain; remove_domains takes them out."""
 
 import uuid
-from typing import Optional
+from typing import Mapping, Optional
 
 from datahub.configuration.common import GraphError
 from fastmcp.exceptions import ToolError
@@ -26,6 +26,28 @@ _DOMAIN_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:li:domain")
 _NAME_MATCH_CANDIDATES = 50
 # Derived ids create_domain tries for one name and parent (see _domain_urn_for).
 _DOMAIN_ID_SLOTS = 10
+_MAX_DOMAIN_DEPTH = 100
+
+
+def soft_deleted(aspects: Mapping[str, object]) -> bool:
+    status = aspects.get("status")
+    return isinstance(status, dict) and status.get("removed") is True
+
+
+def live_aspects(urn: str) -> Optional[dict]:
+    aspects = get_read_backend().aspects(urn)
+    return None if aspects is None or soft_deleted(aspects) else aspects
+
+
+def require_existing_entity(urn: str, *, tool: str, kind: str, hint: str) -> None:
+    aspects = get_read_backend().aspects(urn)
+    if aspects is None:
+        raise ToolError(f"{tool}: {kind} {urn} does not exist in DataHub. {hint}.")
+    if soft_deleted(aspects):
+        raise ToolError(
+            f"{tool}: {kind} {urn} was not found: it has been deleted in DataHub. "
+            f"{hint}."
+        )
 
 
 def require_domain(value: str, *, tool: str, param: str) -> str:
@@ -42,10 +64,7 @@ def require_domain(value: str, *, tool: str, param: str) -> str:
             f"{urn!r}. {_FIND_DOMAINS}."
         )
     # GMS checks the domain too, but its refusal does not say which URN failed.
-    if not get_read_backend().exists(urn):
-        raise ToolError(
-            f"{tool}: domain {urn} does not exist in DataHub. {_FIND_DOMAINS}."
-        )
+    require_existing_entity(urn, tool=tool, kind="domain", hint=_FIND_DOMAINS)
     return urn
 
 
@@ -201,14 +220,20 @@ def _domain_urn_for(name: str, parent: Optional[str], slot: int) -> str:
 def _holds(urn: str, name: str, parent: Optional[str]) -> Optional[bool]:
     """Whether the domain at ``urn`` is ``name`` under ``parent``; None when the
     id is free."""
-    properties = (get_read_backend().aspects(urn) or {}).get("domainProperties")
+    aspects = get_read_backend().aspects(urn) or {}
+    properties = aspects.get("domainProperties")
     if not isinstance(properties, dict):
         return None
-    return properties.get("name") == name and properties.get("parentDomain") == parent
+    # Never create into a soft-deleted id: status.removed stays set and hides the new one.
+    return (
+        not soft_deleted(aspects)
+        and properties.get("name") == name
+        and properties.get("parentDomain") == parent
+    )
 
 
 def _existing(urn: str, *, description_given: bool) -> dict:
-    response: dict = {"urn": urn, "created": False}
+    response: dict = {"success": True, "domain_urn": urn, "urn": urn, "created": False}
     if description_given:
         response["note"] = (
             "The domain already existed, so its description was not applied."
@@ -216,17 +241,26 @@ def _existing(urn: str, *, description_given: bool) -> dict:
     return response
 
 
-def _sibling_named(name: str, parent: Optional[str]) -> Optional[str]:
-    """The URN of the domain called exactly ``name`` directly under ``parent``."""
+def _siblings_named(name: str, parent: Optional[str]) -> list[str]:
+    urns: list[str] = []
     for domain in get_read_backend().domains_named(
         name, parent, _NAME_MATCH_CANDIDATES
     ):
-        properties = domain.get("properties")
-        display = properties.get("name") if isinstance(properties, dict) else None
-        # GMS compares names exactly, so this does too.
-        if display == name:
-            return str(domain["urn"])
-    return None
+        urn = str(domain["urn"])
+        stored = (live_aspects(urn) or {}).get("domainProperties")
+        # The listing filters on the lagging index; GMS compares names exactly.
+        if (
+            isinstance(stored, dict)
+            and stored.get("name") == name
+            and stored.get("parentDomain") == parent
+        ):
+            urns.append(urn)
+    return urns
+
+
+def _sibling_named(name: str, parent: Optional[str]) -> Optional[str]:
+    """The URN of the domain called exactly ``name`` directly under ``parent``."""
+    return next(iter(_siblings_named(name, parent)), None)
 
 
 @idempotent
@@ -257,7 +291,9 @@ def create_domain(
 
     Returns:
         Dictionary with:
-        - urn: The domain's URN, to pass to set_domains
+        - success: True when the domain exists
+        - domain_urn: The domain's URN, to pass to set_domains
+        - urn: The same URN, kept for older callers
         - created: True when this call made the domain, false when it already existed
         - note: When a description was given for an existing domain
     """
@@ -317,7 +353,129 @@ def create_domain(
             raise ToolError(
                 f"{tool}: DataHub reports a domain named {domain_name!r} already "
                 f"exists {'under ' + parent if parent else 'at the top level'}, but "
-                f"it was not found. {_SEARCH_DOMAINS}."
+                f"it was not found. If one was just moved or renamed, DataHub's "
+                f"search index has not caught up yet: call {tool} again in a few "
+                f"seconds. Otherwise, {_SEARCH_DOMAINS[0].lower()}{_SEARCH_DOMAINS[1:]}."
             ) from e
         return _existing(existing, description_given=bool(description_text))
-    return {"urn": str(result.get("createDomain") or urn), "created": True}
+    created = str(result.get("createDomain") or urn)
+    return {"success": True, "domain_urn": created, "urn": created, "created": True}
+
+
+def _parent_of(domain_urn: str) -> Optional[str]:
+    properties = (live_aspects(domain_urn) or {}).get("domainProperties")
+    parent = properties.get("parentDomain") if isinstance(properties, dict) else None
+    return parent if isinstance(parent, str) else None
+
+
+def _is_within(candidate: str, domain: str) -> bool:
+    current: Optional[str] = candidate
+    seen: set[str] = set()
+    while current is not None and current not in seen and len(seen) < _MAX_DOMAIN_DEPTH:
+        if current == domain:
+            return True
+        seen.add(current)
+        current = _parent_of(current)
+    return False
+
+
+@destructive
+@idempotent
+@min_version(cloud="0.3.16", oss="1.4.0")
+def move_domain(
+    domain_urn: str,
+    parent_domain_urn: Optional[str] = None,
+) -> dict:
+    """Move a domain under another parent domain, or to the top level.
+
+    The domain keeps its URN, assets, data products and sub-domains. If it is
+    already under the requested parent, nothing changes and the call succeeds,
+    so retrying is safe. It cannot move under itself or one of its sub-domains,
+    or under a parent that already has a sub-domain with the same name.
+
+    Requires the Manage Domains privilege.
+
+    Args:
+        domain_urn: URN of the domain to move, e.g. "urn:li:domain:campaigns".
+        parent_domain_urn: URN of the existing domain to move it under, e.g.
+            "urn:li:domain:marketing". Leave it out to make it a top-level domain.
+
+    Returns:
+        Dictionary with:
+        - success: True when the domain is under the requested parent
+        - message: What was done
+
+    Examples:
+        # Nest Campaigns under Marketing
+        move_domain(
+            domain_urn="urn:li:domain:campaigns",
+            parent_domain_urn="urn:li:domain:marketing",
+        )
+
+        # Make Campaigns a top-level domain
+        move_domain(domain_urn="urn:li:domain:campaigns")
+    """
+    tool = "move_domain"
+    domain = require_domain(domain_urn, tool=tool, param="domain_urn")
+    parent = (
+        require_domain(parent_domain_urn, tool=tool, param="parent_domain_urn")
+        if parent_domain_urn and parent_domain_urn.strip()
+        else None
+    )
+    destination = f"under {parent}" if parent else "at the top level"
+    if _parent_of(domain) == parent:
+        return {
+            "success": True,
+            "message": f"Domain {domain} is already {destination}; nothing changed.",
+        }
+    if parent is not None and _is_within(parent, domain):
+        raise ToolError(
+            f"{tool}: cannot move {domain} under {parent}, which is the domain "
+            "itself or one of its own sub-domains. Pick a parent outside it, or "
+            "leave parent_domain_urn out for the top level."
+        )
+    try:
+        result = graphql_helpers.execute_write(
+            graphql_helpers.get_datahub_client()._graph,
+            query=graphql_helpers.load_gql_document("domains.gql"),
+            operation_name="moveDomain",
+            variables={"input": {"resourceUrn": domain, "parentDomain": parent}},
+            unknown_outcome_hint=(
+                f"Check the domain's parent with get_entities; calling {tool} again "
+                "is also safe, since it changes nothing once the domain is "
+                f"{destination}."
+            ),
+        )
+    except ToolError as e:
+        if "descendant" in str(e):
+            raise ToolError(
+                f"{tool}: cannot move {domain} under {parent}, which is one of its "
+                "own sub-domains. Pick a parent outside it, or leave "
+                "parent_domain_urn out for the top level."
+            ) from e
+        if "already exists in the destination domain" not in str(e):
+            raise
+        properties = (live_aspects(domain) or {}).get("domainProperties")
+        name = properties.get("name") if isinstance(properties, dict) else None
+        if isinstance(name, str):
+            # GMS's name check searches the lagging index and does not exclude the domain itself.
+            others = [u for u in _siblings_named(name, parent) if u != domain]
+            if others:
+                raise ToolError(
+                    f"{tool}: cannot move {domain} {destination}: domain {others[0]} "
+                    f"is already named {name!r} there. Rename one of them, or "
+                    "pick another parent."
+                ) from e
+            raise ToolError(
+                f"{tool}: DataHub's search index has not caught up with an "
+                f"earlier move of {domain} and still lists it {destination}, "
+                "so DataHub reports the domain's own name as taken there. Call "
+                f"{tool} again in a few seconds."
+            ) from e
+        raise
+    if not result.get("moveDomain"):
+        raise ToolError(
+            f"{tool}: DataHub did not apply the move (moveDomain returned false)."
+        )
+    where = f"under {parent}" if parent else "to the top level"
+    return {"success": True, "message": f"Moved domain {domain} {where}."}
