@@ -8,10 +8,14 @@ from typing import Any, Iterable, Optional, Type
 from unittest.mock import create_autospec, patch
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 from mypy_boto3_s3 import S3Client
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.aws.s3_boto_utils import (
+    list_folders_path,
+    list_objects_recursive_path,
+)
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.schema_inference import avro, csv_tsv, json, parquet
 from datahub.metadata.schema_classes import (
@@ -473,17 +477,6 @@ def test_table_folder_without_matching_files_emits_nothing(
     assert dataset_urns(aspects_by_urn(source.get_workunits_internal())) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ClientError,
-    reason=(
-        "Bug: _process_templated_path detects a missing bucket with "
-        "isinstance(e, s3.meta.client.exceptions.NoSuchBucket), but boto exception "
-        "classes are generated per session, and the listing runs on the cached "
-        "get_s3_client() while `s3` is a get_s3_resource() from a fresh session, so "
-        "the check never matches and NoSuchBucket is re-raised instead of warned."
-    ),
-)
 def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
     source = make_s3_source(
         {"include": "s3://missing/data/{table}/*.csv", "table_name": "{table}"},
@@ -492,3 +485,124 @@ def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
 
     assert list(source.get_workunits_internal()) == []
     assert "Missing bucket" in log_messages(source.report.warnings)
+
+
+def _fail_listing_of(prefix: str) -> Any:
+    """list_folders_path that drops the connection for one prefix, like a bucket
+    whose endpoint stops responding."""
+
+    def fake(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
+        if path.startswith(prefix):
+            raise ConnectionClosedError(endpoint_url=f"https://{prefix}")
+        return list_folders_path(path, *args, **kwargs)
+
+    return fake
+
+
+@pytest.mark.parametrize(
+    "include, patched",
+    [
+        # The bucket is resolved from the wildcard, then listing its table folders fails.
+        (
+            "s3://*/data/{table}/*.csv",
+            "datahub.ingestion.source.s3.source.list_folders_path",
+        ),
+        # Resolving the second wildcard lists the bucket root, which fails.
+        (
+            "s3://*/*/{table}/*.csv",
+            "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        ),
+    ],
+)
+def test_listing_error_in_one_bucket_skips_only_that_bucket(
+    s3_client: S3Client, include: str, patched: str
+) -> None:
+    for bucket in ("bkt-a", "bkt-b"):
+        s3_client.create_bucket(Bucket=bucket)
+        s3_client.put_object(Bucket=bucket, Key="data/events/1.csv", Body=CSV_BODY)
+    source = make_s3_source(
+        {"include": include, "table_name": "{table}"}, aws_config=AWS_CONFIG
+    )
+
+    with patch(patched, side_effect=_fail_listing_of("s3://bkt-a/")):
+        urns = dataset_urns(aspects_by_urn(source.get_workunits_internal()))
+
+    assert len(urns) == 1
+    assert "bkt-b" in urns[0]
+    assert source.report.paths_skipped_on_listing_error == 1
+    [failure] = source.report.failures
+    assert failure.title == "Failed to list S3 path"
+    assert "s3://bkt-a/" in failure.context[0]
+
+
+def test_listing_error_in_one_table_skips_only_that_table(s3_client: S3Client) -> None:
+    s3_client.create_bucket(Bucket="bkt")
+    for table in ("events", "orders"):
+        s3_client.put_object(Bucket="bkt", Key=f"data/{table}/1.csv", Body=CSV_BODY)
+    source = make_s3_source(
+        {"include": "s3://bkt/data/{table}/*.csv", "table_name": "{table}"},
+        aws_config=AWS_CONFIG,
+    )
+    get_folder_info = source.get_folder_info
+
+    def fail_events(path_spec: PathSpec, uri: str) -> Iterable[Any]:
+        if "/events" in uri:
+            raise ConnectionClosedError(endpoint_url="https://bkt")
+        return get_folder_info(path_spec, uri)
+
+    with patch.object(source, "get_folder_info", side_effect=fail_events):
+        urns = dataset_urns(aspects_by_urn(source.get_workunits_internal()))
+
+    assert len(urns) == 1
+    assert "data/orders" in urns[0]
+    [failure] = source.report.failures
+    assert "s3://bkt/data/events" in failure.context[0]
+
+
+def test_rejected_credential_still_stops_the_path_spec(s3_client: S3Client) -> None:
+    # Every listing would fail the same way, so it is not skipped bucket by bucket.
+    for bucket in ("bkt-a", "bkt-b"):
+        s3_client.create_bucket(Bucket=bucket)
+    source = make_s3_source(
+        {"include": "s3://*/data/{table}/*.csv", "table_name": "{table}"},
+        aws_config=AWS_CONFIG,
+    )
+    expired = ClientError(
+        {"Error": {"Code": "ExpiredToken", "Message": "expired"}}, "ListObjectsV2"
+    )
+
+    with (
+        patch(
+            "datahub.ingestion.source.s3.source.list_folders_path",
+            side_effect=expired,
+        ),
+        pytest.raises(ClientError),
+    ):
+        list(source.get_workunits_internal())
+    assert source.report.paths_skipped_on_listing_error == 0
+
+
+def test_listing_error_in_one_bucket_of_a_simple_path_skips_only_that_bucket(
+    s3_client: S3Client,
+) -> None:
+    for bucket in ("bkt-a", "bkt-b"):
+        s3_client.create_bucket(Bucket=bucket)
+        s3_client.put_object(Bucket=bucket, Key="data/1.csv", Body=CSV_BODY)
+    source = make_s3_source({"include": "s3://*/data/*.csv"}, aws_config=AWS_CONFIG)
+    real = list_objects_recursive_path
+
+    def fail_bucket_a(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
+        if path.startswith("s3://bkt-a/"):
+            raise ConnectionClosedError(endpoint_url="https://bkt-a")
+        return real(path, *args, **kwargs)
+
+    with patch(
+        "datahub.ingestion.source.s3.source.list_objects_recursive_path",
+        side_effect=fail_bucket_a,
+    ):
+        urns = dataset_urns(aspects_by_urn(source.get_workunits_internal()))
+
+    assert len(urns) == 1
+    assert "bkt-b" in urns[0]
+    [failure] = source.report.failures
+    assert "s3://bkt-a/" in failure.context[0]

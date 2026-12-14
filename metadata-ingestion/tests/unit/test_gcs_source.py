@@ -838,3 +838,33 @@ def test_gcs_enable_schema_inference_forwarded_to_s3_config():
     }
     gcs_source = GCSSource.create(source, ctx)
     assert gcs_source.s3_source.source_config.enable_schema_inference is False
+
+
+def test_gcs_reports_failures_of_its_s3_source():
+    # A failure the inner S3Source records, such as a bucket skipped on a listing
+    # error, must reach GCSSource's own report: that is what keeps stale-entity
+    # removal from soft-deleting what was skipped.
+    gcs = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+
+    def skip_a_bucket():
+        gcs.s3_source.report.failure(
+            title="Failed to list S3 path",
+            message="Listing this path failed",
+            context="s3://bucket-a/data/",
+        )
+        yield from ()
+
+    with mock.patch.object(
+        gcs.s3_source, "get_workunits_internal", side_effect=skip_a_bucket
+    ):
+        assert list(gcs.get_workunits_internal()) == []
+
+    [failure] = gcs.get_report().failures
+    assert failure.title == "Failed to list S3 path"
+    assert list(failure.context) == ["s3://bucket-a/data/"]

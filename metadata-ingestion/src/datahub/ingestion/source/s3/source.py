@@ -44,7 +44,12 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.aws.aws_common import (
+    aws_error_code,
+    is_aws_credential_error,
+)
 from datahub.ingestion.source.aws.s3_boto_utils import (
+    DirEntry,
     S3TagReadState,
     get_s3_tags,
     list_folders_path,
@@ -70,6 +75,7 @@ from datahub.ingestion.source.data_lake_common.path_listing import (
     get_prefix,
     listing_prefix,
     resolve_templated_folders,
+    simple_listing_roots,
     table_marker_prefix,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import (
@@ -106,7 +112,7 @@ from datahub.telemetry import stats, telemetry
 from datahub.utilities.perf_timer import PerfTimer
 
 if TYPE_CHECKING:
-    from mypy_boto3_s3 import S3Client
+    from mypy_boto3_s3 import S3Client, S3ServiceResource
 
 # hide annoying debug errors from py4j
 logging.getLogger("py4j").setLevel(logging.ERROR)
@@ -272,6 +278,8 @@ class S3Source(StatefulIngestionSourceBase):
         self.report = DataLakeSourceReport()
         self.profiling_times_taken = []
         self.container_WU_creator = self._new_container_wu_creator()
+        # Set while one AWS account is being read, so listing errors name it.
+        self._listing_error_account: Optional[str] = None
 
         self.tag_read_state = S3TagReadState()
         self.endpoint_kind = classify_s3_endpoint(
@@ -786,7 +794,34 @@ class S3Source(StatefulIngestionSourceBase):
         )
 
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
-        return resolve_templated_folders(prefix, self.source_config.aws_config)
+        return resolve_templated_folders(
+            prefix,
+            self.source_config.aws_config,
+            on_listing_error=self._report_listing_error,
+        )
+
+    def _report_listing_error(self, uri: str, e: Exception) -> None:
+        # A missing or rejected credential fails every path the same way, so it stops
+        # the walk and is reported once for the account or path spec instead.
+        if is_aws_credential_error(e):
+            raise e
+        if isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket":
+            bucket = e.response.get("Error", {}).get("BucketName") or uri
+            self.report.warning(
+                "Missing bucket", f"No bucket found {bucket}", log=False
+            )
+            return
+        # A failure, not a warning: any reported failure keeps stale-entity removal
+        # from soft-deleting what this skipped prefix would have produced.
+        self.report.paths_skipped_on_listing_error += 1
+        account = self._listing_error_account
+        self.report.failure(
+            title="Failed to list S3 path",
+            message="Listing this path failed, so it was skipped and ingestion "
+            "continued with the next one.",
+            context=f"account={account}, path={uri}" if account else uri,
+            exc=e,
+        )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         """Emit folder Containers for a folders-only path spec, to the depth defined by
@@ -1023,9 +1058,6 @@ class S3Source(StatefulIngestionSourceBase):
 
         if self.source_config.aws_config is None:
             raise ValueError("aws_config not set. Cannot browse s3")
-        s3 = self.source_config.aws_config.get_s3_resource(
-            self.source_config.verify_ssl
-        )
 
         # Find the part before {table}
         table_marker = "{table}"
@@ -1036,130 +1068,126 @@ class S3Source(StatefulIngestionSourceBase):
         prefix_before_table = table_marker_prefix(path_spec.include)
         logger.info(f"Prefix before table: {prefix_before_table}")
 
-        try:
-            # STEP 2: Resolve ALL wildcards in the path up to {table}
-            # This converts patterns like "s3://data/*/logs/" to actual paths like ["s3://data/2023/logs/", "s3://data/2024/logs/"]
-            resolved_prefixes = list(
-                self.resolve_templated_folders(prefix_before_table)
+        # STEP 2: Resolve ALL wildcards in the path up to {table}
+        # This converts patterns like "s3://data/*/logs/" to actual paths like ["s3://data/2023/logs/", "s3://data/2024/logs/"]
+        resolved_prefixes = list(self.resolve_templated_folders(prefix_before_table))
+        logger.info(f"Resolved prefixes: {resolved_prefixes}")
+
+        # STEP 3: Process each resolved prefix to find table folders. A listing
+        # failure skips only that prefix, so one unreadable bucket does not stop
+        # the rest of the path spec.
+        for resolved_prefix in resolved_prefixes:
+            try:
+                yield from self._templated_prefix_browse_paths(
+                    path_spec, resolved_prefix
+                )
+            except (BotoCoreError, ClientError) as e:
+                self._report_listing_error(resolved_prefix, e)
+
+    def _templated_prefix_browse_paths(
+        self, path_spec: PathSpec, resolved_prefix: str
+    ) -> Iterable[BrowsePath]:
+        """Yield one BrowsePath per table folder under one resolved prefix."""
+        logger.info(f"Processing resolved prefix: {resolved_prefix}")
+
+        # Get all folders that could be tables under this resolved prefix
+        # These are the actual table names (e.g., "users", "events", "logs")
+        table_folders = list(
+            list_folders_path(resolved_prefix, aws_config=self.source_config.aws_config)
+        )
+        logger.debug(
+            f"Found table folders under {resolved_prefix}: {[folder.name for folder in table_folders]}"
+        )
+
+        # STEP 4: Process each table folder to create a table-level dataset. A listing
+        # failure skips only that table.
+        for folder in table_folders:
+            try:
+                browse_path = self._table_folder_browse_path(path_spec, folder)
+            except (BotoCoreError, ClientError) as e:
+                self._report_listing_error(folder.path, e)
+                continue
+            if browse_path:
+                yield browse_path
+
+    def _table_folder_browse_path(
+        self, path_spec: PathSpec, folder: DirEntry
+    ) -> Optional[BrowsePath]:
+        """One BrowsePath for a table folder, aggregating its selected partitions."""
+        logger.info(f"Processing table path: {folder.path}")
+
+        # Extract table name using the ORIGINAL path spec pattern matching (not the modified one)
+        # This uses the compiled regex pattern to extract the table name from the full path
+        table_name, _ = self.extract_table_name_and_path(path_spec, folder.path)
+
+        # Apply table name filtering if configured
+        if not path_spec.tables_filter_pattern.allowed(table_name):
+            logger.debug(f"Table '{table_name}' not allowed and skipping")
+            return None
+
+        # STEP 5: Handle partition traversal based on configuration
+        dirs_to_process = []
+
+        if path_spec.traversal_method == FolderTraversalMethod.ALL:
+            # Process ALL partitions (original behavior)
+            dirs_to_process = [folder.path]
+            logger.debug(f"Processing ALL partition folders under: {folder.path}")
+
+        else:
+            # Use the original get_dir_to_process logic for MIN/MAX
+            if (
+                path_spec.traversal_method == FolderTraversalMethod.MIN_MAX
+                or path_spec.traversal_method == FolderTraversalMethod.MAX
+            ):
+                # Get MAX partition using original logic
+                dirs_to_process_max = self.get_dir_to_process(
+                    uri=folder.path,
+                    path_spec=path_spec,
+                    min=False,
+                )
+                if dirs_to_process_max:
+                    dirs_to_process.extend(dirs_to_process_max)
+                    logger.debug(f"Added MAX partition: {dirs_to_process_max}")
+
+            if path_spec.traversal_method == FolderTraversalMethod.MIN_MAX:
+                # Get MIN partition using original logic
+                dirs_to_process_min = self.get_dir_to_process(
+                    uri=folder.path,
+                    path_spec=path_spec,
+                    min=True,
+                )
+                if dirs_to_process_min:
+                    dirs_to_process.extend(dirs_to_process_min)
+                    logger.debug(f"Added MIN partition: {dirs_to_process_min}")
+
+        # Process the selected partitions
+        all_folders = []
+        for partition_path in dirs_to_process:
+            logger.info(f"Scanning files in partition: {partition_path}")
+            partition_files = list(self.get_folder_info(path_spec, partition_path))
+            all_folders.extend(partition_files)
+
+        if all_folders:
+            # Use the most recent file across all processed partitions
+            latest_file = max(all_folders, key=lambda x: x.modification_time)
+
+            # Get partition information
+            partitions = [f for f in all_folders if f.is_partition]
+
+            # Calculate total size of processed partitions
+            total_size = sum(f.size for f in all_folders)
+
+            # Create ONE BrowsePath per table
+            # The key insight: we need to provide the sample file for schema inference
+            # but the table path should be extracted correctly by extract_table_name_and_path
+            return BrowsePath(
+                file=latest_file.sample_file,  # Sample file for schema inference
+                timestamp=latest_file.modification_time,  # Latest timestamp
+                size=total_size,  # Size of processed partitions
+                partitions=partitions,  # Partition metadata
             )
-            logger.info(f"Resolved prefixes: {resolved_prefixes}")
-
-            # STEP 3: Process each resolved prefix to find table folders
-            for resolved_prefix in resolved_prefixes:
-                logger.info(f"Processing resolved prefix: {resolved_prefix}")
-
-                # Get all folders that could be tables under this resolved prefix
-                # These are the actual table names (e.g., "users", "events", "logs")
-                table_folders = list(
-                    list_folders_path(
-                        resolved_prefix, aws_config=self.source_config.aws_config
-                    )
-                )
-                logger.debug(
-                    f"Found table folders under {resolved_prefix}: {[folder.name for folder in table_folders]}"
-                )
-
-                # STEP 4: Process each table folder to create a table-level dataset
-                for folder in table_folders:
-                    logger.info(f"Processing table path: {folder.path}")
-
-                    # Extract table name using the ORIGINAL path spec pattern matching (not the modified one)
-                    # This uses the compiled regex pattern to extract the table name from the full path
-                    table_name, _ = self.extract_table_name_and_path(
-                        path_spec, folder.path
-                    )
-
-                    # Apply table name filtering if configured
-                    if not path_spec.tables_filter_pattern.allowed(table_name):
-                        logger.debug(f"Table '{table_name}' not allowed and skipping")
-                        continue
-
-                    # STEP 5: Handle partition traversal based on configuration
-                    dirs_to_process = []
-
-                    if path_spec.traversal_method == FolderTraversalMethod.ALL:
-                        # Process ALL partitions (original behavior)
-                        dirs_to_process = [folder.path]
-                        logger.debug(
-                            f"Processing ALL partition folders under: {folder.path}"
-                        )
-
-                    else:
-                        # Use the original get_dir_to_process logic for MIN/MAX
-                        if (
-                            path_spec.traversal_method == FolderTraversalMethod.MIN_MAX
-                            or path_spec.traversal_method == FolderTraversalMethod.MAX
-                        ):
-                            # Get MAX partition using original logic
-                            dirs_to_process_max = self.get_dir_to_process(
-                                uri=folder.path,
-                                path_spec=path_spec,
-                                min=False,
-                            )
-                            if dirs_to_process_max:
-                                dirs_to_process.extend(dirs_to_process_max)
-                                logger.debug(
-                                    f"Added MAX partition: {dirs_to_process_max}"
-                                )
-
-                        if path_spec.traversal_method == FolderTraversalMethod.MIN_MAX:
-                            # Get MIN partition using original logic
-                            dirs_to_process_min = self.get_dir_to_process(
-                                uri=folder.path,
-                                path_spec=path_spec,
-                                min=True,
-                            )
-                            if dirs_to_process_min:
-                                dirs_to_process.extend(dirs_to_process_min)
-                                logger.debug(
-                                    f"Added MIN partition: {dirs_to_process_min}"
-                                )
-
-                    # Process the selected partitions
-                    all_folders = []
-                    for partition_path in dirs_to_process:
-                        logger.info(f"Scanning files in partition: {partition_path}")
-                        partition_files = list(
-                            self.get_folder_info(path_spec, partition_path)
-                        )
-                        all_folders.extend(partition_files)
-
-                    if all_folders:
-                        # Use the most recent file across all processed partitions
-                        latest_file = max(
-                            all_folders, key=lambda x: x.modification_time
-                        )
-
-                        # Get partition information
-                        partitions = [f for f in all_folders if f.is_partition]
-
-                        # Calculate total size of processed partitions
-                        total_size = sum(f.size for f in all_folders)
-
-                        # Create ONE BrowsePath per table
-                        # The key insight: we need to provide the sample file for schema inference
-                        # but the table path should be extracted correctly by extract_table_name_and_path
-                        yield BrowsePath(
-                            file=latest_file.sample_file,  # Sample file for schema inference
-                            timestamp=latest_file.modification_time,  # Latest timestamp
-                            size=total_size,  # Size of processed partitions
-                            partitions=partitions,  # Partition metadata
-                        )
-                    else:
-                        logger.warning(
-                            f"No files found in processed partitions for table {table_name}"
-                        )
-
-        except Exception as e:
-            if isinstance(e, s3.meta.client.exceptions.NoSuchBucket):
-                self.get_report().warning(
-                    "Missing bucket",
-                    f"No bucket found {e.response['Error'].get('BucketName')}",
-                    log=False,
-                )
-                return
-            logger.error(f"Error in _process_templated_path: {e}")
-            raise e
+        logger.warning(f"No files found in processed partitions for table {table_name}")
+        return None
 
     def _process_simple_path(self, path_spec: PathSpec) -> Iterable[BrowsePath]:
         """
@@ -1194,12 +1222,29 @@ class S3Source(StatefulIngestionSourceBase):
 
         path_spec.sample_files = False  # Disable sampling for simple paths
 
-        # Extract the prefix from the path spec (stops at first wildcard)
-        dirname, basename_startswith = listing_prefix(path_spec.include)
+        # The prefixes to list stop at the first wildcard; a wildcard bucket gives one
+        # per bucket. A listing failure skips only that bucket.
+        try:
+            roots = list(
+                simple_listing_roots(path_spec.include, self.source_config.aws_config)
+            )
+        except (BotoCoreError, ClientError) as e:
+            self._report_listing_error(listing_prefix(path_spec.include)[0], e)
+            return
+        for prefix, basename_startswith in roots:
+            try:
+                yield from self._simple_prefix_browse_paths(
+                    prefix, basename_startswith, s3
+                )
+            except (BotoCoreError, ClientError) as e:
+                self._report_listing_error(prefix, e)
 
-        # Iterate through all objects in the bucket matching the prefix
+    def _simple_prefix_browse_paths(
+        self, prefix: str, basename_startswith: str, s3: "S3ServiceResource"
+    ) -> Iterable[BrowsePath]:
+        """One BrowsePath per object under one prefix."""
         for obj in list_objects_recursive_path(
-            dirname,
+            prefix,
             startswith=basename_startswith,
             aws_config=self.source_config.aws_config,
         ):
@@ -1270,12 +1315,14 @@ class S3Source(StatefulIngestionSourceBase):
             self.container_WU_creator = self._new_container_wu_creator(
                 bucket_parent_key=self._account_key(account)
             )
+            self._listing_error_account = account.account_id
             if profiling:
                 self.profiler.aws_config = account_aws_config
             yield
         finally:
             account_aws_config.close_cached_s3_clients()
             self.source_config = recipe_config
+            self._listing_error_account = None
             self.container_WU_creator = recipe_container_wu_creator
             if profiling:
                 self.profiler.aws_config = recipe_profiler_aws_config
@@ -1287,6 +1334,7 @@ class S3Source(StatefulIngestionSourceBase):
         context = f"account={account.account_id}, role={account.aws_role.RoleArn}"
         failed = False
         emitted = 0
+        skipped_before = self.report.paths_skipped_on_listing_error
         try:
             with self._account_scope(account):
                 for path_spec in self.source_config.path_specs:
@@ -1325,6 +1373,10 @@ class S3Source(StatefulIngestionSourceBase):
                 exc=e,
             )
 
+        # Paths skipped on a listing error were reported where they failed and the
+        # walk carried on, but the account was still only partly read.
+        if self.report.paths_skipped_on_listing_error > skipped_before:
+            failed = True
         if failed:
             self.report.aws_accounts_failed.append(account.account_id)
             stateful = self.source_config.stateful_ingestion

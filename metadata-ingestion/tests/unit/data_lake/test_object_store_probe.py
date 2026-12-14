@@ -286,7 +286,7 @@ def test_a_denied_deeper_listing_while_resolving_wildcards_is_a_failure(
     assert probe.failures and not probe.warnings
 
 
-def test_a_denied_table_prefix_stops_the_walk_as_ingestion_does(
+def test_a_denied_table_prefix_is_skipped_as_ingestion_does(
     bucket: None,
 ) -> None:
     # "*" before {table} resolves to data/ and raw/, in listing order.
@@ -303,14 +303,17 @@ def test_a_denied_table_prefix_stops_the_walk_as_ingestion_does(
     with mock.patch.object(
         object_store_probe, "list_folders_path", side_effect=listing
     ):
-        assert probe.datasets(limit=10) == []
-    assert listed == ["s3://my-bucket/data/"]
+        datasets = probe.datasets(limit=10)
+    # Ingestion skips the denied prefix and lists the next one.
+    assert listed == ["s3://my-bucket/data/", "s3://my-bucket/raw/"]
+    assert all(d["name"].startswith("s3://my-bucket/raw/") for d in datasets)
     assert probe.failures and not probe.warnings
+    assert "skips it and carries on" in probe.failures[0]
 
 
 def test_a_missing_bucket_under_a_table_spec_is_a_warning(bucket: None) -> None:
     # _process_templated_path reports "Missing bucket" as a warning and skips
-    # the path_spec; it does not fail the run.
+    # that bucket; it does not fail the run.
     probe = _probe("s3://no-such-bucket/data/{table}/*.csv")
     assert probe.datasets(limit=10) == []
     assert probe.warnings and not probe.failures
@@ -346,3 +349,27 @@ def test_an_escaping_storage_error_is_labelled_by_its_code_only(
 def test_an_error_without_an_aws_code_falls_back_to_the_generic_label() -> None:
     error = EndpointConnectionError(endpoint_url="https://private-host.example:9000")
     assert foreign_label(error, S3CompatibleMetadataProbe) == "EndpointConnectionError"
+
+
+def test_a_denied_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None:
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        for name in ("bkt-a", "bkt-b"):
+            client.create_bucket(Bucket=name)
+            client.put_object(Bucket=name, Key="data/1.csv", Body=b"a\n1\n")
+        probe = _probe("s3://*/data/*.csv")
+        real = object_store_probe.list_objects_recursive_path
+
+        def listing(uri: str, *args: Any, **kwargs: Any) -> Any:
+            if uri.startswith("s3://bkt-a/"):
+                raise client_error("AccessDenied", 403)
+            return real(uri, *args, **kwargs)
+
+        with mock.patch.object(
+            object_store_probe, "list_objects_recursive_path", side_effect=listing
+        ):
+            names = [d["name"] for d in probe.datasets(limit=10)]
+
+    assert names == ["s3://bkt-b/data/1.csv"]
+    assert probe.failures and not probe.warnings
+    assert "skips it and carries on" in probe.failures[0]

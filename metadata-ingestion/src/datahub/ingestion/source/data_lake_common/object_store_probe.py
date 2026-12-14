@@ -7,6 +7,7 @@ content and no schema inference. Listings are lazy paginators cut with the
 shared `take`, so a limit bounds the requests made, not just what is returned.
 """
 
+import functools
 import re
 from contextlib import contextmanager
 from typing import (
@@ -31,8 +32,10 @@ from datahub.ingestion.source.aws.aws_common import (
     AwsConnectionConfig,
     aws_error_code,
     aws_probe_error_code,
+    is_aws_credential_error,
 )
 from datahub.ingestion.source.aws.s3_boto_utils import (
+    S3ObjectInfo,
     list_buckets,
     list_folders_path,
     list_objects_recursive_path,
@@ -44,6 +47,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.data_lake_common.path_listing import (
     listing_prefix,
     resolve_templated_folders,
+    simple_listing_roots,
     table_marker_prefix,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
@@ -61,29 +65,6 @@ class _ListingBudgetSpent(Exception):
 
 
 _BUCKET_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
-_AUTH_ERROR_CODES = frozenset(
-    {
-        "SignatureDoesNotMatch",
-        "InvalidAccessKeyId",
-        "InvalidSecurity",
-        "ExpiredToken",
-        "InvalidToken",
-        "TokenRefreshRequired",
-        "InvalidClientTokenId",
-        "ExpiredTokenException",
-    }
-)
-# AwsConnectionConfig resolves credentials -- and assumes aws_role -- inside
-# get_session, which first runs on the first listing. STS refusing the role
-# rejects the credential; it does not deny the listing.
-_CREDENTIAL_OPERATIONS = frozenset(
-    {
-        "AssumeRole",
-        "AssumeRoleWithWebIdentity",
-        "AssumeRoleWithSAML",
-        "GetCallerIdentity",
-    }
-)
 # Seen with a custom endpoint, where boto's S3 region redirector does not run.
 _REGION_ERROR_CODES = frozenset(
     {
@@ -95,12 +76,11 @@ _REGION_ERROR_CODES = frozenset(
 
 T = TypeVar("T")
 
-# S3Source re-raises every listing error of a path_spec walk except a missing
-# bucket under {table} (_process_templated_path, _process_simple_path,
-# _process_folders), and the pipeline ends the run on it.
-_INGESTION_ABORTS = (
-    "; ingestion fails the whole run on this listing, so later path_specs are "
-    "not ingested either"
+# A listing error while walking a path_spec (_process_templated_path,
+# _process_simple_path, _process_folders) skips only that bucket or folder.
+_INGESTION_SKIPS = (
+    "; ingestion reports this as a failure, skips it and carries on with the "
+    "rest of the path_spec"
 )
 
 
@@ -148,21 +128,12 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             prefix += "/"
         return f"s3://{bucket}/{prefix.lstrip('/')}"
 
-    @staticmethod
-    def _is_credential_error(exc: ClientError) -> bool:
-        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-        return (
-            exc.operation_name in _CREDENTIAL_OPERATIONS
-            or aws_error_code(exc) in _AUTH_ERROR_CODES
-            or status == 401
-        )
-
     @contextmanager
     def _storage_errors(
         self,
         context: str,
         *,
-        aborts_ingestion: bool = False,
+        ingestion_note: str = "",
         missing_bucket_skips: bool = False,
     ) -> Iterator[None]:
         """Split storage errors the way the probe contract asks: a missing bucket
@@ -170,9 +141,9 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         failure (what was listed before it is kept), a rejected credential or
         an unreachable endpoint is a connection error.
 
-        `aborts_ingestion`: the listing is one of a path_spec walk, and the
-        failure says ingestion ends the run on it. `missing_bucket_skips`: a
-        missing bucket is only the warning _process_templated_path gives.
+        `ingestion_note`: what ingestion does on the same denial, appended to
+        the failure. `missing_bucket_skips`: a missing bucket is only the
+        warning ingestion gives while walking a path_spec.
 
         Only an error code reaches a message: AWS error text names account ids,
         principals and ARNs, and botocore's client errors name the endpoint host
@@ -183,14 +154,14 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         except ClientError as exc:
             code = aws_error_code(exc)
             status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if self._is_credential_error(exc):
+            if is_aws_credential_error(exc):
                 raise ProbeConnectionError(
                     f"{context}: credential rejected ({code or status})"
                 ) from exc
             if code == "NoSuchBucket" and missing_bucket_skips:
                 self.warnings.append(
                     f"{context}: no such bucket; ingestion warns 'Missing "
-                    f"bucket' and skips this path_spec"
+                    f"bucket' and skips this bucket"
                 )
                 return
             if code == "NoSuchBucket":
@@ -205,8 +176,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                     "aws_region"
                 )
                 self.failures.append(
-                    f"{context}: {why}, so this could not be listed"
-                    + (_INGESTION_ABORTS if aborts_ingestion else "")
+                    f"{context}: {why}, so this could not be listed" + ingestion_note
                 )
                 return
             raise ProbeConnectionError(
@@ -229,7 +199,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         limit: int,
         context: str,
         *,
-        aborts_ingestion: bool = False,
+        ingestion_note: str = "",
     ) -> List[T]:
         self._refuse_if_unavailable()
         # A factory, not an iterable: the listing is created inside the error
@@ -244,7 +214,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             out.append(item)
             return True
 
-        with self._storage_errors(context, aborts_ingestion=aborts_ingestion):
+        with self._storage_errors(context, ingestion_note=ingestion_note):
             # take closes the listing when it stops at the limit, so a
             # suspended wildcard-resolution generator ends deterministically.
             take(listing(), limit, keep=collect)
@@ -259,9 +229,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             )
         return self._path_specs[index]
 
-    def _bounded_prefixes(
-        self, prefix: str, listed_after: bool, missing_bucket_skips: bool
-    ) -> Iterator[str]:
+    def _bounded_prefixes(self, prefix: str, listed_after: bool) -> Iterator[str]:
         """resolve_templated_folders, stopped once it has cost
         MAX_RESOLVED_PREFIXES listings. `listed_after`: the caller lists each
         resolved prefix again, so each one is charged too."""
@@ -273,16 +241,25 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             if spent > MAX_RESOLVED_PREFIXES:
                 raise _ListingBudgetSpent()
 
+        def skip(dirname: str, exc: Exception) -> None:
+            # Ingestion skips a folder whose listing is denied and resolves its
+            # siblings, so a denial is recorded and the walk goes on here too. A
+            # credential or connection error still raises, stopping the walk.
+            with self._storage_errors(
+                f"listing {self._display(dirname)}",
+                ingestion_note=_INGESTION_SKIPS,
+                missing_bucket_skips=True,
+            ):
+                raise exc
+
         try:
-            # A denial at any depth fails ingestion's walk, so it is a failure
-            # here too; the folders resolved before it are kept.
             with self._storage_errors(
                 f"resolving the wildcards in {self._display(prefix)}",
-                aborts_ingestion=True,
-                missing_bucket_skips=missing_bucket_skips,
+                ingestion_note=_INGESTION_SKIPS,
+                missing_bucket_skips=True,
             ):
                 for resolved in resolve_templated_folders(
-                    prefix, self._aws_config, on_listing=charge
+                    prefix, self._aws_config, on_listing=charge, on_listing_error=skip
                 ):
                     if listed_after:
                         charge(resolved)
@@ -352,17 +329,32 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 lambda: self._table_folders(spec),
                 limit,
                 "resolving tables",
-                aborts_ingestion=True,
+                ingestion_note=_INGESTION_SKIPS,
             )
-        dirname, startswith = listing_prefix(spec.include)
-        found = self._take(
-            lambda: list_objects_recursive_path(
-                dirname, startswith=startswith, aws_config=self._aws_config
-            ),
-            limit,
+        dirname, _ = listing_prefix(spec.include)
+        roots = self._take(
+            lambda: simple_listing_roots(spec.include, self._aws_config),
+            MAX_RESOLVED_PREFIXES,
             f"listing {self._display(dirname)}",
-            aborts_ingestion=True,
+            ingestion_note=_INGESTION_SKIPS,
         )
+        found: List[S3ObjectInfo] = []
+        # One listing per bucket, as ingestion lists them: a denied bucket is
+        # recorded and the next one is still listed.
+        for prefix, startswith in roots:
+            if len(found) >= limit:
+                break
+            found += self._take(
+                functools.partial(
+                    list_objects_recursive_path,
+                    prefix,
+                    startswith=startswith,
+                    aws_config=self._aws_config,
+                ),
+                limit - len(found),
+                f"listing {self._display(prefix)}",
+                ingestion_note=_INGESTION_SKIPS,
+            )
         return [
             {
                 "name": self._display(uri),
@@ -376,13 +368,10 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         # scan after it lists every object in the table and is not needed to
         # name the table.
         prefix = table_marker_prefix(spec.include)
-        for resolved in self._bounded_prefixes(
-            prefix, listed_after=True, missing_bucket_skips=True
-        ):
-            failures_before = len(self.failures)
+        for resolved in self._bounded_prefixes(prefix, listed_after=True):
             with self._storage_errors(
                 f"listing {self._display(resolved)}",
-                aborts_ingestion=True,
+                ingestion_note=_INGESTION_SKIPS,
                 missing_bucket_skips=True,
             ):
                 for folder in list_folders_path(resolved, aws_config=self._aws_config):
@@ -392,10 +381,6 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                             0
                         ],
                     }
-            if len(self.failures) > failures_before:
-                # Ingestion's walk re-raises the denial, so it lists no
-                # prefix after this one.
-                return
 
     @probe_method(kind=DatasetContainerSubTypes.FOLDER, row_limit_param="limit")
     def path_spec_folders(self, path_spec: int = 0, limit: int = 200) -> List[str]:
@@ -410,11 +395,9 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             )
             return []
         found = self._take(
-            lambda: self._bounded_prefixes(
-                spec.glob_include, listed_after=False, missing_bucket_skips=False
-            ),
+            lambda: self._bounded_prefixes(spec.glob_include, listed_after=False),
             limit,
             "resolving folders",
-            aborts_ingestion=True,
+            ingestion_note=_INGESTION_SKIPS,
         )
         return [self._display(uri.rstrip("/")) for uri in found]

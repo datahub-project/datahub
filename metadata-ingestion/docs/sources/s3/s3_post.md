@@ -322,7 +322,7 @@ Credentials must come from the default AWS credential chain: environment variabl
 
 Every path spec runs in every account, so the bucket name in each `include` must be a wildcard or a placeholder such as `{table}`. With `emit_folders_only`, each account's role needs `s3:ListAllMyBuckets` and `s3:ListBucket`, but not `s3:GetObject`.
 
-If an account or one of its path specs fails, for example because the role cannot be assumed, the run reports a failure and carries on with the rest. One failure turns off stale-metadata removal for the whole run, so nothing is soft-deleted from any account, and the report sets `stale_removal_skipped_due_to_account_failures`. An account that fails on every run therefore stops stale metadata from being removed for all accounts: fix its role or bucket permissions, or remove it from `aws_accounts`. An account that works but matches nothing is reported as a warning, and no container is created for it.
+If an account or one of its path specs fails, for example because the role cannot be assumed, the run reports a failure and carries on with the rest. If listing one bucket or folder fails, for example because the connection drops, only that bucket or folder is skipped and the account is counted as failed. One failure turns off stale-metadata removal for the whole run, so nothing is soft-deleted from any account, and the report sets `stale_removal_skipped_due_to_account_failures`. An account that fails on every run therefore stops stale metadata from being removed for all accounts: fix its role or bucket permissions, or remove it from `aws_accounts`. An account that works but matches nothing is reported as a warning, and no container is created for it.
 
 Moving accounts that are already ingested by one recipe each into `aws_accounts` keeps their bucket, folder and dataset URNs, provided those recipes did not set `platform_instance`. Recipes that set `platform_instance` to the account produce different URNs, so switching creates new entities, and documentation, tags and terms added in DataHub do not carry over. Those recipes can keep running as they are.
 
@@ -382,10 +382,11 @@ datahub recipe probe run tags --recipe s3.yml --bucket my-bucket --key data/a.cs
   For an `emit_folders_only` path_spec, `datasets` lists nothing: list its folders with
   `path_spec_folders --path-spec N` and judge them with `probe filter --kind Folder`.
 - A listing denied while `datasets` or `path_spec_folders` walks a path_spec (resolving its
-  wildcards, or listing its table folders) is reported as a failure, at any depth: ingestion
-  stops the whole run on it, so later path_specs are not ingested either. The rows listed
-  before the denial are still returned. A missing bucket under a `{table}` path_spec is only a
-  warning, because ingestion warns "Missing bucket" and skips that path_spec.
+  wildcards, listing its table folders, or listing a bucket's objects) is reported as a failure, at any depth, and the walk
+  carries on with the next bucket or folder. Ingestion does the same: it reports the failure,
+  skips that bucket or folder, and carries on with the rest of the path_spec; the failure turns
+  off stale-metadata removal for the run. A missing bucket is only a warning, because ingestion
+  warns "Missing bucket" and skips that bucket.
 - With `use_s3_content_type: true`, file extensions are not checked, the same as in ingestion.
 - `buckets` needs `s3:ListAllMyBuckets`, and so does a path_spec whose bucket is a wildcard. A
   credential scoped to named buckets reports a failure, not an empty list.

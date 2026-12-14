@@ -10,8 +10,11 @@ import logging
 import re
 from typing import Callable, Iterable, List, Optional, Tuple
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
-from datahub.ingestion.source.aws.s3_boto_utils import list_folders_path
+from datahub.ingestion.source.aws.s3_boto_utils import list_buckets, list_folders_path
+from datahub.ingestion.source.aws.s3_util import get_bucket_name
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -29,6 +32,20 @@ def listing_prefix(include: str) -> Tuple[str, str]:
     prefix = get_prefix(include)
     basename_startswith = prefix.split("/")[-1]
     return prefix.removesuffix(basename_startswith), basename_startswith
+
+
+def simple_listing_roots(
+    include: str, aws_config: Optional[AwsConnectionConfig]
+) -> Iterable[Tuple[str, str]]:
+    """(prefix, basename_startswith) pairs a simple path_spec lists objects under.
+    A wildcard bucket gives one pair per bucket, so each bucket's listing can fail
+    on its own."""
+    dirname, basename_startswith = listing_prefix(include)
+    if get_bucket_name(dirname):
+        yield dirname, basename_startswith
+        return
+    for bucket in list_buckets(basename_startswith, aws_config):
+        yield f"{dirname}{bucket}/", ""
 
 
 def table_marker_prefix(include: str) -> str:
@@ -69,11 +86,14 @@ def resolve_templated_folders(
     prefix: str,
     aws_config: Optional[AwsConnectionConfig],
     on_listing: Optional[Callable[[str], None]] = None,
+    on_listing_error: Optional[Callable[[str, Exception], None]] = None,
 ) -> Iterable[str]:
     """Expand the `*`s in prefix into the folders that exist. `on_listing`, if
     given, is called with each folder about to be listed, so a caller can bound
     the walk: a dead end yields nothing but still costs a listing. It may raise
-    to stop the walk."""
+    to stop the walk. `on_listing_error`, if given, is called when listing one
+    folder fails; that folder is skipped and its siblings are still walked.
+    Without it the error propagates."""
     folder_split: List[str] = prefix.split("*", 1)
     # If the len of split is 1 it means we don't have * in the prefix
     if len(folder_split) == 1:
@@ -85,11 +105,19 @@ def resolve_templated_folders(
 
     if on_listing is not None:
         on_listing(dirname)
-    folders = list_folders_path(
-        dirname,
-        startswith=basename_startswith,
-        aws_config=aws_config,
-    )
+    try:
+        folders = list(
+            list_folders_path(
+                dirname,
+                startswith=basename_startswith,
+                aws_config=aws_config,
+            )
+        )
+    except (BotoCoreError, ClientError) as e:
+        if on_listing_error is None:
+            raise
+        on_listing_error(dirname, e)
+        return
     for folder in folders:
         # Ensure proper path joining - folders from list_folders path never include a
         # trailing slash, but we need to handle the case where folder_split[1] might
@@ -99,5 +127,8 @@ def resolve_templated_folders(
             remaining_pattern = remaining_pattern[1:]
 
         yield from resolve_templated_folders(
-            f"{folder.path}/{remaining_pattern}", aws_config, on_listing
+            f"{folder.path}/{remaining_pattern}",
+            aws_config,
+            on_listing,
+            on_listing_error,
         )

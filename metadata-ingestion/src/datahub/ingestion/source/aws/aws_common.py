@@ -21,7 +21,16 @@ import boto3
 import requests
 from boto3.session import Session
 from botocore.config import DEFAULT_TIMEOUT, Config
-from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    CredentialRetrievalError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    SSOTokenLoadError,
+    TokenRetrievalError,
+    UnauthorizedSSOTokenError,
+)
 from botocore.utils import fix_s3_host
 from pydantic import PrivateAttr
 from pydantic.fields import Field
@@ -817,6 +826,54 @@ def aws_error_code(e: Union[ClientError, BotoCoreError]) -> str:
     # BotoCoreError subclasses don't carry a structured code; the class name
     # (e.g. "NoCredentialsError") is the next-best stable identifier.
     return type(e).__name__
+
+
+AWS_AUTH_ERROR_CODES = frozenset(
+    {
+        "SignatureDoesNotMatch",
+        "InvalidAccessKeyId",
+        "InvalidSecurity",
+        "ExpiredToken",
+        "InvalidToken",
+        "TokenRefreshRequired",
+        "InvalidClientTokenId",
+        "ExpiredTokenException",
+    }
+)
+# AwsConnectionConfig resolves credentials -- and assumes aws_role -- inside
+# get_session, which first runs on the first request. STS refusing the role
+# rejects the credential; it does not deny the request.
+AWS_CREDENTIAL_OPERATIONS = frozenset(
+    {
+        "AssumeRole",
+        "AssumeRoleWithWebIdentity",
+        "AssumeRoleWithSAML",
+        "GetCallerIdentity",
+    }
+)
+_CREDENTIAL_LOAD_ERRORS = (
+    NoCredentialsError,
+    PartialCredentialsError,
+    CredentialRetrievalError,
+    TokenRetrievalError,
+    SSOTokenLoadError,
+    UnauthorizedSSOTokenError,
+)
+
+
+def is_aws_credential_error(exc: BaseException) -> bool:
+    """True when the credential itself was missing or rejected, so every request
+    made with it fails the same way, as opposed to one request being denied."""
+    if isinstance(exc, _CREDENTIAL_LOAD_ERRORS):
+        return True
+    if not isinstance(exc, ClientError):
+        return False
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return (
+        exc.operation_name in AWS_CREDENTIAL_OPERATIONS
+        or aws_error_code(exc) in AWS_AUTH_ERROR_CODES
+        or status == 401
+    )
 
 
 def aws_probe_error_code(exc: BaseException) -> Optional[str]:

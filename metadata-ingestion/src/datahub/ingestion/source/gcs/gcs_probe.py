@@ -49,7 +49,7 @@ class GCSMetadataProbe(S3CompatibleMetadataProbe):
         self,
         context: str,
         *,
-        aborts_ingestion: bool = False,
+        ingestion_note: str = "",
         missing_bucket_skips: bool = False,
     ) -> Iterator[None]:
         """The base's split, plus the OAuth token refresh (WIF / ADC), which
@@ -68,7 +68,7 @@ class GCSMetadataProbe(S3CompatibleMetadataProbe):
                 )
             with super()._storage_errors(
                 context,
-                aborts_ingestion=aborts_ingestion,
+                ingestion_note=ingestion_note,
                 missing_bucket_skips=missing_bucket_skips,
             ):
                 yield

@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from boto3.session import Session
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 from pydantic import ValidationError
 
 from datahub.emitter.mce_builder import make_dataset_urn
@@ -17,6 +17,7 @@ from datahub.ingestion.source.aws.aws_common import (
     AwsConnectionConfig,
     AwsEnvironment,
 )
+from datahub.ingestion.source.aws.s3_boto_utils import list_folders_path
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.s3.config import DataLakeSourceConfig
 from datahub.ingestion.source.s3.s3_probe import s3_probe_refusal
@@ -301,6 +302,37 @@ def test_failing_path_spec_does_not_skip_the_accounts_other_specs(s3: Session) -
     assert [f.title for f in source.report.failures] == [
         "Unexpected error while ingesting an AWS account"
     ]
+
+
+def test_listing_error_in_one_bucket_skips_only_that_bucket(s3: Session) -> None:
+    _seed_account(s3, ROLE_A, "bucket-a1", ["raw/file.csv"])
+    _seed_account(s3, ROLE_A, "bucket-a2", ["curated/file.csv"])
+    source = S3Source.create(
+        _config(aws_accounts=[{"aws_role": ROLE_A}]),
+        PipelineContext(run_id="multi-account"),
+    )
+
+    def drop_bucket_a1(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
+        if path.startswith("s3://bucket-a1/"):
+            raise ConnectionClosedError(endpoint_url="https://bucket-a1")
+        return list_folders_path(path, *args, **kwargs)
+
+    with patch(
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        side_effect=drop_bucket_a1,
+    ):
+        containers = _containers_by_name(
+            _final_aspects(source.get_workunits_internal())
+        )
+
+    # The bucket itself is listed from ListBuckets; only its folders are missing.
+    assert set(containers) == {ACCOUNT_A, "bucket-a1", "bucket-a2", "curated"}
+    # The account was only partly read, so it counts as failed.
+    assert source.report.aws_accounts_failed == [ACCOUNT_A]
+    assert source.report.aws_accounts_ingested == 0
+    [failure] = source.report.failures
+    assert failure.title == "Failed to list S3 path"
+    assert failure.context[0].startswith(f"account={ACCOUNT_A}, path=s3://bucket-a1/ ")
 
 
 def test_account_that_matches_nothing_is_warned_about(s3: Session) -> None:
