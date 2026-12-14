@@ -76,6 +76,13 @@ public class DatahubOpenlineageProperties {
   private boolean enhancedMergeIntoExtraction = false;
 
   /**
+   * Caps the number of events accepted by {@code /lineage/batch}. Every event in a request is
+   * parsed, converted and submitted for ingestion before the request returns, so the cap limits how
+   * much heap and time a single request can take.
+   */
+  private int maxBatchSize = 1000;
+
+  /**
    * Binding-friendly mirror of {@code io.datahubproject.openlineage.dataset.PathSpec}, which uses
    * final fields and {@code Optional} and so cannot be bound by {@code @ConfigurationProperties}
    * directly. Translated in {@link OpenLineageServletConfig}.
