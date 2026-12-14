@@ -1885,7 +1885,8 @@ type Dataset implements EntityWithRelationships & Entity & BrowsableEntity {
 
   """
   Documentation of the dataset from each source that wrote one, with its attribution. Shown when
-  the dataset has no description of its own.
+  the dataset has no description of its own. A description a user cleared on purpose (an empty
+  edited description) still counts as one, so ingested entries stay hidden.
   """
   documentation: Documentation @aspectMapping(aspects: ["documentation"])
 
