@@ -26,9 +26,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.mockito.ArgumentCaptor;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.admin.indices.settings.put.UpdateSettingsRequest;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.indices.GetIndexRequest;
+import org.opensearch.core.rest.RestStatus;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -225,6 +227,69 @@ public class LoadIndicesIndexManagerTest {
             "datahub_graph_service_v1",
             "datahub_system_metadata_service_v1",
             "datahub_*index_v2_semantic"));
+  }
+
+  @Test
+  public void testAMissingGlobalIndexDoesNotStopDiscoveryOfTheOthers() throws IOException {
+    // The graph index is not created yet (first LoadIndices against a fresh cluster): the system
+    // metadata index is still managed.
+    stubGetIndex(null);
+    ReindexConfig systemMetadataConfig = stubReindexState("datahub_system_metadata_service_v1");
+
+    List<ReindexConfig> configs = indexManager.discoverDataHubIndexConfigs(mockOpContext);
+
+    assertEquals(configs, List.of(systemMetadataConfig));
+  }
+
+  @Test
+  public void testAGlobalIndexWhoseConfigCannotBeBuiltIsLeftUnmanaged() throws IOException {
+    // Its settings are not touched, so there is nothing to restore; the other global index is.
+    stubGetIndex(new String[] {"datahub_graph_service_v1"});
+    when(mockIndexBuilder.buildReindexState(
+            any(OperationContext.class), eq("datahub_graph_service_v1"), any(), any()))
+        .thenThrow(new IOException("mapping read failed"));
+    ReindexConfig systemMetadataConfig = stubReindexState("datahub_system_metadata_service_v1");
+
+    List<ReindexConfig> configs = indexManager.discoverDataHubIndexConfigs(mockOpContext);
+
+    assertEquals(configs, List.of(systemMetadataConfig));
+  }
+
+  /**
+   * Entity and semantic patterns match nothing and the system metadata index exists. The graph
+   * lookup returns {@code graphIndices}; null means the graph index does not exist.
+   */
+  private void stubGetIndex(String[] graphIndices) throws IOException {
+    when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
+        .thenReturn(List.of("datahub_*index_v2"));
+    when(mockSearchClient.getIndex(
+            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
+        .thenAnswer(
+            invocation -> {
+              String requested = ((GetIndexRequest) invocation.getArgument(1)).indices()[0];
+              if (requested.equals("datahub_graph_service_v1") && graphIndices == null) {
+                throw new OpenSearchStatusException(
+                    "index_not_found_exception", RestStatus.NOT_FOUND);
+              }
+              String[] indices =
+                  switch (requested) {
+                    case "datahub_graph_service_v1" -> graphIndices;
+                    case "datahub_system_metadata_service_v1" -> new String[] {requested};
+                    default -> new String[0];
+                  };
+              GetIndexResponse response = mock(GetIndexResponse.class);
+              when(response.getIndices()).thenReturn(indices);
+              return response;
+            });
+  }
+
+  private ReindexConfig stubReindexState(String indexName) throws IOException {
+    ReindexConfig config = mock(ReindexConfig.class);
+    when(config.name()).thenReturn(indexName);
+    when(mockIndexBuilder.buildReindexState(
+            any(OperationContext.class), eq(indexName), any(), any()))
+        .thenReturn(config);
+    return config;
   }
 
   @Test

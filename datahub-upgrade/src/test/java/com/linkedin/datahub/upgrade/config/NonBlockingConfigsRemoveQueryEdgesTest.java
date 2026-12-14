@@ -33,7 +33,18 @@ public class NonBlockingConfigsRemoveQueryEdgesTest {
     assertTrue(upgrade.steps().isEmpty());
   }
 
+  @Test
+  public void testTheConfigFlagDisablesItWhateverBacksTheGraph() {
+    assertTrue(removeQueryEdges(mock(ElasticSearchGraphService.class), false).steps().isEmpty());
+    assertTrue(removeQueryEdges(mock(GraphService.class), false).steps().isEmpty());
+  }
+
   private static NonBlockingSystemUpgrade removeQueryEdges(GraphService graphService) {
+    return removeQueryEdges(graphService, true);
+  }
+
+  private static NonBlockingSystemUpgrade removeQueryEdges(
+      GraphService graphService, boolean enabled) {
     ConfigurationProvider configurationProvider = mock(ConfigurationProvider.class);
     ElasticSearchConfiguration elasticSearch = new ElasticSearchConfiguration();
     elasticSearch.setBulkDelete(BulkDeleteConfiguration.builder().build());
@@ -46,7 +57,7 @@ public class NonBlockingConfigsRemoveQueryEdgesTest {
             mock(EntityService.class),
             mock(ESWriteDAO.class),
             graphService,
-            true,
+            enabled,
             1);
   }
 }
