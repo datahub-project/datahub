@@ -2,18 +2,22 @@ import collections
 import dataclasses
 import json
 import logging
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 from email.utils import parseaddr
 from typing import Any, Dict, Iterable, List, Optional
 
 from dateutil import parser
+from pydantic import PositiveInt, field_validator, model_validator
 from pydantic.fields import Field
 from pydantic.main import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 import datahub.emitter.mce_builder as builder
+from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.time_window_config import get_time_bucket
+from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SourceCapability,
     SupportStatus,
@@ -23,19 +27,27 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.source import Source, SourceReport
+from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sql.trino import TrinoConfig
 from datahub.ingestion.source.usage.usage_common import (
     BaseUsageConfig,
     GenericAggregatedDataset,
 )
+from datahub.metadata.urns import CorpUserUrn
+from datahub.sql_parsing.sql_parsing_aggregator import (
+    ObservedQuery,
+    SqlAggregatorReport,
+    SqlParsingAggregator,
+)
 
 logger = logging.getLogger(__name__)
 
 trino_datetime_format = "%Y-%m-%d %H:%M:%S.%f %Z"
 
-# Qeurying Starburst completed queries table
-# https://docs.starburst.io/latest/security/event-logger.html#completed-queries
+# Querying the Starburst Enterprise completed_queries table, written by the backend
+# service (formerly the query logger).
+# https://docs.starburst.io/latest/admin/backend-service.html
 trino_usage_sql_comment = """
 SELECT DISTINCT usr,
         query,
@@ -53,6 +65,54 @@ AND end_time < timestamp '{end_time}'
 AND query_state  = 'FINISHED'
 ORDER BY end_time desc
 """.strip()
+
+# Every statement of the query history window, fed to the SqlParsingAggregator for
+# Query entities, query-derived lineage and query usage. catalog and schema are the
+# session defaults that unqualified table names resolve against.
+# Security: catalog/schema are validated identifiers (STARBURST_IDENTIFIER_PATTERN),
+# query types are checked against STARBURST_QUERY_TYPES, times are rendered by
+# strftime and the limit is a validated positive int, so nothing user-supplied reaches
+# the SQL unchecked.
+STARBURST_QUERY_HISTORY_SQL = """
+SELECT query_id,
+        query,
+        usr,
+        "catalog",
+        "schema",
+        query_type,
+        create_time,
+        end_time
+FROM "{query_log_catalog}"."{query_log_schema}".completed_queries
+WHERE query_state = 'FINISHED'
+AND query_type IN ({query_types})
+AND create_time >= timestamp '{start_time}'
+AND end_time < timestamp '{end_time}'
+ORDER BY create_time DESC
+""".strip()
+
+# Values of completed_queries.query_type: the queryType values of resource group
+# selectors. https://docs.starburst.io/latest/admin/resource-groups.html
+STARBURST_QUERY_TYPES = frozenset(
+    {
+        "SELECT",
+        "EXPLAIN",
+        "DESCRIBE",
+        "INSERT",
+        "UPDATE",
+        "MERGE",
+        "DELETE",
+        "ANALYZE",
+        "DATA_DEFINITION",
+        "ALTER_TABLE_EXECUTE",
+    }
+)
+# INSERT also covers CREATE TABLE AS SELECT and REFRESH MATERIALIZED VIEW.
+DEFAULT_QUERY_HISTORY_QUERY_TYPES = ["SELECT", "INSERT", "MERGE", "UPDATE", "DELETE"]
+
+# Catalog and schema names are interpolated into the SQL as quoted identifiers, which
+# cannot be bound as query parameters; restricting them to these characters is what
+# prevents SQL injection through those config values.
+STARBURST_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
 
 TrinoTableRef = str
 AggregatedDataset = GenericAggregatedDataset[TrinoTableRef]
@@ -100,6 +160,87 @@ class TrinoUsageConfig(TrinoConfig, BaseUsageConfig, EnvBasedSourceBaseConfig):
     options: dict = Field(default={}, description="")
     database: str = Field(description="The name of the catalog from getting the usage")
 
+    include_query_history: bool = Field(
+        default=False,
+        description="Read the query history from the Starburst Enterprise "
+        "completed_queries table and emit Query entities, query usage statistics and, "
+        "with include_query_lineage, lineage from INSERT, CREATE TABLE AS and MERGE "
+        "statements. Dataset usage statistics keep coming from the existing usage "
+        "extraction, so enabling this does not double-count usage.",
+    )
+    query_log_catalog: Optional[str] = Field(
+        default=None,
+        description="The catalog that exposes the Starburst backend service database "
+        "holding the completed_queries table. Defaults to audit_catalog.",
+    )
+    query_log_schema: Optional[str] = Field(
+        default=None,
+        description="The schema of the completed_queries table in query_log_catalog. "
+        "Defaults to audit_schema.",
+    )
+    query_history_query_types: List[str] = Field(
+        default=DEFAULT_QUERY_HISTORY_QUERY_TYPES,
+        description="The completed_queries.query_type values to read when "
+        "include_query_history is enabled. INSERT also covers CREATE TABLE AS SELECT. "
+        f"Allowed values: {', '.join(sorted(STARBURST_QUERY_TYPES))}.",
+    )
+    query_history_catalog_pattern: Optional[AllowDenyPattern] = Field(
+        default=None,
+        description="Regex patterns for the catalogs whose tables the query history "
+        "covers. A query is kept when it reads or writes at least one table of an "
+        "allowed catalog. When unset, only the catalog set in database is allowed.",
+    )
+    include_query_lineage: bool = Field(
+        default=True,
+        description="When include_query_history is enabled, emit table and column "
+        "lineage parsed from INSERT, CREATE TABLE AS and MERGE statements.",
+    )
+    include_operations: bool = Field(
+        default=False,
+        description="When include_query_history is enabled, emit operation aspects "
+        "for the tables that statements write to.",
+    )
+    max_query_history_rows: Optional[PositiveInt] = Field(
+        default=None,
+        description="The maximum number of completed_queries rows to read, newest "
+        "first. When unset, every row in the time window is read.",
+    )
+
+    @field_validator("query_history_query_types", mode="after")
+    @classmethod
+    def validate_query_history_query_types(cls, v: List[str]) -> List[str]:
+        query_types = [query_type.strip().upper() for query_type in v]
+        if not query_types:
+            raise ValueError("query_history_query_types must not be empty")
+        unknown = sorted(set(query_types) - STARBURST_QUERY_TYPES)
+        if unknown:
+            raise ValueError(
+                f"Unknown query_history_query_types {unknown}; allowed values are "
+                f"{sorted(STARBURST_QUERY_TYPES)}"
+            )
+        return query_types
+
+    @model_validator(mode="after")
+    def validate_query_log_location(self) -> "TrinoUsageConfig":
+        # Only checked when the feature is on, so existing recipes are untouched.
+        if self.include_query_history:
+            for field_name, value in (
+                ("query_log_catalog", self.get_query_log_catalog()),
+                ("query_log_schema", self.get_query_log_schema()),
+            ):
+                if not STARBURST_IDENTIFIER_PATTERN.match(value):
+                    raise ValueError(
+                        f"{field_name} {value!r} must contain only letters, digits, "
+                        "underscores and hyphens"
+                    )
+        return self
+
+    def get_query_log_catalog(self) -> str:
+        return self.query_log_catalog or self.audit_catalog
+
+    def get_query_log_schema(self) -> str:
+        return self.query_log_schema or self.audit_schema
+
     @classmethod
     def probe_provider_class(cls) -> Optional[type]:
         # A usage-only source: it ingests query history, which the inherited
@@ -115,6 +256,10 @@ class TrinoUsageConfig(TrinoConfig, BaseUsageConfig, EnvBasedSourceBaseConfig):
 @dataclasses.dataclass
 class TrinoUsageReport(SourceReport):
     num_joined_access_events_skipped: int = 0
+    num_query_history_rows: int = 0
+    num_query_history_rows_skipped_no_query: int = 0
+    num_query_history_rows_skipped_user_filter: int = 0
+    sql_aggregator: Optional[SqlAggregatorReport] = None
 
 
 @platform_name("Trino", id="trino")
@@ -122,21 +267,55 @@ class TrinoUsageReport(SourceReport):
 @support_status(SupportStatus.GA)
 @capability(SourceCapability.USAGE_STATS, "Enabled by default to get usage stats")
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
-@dataclasses.dataclass
+@capability(
+    SourceCapability.LINEAGE_COARSE,
+    "Optionally enabled via `include_query_history` (from INSERT, CREATE TABLE AS and MERGE statements)",
+)
+@capability(
+    SourceCapability.LINEAGE_FINE,
+    "Optionally enabled via `include_query_history`",
+)
 class TrinoUsageSource(Source):
     """
-    Source that extracts usage statistics from Starburst Trino via Event Logger audit logs.
+    Source that extracts usage statistics, and optionally query history, from the
+    Starburst Enterprise backend service (formerly query logger) tables.
 
     Implementation notes:
-    - Queries completed_queries table from Starburst Event Logger
-    - Uses SQLAlchemy to connect to audit PostgreSQL database
+    - Queries the completed_queries table through a catalog over the backend database
     - Parses accessed_metadata JSON to extract table and column access
     - Aggregates usage by time bucket using BaseUsageConfig
-    - Only processes SELECT queries with FINISHED state
+    - Only processes SELECT queries with FINISHED state for dataset usage
+    - With include_query_history, feeds FINISHED statements of the configured query
+      types into a SqlParsingAggregator for Query entities, query usage and lineage
     """
 
     config: TrinoUsageConfig
-    report: TrinoUsageReport = dataclasses.field(default_factory=TrinoUsageReport)
+    report: TrinoUsageReport
+
+    def __init__(self, ctx: PipelineContext, config: TrinoUsageConfig) -> None:
+        super().__init__(ctx)
+        self.config = config
+        self.report = TrinoUsageReport()
+        self.aggregator: Optional[SqlParsingAggregator] = None
+        if self.config.include_query_history:
+            self.aggregator = SqlParsingAggregator(
+                platform="trino",
+                platform_instance=self.config.platform_instance,
+                env=self.config.env,
+                graph=ctx.graph,
+                eager_graph_load=False,
+                generate_lineage=self.config.include_query_lineage,
+                generate_queries=True,
+                # Dataset usage statistics come from accessed_metadata in the
+                # existing usage path; generating them here would double-count.
+                generate_usage_statistics=False,
+                generate_query_usage_statistics=True,
+                generate_operations=self.config.include_operations,
+                usage_config=self.config,
+                is_allowed_table=self._is_allowed_query_history_table,
+                format_queries=self.config.format_sql_queries,
+            )
+            self.report.sql_aggregator = self.aggregator.report
 
     @classmethod
     def create(cls, config_dict, ctx):
@@ -144,6 +323,11 @@ class TrinoUsageSource(Source):
         return cls(ctx, config)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+        yield from self._get_usage_workunits()
+        if self.aggregator is not None:
+            yield from self._get_query_history_workunits(self.aggregator)
+
+    def _get_usage_workunits(self) -> Iterable[MetadataWorkUnit]:
         access_events = self._get_trino_history()
         # If the query results is empty, we don't want to proceed
         if not access_events:
@@ -155,6 +339,111 @@ class TrinoUsageSource(Source):
         for time_bucket in aggregated_info.values():
             for aggregate in time_bucket.values():
                 yield self._make_usage_stat(aggregate)
+
+    def _get_query_history_workunits(
+        self, aggregator: SqlParsingAggregator
+    ) -> Iterable[MetadataWorkUnit]:
+        self.report.new_stage("Query history extraction")
+        for observed_query in self._get_observed_queries():
+            aggregator.add(observed_query)
+        yield from auto_workunit(aggregator.gen_metadata())
+
+    def _is_allowed_query_history_table(self, name: str) -> bool:
+        # name is the dataset URN name without the platform instance:
+        # catalog.schema.table, lowercased as the trino source does.
+        catalog = name.split(".", 1)[0]
+        if self.config.query_history_catalog_pattern is not None:
+            return self.config.query_history_catalog_pattern.allowed(catalog)
+        return catalog.lower() == self.config.database.lower()
+
+    def _make_query_history_query(self) -> str:
+        sql = STARBURST_QUERY_HISTORY_SQL.format(
+            query_log_catalog=self.config.get_query_log_catalog(),
+            query_log_schema=self.config.get_query_log_schema(),
+            query_types=", ".join(
+                f"'{query_type}'"
+                for query_type in self.config.query_history_query_types
+            ),
+            start_time=self.config.start_time.strftime(trino_datetime_format),
+            end_time=self.config.end_time.strftime(trino_datetime_format),
+        )
+        if self.config.max_query_history_rows is not None:
+            sql += f"\nLIMIT {int(self.config.max_query_history_rows)}"
+        return sql
+
+    def _get_query_history_rows(self) -> List[Dict[str, Any]]:
+        engine = self._make_sql_engine()
+        try:
+            with engine.connect() as conn:
+                results = conn.execute(
+                    text(self._make_query_history_query())
+                ).fetchall()
+        finally:
+            engine.dispose()
+        return [dict(row._mapping) for row in results]
+
+    def _get_observed_queries(self) -> Iterable[ObservedQuery]:
+        rows = self._get_query_history_rows()
+        self.report.num_query_history_rows = len(rows)
+        if (
+            self.config.max_query_history_rows is not None
+            and len(rows) >= self.config.max_query_history_rows
+        ):
+            self.report.warning(
+                title="Query history truncated",
+                message="The number of completed_queries rows in the time window "
+                "reached max_query_history_rows; only the newest rows were read.",
+                context=f"max_query_history_rows={self.config.max_query_history_rows}",
+            )
+
+        for row in rows:
+            query = row.get("query")
+            if isinstance(query, str):
+                query = query.strip()
+            if not query:
+                self.report.num_query_history_rows_skipped_no_query += 1
+                continue
+
+            usr = row.get("usr")
+            user_email = self._make_user_email(
+                usr.strip() if isinstance(usr, str) else None
+            )
+            if not self.config.user_email_pattern.allowed(user_email):
+                self.report.num_query_history_rows_skipped_user_filter += 1
+                continue
+
+            query_id = row.get("query_id")
+            yield ObservedQuery(
+                query=query,
+                timestamp=self._to_utc(row.get("create_time")),
+                user=CorpUserUrn(user_email),
+                default_db=self._strip_or_none(row.get("catalog")),
+                default_schema=self._strip_or_none(row.get("schema")),
+                source_query_id=str(query_id) if query_id else None,
+            )
+
+    @staticmethod
+    def _strip_or_none(value: Any) -> Optional[str]:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    def _to_utc(self, value: Any) -> Optional[datetime]:
+        timestamp = self._convert_str_to_datetime(value)
+        if timestamp is None:
+            return None
+        # A naive value from the backend database is a UTC instant; tag it rather
+        # than astimezone(), which would read it as the host's local time.
+        if timestamp.tzinfo is None:
+            return timestamp.replace(tzinfo=timezone.utc)
+        return timestamp.astimezone(timezone.utc)
+
+    def _make_user_email(self, usr: Optional[str]) -> str:
+        # add @<email_domain> to usernames that are not emails:
+        # current limitation in user stats UI, we need to provide email to show users
+        if usr and "@" in parseaddr(usr)[1]:
+            return usr
+        return f"{usr if usr else 'unknown'}@{self.config.email_domain}"
 
     def _make_usage_query(self) -> str:
         return trino_usage_sql_comment.format(
@@ -282,15 +571,8 @@ class TrinoUsageSource(Source):
                     ),
                 )
 
-                # add @unknown.com to username
-                # current limitation in user stats UI, we need to provide email to show users
-                if event.usr and "@" in parseaddr(event.usr)[1]:
-                    username = event.usr
-                else:
-                    username = f"{event.usr if event.usr else 'unknown'}@{self.config.email_domain}"
-
                 agg_bucket.add_read_entry(
-                    username,
+                    self._make_user_email(event.usr),
                     event.query,
                     metadata.columns,
                     user_email_pattern=self.config.user_email_pattern,
@@ -314,3 +596,8 @@ class TrinoUsageSource(Source):
 
     def get_report(self) -> SourceReport:
         return self.report
+
+    def close(self) -> None:
+        if self.aggregator is not None:
+            self.aggregator.close()
+        super().close()
