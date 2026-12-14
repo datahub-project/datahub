@@ -1,5 +1,6 @@
+import importlib
 from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
@@ -20,7 +21,7 @@ from google.api_core.exceptions import (
     Unknown,
 )
 from google.auth.exceptions import TransportError
-from google.cloud import aiplatform
+from google.cloud import aiplatform, aiplatform_v1
 from google.cloud.aiplatform import initializer as vertex_initializer
 from google.cloud.aiplatform.metadata import constants as metadata_constants
 from google.cloud.aiplatform.metadata.execution import Execution as SdkExecution
@@ -60,10 +61,10 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
 )
 from datahub.ingestion.source.vertexai.vertexai_scope import ErrorKind, Scope
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    DEFAULT_VERTEX_RETRY,
     QuotaKey,
     QuotaRetryBudget,
     RateLimiterLike,
+    VertexCaller,
     call_vertex,
     rate_limited_gapic_list,
     rate_limited_paged_call,
@@ -75,10 +76,19 @@ from datahub.metadata.schema_classes import (
     MLModelGroupPropertiesClass,
     RunResultTypeClass,
 )
+from tests.integration.vertexai.mock_vertexai import OnePagePager, vertex_caller
 
 PROJECT = "test-project-id"
 REGION = "us-central1"
 KEY = QuotaKey(ResourceReads.PIPELINES, PROJECT, REGION)
+
+
+def _caller(
+    limiter: Optional[RateLimiterLike] = None, budget: Optional[QuotaRetryBudget] = None
+) -> VertexCaller:
+    return vertex_caller(limiter, budget, key=KEY)
+
+
 _EXT = "datahub.ingestion.source.vertexai"
 EXECUTION_NAME = (
     f"projects/{PROJECT}/locations/{REGION}/metadataStores/default/executions/1"
@@ -135,9 +145,8 @@ def test_list_request_value_error_is_raised_without_a_second_request() -> None:
     with pytest.raises(ValueError):
         rate_limited_gapic_list(
             _sdk_class("list_custom_jobs", recorder),
-            nullcontext(),
-            quota=KEY,
-            budget=QuotaRetryBudget(),
+            _caller(),
+            kind=KEY.kind,
             order_by="update_time desc",
         )
     assert recorder.attempts == 1
@@ -150,28 +159,21 @@ def test_class_without_list_method_is_not_listed_unfiltered() -> None:
         list = list_spy
 
     with pytest.raises(AttributeError):
-        rate_limited_gapic_list(
-            NoListMethod, nullcontext(), quota=KEY, budget=QuotaRetryBudget()
-        )
+        rate_limited_gapic_list(NoListMethod, _caller(), kind=KEY.kind)
     assert list_spy.call_count == 0
 
 
 def test_429_waits_a_quota_minute_then_retries_once(waits: List[float]) -> None:
     fn = FlakyCall(fail_times=1, error=ResourceExhausted("429"))
     limiter = CountingLimiter()
-    assert (
-        call_vertex(fn, limiter, quota=KEY, budget=QuotaRetryBudget(), name="n")
-        == fn.result
-    )
+    assert call_vertex(fn, _caller(limiter), kind=KEY.kind, name="n") == fn.result
     assert waits == [60.0] and limiter.enters == 2
 
 
 def test_429_on_the_retry_is_raised(waits: List[float]) -> None:
     fn = FlakyCall(fail_times=2, error=ResourceExhausted("429"))
     with pytest.raises(ResourceExhausted):
-        call_vertex(
-            fn, CountingLimiter(), quota=KEY, budget=QuotaRetryBudget(), name="n"
-        )
+        call_vertex(fn, _caller(CountingLimiter()), kind=KEY.kind, name="n")
     assert waits == [60.0] and fn.calls == 2
 
 
@@ -182,10 +184,7 @@ def test_5xx_or_deadline_after_the_quota_wait_is_still_retried(
     recorder = Recorder([ResourceExhausted("429"), error, None])
     recorder.reply = "reply"
     limiter = CountingLimiter()
-    assert (
-        call_vertex(recorder, limiter, quota=KEY, budget=QuotaRetryBudget(), name="n")
-        == "reply"
-    )
+    assert call_vertex(recorder, _caller(limiter), kind=KEY.kind, name="n") == "reply"
     assert waits == [60.0]
     assert recorder.attempts == limiter.enters == 3
 
@@ -198,9 +197,8 @@ def test_second_429_for_same_kind_and_pair_is_raised_without_wait(
     with pytest.raises(ResourceExhausted):
         call_vertex(
             FlakyCall(fail_times=1, error=ResourceExhausted("429")),
-            CountingLimiter(),
-            quota=KEY,
-            budget=budget,
+            _caller(CountingLimiter(), budget=budget),
+            kind=KEY.kind,
             name="n",
         )
     assert waits == []
@@ -214,46 +212,63 @@ def test_429_budget_is_per_kind_and_pair() -> None:
     assert budget.check_and_add(KEY._replace(project_id="other-project"))
 
 
-def test_default_retry_covers_5xx_and_deadline_not_429() -> None:
-    retry = DEFAULT_VERTEX_RETRY
-    for exc in (
-        InternalServerError("x"),
-        BadGateway("x"),
-        ServiceUnavailable("x"),
-        GatewayTimeout("x"),
-        DeadlineExceeded("x"),
-        Unknown("x"),
-    ):
-        assert retry._predicate(exc)
-    assert not retry._predicate(ResourceExhausted("429"))
-    assert retry._timeout == 120.0
+_RETRIED_ERRORS: List[Exception] = [
+    InternalServerError("x"),
+    BadGateway("x"),
+    ServiceUnavailable("x"),
+    GatewayTimeout("x"),
+    DeadlineExceeded("x"),
+    Unknown("x"),
+    requests.exceptions.ConnectionError("reset"),
+    requests.exceptions.ChunkedEncodingError("cut"),
+    TransportError("token refresh failed"),
+]
 
 
-def test_default_retry_covers_dropped_connections_and_token_refresh_errors() -> None:
-    # None of these is a GoogleAPICallError; the retry before this change covered them.
-    for exc in (
-        requests.exceptions.ConnectionError("reset"),
-        requests.exceptions.ChunkedEncodingError("cut"),
-        TransportError("token refresh failed"),
-    ):
-        assert DEFAULT_VERTEX_RETRY._predicate(exc)
+def _counting_caller(retries: List[int]) -> VertexCaller:
+    return vertex_caller(
+        CountingLimiter(), key=KEY, on_retry=lambda _key, count: retries.append(count)
+    )
+
+
+@pytest.mark.parametrize("error", _RETRIED_ERRORS, ids=lambda e: type(e).__name__)
+def test_a_temporary_error_is_retried_and_counted(
+    error: Exception, waits: List[float]
+) -> None:
+    fn = FlakyCall(fail_times=1, error=error)
+    retries: List[int] = []
+    result = call_vertex(fn, _counting_caller(retries), kind=KEY.kind, name="n")
+    assert result is fn.result and fn.calls == 2
+    assert retries == [1] and waits == []
+
+
+def test_a_429_gets_the_quota_wait_not_a_counted_retry(waits: List[float]) -> None:
+    fn = FlakyCall(fail_times=1, error=ResourceExhausted("429"))
+    retries: List[int] = []
+    result = call_vertex(fn, _counting_caller(retries), kind=KEY.kind, name="n")
+    assert result is fn.result
+    assert waits == [60.0] and retries == []
+
+
+@pytest.mark.usefixtures("retries_run_out")
+def test_retries_that_run_out_end_in_retry_error_and_count_only_the_retries() -> None:
+    recorder = Recorder([], always=ServiceUnavailable("x"))
+    retries: List[int] = []
+    with pytest.raises(RetryError):
+        call_vertex(recorder, _counting_caller(retries), kind=KEY.kind, name="n")
+    # The first attempt is not a retry, and the last error ends the retries.
+    assert recorder.attempts > 1 and retries == [recorder.attempts - 1]
 
 
 def test_http_429_gets_the_quota_minute_retry_too(waits: List[float]) -> None:
     fn = FlakyCall(fail_times=1, error=TooManyRequests("429"))
-    assert (
-        call_vertex(fn, CountingLimiter(), quota=KEY, budget=QuotaRetryBudget())
-        == fn.result
-    )
+    assert call_vertex(fn, _caller(CountingLimiter()), kind=KEY.kind) == fn.result
     assert waits == [60.0]
 
 
 def test_429_retry_applies_with_rate_limit_off(waits: List[float]) -> None:
     fn = FlakyCall(fail_times=1, error=ResourceExhausted("429"))
-    assert (
-        call_vertex(fn, nullcontext(), quota=KEY, budget=QuotaRetryBudget(), name="n")
-        == fn.result
-    )
+    assert call_vertex(fn, _caller(), kind=KEY.kind, name="n") == fn.result
     assert waits == [60.0]
 
 
@@ -278,9 +293,8 @@ def test_later_pages_take_a_token_per_attempt_with_deadline_and_429_budget(
     paged = rate_limited_paged_call(
         MagicMock(return_value=pager),
         "req",
-        limiter,
-        quota=KEY,
-        budget=QuotaRetryBudget(),
+        _caller(limiter),
+        kind=KEY.kind,
     )
     assert limiter.enters == 1
     result = paged._method(  # type: ignore[attr-defined]
@@ -304,13 +318,59 @@ def test_later_page_429_is_raised_once_budget_is_spent(waits: List[float]) -> No
     paged = rate_limited_paged_call(
         MagicMock(return_value=pager),
         "req",
-        nullcontext(),
-        quota=KEY,
-        budget=budget,
+        _caller(nullcontext(), budget=budget),
+        kind=KEY.kind,
     )
     with pytest.raises(ResourceExhausted):
         paged._method("next-page-request")  # type: ignore[attr-defined]
     assert waits == []
+
+
+_LISTED_PAGERS = [
+    ("metadata_service", "ListContexts"),
+    ("metadata_service", "ListExecutions"),
+    ("model_service", "ListModels"),
+    ("model_service", "ListModelEvaluations"),
+    ("model_service", "ListModelVersions"),
+    ("endpoint_service", "ListEndpoints"),
+    ("pipeline_service", "ListPipelineJobs"),
+    ("pipeline_service", "ListTrainingPipelines"),
+    ("job_service", "ListCustomJobs"),
+    ("dataset_service", "ListDatasets"),
+]
+
+
+@pytest.mark.parametrize("service, name", _LISTED_PAGERS, ids=lambda v: str(v))
+def test_every_listed_pager_fetches_later_pages_through_the_limiter(
+    service: str, name: str
+) -> None:
+    pager_class = getattr(
+        importlib.import_module(
+            f"google.cloud.aiplatform_v1.services.{service}.pagers"
+        ),
+        f"{name}Pager",
+    )
+    request_class = getattr(aiplatform_v1.types, f"{name}Request")
+    response_class = getattr(aiplatform_v1.types, f"{name}Response")
+    second_page = MagicMock(return_value=response_class())
+
+    def first_page(**_: Any) -> Any:
+        return pager_class(
+            second_page, request_class(), response_class(next_page_token="2")
+        )
+
+    limiter = CountingLimiter()
+    list(rate_limited_paged_call(first_page, "req", _caller(limiter), kind=KEY.kind))
+    assert limiter.enters == 2
+    assert second_page.call_args.kwargs["timeout"] == constants.VERTEX_CALL_TIMEOUT_SECS
+
+    def renamed(**kwargs: Any) -> Any:
+        pager = first_page(**kwargs)
+        del pager._method
+        return pager
+
+    with pytest.raises(RuntimeError):
+        rate_limited_paged_call(renamed, "req", _caller(), kind=KEY.kind)
 
 
 class Recorder:
@@ -324,7 +384,7 @@ class Recorder:
     ) -> None:
         self.errors = list(errors)
         self.always = always
-        self.reply: Any = []
+        self.reply: Any = OnePagePager()
         self.by_name: Optional[Dict[str, Any]] = None
         self.constructed: List[Dict[str, Any]] = []
         self.timeouts: List[Optional[float]] = []
@@ -383,14 +443,14 @@ def _source(limiter: CountingLimiter, **config: object) -> VertexAISource:
             }
         ),
     )
+    source._caller = replace(source._caller, rate_limiter=limiter)
     for extractor in (
         source.pipeline_extractor,
         source.training_extractor,
         source.model_extractor,
         source.experiment_extractor,
     ):
-        extractor.rate_limiter = limiter
-    source._rate_limiter = limiter
+        extractor._caller = source._caller
     source._current_project_id = PROJECT
     source._current_region = REGION
     return source
@@ -586,9 +646,7 @@ def _install_list_contexts(
     return lambda: _escaped(source.experiment_extractor._list_experiments_rate_limited)
 
 
-def _metadata_helper(
-    source: VertexAISource, client: MagicMock, limiter: RateLimiterLike
-) -> MLMetadataHelper:
+def _metadata_helper(source: VertexAISource, client: MagicMock) -> MLMetadataHelper:
     return MLMetadataHelper(
         metadata_client=client,
         config=MLMetadataConfig(project_id=PROJECT, region=REGION),
@@ -596,8 +654,7 @@ def _metadata_helper(
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
-        rate_limiter=limiter,
-        quota_budget=source._quota_budget,
+        caller=source._caller,
     )
 
 
@@ -605,10 +662,8 @@ def _install_find_executions_for_job(
     _stack: ExitStack, source: VertexAISource, recorder: Recorder
 ) -> Callable[[], bool]:
     # A non-empty reply, so the lookup does not fall back to the cache listing.
-    recorder.reply = [MagicMock()]
-    helper = _metadata_helper(
-        source, MagicMock(list_executions=recorder), source.model_extractor.rate_limiter
-    )
+    recorder.reply = OnePagePager([MagicMock()])
+    helper = _metadata_helper(source, MagicMock(list_executions=recorder))
     job = MagicMock(display_name="job-a")
     return lambda: _escaped(lambda: helper._find_executions_for_job(job))
 
@@ -616,9 +671,7 @@ def _install_find_executions_for_job(
 def _install_load_execution_cache(
     _stack: ExitStack, source: VertexAISource, recorder: Recorder
 ) -> Callable[[], bool]:
-    helper = _metadata_helper(
-        source, MagicMock(list_executions=recorder), source.model_extractor.rate_limiter
-    )
+    helper = _metadata_helper(source, MagicMock(list_executions=recorder))
     return lambda: _escaped(helper._load_execution_cache)
 
 
@@ -629,7 +682,6 @@ def _install_query_execution_inputs_and_outputs(
     helper = _metadata_helper(
         source,
         MagicMock(query_execution_inputs_and_outputs=recorder),
-        source.model_extractor.rate_limiter,
     )
     return lambda: _escaped(lambda: helper._extract_artifact_lineage("executions/1"))
 
@@ -896,6 +948,7 @@ def test_every_call_attempt_has_60s_deadline(call_kind: str) -> None:
     assert all(retry is None for retry in run.recorder.retries)
 
 
+@pytest.mark.usefixtures("retries_run_out")
 def test_fired_deadline_on_detail_read_stops_call_kind_for_region() -> None:
     source = _source(CountingLimiter())
     recorder = Recorder([], always=DeadlineExceeded("slow"))
@@ -943,6 +996,7 @@ def _lost_reads(
     return [c for c in source.report.lost_reads[PROJECT] if f"resource={resource}" in c]
 
 
+@pytest.mark.usefixtures("retries_run_out")
 def test_fired_deadline_on_phase1_listing_is_lost_read() -> None:
     assert _lost_reads(
         ResourceReads.PIPELINES,
@@ -952,6 +1006,7 @@ def test_fired_deadline_on_phase1_listing_is_lost_read() -> None:
     )
 
 
+@pytest.mark.usefixtures("retries_run_out")
 def test_fired_deadline_on_model_step_listing_loses_model_step() -> None:
     assert _lost_reads(
         ResourceReads.MODELS,
@@ -961,6 +1016,7 @@ def test_fired_deadline_on_model_step_listing_loses_model_step() -> None:
     )
 
 
+@pytest.mark.usefixtures("retries_run_out")
 def test_fired_deadline_on_experiment_listing_is_lost_read() -> None:
     assert _lost_reads(
         ResourceReads.EXPERIMENTS,
@@ -1030,17 +1086,32 @@ def _quota_infos(source: VertexAISource) -> List[Any]:
 
 
 def test_ridden_out_429_counts_quota_retry_wait_per_kind_and_pair() -> None:
-    # quota_retry_waits is keyed by the pair and call kind, as the report's other
-    # contexts name them; the value is the waits taken (at most one per key).
+    # quota_retry_waits names the pair and call kind as the report's other
+    # contexts do.
     run = drive_call_kind(
         "get_pipeline_job", errors=[ResourceExhausted("429"), None], calls=1
     )
     _end_of_run_report(run.source)
-    assert run.source.report.quota_retry_waits == {
-        f"project={PROJECT}, region={REGION}, resource={DetailCalls.PIPELINE_LOOKUP}": 1
-    }
+    assert run.source.report.quota_retry_waits == [
+        f"project={PROJECT}, region={REGION}, resource={DetailCalls.PIPELINE_LOOKUP}"
+    ]
     assert not run.source.report.warnings
     assert not run.source.report.failures
+
+
+def test_retries_after_a_temporary_error_are_counted_per_kind_and_pair() -> None:
+    run = drive_call_kind("get_pipeline_job", errors=[ServiceUnavailable("x"), None])
+    _end_of_run_report(run.source)
+    assert dict(run.source.report.temporary_error_retries) == {
+        f"project={PROJECT}, region={REGION}, resource={DetailCalls.PIPELINE_LOOKUP}": 1
+    }
+    (info,) = [
+        i
+        for i in run.source.report.infos
+        if i.title == constants.TEMPORARY_RETRIES_TITLE
+    ]
+    assert DetailCalls.PIPELINE_LOOKUP in " ".join(info.context)
+    assert not run.source.report.warnings
 
 
 def test_region_discovery_wait_is_keyed_without_a_region_part() -> None:
@@ -1128,7 +1199,7 @@ def test_wait_during_the_run_is_reported_when_the_run_ends() -> None:
     with ExitStack() as stack:
         run = _run_whose_project_read_waits_out_a_429(source, stack)
         next(run)
-        assert source.report.quota_retry_waits == {}
+        assert source.report.quota_retry_waits == []
         assert not _quota_infos(source)
         assert list(run) == []
     assert len(source.report.quota_retry_waits) == 1
@@ -1160,7 +1231,7 @@ def test_wait_is_reported_when_the_run_is_closed_early() -> None:
 def test_no_quota_info_without_waits() -> None:
     run = drive_call_kind("get_pipeline_job", errors=[None])
     _end_of_run_report(run.source)
-    assert run.source.report.quota_retry_waits == {}
+    assert run.source.report.quota_retry_waits == []
     assert not _quota_infos(run.source)
 
 
@@ -1199,16 +1270,14 @@ def test_one_limiter_and_one_budget_serve_every_extractor_and_every_regions_help
 
     assert len(helpers) == 2
     for helper in helpers:
-        assert helper["rate_limiter"] is source._rate_limiter
-        assert helper["quota_budget"] is source._quota_budget
+        assert helper["caller"] is source._caller
     for extractor in (
         source.pipeline_extractor,
         source.training_extractor,
         source.model_extractor,
         source.experiment_extractor,
     ):
-        assert extractor.rate_limiter is source._rate_limiter
-        assert extractor._quota_budget is source._quota_budget
+        assert extractor._caller is source._caller
 
 
 @pytest.mark.parametrize(
@@ -1351,7 +1420,7 @@ def _read_run_executions(recorder: Recorder) -> List[Any]:
 def test_run_executions_are_the_listed_executions() -> None:
     names = [f"{EXECUTION_NAME}-{n}" for n in (1, 2)]
     recorder = Recorder([])
-    recorder.reply = [ExecutionProto(name=name) for name in names]
+    recorder.reply = OnePagePager(ExecutionProto(name=name) for name in names)
     assert [e.name for e in _read_run_executions(recorder)] == names
 
 
@@ -1495,22 +1564,24 @@ def test_model_update_time_read_from_listed_message(gapic_spy: MagicMock) -> Non
 
 def test_model_versions_keep_aliases_and_description_from_the_list_reply() -> None:
     recorder = Recorder([None])
-    recorder.reply = [
-        ModelProto(version_id="1", version_aliases=["baseline"], display_name="m"),
-        ModelProto(
-            version_id="2",
-            version_aliases=["default", "champion"],
-            version_description="retrained",
-            display_name="m",
-        ),
-    ]
+    recorder.reply = OnePagePager(
+        [
+            ModelProto(version_id="1", version_aliases=["baseline"], display_name="m"),
+            ModelProto(
+                version_id="2",
+                version_aliases=["default", "champion"],
+                version_description="retrained",
+                display_name="m",
+            ),
+        ]
+    )
     model = MagicMock()
     model.resource_name = f"projects/{PROJECT}/locations/{REGION}/models/1"
     model.versioning_registry.model_resource_name = model.resource_name
     model.versioning_registry.client.list_model_versions = recorder
 
     first, version = utils.list_model_versions(
-        model, CountingLimiter(), quota=KEY, budget=QuotaRetryBudget()
+        model, _caller(CountingLimiter()), kind=KEY.kind
     )
 
     assert list(first.version_aliases or []) == ["baseline"]
@@ -1624,10 +1695,12 @@ _TRAINING_SCHEMAS = {
 
 def test_training_pipelines_listed_once_per_region() -> None:
     recorder = Recorder([])
-    recorder.reply = [
-        MagicMock(training_task_definition=schema)
-        for schema in dict.fromkeys(_TRAINING_SCHEMAS.values())
-    ]
+    recorder.reply = OnePagePager(
+        [
+            MagicMock(training_task_definition=schema)
+            for schema in dict.fromkeys(_TRAINING_SCHEMAS.values())
+        ]
+    )
     extractor = _source(CountingLimiter()).training_extractor
     extractor.client = MagicMock(
         **{
@@ -1666,7 +1739,7 @@ def test_datasets_listed_once_per_region() -> None:
         proto = MagicMock(metadata_schema_uri=schema)
         proto.name = f"dataset-{index}"
         protos.append(proto)
-    recorder.reply = protos
+    recorder.reply = OnePagePager(protos)
     extractor = _source(CountingLimiter()).training_extractor
     extractor.client = MagicMock(
         datasets=MagicMock(

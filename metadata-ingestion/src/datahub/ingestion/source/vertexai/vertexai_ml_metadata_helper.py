@@ -1,7 +1,6 @@
 import functools
 import itertools
 import logging
-from contextlib import nullcontext
 from dataclasses import replace
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
@@ -42,8 +41,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     scope_context,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    QuotaRetryBudget,
-    RateLimiterLike,
+    VertexCaller,
     call_vertex,
     rate_limited_paged_call,
 )
@@ -61,8 +59,7 @@ class MLMetadataHelper:
         report: VertexAISourceReport,
         stopped_scopes: StoppedScopes,
         scope: Callable[[], Scope],
-        quota_budget: QuotaRetryBudget,
-        rate_limiter: RateLimiterLike = nullcontext(),
+        caller: VertexCaller,
     ):
         self.client = metadata_client
         self.config = config
@@ -71,8 +68,7 @@ class MLMetadataHelper:
         self._stopped = stopped_scopes
         self._scope = scope
         self._read_detail = DetailReader(report, stopped_scopes, scope)
-        self.rate_limiter = rate_limiter
-        self._quota_budget = quota_budget
+        self._caller = caller
         self._execution_cache: Optional[List[Execution]] = None
 
     def _list_executions(
@@ -81,9 +77,8 @@ class MLMetadataHelper:
         return rate_limited_paged_call(
             self.client.list_executions,
             request,
-            self.rate_limiter,
-            quota=self._scope().quota_key(kind),
-            budget=self._quota_budget,
+            self._caller,
+            kind=kind,
         )
 
     def get_job_lineage_metadata(
@@ -288,9 +283,8 @@ class MLMetadataHelper:
 
         response = call_vertex(
             self.client.query_execution_inputs_and_outputs,
-            self.rate_limiter,
-            quota=self._scope().quota_key(DetailCalls.ML_METADATA_ARTIFACTS),
-            budget=self._quota_budget,
+            self._caller,
+            kind=DetailCalls.ML_METADATA_ARTIFACTS,
             request=request,
         )
 

@@ -12,7 +12,6 @@ from typing import (
     List,
     NamedTuple,
     Optional,
-    Tuple,
     Type,
     TypeVar,
     Union,
@@ -24,6 +23,7 @@ from google.api_core.exceptions import (
     BadGateway,
     GatewayTimeout,
     InternalServerError,
+    RetryError,
     ServiceUnavailable,
     TooManyRequests,
     Unknown,
@@ -73,11 +73,24 @@ class QuotaKey(NamedTuple):
 QuotaRetryBudget = GuardedSet[QuotaKey]
 
 
+@dataclass(frozen=True)
+class VertexCaller:
+    """What every Vertex AI call of a run shares: the rate limiter, the 429
+    budget, the quota key of the scope the call is made in, and where retries
+    after a temporary error are counted."""
+
+    rate_limiter: RateLimiterLike
+    budget: QuotaRetryBudget
+    quota_key: Callable[[str], QuotaKey]
+    on_retry: Callable[[QuotaKey, int], None]
+
+
 # 429 errors are left out: a 429 gets the single quota-minute retry in
 # call_vertex, not the exponential backoff. GatewayTimeout covers
 # DeadlineExceeded, its subclass. Unknown is gRPC's form of an HTTP 500. The last
 # three are a dropped connection and a failed token refresh, which
 # api_retry.if_transient_error also retries.
+# Read at call time, so tests can swap it.
 DEFAULT_VERTEX_RETRY = api_retry.Retry(
     predicate=api_retry.if_exception_type(
         InternalServerError,
@@ -98,91 +111,120 @@ DEFAULT_VERTEX_RETRY = api_retry.Retry(
 )
 
 
+# Every Vertex AI request goes through call_vertex. SDK properties, getters and
+# constructors that fetch a resource send their own request, without the limiter
+# or the per-attempt timeout, so the connector reads listed messages instead.
 def call_vertex(
     fn: Callable[..., T],
-    rate_limiter: RateLimiterLike,
+    caller: VertexCaller,
     *,
-    quota: QuotaKey,
-    budget: QuotaRetryBudget,
+    kind: str,
+    quota: Optional[QuotaKey] = None,
     **kwargs: Any,
 ) -> T:
+    """`quota` names the key when it is not the current scope's."""
+    key = quota or caller.quota_key(kind)
     # retry and timeout are set here, over the caller's, so no attempt can retry
     # inside the GAPIC method or run without the deadline.
     call_kwargs = {**kwargs, "retry": None, "timeout": VERTEX_CALL_TIMEOUT_SECS}
 
     def attempt() -> T:
-        with rate_limiter:
+        with caller.rate_limiter:
             return fn(**call_kwargs)
 
-    # Retry wraps the whole attempt, limiter included, so a retried call takes a
-    # new token, and slot waits count toward the 120 s, which bounds how long one
-    # failing call can hold its thread.
-    run = DEFAULT_VERTEX_RETRY(attempt)
+    errors = 0
+
+    def count(_: Exception) -> None:
+        nonlocal errors
+        errors += 1
+
+    # Retry wraps the whole attempt, limiter included, so a retry takes a new
+    # token. Slot waits count toward the 120 s, so at worst a retry starts near
+    # the end, waits for a slot, then runs 60 s; a quota wait starts a new 120 s.
+    run = DEFAULT_VERTEX_RETRY(attempt, on_error=count)
     try:
+        try:
+            return run()
+        except TooManyRequests:
+            if not caller.budget.check_and_add(key):
+                raise
+        _sleep(QUOTA_RETRY_WAIT_SECS)
         return run()
-    except TooManyRequests:
-        if not budget.check_and_add(quota):
-            raise
-    _sleep(QUOTA_RETRY_WAIT_SECS)
-    return run()
+    except RetryError:
+        # on_error also fires for the error that ended the retries.
+        errors -= 1
+        raise
+    finally:
+        if errors > 0:
+            caller.on_retry(key, errors)
 
 
 def rate_limited_paged_call(
     gapic_fn: Callable[..., Iterable[T]],
     request: object,
-    rate_limiter: RateLimiterLike,
+    caller: VertexCaller,
     *,
-    quota: QuotaKey,
-    budget: QuotaRetryBudget,
+    kind: str,
 ) -> Iterable[T]:
-    pager = call_vertex(
-        gapic_fn, rate_limiter, quota=quota, budget=budget, request=request
-    )
-    if hasattr(pager, "_method"):
-        _orig = pager._method
+    quota = caller.quota_key(kind)
+    pager = call_vertex(gapic_fn, caller, kind=kind, quota=quota, request=request)
+    # Later pages are fetched through `_method`; without it they would skip the
+    # limiter, the timeout, the retry and the 429 wait.
+    if not hasattr(pager, "_method"):
+        raise RuntimeError(
+            f"{type(pager).__name__} has no _method, so its later pages cannot be rate limited"
+        )
+    _orig = pager._method
 
-        def _next_page(*args: Any, _orig: Any = _orig, **kwargs: Any) -> Any:
-            return call_vertex(
-                functools.partial(_orig, *args),
-                rate_limiter,
-                quota=quota,
-                budget=budget,
-                **kwargs,
-            )
+    def _next_page(*args: Any, **kwargs: Any) -> Any:
+        return call_vertex(
+            functools.partial(_orig, *args), caller, kind=kind, quota=quota, **kwargs
+        )
 
-        pager._method = _next_page
+    pager._method = _next_page
     return pager
 
 
-@dataclass
-class ListedProtos:
-    """What one list request returned, for the SDK classes that share it: the
-    first `rate_limited_gapic_list` given it makes the request, the rest split
-    its messages by their own schemas."""
+@dataclass(frozen=True)
+class ListedMessages:
+    """What one list request returned, before any SDK class is built from it."""
 
-    protos: Optional[List[Any]] = None
-    credentials: Optional[Credentials] = None
+    protos: List[Any]
+    credentials: Optional[Credentials]
 
 
-def rate_limited_gapic_list(
-    cls: Type[T],
-    rate_limiter: RateLimiterLike,
+def list_messages(
+    cls: Type[Any],
+    caller: VertexCaller,
     *,
-    quota: QuotaKey,
-    budget: QuotaRetryBudget,
+    kind: str,
     order_by: Optional[str] = None,
     filter_str: Optional[str] = None,
     parent: Optional[str] = None,
-    shared: Optional[ListedProtos] = None,
-) -> List[T]:
-    """List SDK resources via GAPIC with one rate-limit token per page fetch.
-
-    With `shared`, the request is made only when it holds no messages yet; the
-    list is then the ones of this class's schema."""
+) -> ListedMessages:
+    """One list request through `cls`'s list method, with one rate-limit token
+    per page fetch."""
     # sdk_cls typed as Any to access SDK private class attributes (_empty_constructor,
-    # _list_method, _construct_sdk_resource_from_gapic) that are not in the public type.
+    # _list_method) that are not in the public type.
     sdk_cls: Any = cls
+    resource = sdk_cls._empty_constructor()
+    gapic_fn = getattr(resource.api_client, sdk_cls._list_method)
+    request = GapicListRequest(
+        parent=parent or vertex_initializer.global_config.common_location_path(),
+        filter=filter_str,
+        order_by=order_by,
+    )
+    pager = rate_limited_paged_call(
+        gapic_fn, request.model_dump(exclude_none=True), caller, kind=kind
+    )
+    return ListedMessages(protos=list(pager), credentials=resource.credentials)
 
+
+def build_listed(cls: Type[T], listed: ListedMessages) -> List[T]:
+    """The SDK objects of `cls`, built from the listed messages of its schema."""
+    # sdk_cls typed as Any to access SDK private class attributes
+    # (_construct_sdk_resource_from_gapic) that are not in the public type.
+    sdk_cls: Any = cls
     supported_schemas = getattr(sdk_cls, "_supported_training_schemas", None)
     supported_uris = getattr(sdk_cls, "_supported_metadata_schema_uris", None)
 
@@ -193,72 +235,47 @@ def rate_limited_gapic_list(
             return p.metadata_schema_uri in supported_uris
         return True
 
-    if shared is not None and shared.protos is not None:
-        protos, creds = shared.protos, shared.credentials
-    else:
-        protos, creds = _list_protos(
-            sdk_cls,
-            rate_limiter,
-            quota=quota,
-            budget=budget,
-            order_by=order_by,
-            filter_str=filter_str,
-            parent=parent,
-        )
-        if shared is not None:
-            shared.protos, shared.credentials = protos, creds
-
     return [
-        sdk_cls._construct_sdk_resource_from_gapic(proto, credentials=creds)
-        for proto in protos
+        sdk_cls._construct_sdk_resource_from_gapic(
+            proto, credentials=listed.credentials
+        )
+        for proto in listed.protos
         if proto_filter(proto)
     ]
 
 
-def _list_protos(
-    sdk_cls: Any,
-    rate_limiter: RateLimiterLike,
+def rate_limited_gapic_list(
+    cls: Type[T],
+    caller: VertexCaller,
     *,
-    quota: QuotaKey,
-    budget: QuotaRetryBudget,
-    order_by: Optional[str],
-    filter_str: Optional[str],
-    parent: Optional[str],
-) -> Tuple[List[Any], Optional[Credentials]]:
-    resource = sdk_cls._empty_constructor()
-    creds = resource.credentials
-    gapic_fn = getattr(resource.api_client, sdk_cls._list_method)
-
-    request = GapicListRequest(
-        parent=parent or vertex_initializer.global_config.common_location_path(),
-        filter=filter_str,
-        order_by=order_by,
+    kind: str,
+    order_by: Optional[str] = None,
+    filter_str: Optional[str] = None,
+    parent: Optional[str] = None,
+) -> List[T]:
+    """List SDK resources via GAPIC with one rate-limit token per page fetch."""
+    return build_listed(
+        cls,
+        list_messages(
+            cls,
+            caller,
+            kind=kind,
+            order_by=order_by,
+            filter_str=filter_str,
+            parent=parent,
+        ),
     )
-
-    pager = rate_limited_paged_call(
-        gapic_fn,
-        request.model_dump(exclude_none=True),
-        rate_limiter,
-        quota=quota,
-        budget=budget,
-    )
-    return list(pager), creds
 
 
 def list_model_versions(
-    model: Model,
-    rate_limiter: RateLimiterLike,
-    *,
-    quota: QuotaKey,
-    budget: QuotaRetryBudget,
+    model: Model, caller: VertexCaller, *, kind: str
 ) -> List[VersionInfo]:
     registry = model.versioning_registry
     pager = rate_limited_paged_call(
         registry.client.list_model_versions,
         ListModelVersionsRequest(name=registry.model_resource_name),
-        rate_limiter,
-        quota=quota,
-        budget=budget,
+        caller,
+        kind=kind,
     )
     return [
         VersionInfo(

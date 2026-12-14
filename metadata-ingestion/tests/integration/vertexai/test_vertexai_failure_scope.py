@@ -36,6 +36,7 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     get_resource_category_container,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    OnePagePager,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
@@ -50,6 +51,7 @@ from tests.integration.vertexai.mock_vertexai import (
     get_mock_pipeline_job,
     run_read_patches,
     sdk_model_class,
+    serve_listings,
 )
 
 REGION = "us-west2"
@@ -114,9 +116,7 @@ def enter_world(
     stack.enter_context(patch("google.auth.default", return_value=(None, None)))
     stack.enter_context(patch("google.cloud.aiplatform.init", side_effect=init))
     for module in _EXTRACTOR_MODULES:
-        stack.enter_context(
-            patch(f"{module}.rate_limited_gapic_list", side_effect=gapic_list)
-        )
+        stack.enter_context(serve_listings(module, side_effect=gapic_list))
     stack.enter_context(
         patch(
             f"{_EXPERIMENT_EXTRACTOR}._list_experiments_rate_limited",
@@ -477,7 +477,7 @@ def _training_world(
             execution = Mock()
             execution.name = "mock-execution"
             execution.metadata = {"learning_rate": Mock(string_value="0.001")}
-            metadata_client.list_executions.return_value = [execution]
+            metadata_client.list_executions.return_value = OnePagePager([execution])
         stack.enter_context(
             patch(
                 "datahub.ingestion.source.vertexai.vertexai.MetadataServiceClient",

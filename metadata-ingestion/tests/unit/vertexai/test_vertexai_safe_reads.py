@@ -1,5 +1,6 @@
 import logging
 from contextlib import AbstractContextManager, ExitStack
+from dataclasses import replace
 from datetime import timedelta
 from typing import Callable, Dict, List, Optional, Tuple, Type, TypeVar, cast
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -431,7 +432,7 @@ def test_legacy_runs_share_one_info_and_record_no_loss(
 def test_current_run_init_takes_no_limiter_token() -> None:
     source = _experiment_source()
     limiter = MagicMock()
-    source.experiment_extractor.rate_limiter = limiter
+    source.experiment_extractor._caller = replace(source._caller, rate_limiter=limiter)
 
     def init(self: ExperimentRun, node: object, *a: object, **k: object) -> None:
         self._metadata_node = node  # type: ignore[assignment]

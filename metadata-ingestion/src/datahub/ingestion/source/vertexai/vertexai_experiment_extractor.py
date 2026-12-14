@@ -1,5 +1,4 @@
 import logging
-from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -75,8 +74,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    QuotaRetryBudget,
-    RateLimiterLike,
+    VertexCaller,
     call_vertex,
     filter_by_update_time,
     gen_resource_subfolder_container,
@@ -156,8 +154,7 @@ class VertexAIExperimentExtractor:
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        quota_budget: QuotaRetryBudget,
-        rate_limiter: RateLimiterLike = nullcontext(),
+        caller: VertexCaller,
     ):
         self.config = config
         self.urn_builder = urn_builder
@@ -170,8 +167,7 @@ class VertexAIExperimentExtractor:
         self.platform = platform
         self.report = report
         self.state_handler = state_handler
-        self.rate_limiter = rate_limiter
-        self._quota_budget = quota_budget
+        self._caller = caller
         self._legacy_warned = False
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -196,9 +192,8 @@ class VertexAIExperimentExtractor:
         try:
             contexts = rate_limited_gapic_list(
                 MetadataContext,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(ResourceReads.EXPERIMENTS),
-                budget=self._quota_budget,
+                self._caller,
+                kind=ResourceReads.EXPERIMENTS,
                 parent=self._metadata_store_parent(),
                 filter_str=filter_str,
             )
@@ -261,17 +256,15 @@ class VertexAIExperimentExtractor:
         nodes: List[Union[MetadataContext, MetadataExecution]] = [
             *rate_limited_gapic_list(
                 MetadataContext,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(ResourceReads.EXPERIMENTS),
-                budget=self._quota_budget,
+                self._caller,
+                kind=ResourceReads.EXPERIMENTS,
                 parent=parent,
                 filter_str=run_context_filter,
             ),
             *rate_limited_gapic_list(
                 MetadataExecution,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(ResourceReads.EXPERIMENTS),
-                budget=self._quota_budget,
+                self._caller,
+                kind=ResourceReads.EXPERIMENTS,
                 parent=parent,
                 filter_str=run_exec_filter,
             ),
@@ -316,19 +309,15 @@ class VertexAIExperimentExtractor:
         return run
 
     def _read_legacy_metrics_artifact(self, run: ExperimentRun) -> Artifact:
-        # Not run._v1_get_metric_artifact(): the SDK read retries for 120 s with no
-        # deadline.
+        # Not run._v1_get_metric_artifact(): no per-attempt timeout, no limiter.
         sdk_artifact: Any = Artifact
         artifact = sdk_artifact._empty_constructor(
             project=run.project, location=run.location, credentials=run.credentials
         )
         proto = call_vertex(
             artifact.api_client.get_artifact,
-            self.rate_limiter,
-            quota=self._get_scope().quota_key(
-                DetailCalls.EXPERIMENT_RUN_LEGACY_METRICS
-            ),
-            budget=self._quota_budget,
+            self._caller,
+            kind=DetailCalls.EXPERIMENT_RUN_LEGACY_METRICS,
             name=(
                 MLMetadataDefaults.METADATA_STORE_PATH_TEMPLATE.format(
                     project_id=run.project,
@@ -551,8 +540,7 @@ class VertexAIExperimentExtractor:
         return self._get_logged_custom_jobs(run)
 
     def _get_logged_custom_jobs(self, run: ExperimentRun) -> List[CustomJob]:
-        # Not run.get_logged_custom_jobs(): the SDK read bypasses the limiter and
-        # the deadline.
+        # Not run.get_logged_custom_jobs(), which fetches (see call_vertex).
         sdk_job: Any = CustomJob
         jobs: List[CustomJob] = []
         for entry in run._metadata_node.metadata[metadata_constants._CUSTOM_JOB_KEY]:
@@ -562,11 +550,8 @@ class VertexAIExperimentExtractor:
             )
             gapic_job = call_vertex(
                 resource.api_client.get_custom_job,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(
-                    DetailCalls.EXPERIMENT_RUN_LOGGED_JOBS
-                ),
-                budget=self._quota_budget,
+                self._caller,
+                kind=DetailCalls.EXPERIMENT_RUN_LOGGED_JOBS,
                 name=name,
             )
             jobs.append(
@@ -579,13 +564,11 @@ class VertexAIExperimentExtractor:
     def _read_run_executions(
         self, experiment: Experiment, run: ExperimentRun
     ) -> List[MetadataExecution]:
-        # GAPIC listing, not run.get_executions(): the SDK read bypasses the limiter
-        # and the deadline.
+        # Not run.get_executions(), which fetches (see call_vertex).
         return rate_limited_gapic_list(
             MetadataExecution,
-            self.rate_limiter,
-            quota=self._get_scope().quota_key(DetailCalls.EXPERIMENT_RUN_EXECUTIONS),
-            budget=self._quota_budget,
+            self._caller,
+            kind=DetailCalls.EXPERIMENT_RUN_EXECUTIONS,
             parent=self._metadata_store_parent(experiment),
             filter_str=metadata_utils._make_filter_string(
                 in_context=[run.resource_name]
@@ -595,13 +578,11 @@ class VertexAIExperimentExtractor:
     def _read_execution_artifacts(
         self, execution: MetadataExecution
     ) -> _ExecutionArtifacts:
-        # One query split by event type, not get_input_artifacts() and
-        # get_output_artifacts(): the SDK reads bypass the limiter and the deadline.
+        # One query split by event type, not get_input_artifacts() and the like.
         subgraph = call_vertex(
             execution.api_client.query_execution_inputs_and_outputs,
-            self.rate_limiter,
-            quota=self._get_scope().quota_key(DetailCalls.EXPERIMENT_RUN_ARTIFACTS),
-            budget=self._quota_budget,
+            self._caller,
+            kind=DetailCalls.EXPERIMENT_RUN_ARTIFACTS,
             execution=execution.resource_name,
         )
         by_name = {artifact.name: artifact for artifact in subgraph.artifacts}
@@ -711,7 +692,7 @@ class VertexAIExperimentExtractor:
         self, execution: MetadataExecution, run: ExperimentRun, exp: Experiment
     ) -> Iterable[MetadataWorkUnit]:
         create_time = execution.create_time
-        # The SDK's update_time property would fetch the execution again.
+        # Listed message, not the SDK's update_time property, which fetches.
         update_time = execution.gca_resource.update_time
         duration: Optional[int] = None
         if create_time and update_time:

@@ -1,6 +1,5 @@
 import logging
 import types
-from contextlib import nullcontext
 from dataclasses import replace
 from numbers import Real
 from operator import attrgetter
@@ -51,8 +50,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    QuotaRetryBudget,
-    RateLimiterLike,
+    VertexCaller,
     filter_by_update_time,
     gen_resource_subfolder_container,
     get_actor_from_labels,
@@ -100,8 +98,7 @@ class VertexAIModelExtractor:
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        quota_budget: QuotaRetryBudget,
-        rate_limiter: RateLimiterLike = nullcontext(),
+        caller: VertexCaller,
     ):
         self.config = config
         self.client = client
@@ -113,8 +110,7 @@ class VertexAIModelExtractor:
         self.model_usage_tracker = model_usage_tracker
         self.platform = platform
         self.state_handler = state_handler
-        self.rate_limiter = rate_limiter
-        self._quota_budget = quota_budget
+        self._caller = caller
         self.report = report
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -134,9 +130,8 @@ class VertexAIModelExtractor:
             DetailCalls.MODEL_LOOKUP,
             lambda: list_model_versions(
                 model,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(DetailCalls.MODEL_LOOKUP),
-                budget=self._quota_budget,
+                self._caller,
+                kind=DetailCalls.MODEL_LOOKUP,
             ),
             item=model.name,
         )
@@ -145,9 +140,8 @@ class VertexAIModelExtractor:
         if self._models_cache is None:
             self._models_cache = rate_limited_gapic_list(
                 self.client.Model,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(ResourceReads.MODELS),
-                budget=self._quota_budget,
+                self._caller,
+                kind=ResourceReads.MODELS,
                 order_by=ORDER_BY_UPDATE_TIME_DESC,
             )
         return self._models_cache
@@ -310,9 +304,8 @@ class VertexAIModelExtractor:
             DetailCalls.EVALUATION_LOOKUP,
             lambda: rate_limited_gapic_list(
                 ModelEvaluation,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(DetailCalls.EVALUATION_LOOKUP),
-                budget=self._quota_budget,
+                self._caller,
+                kind=DetailCalls.EVALUATION_LOOKUP,
                 parent=model.resource_name,
             ),
             item=model.name,
@@ -502,7 +495,7 @@ class VertexAIModelExtractor:
             ml_model_group_urn
         )
 
-        # The SDK's update_time property would fetch the model again.
+        # Listed message, not the SDK's update_time property, which fetches.
         update_time = model.gca_resource.update_time
         yield MetadataChangeProposalWrapper(
             entityUrn=ml_model_group_urn,
@@ -785,13 +778,11 @@ class VertexAIModelExtractor:
         endpoint_dict: Dict[str, List[Endpoint]] = {}
         all_endpoints: List[Endpoint] = rate_limited_gapic_list(
             self.client.Endpoint,
-            self.rate_limiter,
-            quota=self._get_scope().quota_key(DetailCalls.ENDPOINT_LIST),
-            budget=self._quota_budget,
+            self._caller,
+            kind=DetailCalls.ENDPOINT_LIST,
         )
         for endpoint in all_endpoints:
-            # Not gca_resource or list_models(): on a message without create_time
-            # they send a GetEndpoint with no limiter and no deadline.
+            # Not gca_resource or list_models(): they fetch when create_time is unset.
             for deployed in endpoint._gca_resource.deployed_models:
                 endpoint_dict.setdefault(deployed.model, []).append(endpoint)
         return endpoint_dict

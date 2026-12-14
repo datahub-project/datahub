@@ -101,7 +101,6 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     urn_entity_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    QuotaRetryBudget,
     get_project_container,
     get_resource_category_container,
 )
@@ -118,6 +117,7 @@ from datahub.metadata.urns import DataFlowUrn, DataJobUrn
 from datahub.utilities.urns.urn import guess_entity_type
 from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
+    OnePagePager,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
@@ -128,6 +128,8 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
     sdk_model_class,
+    serve_listings,
+    vertex_caller,
 )
 
 ENV = "PROD"
@@ -889,8 +891,8 @@ def test_region_item_loss_does_not_hold_back_models() -> None:
 
     run = _run_source(
         source,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            _TRAINING_MODULE,
             side_effect=gapic_list,
         ),
         patch(
@@ -1192,7 +1194,7 @@ def _attach_ml_metadata(source: VertexAISource, client: MagicMock) -> None:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
-        quota_budget=source._quota_budget,
+        caller=source._caller,
     )
 
 
@@ -1210,9 +1212,7 @@ def _read_training(
         return listed
 
     with ExitStack() as stack:
-        stack.enter_context(
-            patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list)
-        )
+        stack.enter_context(serve_listings(_TRAINING_MODULE, side_effect=gapic_list))
         if model is not None:
             stack.enter_context(
                 patch(f"{_TRAINING_MODULE}.Model", new=sdk_model_class(error=model))
@@ -1351,7 +1351,7 @@ def test_training_list_not_found_is_whole_kind_loss() -> None:
 
     run = _run_source(
         source,
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_TRAINING_MODULE, side_effect=gapic_list),
     )
 
     # A lasting loss writes the models and fails the listed project.
@@ -1445,7 +1445,7 @@ def _run_training_regions(
         if region in mlmd_errors:
             client.list_executions.side_effect = mlmd_errors[region]
         else:
-            client.list_executions.return_value = []
+            client.list_executions.return_value = OnePagePager([])
         clients[region] = client
         return client
 
@@ -1458,7 +1458,7 @@ def _run_training_regions(
             "datahub.ingestion.source.vertexai.vertexai.MetadataServiceClient",
             side_effect=make_client,
         ),
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_TRAINING_MODULE, side_effect=gapic_list),
     )
     return run.model_step_regions, clients
 
@@ -1554,7 +1554,7 @@ def _ml_metadata(client: MagicMock, **config: object) -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
-        quota_budget=source._quota_budget,
+        caller=source._caller,
     )
     helper.get_job_lineage_metadata(MagicMock(display_name="job"))
     return source
@@ -1569,7 +1569,7 @@ def _lose_executions() -> VertexAISource:
 def _hit_the_execution_cache_cap() -> VertexAISource:
     source = _training_source()
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     MLMetadataHelper(
         metadata_client=client,
         config=MLMetadataConfig(
@@ -1579,7 +1579,7 @@ def _hit_the_execution_cache_cap() -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
-        quota_budget=source._quota_budget,
+        caller=source._caller,
     )._load_execution_cache()
     return source
 
@@ -2583,7 +2583,7 @@ def _m1_helper(client: MagicMock, **config: object) -> MLMetadataHelper:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope(project="proj-one", region=REGION),
-        quota_budget=QuotaRetryBudget(),
+        caller=vertex_caller(),
     )
 
 
@@ -2596,7 +2596,7 @@ def _m1_execution() -> MagicMock:
 
 def test_m1_ml_metadata_filter_escapes_the_display_name() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, enable_lineage_extraction=False)
     job = MagicMock(display_name='my "job" back\\slash')
 
@@ -2608,7 +2608,7 @@ def test_m1_ml_metadata_filter_escapes_the_display_name() -> None:
 
 def test_m1_lineage_off_reads_no_artifacts() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, enable_lineage_extraction=False)
 
     result = helper.get_job_lineage_metadata(MagicMock(display_name="job"))
@@ -2630,7 +2630,7 @@ def test_m1_ml_metadata_lost_artifacts_cost_only_the_links(error: Exception) -> 
         "learning_rate": Value(string_value="0.001"),
         "accuracy": Value(number_value=0.9),
     }
-    client.list_executions.return_value = [execution]
+    client.list_executions.return_value = OnePagePager([execution])
     client.query_execution_inputs_and_outputs.side_effect = error
     helper = _m1_helper(client)
 
@@ -2648,7 +2648,7 @@ def test_m1_ml_metadata_lost_artifacts_cost_only_the_links(error: Exception) -> 
 
 def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     events, artifacts = [], []
     for name, uri in (("a-1", ""), ("a-2", "gs://bucket/data")):
         event = MagicMock(artifact=name)
@@ -2667,7 +2667,7 @@ def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope("proj-one", REGION),
-        quota_budget=QuotaRetryBudget(),
+        caller=vertex_caller(),
     )
 
     result = helper.get_job_lineage_metadata(MagicMock(display_name="job"))
@@ -2680,7 +2680,7 @@ def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
 
 def test_m1_ml_metadata_throttled_artifacts_keep_the_job() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     client.query_execution_inputs_and_outputs.side_effect = _throttled()
     helper = _m1_helper(client)
 
@@ -2692,7 +2692,7 @@ def test_m1_ml_metadata_throttled_artifacts_keep_the_job() -> None:
 
 def test_m1_ml_metadata_execution_cache_cap_is_a_warning() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, max_execution_search_limit=1)
 
     helper._load_execution_cache()

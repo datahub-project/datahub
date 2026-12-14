@@ -55,8 +55,7 @@ def get_custom_job_result_type(state: JobState) -> Union[str, RunResultTypeClass
 
 
 def get_job_result_status(job: VertexAiResourceNoun) -> Union[str, RunResultTypeClass]:
-    # The listed message holds the state; the SDK's `state` property would fetch
-    # the job again.
+    # Listed message, not the SDK's `state` property, which fetches.
     if isinstance(job, _TrainingJob) and isinstance(
         job.gca_resource.state, PipelineState
     ):
