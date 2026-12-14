@@ -1,5 +1,7 @@
 import uuid
-from typing import Dict, List, Optional, Protocol, Type
+from typing import Any, Dict, List, Optional, Protocol, Type
+
+import requests
 
 from datahub.emitter.mce_builder import Aspect
 from datahub.metadata.schema_classes import (
@@ -8,6 +10,22 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import VersionSetUrn
 from datahub.utilities.urns.urn import guess_entity_type
+
+# systemMetadata.properties key that the server sets to a version snapshot's own urn.
+VERSION_SNAPSHOT_MARKER = "versionSnapshot"
+
+
+def is_version_snapshot_marker(properties: Any, urn: Optional[str]) -> bool:
+    """True when system metadata properties mark `urn` itself as a version snapshot.
+
+    Side effects copy a snapshot's system metadata onto writes to other entities, so
+    only a marker naming the entity's own urn counts.
+    """
+    return (
+        urn is not None
+        and isinstance(properties, dict)
+        and properties.get(VERSION_SNAPSHOT_MARKER) == urn
+    )
 
 
 class DataHubGraphProtocol(Protocol):
@@ -59,10 +77,16 @@ class EntityVersioningAPI(DataHubGraphProtocol):
         if version_properties is None:
             return False
         # Read raw: `head` is newer than the generated class in older SDKs.
-        version_set = self.get_entity_raw(
-            version_properties.versionSet,
-            aspects=[VersionSetPropertiesClass.ASPECT_NAME],
-        )
+        try:
+            version_set = self.get_entity_raw(
+                version_properties.versionSet,
+                aspects=[VersionSetPropertiesClass.ASPECT_NAME],
+            )
+        except requests.HTTPError as e:
+            set_is_gone = e.response is not None and e.response.status_code == 404
+            if set_is_gone:
+                return False
+            raise
         set_properties = (
             version_set.get("aspects", {})
             .get(VersionSetPropertiesClass.ASPECT_NAME, {})

@@ -20,6 +20,7 @@ from typing import Callable, List, Optional
 from datahub_actions.action.action import Action
 from datahub_actions.event.event_envelope import EventEnvelope
 from datahub_actions.filter.filter import Filter
+from datahub_actions.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.pipeline.pipeline_config import FailureMode, PipelineConfig
 from datahub_actions.pipeline.pipeline_stats import PipelineStats
 from datahub_actions.pipeline.pipeline_util import (
@@ -31,7 +32,6 @@ from datahub_actions.pipeline.pipeline_util import (
     create_transformer,
     normalize_directory_name,
 )
-from datahub_actions.plugin.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.source.event_source import EventSource
 from datahub_actions.transform.transformer import Transformer
 

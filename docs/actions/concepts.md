@@ -128,7 +128,7 @@ filters:
 
 #### Version snapshots
 
-Every pipeline drops the change logs of version snapshots, which are frozen copies of a live entity that only the server writes. The pipeline acks them as processed, so they never reach transformers or the action. A pipeline whose action needs them sets `include_version_snapshots: true` at the top level of its config. DataHub produces no entity change events for snapshots, so `EntityChangeEvent_v1` pipelines are not affected.
+Every pipeline drops the change logs of version snapshots, which are frozen copies of a live entity that only the server writes. They never reach transformers or the action; like any event a filter drops, they are acked unless the action holds the ack back through `on_skipped_event`. A pipeline whose action needs them sets `include_version_snapshots: true` at the top level of its config. DataHub produces no entity change events for snapshots, so `EntityChangeEvent_v1` pipelines are not affected.
 
 #### Performance: MCL pre-deserialization filtering
 

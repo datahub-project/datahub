@@ -20,9 +20,9 @@ from unittest.mock import ANY, MagicMock
 from datahub.metadata.schema_classes import MetadataChangeLogClass, SystemMetadataClass
 from datahub_actions.event.event_envelope import EventEnvelope
 from datahub_actions.event.event_registry import MetadataChangeLogEvent
+from datahub_actions.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.pipeline.pipeline import Pipeline
 from datahub_actions.plugin.filter.event_type_filter import EventTypeFilter
-from datahub_actions.plugin.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.plugin.transform.filter.filter_transformer import FilterTransformer
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -39,8 +39,7 @@ def _base_opts() -> dict:
 # ── set_filters is always called ─────────────────────────────────────────────
 
 
-def test_set_filters_called_with_empty_list_when_no_filters_configured():
-    """Pipeline must call set_filters even when the filters list is empty."""
+def test_only_the_snapshot_filter_when_no_filters_configured():
     config = {
         "name": "test-pipeline",
         "source": {"type": "test_source"},
@@ -226,3 +225,24 @@ def test_action_can_hold_back_the_commit_of_a_dropped_event():
 
     pipeline.action.on_skipped_event.assert_called_once()
     pipeline.source.ack.assert_called_once_with(ANY, False)
+
+
+def test_event_a_transformer_drops_goes_to_on_skipped_event():
+    config = {
+        "name": "test-pipeline",
+        "source": {"type": "test_source"},
+        "action": {"type": "test_action"},
+        "options": _base_opts(),
+        "include_version_snapshots": True,
+    }
+    pipeline = Pipeline.create(config)
+    pipeline.transforms = [MagicMock(transform=MagicMock(return_value=None))]
+    pipeline.source.ack = MagicMock()  # type: ignore[method-assign]
+    pipeline.action.on_skipped_event = MagicMock(return_value=False)  # type: ignore[method-assign]
+
+    pipeline.run()
+
+    assert (
+        pipeline.action.on_skipped_event.call_count == 3
+    )  # every event the source emits
+    assert pipeline.action.total_event_count == 0  # type: ignore

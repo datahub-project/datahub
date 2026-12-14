@@ -30,10 +30,6 @@ DEFAULT_EXCLUDE_ASPECTS = {
 }
 
 
-# systemMetadata.properties key whose value is the snapshot's own urn.
-VERSION_SNAPSHOT_MARKER = "versionSnapshot"
-
-
 class DataHubSourceConfig(StatefulIngestionConfigBase):
     database_connection: Optional[SQLAlchemyConnectionConfig] = Field(
         default=None,
@@ -59,7 +55,9 @@ class DataHubSourceConfig(StatefulIngestionConfigBase):
             "If enabled, the database reader also copies version snapshots: frozen "
             "copies of a live entity, marked with systemMetadata.properties."
             "versionSnapshot. Writing them to the destination needs a system actor. "
-            "The API reader never sees snapshots, because search hides them."
+            "The API reader never sees snapshots, because search hides them. "
+            "Version sets are still copied, so with snapshots skipped a set's "
+            "`latest` can name a snapshot the destination does not have."
         ),
     )
 

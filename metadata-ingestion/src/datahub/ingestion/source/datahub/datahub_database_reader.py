@@ -11,10 +11,11 @@ from datahub.configuration.env_vars import get_report_failure_sample_size
 from datahub.emitter.aspect import ASPECT_MAP
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.serialization_helper import post_json_transform
-from datahub.ingestion.source.datahub.config import (
+from datahub.ingestion.graph.entity_versioning import (
     VERSION_SNAPSHOT_MARKER,
-    DataHubSourceConfig,
+    is_version_snapshot_marker,
 )
+from datahub.ingestion.source.datahub.config import DataHubSourceConfig
 from datahub.ingestion.source.datahub.report import DataHubSourceReport
 from datahub.ingestion.source.sql.sql_config import SQLAlchemyConnectionConfig
 from datahub.metadata.schema_classes import SystemMetadataClass
@@ -30,20 +31,18 @@ ROW = TypeVar("ROW", bound=Dict[str, Any])
 
 
 def _is_snapshot_row(row: Dict[str, Any]) -> bool:
-    """True for a row of a version snapshot: its marker names the row's own urn.
-
-    A marker naming another urn is system metadata copied onto the live entity by a
-    side effect, and that row is not a snapshot row.
-    """
+    """True for a row of a version snapshot: its marker names the row's own urn."""
     raw = row.get("systemmetadata")
     # Cheap substring test first; most rows are not snapshots.
     if not raw or VERSION_SNAPSHOT_MARKER not in raw:
         return False
     try:
-        properties = (json.loads(raw) or {}).get("properties") or {}
+        system_metadata = json.loads(raw)
     except ValueError:
         return False
-    return properties.get(VERSION_SNAPSHOT_MARKER) == row.get("urn")
+    if not isinstance(system_metadata, dict):
+        return False
+    return is_version_snapshot_marker(system_metadata.get("properties"), row.get("urn"))
 
 
 class VersionOrderer(Generic[ROW]):

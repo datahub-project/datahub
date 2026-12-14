@@ -17,7 +17,7 @@ from typing import Dict, Optional
 from datahub.metadata.schema_classes import MetadataChangeLogClass, SystemMetadataClass
 from datahub_actions.event.event_envelope import EventEnvelope
 from datahub_actions.event.event_registry import MetadataChangeLogEvent
-from datahub_actions.plugin.filter.version_snapshot_filter import VersionSnapshotFilter
+from datahub_actions.filter.version_snapshot_filter import VersionSnapshotFilter
 from tests.unit.test_helpers import entity_change_event_env
 
 _URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~v1,PROD)"

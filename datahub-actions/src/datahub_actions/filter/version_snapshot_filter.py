@@ -12,42 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Optional
-
+from datahub.ingestion.graph.entity_versioning import is_version_snapshot_marker
 from datahub.metadata.schema_classes import MetadataChangeLogClass, SystemMetadataClass
 from datahub_actions.event.event_envelope import EventEnvelope
 from datahub_actions.filter.filter import Filter
 from datahub_actions.pipeline.pipeline_context import PipelineContext
 
-# systemMetadata.properties key that the server sets to a version snapshot's own urn.
-VERSION_SNAPSHOT_MARKER = "versionSnapshot"
+
+def _marks(system_metadata: SystemMetadataClass | None, urn: str | None) -> bool:
+    properties = system_metadata.properties if system_metadata else None
+    return is_version_snapshot_marker(properties, urn)
 
 
-def _marks_urn(system_metadata: Optional[SystemMetadataClass], urn: str) -> bool:
-    if system_metadata is None or not system_metadata.properties:
-        return False
-    return system_metadata.properties.get(VERSION_SNAPSHOT_MARKER) == urn
-
-
-def is_version_snapshot_mcl(mcl: MetadataChangeLogClass) -> bool:
+def _is_version_snapshot_mcl(mcl: MetadataChangeLogClass) -> bool:
     """True when the change log is a write to, or a delete of, a version snapshot.
 
-    Only a marker naming the event's own urn counts: side effects can copy the
-    marker onto writes to other entities. A hard delete carries the marker only on
-    previousSystemMetadata.
+    A hard delete carries the marker only on previousSystemMetadata.
     """
-    urn = mcl.entityUrn
-    if not urn:
-        return False
-    return _marks_urn(mcl.systemMetadata, urn) or _marks_urn(
-        mcl.previousSystemMetadata, urn
+    return _marks(mcl.systemMetadata, mcl.entityUrn) or _marks(
+        mcl.previousSystemMetadata, mcl.entityUrn
     )
 
 
 class VersionSnapshotFilter(Filter):
     """Drops change logs of version snapshots, which are frozen copies of a live entity.
 
-    Every pipeline gets this filter unless it sets `include_version_snapshots: true`.
+    Built in, not a plugin: every pipeline gets this filter unless it sets
+    `include_version_snapshots: true`.
     The server produces no entity change events for snapshots, so only change logs
     need checking.
     """
@@ -59,5 +50,5 @@ class VersionSnapshotFilter(Filter):
     def matches(self, event: EventEnvelope) -> bool:
         is_snapshot_change_log = isinstance(
             event.event, MetadataChangeLogClass
-        ) and is_version_snapshot_mcl(event.event)
+        ) and _is_version_snapshot_mcl(event.event)
         return not is_snapshot_change_log
