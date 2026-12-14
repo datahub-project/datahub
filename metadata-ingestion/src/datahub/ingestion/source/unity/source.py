@@ -1224,6 +1224,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 dataset = datasets[urn] = VolumeDataset(name=name, path=path)
             dataset.add(volume_file)
 
+        # With lowercased urns, folders differing only by case are one dataset.
+        ignore_case = mce_builder.DATASET_URN_TO_LOWER
+        if ignore_case:
+            failed_dirs = {failed.lower() for failed in failed_dirs}
         emitted_folders: Set[str] = set()
         for dataset in datasets.values():
             try:
@@ -1231,7 +1235,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     volume,
                     dataset,
                     emitted_folders,
-                    listing_complete=_listed_completely(dataset.path, failed_dirs),
+                    listing_complete=_listed_completely(
+                        dataset.path.lower() if ignore_case else dataset.path,
+                        failed_dirs,
+                    ),
                 )
             except Exception as e:
                 # A failure, not a warning, so stale-entity removal keeps the

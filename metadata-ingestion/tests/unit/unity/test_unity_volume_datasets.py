@@ -542,3 +542,18 @@ def test_table_lineage_points_at_volume_dataset() -> None:
     ]
     assert source.report.num_external_upstreams_volume_resolved == 1
     assert source.report.num_external_upstreams_volume_unmatched == 1
+
+
+def test_listing_failure_under_other_case_marks_merged_dataset_incomplete() -> None:
+    source = _source(volume_path_specs=[{"include": f"{ROOT}/{{table}}/*/*.csv"}])
+
+    def _volume_files(volume, dir_allowed, failed_dirs):
+        failed_dirs.add(f"{ROOT}/ORDERS/2026")
+        yield _file("orders/2025/a.csv", day=1)
+
+    source.unity_catalog_api_proxy.volume_files = _volume_files  # type: ignore[assignment]
+    with patch.object(mce_builder, "DATASET_URN_TO_LOWER", True):
+        wus = list(source.process_volume_datasets(_volume()))
+        urn = source.gen_volume_dataset_urn(f"{ROOT}/orders", None)
+    [props] = _aspects(wus, urn, DatasetPropertiesClass)
+    assert "number_of_files" not in props.customProperties
