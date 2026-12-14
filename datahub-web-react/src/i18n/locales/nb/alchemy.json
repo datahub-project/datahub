@@ -27,6 +27,7 @@
     "editor.command.editLink": "Rediger lenke",
     "editor.command.insertImage": "Bilde",
     "editor.command.insertLink": "Lenke",
+    "editor.command.openLink": "Åpne lenke",
     "editor.command.toggleBulletList": "Punktliste",
     "editor.command.toggleLink": "Fjern lenke",
     "editor.command.updateLink": "Oppdater lenke",

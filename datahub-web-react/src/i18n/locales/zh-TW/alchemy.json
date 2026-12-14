@@ -27,6 +27,7 @@
     "editor.command.editLink": "編輯連結",
     "editor.command.insertImage": "圖片",
     "editor.command.insertLink": "連結",
+    "editor.command.openLink": "開啟連結",
     "editor.command.toggleBulletList": "項目符號清單",
     "editor.command.toggleLink": "移除連結",
     "editor.command.updateLink": "更新連結",

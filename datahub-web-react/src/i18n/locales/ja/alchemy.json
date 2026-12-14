@@ -27,6 +27,7 @@
     "editor.command.editLink": "リンクを編集",
     "editor.command.insertImage": "画像",
     "editor.command.insertLink": "リンク",
+    "editor.command.openLink": "リンクを開く",
     "editor.command.toggleBulletList": "箇条書きリスト",
     "editor.command.toggleLink": "リンクを解除",
     "editor.command.updateLink": "リンクを更新",
