@@ -80,6 +80,8 @@ from datahub.metadata.schema_classes import (
     AspectBag,
     AuditStampClass,
     BrowsePathsClass,
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
     DatasetPropertiesClass,
     DatasetUsageStatisticsClass,
     DomainPropertiesClass,
@@ -96,6 +98,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import (
     CorpUserUrn,
+    DataHubUpgradeUrn,
     MlFeatureTableUrn,
     MlFeatureUrn,
     MlModelGroupUrn,
@@ -109,7 +112,6 @@ from datahub.specific.aspect_helpers.structured_properties import (
 )
 from datahub.telemetry.telemetry import telemetry_instance
 from datahub.utilities.server_state_disk_cache import ServerStateDiskCache
-from datahub.utilities.urn_aliases.resolver import dataset_aliases_backfilled
 from datahub.utilities.urns.structured_properties_urn import (
     make_structured_property_urn,
 )
@@ -133,6 +135,9 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+# Written by the BackfillDatasetAliases upgrade once every dataset has its alias.
+_DATASET_ALIASES_BACKFILL_URN = str(DataHubUpgradeUrn("dataset-aliases-v1"))
 _MISSING_SERVER_ID = "missing"
 _GRAPH_DUMMY_RUN_ID = "__datahub-graph-client"
 # Largest finite 32-bit float; AssertionResult.actualAggValue is stored as one.
@@ -1899,7 +1904,14 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         long-lived graph reads again on its next call.
         """
         if self._dataset_aliases_ready is None:
-            self._dataset_aliases_ready = dataset_aliases_backfilled(self)
+            # No marker means the backfill never ran: get_aspect answers None on 404.
+            marker = self.get_aspect(
+                _DATASET_ALIASES_BACKFILL_URN, DataHubUpgradeResultClass
+            )
+            self._dataset_aliases_ready = (
+                marker is not None
+                and marker.state == DataHubUpgradeStateClass.SUCCEEDED
+            )
         return self._dataset_aliases_ready
 
     @functools.lru_cache
