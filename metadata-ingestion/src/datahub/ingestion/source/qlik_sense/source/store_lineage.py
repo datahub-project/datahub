@@ -473,6 +473,9 @@ class StoreLineageMixin(OnPremQvdMixin):
                 store_tables.setdefault(app_id, {}).setdefault(
                     dataset_urn, set()
                 ).update(last_urns)
+        self._keep_unread_dataset_writers(
+            store_tables, last_tables, qlik_datasets, app_by_table
+        )
         # Only apps with a checkpoint this run keep what they store: this runs
         # after the items loop records every read or kept app. Other apps drop
         # out of the checkpoint, unless the run failed, when
@@ -526,6 +529,28 @@ class StoreLineageMixin(OnPremQvdMixin):
                 "may no longer store into them are kept this run.",
                 context=dataset_urn,
             )
+
+    def _keep_unread_dataset_writers(
+        self,
+        store_tables: Dict[str, Dict[str, Set[str]]],
+        last_tables: Optional[Dict[str, Dict[str, List[str]]]],
+        qlik_datasets: Optional[Set[str]],
+        app_by_table: Dict[str, str],
+    ) -> None:
+        """While earlier writers are unknown, remembers the app tables in the
+        lineage of Qlik datasets whose lineage graph this run did not read,
+        such as one Qlik has no graph for, so the next run judges them rather
+        than removing them as edges no one remembered."""
+        if last_tables is not None or qlik_datasets is None:
+            return
+        unread = sorted(qlik_datasets - set(self._dataset_store_sources))
+        for dataset_urn, current in self._current_upstreams_batch(unread).items():
+            for upstream in current.upstreams if current is not None else []:
+                app_id = app_by_table.get(upstream.dataset)
+                if app_id is not None:
+                    store_tables.setdefault(app_id, {}).setdefault(
+                        dataset_urn, set()
+                    ).add(upstream.dataset)
 
     def _app_table_owners(self) -> Dict[str, str]:
         """App table URN -> its app, from the tables' QRIs, as a URN alone does

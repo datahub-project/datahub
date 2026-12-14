@@ -615,7 +615,7 @@ def _tables_unknown(app: App) -> App:
     return app
 
 
-def _stored_qvd(stored_from: List[str]) -> QlikDataset:
+def _stored_qvd(stored_from: Optional[List[str]]) -> QlikDataset:
     return QlikDataset.model_validate(
         {
             "id": "stored",
@@ -739,18 +739,33 @@ def test_dataset_keeps_the_app_table_that_stored_into_it_before(
         pytest.param(False, DATASET_WRITERS_UNKNOWN_TITLE, id="checkpoint not trusted"),
     ],
 )
+@pytest.mark.parametrize(
+    "graph_read",
+    [
+        pytest.param(True, id="graph read"),
+        # As when Qlik has no lineage graph for the dataset.
+        pytest.param(False, id="graph unread"),
+    ],
+)
 def test_dataset_writers_are_judged_after_a_run_that_could_not_know_them(
     mock_datahub_graph: MagicMock,  # noqa: F811
     script: str,
     kept: bool,
     load_fails: bool,
     warning: str,
+    graph_read: bool,
 ) -> None:
-    mock_datahub_graph.get_aspect.side_effect = lambda urn, aspect_type: (
-        UpstreamLineageClass(upstreams=[UpstreamClass(dataset=CURVE, type="COPY")])
-        if aspect_type is UpstreamLineageClass and urn == STORED
-        else None
+    lineage = UpstreamLineageClass(
+        upstreams=[UpstreamClass(dataset=CURVE, type="COPY")]
     )
+    mock_datahub_graph.get_aspect.side_effect = lambda urn, aspect_type: (
+        lineage if aspect_type is UpstreamLineageClass and urn == STORED else None
+    )
+    mock_datahub_graph.get_entities.side_effect = lambda entity_name, urns, aspects: {
+        urn: {UpstreamLineageClass.ASPECT_NAME: (lineage, None)}
+        for urn in urns
+        if urn == STORED
+    }
     datasets = [
         ListedDataset(space_id="space-1", name="stored.qvd", secure_qri=STORED_QVD)
     ]
@@ -773,7 +788,7 @@ def test_dataset_writers_are_judged_after_a_run_that_could_not_know_them(
             "run-2",
             [],
             datasets=datasets,
-            items=[_etl_app(script), _stored_qvd([])],
+            items=[_etl_app(script), _stored_qvd([] if graph_read else None)],
         )
     _, third_wus = _cloud_run(
         mock_datahub_graph,
@@ -786,7 +801,8 @@ def test_dataset_writers_are_judged_after_a_run_that_could_not_know_them(
     # Which tables stored into the dataset before is unknown, so even an edge
     # whose app no longer stores it is kept, and remembered for the next run.
     assert ("remove", f"/upstreams/{CURVE}") not in _upstream_ops(second_wus, STORED)
-    assert warning in [w.title for w in second.reporter.warnings]
+    if graph_read or load_fails:
+        assert warning in [w.title for w in second.reporter.warnings]
     checkpoint = second.app_state.state_provider.get_current_checkpoint(
         second.app_state.job_id
     )
