@@ -304,25 +304,20 @@ public class MLModelGroup extends Entity
   // ==================== Training Jobs Operations ====================
 
   /**
-   * Gets the training jobs for this ML model group.
+   * Gets the training jobs for this ML model group, including jobs linked in the UI.
    *
    * @return list of training job URNs, or null if not set
    */
   @Nullable
   public List<String> getTrainingJobs() {
     MLModelGroupProperties props = getAspectLazy(MLModelGroupProperties.class);
-    if (props != null && props.hasTrainingJobs()) {
-      List<String> jobs = new ArrayList<>();
-      for (Urn urn : props.getTrainingJobs()) {
-        jobs.add(urn.toString());
-      }
-      return jobs;
-    }
-    return null;
+    return props == null
+        ? null
+        : MLModelJobs.merge(props.getTrainingJobs(), props.getTrainingJobEdges());
   }
 
   /**
-   * Sets the training jobs for this ML model group (replaces all).
+   * Sets the training jobs for this ML model group (replaces all, including jobs linked in the UI).
    *
    * <p>Note: This directly caches the aspect since there's no patch builder for training jobs.
    *
@@ -340,7 +335,8 @@ public class MLModelGroup extends Entity
       }
 
       MLModelGroupProperties props = getOrCreateMLModelGroupProperties();
-      props.setTrainingJobs(jobs, SetMode.IGNORE_NULL);
+      props.setTrainingJobs(
+          MLModelJobs.replace(props.getTrainingJobEdges(), jobs), SetMode.IGNORE_NULL);
 
       String aspectName = getAspectName(MLModelGroupProperties.class);
       cache.put(aspectName, props, AspectSource.LOCAL, true);
@@ -366,7 +362,7 @@ public class MLModelGroup extends Entity
 
       MLModelGroupProperties props = getOrCreateMLModelGroupProperties();
       UrnArray jobs = props.hasTrainingJobs() ? props.getTrainingJobs() : new UrnArray();
-      if (!jobs.contains(jobUrn)) {
+      if (!MLModelJobs.contains(jobs, props.getTrainingJobEdges(), jobUrn)) {
         jobs.add(jobUrn);
         props.setTrainingJobs(jobs, SetMode.IGNORE_NULL);
 
@@ -381,7 +377,7 @@ public class MLModelGroup extends Entity
   }
 
   /**
-   * Removes a training job from this ML model group.
+   * Removes a training job from this ML model group, including a link made in the UI.
    *
    * @param trainingJobUrn the training job URN to remove
    * @return this ML model group
@@ -394,15 +390,8 @@ public class MLModelGroup extends Entity
       Urn jobUrn = Urn.createFromString(trainingJobUrn);
 
       MLModelGroupProperties props = getAspectLazy(MLModelGroupProperties.class);
-      if (props != null && props.hasTrainingJobs()) {
-        UrnArray jobs = new UrnArray();
-        for (Urn urn : props.getTrainingJobs()) {
-          if (!urn.equals(jobUrn)) {
-            jobs.add(urn);
-          }
-        }
-        props.setTrainingJobs(jobs, SetMode.IGNORE_NULL);
-
+      if (props != null
+          && MLModelJobs.remove(props.getTrainingJobs(), props.getTrainingJobEdges(), jobUrn)) {
         String aspectName = getAspectName(MLModelGroupProperties.class);
         cache.put(aspectName, props, AspectSource.LOCAL, true);
         log.debug("Removed training job: {}", trainingJobUrn);
@@ -416,25 +405,21 @@ public class MLModelGroup extends Entity
   // ==================== Downstream Jobs Operations ====================
 
   /**
-   * Gets the downstream jobs for this ML model group.
+   * Gets the downstream jobs for this ML model group, including jobs linked in the UI.
    *
    * @return list of downstream job URNs, or null if not set
    */
   @Nullable
   public List<String> getDownstreamJobs() {
     MLModelGroupProperties props = getAspectLazy(MLModelGroupProperties.class);
-    if (props != null && props.hasDownstreamJobs()) {
-      List<String> jobs = new ArrayList<>();
-      for (Urn urn : props.getDownstreamJobs()) {
-        jobs.add(urn.toString());
-      }
-      return jobs;
-    }
-    return null;
+    return props == null
+        ? null
+        : MLModelJobs.merge(props.getDownstreamJobs(), props.getDownstreamJobEdges());
   }
 
   /**
-   * Sets the downstream jobs for this ML model group (replaces all).
+   * Sets the downstream jobs for this ML model group (replaces all, including jobs linked in the
+   * UI).
    *
    * @param downstreamJobUrns list of downstream job URNs
    * @return this ML model group
@@ -450,7 +435,8 @@ public class MLModelGroup extends Entity
       }
 
       MLModelGroupProperties props = getOrCreateMLModelGroupProperties();
-      props.setDownstreamJobs(jobs, SetMode.IGNORE_NULL);
+      props.setDownstreamJobs(
+          MLModelJobs.replace(props.getDownstreamJobEdges(), jobs), SetMode.IGNORE_NULL);
 
       String aspectName = getAspectName(MLModelGroupProperties.class);
       cache.put(aspectName, props, AspectSource.LOCAL, true);
@@ -476,7 +462,7 @@ public class MLModelGroup extends Entity
 
       MLModelGroupProperties props = getOrCreateMLModelGroupProperties();
       UrnArray jobs = props.hasDownstreamJobs() ? props.getDownstreamJobs() : new UrnArray();
-      if (!jobs.contains(jobUrn)) {
+      if (!MLModelJobs.contains(jobs, props.getDownstreamJobEdges(), jobUrn)) {
         jobs.add(jobUrn);
         props.setDownstreamJobs(jobs, SetMode.IGNORE_NULL);
 
@@ -491,7 +477,7 @@ public class MLModelGroup extends Entity
   }
 
   /**
-   * Removes a downstream job from this ML model group.
+   * Removes a downstream job from this ML model group, including a link made in the UI.
    *
    * @param downstreamJobUrn the downstream job URN to remove
    * @return this ML model group
@@ -504,15 +490,8 @@ public class MLModelGroup extends Entity
       Urn jobUrn = Urn.createFromString(downstreamJobUrn);
 
       MLModelGroupProperties props = getAspectLazy(MLModelGroupProperties.class);
-      if (props != null && props.hasDownstreamJobs()) {
-        UrnArray jobs = new UrnArray();
-        for (Urn urn : props.getDownstreamJobs()) {
-          if (!urn.equals(jobUrn)) {
-            jobs.add(urn);
-          }
-        }
-        props.setDownstreamJobs(jobs, SetMode.IGNORE_NULL);
-
+      if (props != null
+          && MLModelJobs.remove(props.getDownstreamJobs(), props.getDownstreamJobEdges(), jobUrn)) {
         String aspectName = getAspectName(MLModelGroupProperties.class);
         cache.put(aspectName, props, AspectSource.LOCAL, true);
         log.debug("Removed downstream job: {}", downstreamJobUrn);
