@@ -31,7 +31,8 @@ def lookup_path(record: Any, path: str) -> Any:
     current = _first_if_list(record)
     if not isinstance(current, dict):
         return None
-    if path in current:
+    # A flattened key holding null falls through to the nested form.
+    if current.get(path) is not None:
         return _first_if_list(current[path])
     # A flattened key can also sit below a nested one, e.g.
     # {"event": {"db.statement": ...}}, so try every split point.
@@ -79,7 +80,6 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
         self.report = report
         self._records_with_query = 0
         self._missing_fields: Counter[str] = Counter()
-        self._read_failed = False
 
     @abstractmethod
     def _read_records(self) -> Iterable[RecordT]:
@@ -100,23 +100,17 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
         logger.info(f"Reading query records from {self.config.label}")
         self._records_with_query = 0
         self._missing_fields.clear()
-        self._read_failed = False
         records = guard_read_errors(self._read_records(), self._report_read_error)
-        try:
-            yield from tolerant_query_entries(
-                records, self._to_entry, self.report, self._context_of
-            )
-        except Exception:
-            if not self._read_failed:
-                raise
-            # A long read that fails late would otherwise discard every query
-            # read so far. The failure is already reported, so the run still
-            # fails, but what was read is emitted.
-            return
+        # A read error is reported and re-raised, so the run stops before the
+        # aggregator emits anything. Emitting what was read would restate
+        # (not add to) each touched dataset's upstreams when
+        # incremental_lineage is off, dropping lineage the unread part held.
+        yield from tolerant_query_entries(
+            records, self._to_entry, self.report, self._context_of
+        )
         self._report_unmapped_fields()
 
     def _report_read_error(self, e: Exception) -> None:
-        self._read_failed = True
         self.report.failure(
             title="Query source read error",
             message="Failed to read query records from the query_source backend. "

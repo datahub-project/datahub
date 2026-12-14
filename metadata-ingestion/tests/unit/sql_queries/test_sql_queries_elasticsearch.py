@@ -1,5 +1,5 @@
 import pathlib
-from typing import Any, Dict
+from typing import Any, Dict, List
 from unittest.mock import Mock, patch
 
 import pytest
@@ -168,6 +168,10 @@ class TestLookupPath:
         record = {"event": {"db.statement": "select 1"}}
         assert lookup_path(record, "event.db.statement") == "select 1"
 
+    def test_null_flattened_key_falls_back_to_the_nested_form(self) -> None:
+        record = {"db.statement": None, "db": {"statement": "select 1"}}
+        assert lookup_path(record, "db.statement") == "select 1"
+
     def test_missing_path_is_none(self) -> None:
         assert lookup_path({"event": "not-a-dict"}, "event.sql") is None
 
@@ -316,23 +320,27 @@ class TestReader:
         ]
         assert warning.context and warning.context[0].startswith("audit-2026.01/2 ")
 
-    def test_connection_error_is_reported_as_a_failure(self) -> None:
+    def test_connection_error_is_reported_and_raised(self) -> None:
         reader = _reader()
-        with patch(SCAN, side_effect=OpenSearchConnectionError("N/A", "refused", None)):
-            assert list(reader.get_query_entries()) == []
+        with (
+            patch(SCAN, side_effect=OpenSearchConnectionError("N/A", "refused", None)),
+            pytest.raises(OpenSearchConnectionError),
+        ):
+            list(reader.get_query_entries())
 
         assert [f.title for f in reader.report.failures] == ["Query source read error"]
 
-    def test_expired_scroll_mid_run_keeps_what_was_read(self) -> None:
+    def test_expired_scroll_mid_run_is_reported_and_raised(self) -> None:
         def hits():
             yield _hit("1", object="select 1")
             raise NotFoundError(404, "search_context_missing_exception", {})
 
         reader = _reader()
-        with patch(SCAN, return_value=hits()):
-            seen = [entry.query for entry in reader.get_query_entries()]
+        seen: List[str] = []
+        with patch(SCAN, return_value=hits()), pytest.raises(NotFoundError):
+            for entry in reader.get_query_entries():
+                seen.append(entry.query)
 
-        # The run still fails, but the queries read before the error are kept.
         assert seen == ["select 1"]
         assert [f.title for f in reader.report.failures] == ["Query source read error"]
 

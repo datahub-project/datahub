@@ -63,8 +63,9 @@ class ElasticsearchQueryLogReader(MappedQueryLogReader[Hit]):
         config = self.es_config
         # A scroll request resent after a timeout or a gateway error may already
         # have advanced the cursor server-side, so the retry returns the next
-        # page and one page is silently skipped. Those fail the read instead;
-        # only connection errors, where nothing reached the cluster, are retried.
+        # page and one page is silently skipped. Those fail the read instead.
+        # Connection errors are still retried: almost all happen before the
+        # request is sent, and a reset after it reached the cluster is rare.
         client = config.connection.get_client(
             self.report,
             timeout=config.request_timeout_seconds,

@@ -155,7 +155,9 @@ class ElasticsearchQuerySourceConfig(MappedQuerySourceConfig):
         ge=0,
         description="How many times a request is retried after a connection error "
         "before the run fails. Timeouts and 502/503/504 responses are not retried: "
-        "a scroll request may already have advanced, so a resend could skip a page.",
+        "a scroll request may already have advanced, so a resend could skip a page. "
+        "Set 0 to fail on any error, including a connection reset after the "
+        "request was sent.",
     )
 
     @field_validator("scroll_keepalive")
