@@ -29,6 +29,7 @@ export type SidebarData = {
     name: string | undefined;
     role: string | undefined;
     team: string | undefined;
+    country: string | undefined;
     manager: { urn: string; name: string } | undefined;
     email: string | undefined;
     slack: string | undefined;
@@ -48,7 +49,7 @@ type Props = {
 };
 
 export const UserProfileInfoCard = ({ sidebarData, refetch, dataHubRoleName, isProfileOwner }: Props) => {
-    const { name, avatarName, email, phone, photoUrl, role, slack, team, manager, urn } = sidebarData;
+    const { name, avatarName, email, phone, photoUrl, role, slack, team, country, manager, urn } = sidebarData;
 
     const [editProfileModal, showEditProfileModal] = useState(false);
 
@@ -82,6 +83,7 @@ export const UserProfileInfoCard = ({ sidebarData, refetch, dataHubRoleName, isP
                             slack={slack}
                             phone={phone}
                             team={team}
+                            country={country}
                             manager={manager}
                         />
                     </Col>

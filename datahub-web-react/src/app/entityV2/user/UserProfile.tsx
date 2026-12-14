@@ -1,6 +1,6 @@
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { Col } from 'antd';
-import React, { useContext, useState } from 'react';
+import React, { useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { matchPath } from 'react-router';
 import { useLocation } from 'react-router-dom';
@@ -15,6 +15,7 @@ import {
 import EntitySidebarSectionsTab from '@app/entityV2/shared/containers/profile/sidebar/EntitySidebarSectionsTab';
 import { EntitySidebarTabs } from '@app/entityV2/shared/containers/profile/sidebar/EntitySidebarTabs';
 import SidebarCollapsibleHeader from '@app/entityV2/shared/containers/profile/sidebar/SidebarCollapsibleHeader';
+import { PropertiesTab } from '@app/entityV2/shared/tabs/Properties/PropertiesTab';
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { UserAssets } from '@app/entityV2/user/UserAssets';
 import UserGroups from '@app/entityV2/user/UserGroups';
@@ -41,9 +42,11 @@ enum TabType {
     Assets = 'Owner Of',
     /* untranslated-text -- enum doubles as route path + identity key */
     Groups = 'Groups',
+    /* untranslated-text -- enum doubles as route path + identity key */
+    Properties = 'Properties',
 }
 
-const ENABLED_TAB_TYPES = [TabType.Assets, TabType.Groups];
+const ENABLED_TAB_TYPES = [TabType.Assets, TabType.Groups, TabType.Properties];
 
 const GROUP_PAGE_SIZE = 20;
 
@@ -105,6 +108,12 @@ export default function UserProfile({ urn }: Props) {
     const { error, data, loading, refetch } = useGetUserQuery({ variables: { urn, groupsCount: GROUP_PAGE_SIZE } });
 
     const corpUser = data?.corpUser;
+    const customProperties = corpUser?.properties?.customProperties;
+    // The shared Properties tab reads custom properties from the top level of the entity data.
+    const entityData = useMemo(
+        () => (corpUser ? { ...corpUser, customProperties } : null) as GenericEntityProperties | null,
+        [corpUser, customProperties],
+    );
 
     const userGroups: Array<EntityRelationship> =
         corpUser?.groups?.relationships?.map((relationship) => relationship as EntityRelationship) || [];
@@ -141,6 +150,14 @@ export default function UserProfile({ urn }: Props) {
                     enabled: () => userGroups?.length > 0,
                 },
             },
+            {
+                name: t('user.tab.properties'),
+                path: TabType.Properties.toLocaleLowerCase(),
+                content: <PropertiesTab properties={{ refetch }} />,
+                display: {
+                    enabled: () => !!customProperties?.length,
+                },
+            },
         ].filter((tab) => ENABLED_TAB_TYPES.some((tabType) => tabType.toLocaleLowerCase() === tab.path));
     };
     const defaultTabPath = getTabs() && getTabs()?.length > 0 ? getTabs()[0].path : '';
@@ -163,6 +180,7 @@ export default function UserProfile({ urn }: Props) {
         name: displayName,
         role: data?.corpUser?.editableProperties?.title || data?.corpUser?.info?.title || undefined,
         team: data?.corpUser?.editableProperties?.teams?.join(',') || data?.corpUser?.info?.departmentName || undefined,
+        country: data?.corpUser?.info?.countryCode || undefined,
         manager: manager
             ? { urn: manager.urn, name: entityRegistry.getDisplayName(EntityType.CorpUser, manager) }
             : undefined,
@@ -221,7 +239,7 @@ export default function UserProfile({ urn }: Props) {
                 loading,
                 refetch,
                 entityType: EntityType.CorpUser,
-                entityData: (data?.corpUser ?? null) as GenericEntityProperties | null,
+                entityData,
                 routeToTab: () => {},
                 dataNotCombinedWithSiblings: null,
                 baseEntity: null,

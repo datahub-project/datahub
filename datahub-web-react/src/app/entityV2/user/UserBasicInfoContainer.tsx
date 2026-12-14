@@ -1,4 +1,5 @@
 import { Icon, Tooltip } from '@components';
+import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
 import { Phone } from '@phosphor-icons/react/dist/csr/Phone';
 import { SlackLogo } from '@phosphor-icons/react/dist/csr/SlackLogo';
 import { UserCircle } from '@phosphor-icons/react/dist/csr/UserCircle';
@@ -25,6 +26,15 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { EntityType } from '@types';
 
+// Identity providers store an ISO 3166 code (e.g. Entra ID usageLocation); show the localized name when it is one.
+function getCountryName(code: string, language: string): string {
+    try {
+        return new Intl.DisplayNames([language], { type: 'region' }).of(code.toUpperCase()) || code;
+    } catch {
+        return code;
+    }
+}
+
 type Props = {
     name: string | undefined;
     dataHubRoleName: string;
@@ -33,12 +43,23 @@ type Props = {
     slack: string | undefined;
     phone: string | undefined;
     team: string | undefined;
+    country: string | undefined;
     manager: { urn: string; name: string } | undefined;
 };
 
-export const UserBasicInfoContainer = ({ name, dataHubRoleName, email, role, slack, phone, team, manager }: Props) => {
+export const UserBasicInfoContainer = ({
+    name,
+    dataHubRoleName,
+    email,
+    role,
+    slack,
+    phone,
+    team,
+    country,
+    manager,
+}: Props) => {
     const theme = useTheme();
-    const { t } = useTranslation('entity.types');
+    const { t, i18n } = useTranslation('entity.types');
     const entityRegistry = useEntityRegistry();
     // Teams are stored comma-joined (see UserProfile), the same format the edit modal splits on.
     const teamText = team
@@ -46,6 +67,7 @@ export const UserBasicInfoContainer = ({ name, dataHubRoleName, email, role, sla
         .map((part) => part.trim())
         .filter(Boolean)
         .join(', ');
+    const countryText = country && getCountryName(country, i18n.language);
     return (
         <BasicDetailsContainer>
             <BasicDetails>
@@ -77,6 +99,14 @@ export const UserBasicInfoContainer = ({ name, dataHubRoleName, email, role, sla
                             <Icon icon={UsersThree} size="sm" color="inherit" />
                             <Tooltip title={t('user.teamTooltip', { team: teamText })}>
                                 <span>{teamText}</span>
+                            </Tooltip>
+                        </SocialDetails>
+                    )}
+                    {countryText && (
+                        <SocialDetails>
+                            <Icon icon={Globe} size="sm" color="inherit" />
+                            <Tooltip title={t('user.countryTooltip', { country: countryText })}>
+                                <span>{countryText}</span>
                             </Tooltip>
                         </SocialDetails>
                     )}

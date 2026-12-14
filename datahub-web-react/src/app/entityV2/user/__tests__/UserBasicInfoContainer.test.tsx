@@ -22,6 +22,7 @@ describe('UserBasicInfoContainer', () => {
                     <UserBasicInfoContainer
                         {...BASE_PROPS}
                         team="Data Platform, Analytics,"
+                        country={undefined}
                         manager={{ urn: 'urn:li:corpuser:jdoe', name: 'John Doe' }}
                     />
                 </TestPageContainer>
@@ -36,11 +37,31 @@ describe('UserBasicInfoContainer', () => {
         expect(screen.getByRole('link', { name: 'John Doe' })).toHaveAttribute('href', '/user/urn:li:corpuser:jdoe');
     });
 
-    it('hides the team and manager rows when they are empty', () => {
+    it('shows the country name for an ISO code and the raw value otherwise', () => {
+        const { rerender } = render(
+            <MockedProvider>
+                <TestPageContainer>
+                    <UserBasicInfoContainer {...BASE_PROPS} team={undefined} country="es" manager={undefined} />
+                </TestPageContainer>
+            </MockedProvider>,
+        );
+        expect(screen.getByText('Spain')).toBeInTheDocument();
+
+        rerender(
+            <MockedProvider>
+                <TestPageContainer>
+                    <UserBasicInfoContainer {...BASE_PROPS} team={undefined} country="Narnia" manager={undefined} />
+                </TestPageContainer>
+            </MockedProvider>,
+        );
+        expect(screen.getByText('Narnia')).toBeInTheDocument();
+    });
+
+    it('hides the team, country and manager rows when they are empty', () => {
         render(
             <MockedProvider>
                 <TestPageContainer>
-                    <UserBasicInfoContainer {...BASE_PROPS} team=" , " manager={undefined} />
+                    <UserBasicInfoContainer {...BASE_PROPS} team=" , " country={undefined} manager={undefined} />
                 </TestPageContainer>
             </MockedProvider>,
         );

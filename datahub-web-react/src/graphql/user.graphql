@@ -32,6 +32,12 @@ query getUser($urn: String!, $groupsCount: Int!) {
                 }
             }
         }
+        properties {
+            customProperties {
+                key
+                value
+            }
+        }
         editableProperties {
             slack
             phone
