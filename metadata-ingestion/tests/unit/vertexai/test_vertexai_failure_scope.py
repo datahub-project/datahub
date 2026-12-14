@@ -1041,6 +1041,27 @@ def test_region_models_written_before_the_model_step_failed_keep_the_project_rea
     assert "Project could not be read" not in [f.title for f in source.report.failures]
 
 
+def test_every_list_lost_to_a_temporary_error_fails_a_listed_project() -> None:
+    source = _region_source()
+    errors: Dict[Tuple[str, str], Exception] = {
+        (region, kind): _throttled()
+        for region in REGIONS
+        for kind in ("training_jobs", "experiments", "pipelines")
+    }
+    stored_links_lost = StoredLinksReadError(
+        requests.exceptions.ConnectionError("DataHub is down"), ErrorKind.TRANSIENT
+    )
+
+    run = _run_regions(
+        source, errors, model_errors={region: stored_links_lost for region in REGIONS}
+    )
+
+    # The lost lists hold the model step back, so DataHub is never read and the
+    # model step's exemption from every_read_failed never applies.
+    assert run.model_step_regions == []
+    assert "Project could not be read" in [f.title for f in source.report.failures]
+
+
 def test_region_every_kind_refused_discovered_project_is_warning() -> None:
     source = _region_source()
     source.config.project_ids = []
