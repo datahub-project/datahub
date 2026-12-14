@@ -602,7 +602,7 @@ def parse_roles(text: str, malformed: Optional[List[str]] = None) -> List[Parsed
             filter_expression = (
                 permission.expression
                 or permission.property_expression(PROP_FILTER_EXPRESSION)
-                or permission.properties.get(PROP_FILTER_EXPRESSION)
+                or _property_text(permission.properties.get(PROP_FILTER_EXPRESSION))
             )
             if filter_expression is None or not filter_expression.strip():
                 continue
