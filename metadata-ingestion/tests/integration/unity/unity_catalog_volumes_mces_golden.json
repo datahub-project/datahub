@@ -323,23 +323,6 @@
     }
 },
 {
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/readme.md,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "container",
-    "aspect": {
-        "json": {
-            "container": "urn:li:container:ae472b543bbc699cf95d984ba484e642"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
     "entityType": "container",
     "entityUrn": "urn:li:container:ae472b543bbc699cf95d984ba484e642",
     "changeType": "UPSERT",
@@ -401,84 +384,6 @@
     }
 },
 {
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/readme.md,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "datasetProperties",
-    "aspect": {
-        "json": {
-            "customProperties": {
-                "volume": "quickstart_catalog.quickstart_schema.landing",
-                "path": "readme.md",
-                "dbfs_path": "/Volumes/quickstart_catalog/quickstart_schema/landing/readme.md",
-                "file_size": "42"
-            },
-            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/volumes/quickstart_catalog/quickstart_schema/landing",
-            "name": "readme.md",
-            "qualifiedName": "quickstart_catalog.quickstart_schema.landing/readme.md",
-            "lastModified": {
-                "time": 1666186056973
-            },
-            "tags": []
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/readme.md,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "subTypes",
-    "aspect": {
-        "json": {
-            "typeNames": [
-                "Volume File"
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/readme.md,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:container:730e95cd0271453376b3c1d9623838d6",
-                    "urn": "urn:li:container:730e95cd0271453376b3c1d9623838d6"
-                },
-                {
-                    "id": "urn:li:container:934b6043df189ef6dc63ac3519be34ac",
-                    "urn": "urn:li:container:934b6043df189ef6dc63ac3519be34ac"
-                },
-                {
-                    "id": "urn:li:container:ae472b543bbc699cf95d984ba484e642",
-                    "urn": "urn:li:container:ae472b543bbc699cf95d984ba484e642"
-                }
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
     "entityType": "container",
     "entityUrn": "urn:li:container:ae472b543bbc699cf95d984ba484e642",
     "changeType": "UPSERT",
@@ -514,139 +419,6 @@
                     "urn": "urn:li:container:934b6043df189ef6dc63ac3519be34ac"
                 }
             ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/raw/events.parquet,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "container",
-    "aspect": {
-        "json": {
-            "container": "urn:li:container:bcdc8754af9768bd0fd46f701666ba2f"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/raw/events.parquet,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "datasetProperties",
-    "aspect": {
-        "json": {
-            "customProperties": {
-                "volume": "quickstart_catalog.quickstart_schema.landing",
-                "path": "raw/events.parquet",
-                "dbfs_path": "/Volumes/quickstart_catalog/quickstart_schema/landing/raw/events.parquet",
-                "file_size": "2048"
-            },
-            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/volumes/quickstart_catalog/quickstart_schema/landing",
-            "name": "events.parquet",
-            "qualifiedName": "quickstart_catalog.quickstart_schema.landing/raw/events.parquet",
-            "lastModified": {
-                "time": 1666186056973
-            },
-            "tags": []
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/raw/events.parquet,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "subTypes",
-    "aspect": {
-        "json": {
-            "typeNames": [
-                "Volume File"
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/raw/events.parquet,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "urn:li:container:730e95cd0271453376b3c1d9623838d6",
-                    "urn": "urn:li:container:730e95cd0271453376b3c1d9623838d6"
-                },
-                {
-                    "id": "urn:li:container:934b6043df189ef6dc63ac3519be34ac",
-                    "urn": "urn:li:container:934b6043df189ef6dc63ac3519be34ac"
-                },
-                {
-                    "id": "urn:li:container:ae472b543bbc699cf95d984ba484e642",
-                    "urn": "urn:li:container:ae472b543bbc699cf95d984ba484e642"
-                },
-                {
-                    "id": "urn:li:container:bcdc8754af9768bd0fd46f701666ba2f",
-                    "urn": "urn:li:container:bcdc8754af9768bd0fd46f701666ba2f"
-                }
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/raw/events.parquet,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-volumes-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-volumes-test-pipeline"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.landing/readme.md,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
         }
     },
     "systemMetadata": {
@@ -773,6 +545,121 @@
     "aspect": {
         "json": {
             "platform": "urn:li:dataPlatform:databricks"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-volumes-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-volumes-test-pipeline"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:bcdc8754af9768bd0fd46f701666ba2f"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-volumes-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-volumes-test-pipeline"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:730e95cd0271453376b3c1d9623838d6",
+                    "urn": "urn:li:container:730e95cd0271453376b3c1d9623838d6"
+                },
+                {
+                    "id": "urn:li:container:934b6043df189ef6dc63ac3519be34ac",
+                    "urn": "urn:li:container:934b6043df189ef6dc63ac3519be34ac"
+                },
+                {
+                    "id": "urn:li:container:ae472b543bbc699cf95d984ba484e642",
+                    "urn": "urn:li:container:ae472b543bbc699cf95d984ba484e642"
+                },
+                {
+                    "id": "urn:li:container:bcdc8754af9768bd0fd46f701666ba2f",
+                    "urn": "urn:li:container:bcdc8754af9768bd0fd46f701666ba2f"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-volumes-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-volumes-test-pipeline"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "volume": "quickstart_catalog.quickstart_schema.landing",
+                "number_of_files": "2",
+                "total_size": "3072"
+            },
+            "externalUrl": "https://dummy.cloud.databricks.com/explore/data/volumes/quickstart_catalog/quickstart_schema/landing",
+            "name": "orders",
+            "qualifiedName": "/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders",
+            "lastModified": {
+                "time": 1666186056973
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-volumes-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-volumes-test-pipeline"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-volumes-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-volumes-test-pipeline"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Volume Data"
+            ]
         }
     },
     "systemMetadata": {

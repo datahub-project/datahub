@@ -65,7 +65,7 @@ class DatasetSubTypes(StrEnum):
     SAP_REMOTE_TABLE = "Remote Table"
     THOUGHTSPOT_WORKSHEET = "Worksheet"
     METRIC_VIEW = "Metric View"
-    DATABRICKS_VOLUME_FILE = "Volume File"
+    DATABRICKS_VOLUME_DATA = "Volume Data"
     CUBE = "Cube"
     # Langfuse
     LANGFUSE_PROMPT = "Langfuse Prompt"

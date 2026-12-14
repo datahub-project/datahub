@@ -39,6 +39,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
 )
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.profiling.config import ProfilingConfig
 from datahub.ingestion.source.sql.sql_config import (
     SQLCommonConfig,
@@ -53,6 +54,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.ingestion.source.unity.connection import UnityCatalogConnectionConfig
 from datahub.ingestion.source.unity.proxy_types import (
+    VOLUMES_ROOT,
     escape_unity_name,
     qualified_table_name,
 )
@@ -454,69 +456,42 @@ class UnityCatalogSourceConfig(
     ] = pydantic.Field(
         default=False,
         description="Ingest Unity Catalog volumes, represented as DataHub containers "
-        "with the `Volume` subtype inside their schema container. Only volume-level "
-        "metadata is ingested, not the files or folders inside.",
+        "with the `Volume` subtype inside their schema container. Files inside a "
+        "volume are read only for the datasets `volume_path_specs` defines.",
     )
 
-    include_volume_files: bool = pydantic.Field(
+    volume_path_specs: List[PathSpec] = Field(
+        default=[],
+        description="Datasets to ingest inside volumes. Each `include` is a "
+        "`/Volumes/<catalog>/<schema>/<volume>/...` path with a `{table}` folder; "
+        "that folder becomes one dataset and the files under it are its partitions. "
+        "Table lineage that reads a matching `/Volumes/...` path points at these "
+        "datasets. Requires `include_volumes`.",
+    )
+
+    include_volume_folders: bool = Field(
+        default=True,
+        description="Emit folder containers for the directories between a volume "
+        "and its `volume_path_specs` datasets.",
+    )
+
+    include_volume_dataset_schemas: bool = Field(
         default=False,
-        description=(
-            "Ingest files inside Unity Catalog Volumes as DataHub datasets with "
-            "subtype Volume File, nested under their volume (and any subfolder "
-            "containers derived from the file path). Off by default because a "
-            "volume can contain a large number of objects. Requires "
-            "`include_volumes: true`. Listing uses the Databricks Files API "
-            "(`READ VOLUME`)."
-        ),
+        description="Infer each volume dataset's schema from its most recently "
+        "modified file. Needs the `databricks-volume-schemas` extra.",
     )
 
-    volume_file_pattern: AllowDenyPattern = Field(
-        default=AllowDenyPattern.allow_all(),
-        description=(
-            "Regex patterns for volume files to filter in ingestion. Match the "
-            "full `catalog.schema.volume/relative/path` name. Only applies when "
-            "`include_volume_files` is True."
-        ),
-    )
-
-    volume_file_max_results: int = pydantic.Field(
-        default=1000,
-        ge=0,
-        description=(
-            "Maximum number of files to ingest per volume when "
-            "`include_volume_files` is True, counted after `volume_file_pattern` "
-            "filtering. Extra files are skipped and counted in the report. "
-            "Set to 0 to ingest none."
-        ),
-    )
-
-    include_volume_file_schemas: bool = pydantic.Field(
-        default=False,
-        description=(
-            "Infer and attach a schema to each volume-file dataset for supported "
-            "formats (parquet, csv, tsv, json, jsonl, avro) by downloading the "
-            "file contents via the Databricks Files API. Off by default because it "
-            "pulls file bytes. Requires `include_volume_files: true`."
-        ),
-    )
-
-    volume_file_schema_max_rows: int = pydantic.Field(
+    volume_schema_max_rows: int = Field(
         default=100,
         ge=1,
-        description=(
-            "Number of rows sampled per file when inferring csv/tsv/json/jsonl "
-            "schemas. Only applies when `include_volume_file_schemas` is True."
-        ),
+        description="Rows sampled when inferring csv, tsv and json schemas.",
     )
 
-    volume_file_schema_max_bytes: int = pydantic.Field(
+    volume_schema_max_bytes: int = Field(
         default=100 * 1024 * 1024,
         ge=1,
-        description=(
-            "Files larger than this (bytes) are skipped for schema inference and "
-            "counted in the report, since the content is buffered in memory. Only "
-            "applies when `include_volume_file_schemas` is True."
-        ),
+        description="Sample files larger than this many bytes are not downloaded "
+        "for schema inference.",
     )
 
     include_ownership: bool = pydantic.Field(
@@ -1068,12 +1043,26 @@ class UnityCatalogSourceConfig(
         return v
 
     @model_validator(mode="after")
-    def volume_files_require_volumes(self) -> "UnityCatalogSourceConfig":
-        if self.include_volume_files and not self.include_volumes:
-            raise ValueError("include_volume_files requires include_volumes to be true")
-        if self.include_volume_file_schemas and not self.include_volume_files:
+    def validate_volume_path_specs(self) -> "UnityCatalogSourceConfig":
+        if self.volume_path_specs and not self.include_volumes:
+            raise ValueError("volume_path_specs requires include_volumes to be true")
+        for path_spec in self.volume_path_specs:
+            if not path_spec.include.startswith(VOLUMES_ROOT):
+                raise ValueError(
+                    f"volume_path_specs include must start with {VOLUMES_ROOT}: "
+                    f"{path_spec.include}"
+                )
+            # ["", "Volumes", catalog, schema, volume, ...]: the dataset folder
+            # has to sit inside a volume.
+            segments = path_spec.include.split("/")
+            if not any("{table}" in segment for segment in segments[5:]):
+                raise ValueError(
+                    "volume_path_specs include must name a dataset folder inside "
+                    f"the volume with {{table}}: {path_spec.include}"
+                )
+        if self.include_volume_dataset_schemas and not self.volume_path_specs:
             raise ValueError(
-                "include_volume_file_schemas requires include_volume_files to be true"
+                "include_volume_dataset_schemas requires volume_path_specs"
             )
         return self
 

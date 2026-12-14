@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from datetime import datetime
@@ -5,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from databricks.sdk import WorkspaceClient
-from databricks.sdk.errors import Unauthenticated
+from databricks.sdk.errors import PermissionDenied, Unauthenticated
 from databricks.sdk.service.catalog import CatalogsAPI
 
 from datahub.ingestion.source.unity.proxy import (
@@ -1825,279 +1826,146 @@ signature:
         assert column is not None
         assert column.type_json == raw_type_json
 
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_walks_directories(self, mock_workspace_client):
+    @staticmethod
+    def _files_proxy(mock_workspace_client, listing):
         mock_client = mock_workspace_client.return_value
         mock_client.config.warehouse_id = "test_warehouse"
         proxy = UnityCatalogApiProxy(
             workspace_client=mock_client,
             report=UnityCatalogReport(),
-        )
-        root_dir = MagicMock(
-            path="/Volumes/c/s/landing/raw",
-            is_directory=True,
-            name="raw",
-            file_size=None,
-            last_modified=None,
-        )
-        file_entry = MagicMock(
-            path="/Volumes/c/s/landing/raw/events.parquet",
-            is_directory=False,
-            name="events.parquet",
-            file_size=32,
-            last_modified=None,
         )
 
         def _list(directory_path, page_size=None):
-            if directory_path == "/Volumes/c/s/landing":
-                return [root_dir]
-            if directory_path == "/Volumes/c/s/landing/raw":
-                return [file_entry]
-            return []
+            result = listing.get(directory_path, [])
+            if isinstance(result, Exception):
+                raise result
+            return result
 
         proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
+        return proxy
 
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
+    @staticmethod
+    def _entry(path, is_directory=False, size=None, last_modified=None):
+        return MagicMock(
+            path=path,
+            is_directory=is_directory,
+            file_size=size,
+            last_modified=last_modified,
         )
-        catalog = Catalog(
-            id="c",
-            name="c",
-            metastore=metastore,
-            comment=None,
-            owner=None,
-            type=None,
-        )
-        schema = Schema(
-            id="c.s",
-            name="s",
-            catalog=catalog,
-            comment=None,
-            owner=None,
-        )
-        volume = Volume(
-            id="c.s.landing",
-            name="landing",
-            comment=None,
-            schema=schema,
-            owner=None,
-            volume_type=None,
-            storage_location=None,
-            volume_id=None,
-            created_at=None,
-            created_by=None,
-            updated_at=None,
-            updated_by=None,
-            metastore_id=None,
-            browse_only=None,
-            access_point=None,
-            encryption_algorithm=None,
-        )
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert len(files) == 1
-        assert files[0].relative_path == "raw/events.parquet"
-        assert files[0].qualified_name == "c.s.landing/raw/events.parquet"
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_list_failure_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
+    def test_volume_files_walks_allowed_directories(self, mock_workspace_client):
+        root = "/Volumes/c/s/landing"
+        proxy = self._files_proxy(
+            mock_workspace_client,
+            {
+                root: [
+                    self._entry(f"{root}/raw", is_directory=True),
+                    self._entry(f"{root}/tmp", is_directory=True),
+                ],
+                f"{root}/raw": [
+                    self._entry(f"{root}/raw/a.parquet", size=32, last_modified=0)
+                ],
+                f"{root}/tmp": [self._entry(f"{root}/tmp/b.parquet")],
+            },
         )
-        proxy._files_api.list_directory_contents = MagicMock(  # type: ignore[assignment]
-            side_effect=RuntimeError("permission denied")
-        )
-        volume = self._file_test_volume()
-        assert list(proxy.volume_files(volume, max_results=10)) == []
-        assert proxy.report.num_volume_files_list_failed == 1
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_iteration_failure_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-
-        def _pages(_directory_path, page_size=None):
-            yield MagicMock(
-                path="/Volumes/c/s/landing/ok.parquet",
-                is_directory=False,
-                name="ok.parquet",
-                file_size=1,
-                last_modified=None,
-            )
-            raise RuntimeError("next page failed")
-
-        proxy._files_api.list_directory_contents = _pages  # type: ignore[assignment]
-        volume = self._file_test_volume()
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert [f.relative_path for f in files] == ["ok.parquet"]
-        assert proxy.report.num_volume_files_list_failed == 1
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_max_results_truncates(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        entries = [
-            MagicMock(
-                path=f"/Volumes/c/s/landing/{name}",
-                is_directory=False,
-                name=name,
-                file_size=1,
-                last_modified=None,
-            )
-            for name in ("skip.tmp", "keep.parquet", "extra.parquet")
-        ]
-
-        def _list(_directory_path, page_size=None):
-            return entries
-
-        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
-        volume = self._file_test_volume()
         files = list(
             proxy.volume_files(
-                volume,
-                max_results=1,
-                allowed=lambda name: not name.endswith(".tmp"),
+                self._file_test_volume(), dir_allowed=lambda d: "/tmp" not in d
             )
         )
-        assert [f.relative_path for f in files] == ["keep.parquet"]
-        assert proxy.report.num_volumes_file_limit_reached == 1
+        assert [f.path for f in files] == [f"{root}/raw/a.parquet"]
+        assert files[0].size == 32
+        # An epoch-zero mtime is a real timestamp, not a missing one.
+        assert files[0].last_modified is not None
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_max_results_zero_lists_nothing(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
+    def test_volume_files_list_failure_is_a_failure(self, mock_workspace_client):
+        root = "/Volumes/c/s/landing"
+        proxy = self._files_proxy(
+            mock_workspace_client,
+            {
+                root: [
+                    self._entry(f"{root}/denied", is_directory=True),
+                    self._entry(f"{root}/ok.csv"),
+                ],
+                f"{root}/denied": PermissionDenied("no READ VOLUME"),
+            },
         )
-        list_api = MagicMock()
-        proxy._files_api.list_directory_contents = list_api  # type: ignore[assignment]
-        volume = self._file_test_volume()
+        files = list(
+            proxy.volume_files(self._file_test_volume(), dir_allowed=lambda d: True)
+        )
+        assert [f.path for f in files] == [f"{root}/ok.csv"]
+        assert proxy.report.num_volume_files_list_failed == 1
+        # A failure keeps stale-entity removal from deleting unseen datasets.
+        assert proxy.report.failures
 
-        assert list(proxy.volume_files(volume, max_results=0)) == []
-        # max_results=0 must short-circuit without ever hitting the Files API.
-        list_api.assert_not_called()
-        assert proxy.report.num_volumes_file_limit_reached == 0
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_files_skips_entries_outside_volume(self, mock_workspace_client):
+        root = "/Volumes/c/s/landing"
+        proxy = self._files_proxy(
+            mock_workspace_client,
+            {
+                root: [
+                    self._entry("/Volumes/c/s/landing_old/x.csv"),
+                    self._entry(None),
+                    self._entry(f"{root}/y.csv"),
+                ],
+            },
+        )
+        files = list(
+            proxy.volume_files(self._file_test_volume(), dir_allowed=lambda d: True)
+        )
+        assert [f.path for f in files] == [f"{root}/y.csv"]
+        assert proxy.report.num_volume_entries_outside_volume == 2
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_volume_files_cycle_guard_terminates(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
+        root = "/Volumes/c/s/landing"
+        proxy = self._files_proxy(
+            mock_workspace_client,
+            {
+                root: [self._entry(f"{root}/loop", is_directory=True)],
+                f"{root}/loop": [
+                    self._entry(f"{root}/loop", is_directory=True),
+                    self._entry(f"{root}/loop/f.json"),
+                ],
+            },
         )
-        # A directory listing pointing back at itself would loop forever without
-        # the visited-set guard.
-        self_ref_dir = MagicMock(
-            path="/Volumes/c/s/landing",
-            is_directory=True,
-            name="landing",
-            file_size=None,
-            last_modified=None,
+        files = list(
+            proxy.volume_files(self._file_test_volume(), dir_allowed=lambda d: True)
         )
-        file_entry = MagicMock(
-            path="/Volumes/c/s/landing/events.parquet",
-            is_directory=False,
-            name="events.parquet",
-            file_size=1,
-            last_modified=None,
-        )
+        assert [f.path for f in files] == [f"{root}/loop/f.json"]
 
-        def _list(_directory_path, page_size=None):
-            return [self_ref_dir, file_entry]
-
-        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
-        volume = self._file_test_volume()
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert [f.relative_path for f in files] == ["events.parquet"]
-
+    @pytest.mark.parametrize(
+        "payload, max_bytes, expected",
+        [
+            (b"id,name\n1,a\n", 1024, b"id,name\n1,a\n"),
+            (b"x" * 11, 10, None),
+            (b"x" * 10, 10, b"x" * 10),
+        ],
+    )
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_files_unresolvable_entries_counted(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
-        pathless_dir = MagicMock(
-            path="", is_directory=True, file_size=None, last_modified=None
-        )
-        # `name` is a reserved MagicMock constructor kwarg, so set it as an
-        # attribute to make entry.name actually resolve to "".
-        pathless_dir.name = ""
-        pathless_file = MagicMock(
-            path="", is_directory=False, file_size=1, last_modified=None
-        )
-        pathless_file.name = ""
-        good_file = MagicMock(
-            path="/Volumes/c/s/landing/events.parquet",
-            is_directory=False,
-            name="events.parquet",
-            file_size=1,
-            last_modified=None,
-        )
-
-        def _list(_directory_path, page_size=None):
-            return [pathless_dir, pathless_file, good_file]
-
-        proxy._files_api.list_directory_contents = _list  # type: ignore[assignment]
-        volume = self._file_test_volume()
-        files = list(proxy.volume_files(volume, max_results=10))
-        assert [f.relative_path for f in files] == ["events.parquet"]
-        # One pathless directory + one pathless file were dropped but counted.
-        assert proxy.report.num_volume_file_entries_unresolvable == 2
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_download_volume_file_reads_contents(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
+    def test_download_volume_file(
+        self, mock_workspace_client, payload, max_bytes, expected
+    ):
+        proxy = self._files_proxy(mock_workspace_client, {})
         response = MagicMock()
-        response.contents.read.return_value = b"id,name\n1,a\n"
+        response.contents = io.BytesIO(payload)
         proxy._files_api.download = MagicMock(return_value=response)  # type: ignore[assignment]
-
-        buffer = proxy.download_volume_file("/Volumes/c/s/landing/events.csv", 1024)
-        assert buffer is not None
-        assert buffer.read() == b"id,name\n1,a\n"
-        # The byte cap is passed through to the streamed read.
-        response.contents.read.assert_called_once_with(1024)
+        assert (
+            proxy.download_volume_file("/Volumes/c/s/landing/f.csv", max_bytes)
+            == expected
+        )
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_download_volume_file_error_warns(self, mock_workspace_client):
-        mock_client = mock_workspace_client.return_value
-        mock_client.config.warehouse_id = "test_warehouse"
-        proxy = UnityCatalogApiProxy(
-            workspace_client=mock_client,
-            report=UnityCatalogReport(),
-        )
+    def test_download_volume_file_error_propagates(self, mock_workspace_client):
+        proxy = self._files_proxy(mock_workspace_client, {})
         proxy._files_api.download = MagicMock(  # type: ignore[assignment]
             side_effect=RuntimeError("boom")
         )
-        assert (
-            proxy.download_volume_file("/Volumes/c/s/landing/events.csv", 1024) is None
-        )
-        assert proxy.report.warnings
+        with pytest.raises(RuntimeError):
+            proxy.download_volume_file("/Volumes/c/s/landing/f.csv", 1024)
 
     @staticmethod
     def _file_test_volume():

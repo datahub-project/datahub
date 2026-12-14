@@ -9,9 +9,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
-from io import BytesIO
 from typing import (
-    IO,
     Any,
     Callable,
     Dict,
@@ -31,6 +29,7 @@ import cachetools
 import yaml
 from cachetools import cached
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import NotFound, PermissionDenied, Unauthenticated
 from databricks.sdk.service.catalog import (
     CatalogInfo,
     ColumnInfo,
@@ -97,36 +96,17 @@ from datahub.ingestion.source.unity.proxy_types import (
     make_schema,
     qualified_table_name,
     usage_statement_types,
-    volume_fs_root,
 )
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.utilities.file_backed_collections import FileBackedDict
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+
 # It is enough to keep the cache size to 1, since we only process one catalog at a time
 # We need to change this if we want to support parallel processing of multiple catalogs
 _MAX_CONCURRENT_CATALOGS = 1
-
-# Matched against a listing error before advising "grant READ VOLUME", so an
-# SDK/network fault isn't misdiagnosed as a permissions issue.
-_PERMISSION_ERROR_KEYWORDS = (
-    "permission",
-    "not authorized",
-    "unauthorized",
-    "does not have",
-    "access denied",
-    "forbidden",
-    "privilege",
-    "read volume",
-    "403",
-)
-
-
-def _looks_like_permission_error(error: Exception) -> bool:
-    error_str = str(error).lower()
-    return any(keyword in error_str for keyword in _PERMISSION_ERROR_KEYWORDS)
-
 
 # Import and apply the proxy patch from separate module
 try:
@@ -708,135 +688,95 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                     )
 
     def volume_files(
-        self,
-        volume: Volume,
-        max_results: int,
-        allowed: Optional[Callable[[str], bool]] = None,
+        self, volume: Volume, dir_allowed: Callable[[str], bool]
     ) -> Iterable[VolumeFile]:
-        if max_results <= 0:
-            return
-        root = volume_fs_root(volume)
-        # Depth-first walk (pending used as a stack). Order only decides which
-        # files survive when max_results truncates the walk.
+        """Every file under the volume, walking only directories dir_allowed
+        accepts. A directory that cannot be listed is reported as a failure, so
+        stale-entity removal does not delete datasets it could not see."""
+        root = volume.fs_root
         pending: List[str] = [root]
-        # max_results bounds yielded files, not directory visits, so a
-        # self-referential listing would loop forever without this guard.
+        # A self-referential listing would otherwise loop forever.
         visited: Set[str] = set()
-        yielded = 0
-        limit_reached = False
-        while pending and yielded < max_results:
+        while pending:
             directory_path = pending.pop()
             if directory_path in visited:
                 continue
             visited.add(directory_path)
             try:
-                entries = self._files_api.list_directory_contents(
-                    directory_path,
-                    page_size=self.databricks_api_page_size or None,
+                entries = list(
+                    self._files_api.list_directory_contents(
+                        directory_path,
+                        page_size=self.databricks_api_page_size or None,
+                    )
                 )
-                for entry in entries:
-                    path = entry.path or ""
-                    is_directory = bool(entry.is_directory)
-                    if is_directory:
-                        if path and path not in visited:
-                            pending.append(path)
-                        elif not path:
-                            # Pathless directory can't be walked; count the
-                            # dropped subtree rather than losing it silently.
-                            self.report.num_volume_file_entries_unresolvable += 1
-                            logger.warning(
-                                f"Skipping pathless directory entry under "
-                                f"{directory_path} in volume {volume.id}"
-                            )
-                        continue
-                    relative = (
-                        path[len(root) :].lstrip("/")
-                        if path.startswith(root)
-                        else (entry.name or "")
-                    )
-                    if not relative:
-                        # File with no resolvable path or name; count the drop.
-                        self.report.num_volume_file_entries_unresolvable += 1
-                        logger.warning(
-                            f"Skipping unresolvable file entry (path={path!r}, "
-                            f"name={entry.name!r}) under {directory_path} in volume "
-                            f"{volume.id}"
-                        )
-                        continue
-                    qualified_name = f"{volume.id}/{relative}"
-                    if allowed is not None and not allowed(qualified_name):
-                        continue
-                    if yielded >= max_results:
-                        limit_reached = True
-                        break
-                    yielded += 1
-                    yield VolumeFile(
-                        volume=volume,
-                        relative_path=relative,
-                        dbfs_path=path or f"{root}/{relative}",
-                        file_size=entry.file_size,
-                        last_modified=(
-                            parse_ts_millis(entry.last_modified)
-                            if entry.last_modified
-                            else None
-                        ),
-                    )
-                if limit_reached:
-                    break
             except Exception as e:
-                self.report.num_volume_files_list_failed += 1
-                logger.warning(
-                    f"Failed to list files under {directory_path}: {e}", exc_info=True
-                )
-                if _looks_like_permission_error(e):
-                    message = (
-                        "Files under this path were skipped. Grant READ VOLUME "
-                        "or set include_volume_files: false."
-                    )
-                else:
-                    message = (
-                        "Files under this path were skipped due to an unexpected "
-                        "error while listing them. If this is a permissions issue, "
-                        "grant READ VOLUME; otherwise set include_volume_files: "
-                        "false to skip volume-file ingestion."
-                    )
-                self.report.warning(
-                    title="Failed to list files in Unity Catalog volume",
-                    message=message,
-                    context=directory_path,
-                    exc=e,
-                    log=False,
-                )
+                self._report_volume_list_failure(volume, directory_path, e)
                 continue
-        # The cap stopped the walk with files still unvisited.
-        if limit_reached or pending:
-            self.report.num_volumes_file_limit_reached += 1
+            for entry in entries:
+                path = (entry.path or "").rstrip("/")
+                if path != root and not path.startswith(root + "/"):
+                    self.report.num_volume_entries_outside_volume += 1
+                    self.report.warning(
+                        title="Skipped Unity Catalog volume entry",
+                        message="The Files API returned a path outside the volume "
+                        "being listed, so the entry was skipped.",
+                        context=f"{volume.id}: {entry.path!r}",
+                        log=False,
+                    )
+                    continue
+                if entry.is_directory:
+                    if dir_allowed(path):
+                        pending.append(path)
+                    continue
+                yield VolumeFile(
+                    path=path,
+                    size=entry.file_size,
+                    last_modified=(
+                        parse_ts_millis(entry.last_modified)
+                        if entry.last_modified is not None
+                        else None
+                    ),
+                )
 
-    def download_volume_file(
-        self, dbfs_path: str, max_bytes: int
-    ) -> Optional[IO[bytes]]:
-        try:
-            download_response: DownloadResponse = self._files_api.download(
-                file_path=dbfs_path
+    def _report_volume_list_failure(
+        self, volume: Volume, directory_path: str, error: Exception
+    ) -> None:
+        self.report.num_volume_files_list_failed += 1
+        if isinstance(error, (PermissionDenied, Unauthenticated)):
+            message = (
+                "Files under this path were not listed. Grant READ VOLUME on the "
+                "volume and use a token with the files scope."
             )
-            contents = download_response.contents if download_response else None
-            if contents is None:
-                return None
-            # Schema inferrers need seekable input (parquet reads the footer, json
-            # seeks back to 0), so buffer the download in memory bounded by max_bytes.
-            # Close the streaming response so its HTTP resources aren't retained
-            # across many files.
-            with closing(contents):
-                return BytesIO(contents.read(max_bytes))
-        except Exception as e:
-            self.report.warning(
-                title="Failed to download Unity Catalog volume file",
-                message="Schema inference was skipped for this file.",
-                context=dbfs_path,
-                exc=e,
-                log=False,
-            )
+        elif isinstance(error, NotFound):
+            message = "The directory was removed while the volume was being listed."
+        else:
+            message = "Files under this path were not listed."
+        self.report.failure(
+            title="Failed to list files in Unity Catalog volume",
+            message=message,
+            context=f"{volume.id}: {directory_path}",
+            exc=error,
+        )
+
+    def download_volume_file(self, path: str, max_bytes: int) -> Optional[bytes]:
+        """The file's bytes, or None when it holds more than max_bytes. Errors
+        propagate to the caller, which reports them."""
+        download_response: DownloadResponse = self._files_api.download(file_path=path)
+        contents = download_response.contents if download_response else None
+        if contents is None:
+            raise ValueError("The Files API returned no content")
+        buffer = bytearray()
+        with closing(contents):
+            while len(buffer) <= max_bytes:
+                chunk = contents.read(
+                    min(_DOWNLOAD_CHUNK_BYTES, max_bytes + 1 - len(buffer))
+                )
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+        if len(buffer) > max_bytes:
             return None
+        return bytes(buffer)
 
     def ml_models(
         self, schema: Schema, max_results: Optional[int] = None

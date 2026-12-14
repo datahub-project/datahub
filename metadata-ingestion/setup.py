@@ -499,9 +499,12 @@ databricks_common = {
 
 databricks = {
     "requests<3.0.0",
-    # Volume-file schema inference reuses the data-lake inferrers. avro/ijson are in
-    # base requirements; pyarrow (parquet), ujson (json/jsonl) and tableschema
-    # (csv/tsv) are not, so declare them here to match the s3 extra.
+}
+
+# Schema inference for Unity Catalog volume datasets reuses the data-lake
+# inferrers. avro/ijson are base requirements; pyarrow (parquet), ujson (json)
+# and tableschema (csv/tsv) are not, and most Unity users never need them.
+databricks_volume_schemas = {
     *pyarrow_common,
     "ujson>=5.12.1,<6.0.0",
     "tableschema>=1.20.2,<2.0.0",
@@ -649,6 +652,7 @@ plugins: Dict[str, Set[str]] = {
     },
     # Misc plugins.
     "sql-parser": sqlglot_lib,
+    "databricks-volume-schemas": databricks_volume_schemas,
     # Source plugins
     "aerospike": {"aerospike>=15.0.0,<20.0.0"},
     # sqlalchemy-bigquery is included here since it provides an implementation of
@@ -926,9 +930,10 @@ plugins: Dict[str, Set[str]] = {
     ),
     "powerbi-report-server": powerbi_report_server,
     "vertica": sql_common | {"sqlalchemy-vertica-python>=0.6.3,<0.7.0"},
-    "unity-catalog": databricks_common | databricks | sql_common,
+    # path_spec_common: volume_path_specs reuse the data lake sources' PathSpec.
+    "unity-catalog": databricks_common | databricks | sql_common | path_spec_common,
     # databricks is alias for unity-catalog and needs to be kept in sync
-    "databricks": databricks_common | databricks | sql_common,
+    "databricks": databricks_common | databricks | sql_common | path_spec_common,
     "notion": notion_common,
     "confluence": confluence_common,
     "google-drive": google_drive_common,

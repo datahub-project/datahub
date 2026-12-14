@@ -210,52 +210,29 @@ When `emit_siblings` is enabled (the default), the connector emits sibling relat
 
 When `include_volumes` is enabled, each Unity Catalog volume is ingested as a container with the `Volume` subtype, inside its schema container next to that schema's tables. The container carries the volume's comment, owner, tags (when `include_tags` is enabled), created and updated times, and properties for `volume_type` (`MANAGED` or `EXTERNAL`), `storage_location`, `volume_id`, `metastore_id`, `created_by`, `updated_by`, `browse_only` and, when set, `access_point` and `encryption_algorithm`. Use `volume_pattern` to filter volumes by `catalog.schema.volume` name.
 
-Reads from volume paths (`/Volumes/...`) are not yet mapped to lineage.
+##### Datasets inside volumes
 
-Files and folders inside a volume are ingested only with `include_volume_files: true` (off by default). Listing uses the Databricks Files API, which needs `READ VOLUME` on the volume and a token with the `files` scope.
-
-When `include_volume_files` is enabled, the volume's contents are modelled as a nested browse tree:
-
-- Each **file** is emitted as a dataset with subtype `Volume File`, parented to its immediate folder (or the volume itself for top-level files), with `catalog.schema.volume/relative/path` as the qualified name.
-- Each intermediate **subfolder** in a file's path is emitted as a container with subtype `Folder`, nested under the volume (or the folder above it), so the file's directory structure is navigable in the UI.
-
-Cap listing with `volume_file_max_results` (default 1000 per volume) and filter with `volume_file_pattern`.
+Volumes often hold the raw files that tables are loaded from. To catalog them, list the folders that hold datasets in `volume_path_specs`. Each entry uses the same `include` syntax as the S3 and ABS sources, starting with `/Volumes/<catalog>/<schema>/<volume>/` and naming the dataset folder with `{table}`. Every folder that matches `{table}` becomes one dataset with the `Volume Data` subtype, and the files under it are its partitions. Single files are not ingested as datasets.
 
 ```yaml
 source:
   type: unity-catalog
   config:
     include_volumes: true
-    include_volume_files: true
-    volume_file_max_results: 500
-    volume_file_pattern:
-      allow:
-        - my_catalog\.analytics\.landing/.*\.parquet
+    volume_path_specs:
+      - include: /Volumes/my_catalog/analytics/landing/raw/{table}/*/*.parquet
+      - include: /Volumes/*/*/exports/{table}/*.csv
 ```
 
-##### Volume-file schema inference
+For `/Volumes/my_catalog/analytics/landing/raw/orders/2026/part-0.parquet`, the dataset is `orders`, with `/Volumes/my_catalog/analytics/landing/raw/orders` as its qualified name and urn. Each dataset records the number of files, their total size and the latest modification time. Folders between the volume and the dataset (`raw` here) are emitted as `Folder` containers; set `include_volume_folders: false` to put datasets directly under the volume.
 
-Set `include_volume_file_schemas: true` (off by default; requires `include_volume_files: true`) to infer and attach a `SchemaMetadata` aspect to each volume-file dataset for supported formats — `parquet`, `csv`, `tsv`, `json`, `jsonl`, and `avro`. DataHub downloads the file contents via the Databricks Files API and reuses the same schema inferrers as the data-lake sources.
+Files are listed with the Databricks Files API, which needs `READ VOLUME` on the volume and a token with the `files` scope. Only folders a path spec can match are walked. Volumes the principal can only browse are skipped with a warning. If a folder cannot be listed, the run reports a failure so stateful ingestion does not remove datasets it could not see.
 
-Because file bytes are pulled and buffered in memory, this is opt-in and bounded:
+Set `include_volume_dataset_schemas: true` to infer each dataset's schema from its most recently modified `parquet`, `csv`, `tsv`, `json`, `jsonl` or `avro` file. This needs the `databricks-volume-schemas` extra (`pip install 'acryl-datahub[unity-catalog,databricks-volume-schemas]'`). `volume_schema_max_rows` (default 100) limits the rows sampled, and files over `volume_schema_max_bytes` (default 100 MiB) or compressed files are skipped. A dataset whose schema cannot be inferred is still emitted, without a schema.
 
-- `volume_file_schema_max_rows` (default 100) — rows sampled per file for csv/tsv/json inference.
-- `volume_file_schema_max_bytes` (default 100 MiB) — files larger than this are skipped for inference (and counted in the report); the file dataset is still emitted, just without a schema.
+##### Lineage to volume datasets
 
-Files whose extension is unsupported are skipped for inference. Download or inference failures are reported and the file is emitted without a schema rather than failing the run.
-
-```yaml
-source:
-  type: unity-catalog
-  config:
-    include_volumes: true
-    include_volume_files: true
-    include_volume_file_schemas: true
-    volume_file_schema_max_rows: 100
-    volume_file_pattern:
-      allow:
-        - my_catalog\.analytics\.landing/.*\.parquet
-```
+When a table's lineage reports a read from a `/Volumes/...` path (with or without a `dbfs:` prefix), the path is matched against `volume_path_specs` and the table gets an upstream to that volume dataset. The match uses the path alone, so it works for files and folders without listing them. Paths that no path spec matches, or that fall in a volume, schema or catalog the recipe filters out, get no upstream and are counted in the report as `num_external_upstreams_volume_unmatched`.
 
 #### Lakehouse Federation (foreign catalogs)
 
@@ -337,8 +314,8 @@ To ingest Unity Catalog information schema
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
 
-- Unity Catalog Volumes are ingested as containers under the parent schema when `include_volumes` is enabled, with files (subtype `Volume File`) and subfolders (subtype `Folder`) nested underneath when `include_volume_files` is enabled. File schemas are inferred only when `include_volume_file_schemas` is enabled, for supported formats (parquet/csv/tsv/json/jsonl/avro) and within the configured byte cap.
-- Lineage from reads of volume paths (`/Volumes/...`) is not extracted.
+- Datasets inside volumes are only ingested for folders that `volume_path_specs` names. Lineage to a volume path that no path spec matches is not emitted.
+- The recipe probe does not check `volume_path_specs`.
 
 ### Troubleshooting
 

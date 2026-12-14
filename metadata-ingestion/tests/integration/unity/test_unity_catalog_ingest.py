@@ -2605,11 +2605,30 @@ def _register_volume_mock_data(workspace_client):
         if directory_path == f"{root}/raw":
             return [
                 DirectoryEntry(
-                    path=f"{root}/raw/events.parquet",
+                    path=f"{root}/raw/orders", is_directory=True, name="orders"
+                ),
+            ]
+        if directory_path == f"{root}/raw/orders":
+            return [
+                DirectoryEntry(
+                    path=f"{root}/raw/orders/2022", is_directory=True, name="2022"
+                ),
+            ]
+        if directory_path == f"{root}/raw/orders/2022":
+            return [
+                DirectoryEntry(
+                    path=f"{root}/raw/orders/2022/part-0.parquet",
                     is_directory=False,
-                    name="events.parquet",
+                    name="part-0.parquet",
                     file_size=2048,
                     last_modified=1666186056973,
+                ),
+                DirectoryEntry(
+                    path=f"{root}/raw/orders/2022/part-1.parquet",
+                    is_directory=False,
+                    name="part-1.parquet",
+                    file_size=1024,
+                    last_modified=1666185645311,
                 ),
             ]
         return []
@@ -2621,7 +2640,7 @@ def _register_volume_mock_data(workspace_client):
     datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
 )
 def test_volume_ingestion(pytestconfig, tmp_path, requests_mock):
-    """Golden coverage for volumes + volume files; tables/views/hive disabled so
+    """Golden coverage for volumes + volume datasets; tables/views/hive disabled so
     the golden isolates volume-specific aspects."""
     test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
     register_mock_api(request_mock=requests_mock)
@@ -2656,7 +2675,11 @@ def test_volume_ingestion(pytestconfig, tmp_path, requests_mock):
                     "include_ownership": True,
                     "include_usage_statistics": False,
                     "include_volumes": True,
-                    "include_volume_files": True,
+                    "volume_path_specs": [
+                        {
+                            "include": "/Volumes/quickstart_catalog/quickstart_schema/landing/raw/{table}/*/*.parquet"
+                        }
+                    ],
                     "warehouse_id": "test",
                 },
             },

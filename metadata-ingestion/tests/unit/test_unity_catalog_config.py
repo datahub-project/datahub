@@ -157,18 +157,59 @@ def test_warehouse_id_must_be_present_test_connection():
     assert not report.internal_failure
 
 
-def test_include_volume_files_requires_volumes():
-    with pytest.raises(ValidationError, match="include_volume_files"):
+@pytest.mark.parametrize(
+    "extra, match",
+    [
+        (
+            {
+                "include_volumes": False,
+                "volume_path_specs": [{"include": "/Volumes/c/s/v/{table}/*.csv"}],
+            },
+            "include_volumes",
+        ),
+        (
+            {
+                "include_volumes": True,
+                "volume_path_specs": [{"include": "s3://bucket/{table}/*.csv"}],
+            },
+            "/Volumes/",
+        ),
+        (
+            {
+                "include_volumes": True,
+                "volume_path_specs": [{"include": "/Volumes/c/s/{table}/*.csv"}],
+            },
+            "dataset folder",
+        ),
+        (
+            {"include_volumes": True, "include_volume_dataset_schemas": True},
+            "include_volume_dataset_schemas",
+        ),
+    ],
+)
+def test_volume_path_specs_validation(extra: dict, match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
         UnityCatalogSourceConfig.model_validate(
             {
                 "token": "token",
                 "workspace_url": "https://workspace_url",
                 "include_hive_metastore": False,
-                "include_tags": False,
-                "include_volumes": False,
-                "include_volume_files": True,
+                **extra,
             }
         )
+
+
+def test_volume_path_specs_accepts_wildcard_volumes() -> None:
+    config = UnityCatalogSourceConfig.model_validate(
+        {
+            "token": "token",
+            "workspace_url": "https://workspace_url",
+            "include_hive_metastore": False,
+            "include_volumes": True,
+            "volume_path_specs": [{"include": "/Volumes/*/*/*/{table}/*.parquet"}],
+        }
+    )
+    assert len(config.volume_path_specs) == 1
 
 
 def test_set_profiling_warehouse_id_from_global():
