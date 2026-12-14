@@ -40,6 +40,8 @@ SAFE_PREFIXES = [
     "metadata-ingestion/docs/",
 ]
 
+# Documentation files: ignored anywhere under metadata-ingestion/ and metadata-models/,
+# including connector source directories.
 IGNORED_SOURCE_EXTENSIONS = (".md",)
 
 # Prefix for all metadata-ingestion-relative paths in repo-root form
@@ -564,6 +566,8 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
             continue  # handled below (integration test / golden file change)
         if any(f.startswith(p) for p in SAFE_PREFIXES):
             continue  # unit tests, scripts, docs — no integration tests needed
+        if f.endswith(IGNORED_SOURCE_EXTENSIONS):
+            continue  # documentation (e.g. sink_docs/, metadata-models/docs/)
         if f.startswith("metadata-ingestion/") or f.startswith("metadata-models/"):
             return CIDecisions.run_all()
 

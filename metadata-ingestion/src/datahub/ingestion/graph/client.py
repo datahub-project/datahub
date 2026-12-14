@@ -263,6 +263,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             datahub_component=config.datahub_component,
             server_config_refresh_interval=config.server_config_refresh_interval,
             tcp_keepalive=self.config.tcp_keepalive,
+            fail_on_rejected_proposals=self.config.fail_on_rejected_proposals,
         )
         self.server_id: str = _MISSING_SERVER_ID
         self._query_projector: Optional["QueryProjector"] = None
@@ -382,6 +383,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
                 # emitter to a graph (e.g. emitter.to_graph()) doesn't silently
                 # revert to the global default.
                 default_emit_mode=emitter._default_emit_mode,
+                fail_on_rejected_proposals=emitter._fail_on_rejected_proposals,
             ),
             # Don't re-resolve env auth on the rebuild: the reconstructed config
             # looks credential-free (an auth=-built emitter has _token None), so
@@ -453,7 +455,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # TODO: We should refactor out the multithreading functionality of the sink
         # into a separate class that can be used by both the sink and the graph client
         # e.g. a DatahubBulkRestEmitter that both the sink and the graph client use.
-        return DatahubRestSinkConfig(**self.config.model_dump(), **(extra_config or {}))
+        return DatahubRestSinkConfig(
+            **{**self.config.model_dump(), **(extra_config or {})}
+        )
 
     @contextlib.contextmanager
     def make_rest_sink(
@@ -492,6 +496,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         with self.make_rest_sink(run_id=run_id) as sink:
             for item in items:
                 sink.emit_async(item)
+        # Rejected writes are reported as warnings unless fail_on_rejected_proposals
+        # is set, and make_rest_sink raises only on failures.
+        if sink.report.warnings:
+            logger.warning(
+                f"{len(sink.report.warnings)} warning(s) while emitting records, "
+                f"e.g. {sink.report.warnings[0]}"
+            )
 
     def get_aspect(
         self,

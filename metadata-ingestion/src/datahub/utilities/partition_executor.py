@@ -234,7 +234,9 @@ class BatchPartitionExecutor(Closeable):
         # Due to limitations of Python's typing, we can't express the type of the list
         # effectively. Ideally we'd use ParamSpec here, but that's not allowed in a
         # class context like this.
-        process_batch: Callable[[List], None],
+        # Its return value is the result of the batch's future, which each item's
+        # done_callback can read.
+        process_batch: Callable[[List], object],
         max_per_batch: int = 100,
         min_process_interval: timedelta = _DEFAULT_BATCHER_MIN_PROCESS_INTERVAL,
         # Why 3 seconds? It's somewhat arbitrary.
@@ -252,7 +254,9 @@ class BatchPartitionExecutor(Closeable):
         flight concurrently, except when part of the same batch. Requests for a given key
         will also be executed in the order they were submitted.
 
-        Unlike the PartitionExecutor, this does not support return values or kwargs.
+        Unlike the PartitionExecutor, this does not support kwargs, and an item's result
+        is not its own: process_batch's return value is the result of every item's
+        future in the batch, read through done_callback.
 
         Args:
             max_workers: The maximum number of threads to use for executing requests.
