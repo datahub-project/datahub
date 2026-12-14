@@ -10,6 +10,9 @@ This plugin extracts the following:
 - Jobs and their component transformations, data sources, and data sinks
 - Upstream lineage from JDBC sources (e.g. PostgreSQL, MySQL, Redshift) referenced by Glue jobs
 
+The source excludes dropped Iceberg columns that Glue marks with `iceberg.field.current: "false"`.
+Set `include_non_current_iceberg_columns: true` in your ingestion recipe to include them.
+
 ### Prerequisites
 
 Before running ingestion, ensure network connectivity to the source, valid authentication credentials, and read permissions for metadata APIs required by this module.
