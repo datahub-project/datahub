@@ -37,8 +37,8 @@ def _is_version_snapshot_mcl(mcl: MetadataChangeLogClass) -> bool:
 class VersionSnapshotFilter(Filter):
     """Drops change logs of version snapshots, which are frozen copies of a live entity.
 
-    Built in, not a plugin: every pipeline gets this filter unless it sets
-    `include_version_snapshots: true`.
+    Built in, not a plugin: every pipeline gets this filter unless its action's
+    `applies_to_version_snapshots` returns True.
     The server produces no entity change events for snapshots, so only change logs
     need checking.
     """

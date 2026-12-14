@@ -24,6 +24,7 @@ from datahub_actions.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.pipeline.pipeline import Pipeline
 from datahub_actions.plugin.filter.event_type_filter import EventTypeFilter
 from datahub_actions.plugin.transform.filter.filter_transformer import FilterTransformer
+from tests.unit.test_helpers import TestAction
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -152,7 +153,7 @@ def test_deprecated_filter_section_emits_warning():
     assert isinstance(pipeline.transforms[0], FilterTransformer)
 
 
-# ── version snapshots are dropped unless the pipeline asks for them ──────────
+# ── version snapshots are dropped unless the action applies to them ──────────
 
 _SNAPSHOT_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~v1,PROD)"
 
@@ -194,13 +195,13 @@ def test_snapshot_change_log_is_acked_but_not_delivered_by_default():
     assert snapshot_filter_stats.filtered_count == 1
 
 
-def test_include_version_snapshots_delivers_snapshot_change_logs():
+def test_action_that_applies_to_snapshots_receives_their_change_logs(monkeypatch):
+    monkeypatch.setattr(TestAction, "applies_to_version_snapshots", lambda self: True)
     config = {
         "name": "test-pipeline",
         "source": {"type": "test_source"},
         "action": {"type": "test_action"},
         "options": _base_opts(),
-        "include_version_snapshots": True,
     }
     pipeline = _run_with_one_snapshot_event(config)
 
@@ -233,7 +234,6 @@ def test_event_a_transformer_drops_goes_to_on_skipped_event():
         "source": {"type": "test_source"},
         "action": {"type": "test_action"},
         "options": _base_opts(),
-        "include_version_snapshots": True,
     }
     pipeline = Pipeline.create(config)
     pipeline.transforms = [MagicMock(transform=MagicMock(return_value=None))]

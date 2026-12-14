@@ -49,6 +49,15 @@ class Action(Closeable, metaclass=ABCMeta):
             Exception: To indicate the event was not processed successfully and to retry processing the same event.
         """
 
+    def applies_to_version_snapshots(self) -> bool:
+        """Whether this action receives change logs of version snapshots.
+
+        Snapshots are frozen copies of a live entity that only the server writes, so
+        `Pipeline.create` adds a filter that drops their events unless the action
+        overrides this to return True. An action can read its own config here to let operators decide.
+        """
+        return False
+
     def on_skipped_event(self, event: EventEnvelope) -> bool:
         """Called instead of `act` when a pipeline filter or transformer drops the event.
 

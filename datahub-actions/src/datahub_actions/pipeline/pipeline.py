@@ -136,11 +136,6 @@ class Pipeline:
 
         # Build the filter list from the new `filters:` section.
         filters = create_filters(config.filters, ctx)
-        if not config.include_version_snapshots:
-            filters.append(VersionSnapshotFilter())
-
-        # Always push filters to the source; no-op for sources that don't override set_filters.
-        event_source.set_filters(filters)
 
         # Create Transforms
         transforms = []
@@ -158,6 +153,11 @@ class Pipeline:
 
         # Create Action
         action = create_action(config.action, ctx)
+        if not action.applies_to_version_snapshots():
+            filters.append(VersionSnapshotFilter())
+
+        # Always push filters to the source; no-op for sources that don't override set_filters.
+        event_source.set_filters(filters)
 
         # Finally, create Pipeline.
         return cls(
