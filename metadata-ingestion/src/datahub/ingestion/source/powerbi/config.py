@@ -2,7 +2,6 @@ import logging
 from dataclasses import dataclass, field as dataclass_field
 from typing import (
     Annotated,
-    Callable,
     Dict,
     List,
     Literal,
@@ -42,11 +41,12 @@ from datahub.ingestion.source.common.m_query.config import (
     PowerBIPlatformDetail as PowerBIPlatformDetail,
     SupportedDataPlatform,
     _strip_and_reject_blank,
+    reject_case_insensitive_duplicate_dsn_keys,
+    validate_dsn_to_database_schema,
 )
 from datahub.ingestion.source.common.m_query.odbc import (
     ODBC_ONLY_MODELED_PLATFORMS,
     normalize_dsn_key,
-    normalize_platform_name,
 )
 from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 from datahub.ingestion.source.common.subtypes import (
@@ -1062,34 +1062,7 @@ class PowerBiDashboardSourceConfig(
 
     @model_validator(mode="after")
     def validate_dsn_to_database_schema(self) -> "PowerBiDashboardSourceConfig":
-        if self.dsn_to_database_schema is not None:
-            dsn_mapping = self.dsn_to_database_schema
-            if not isinstance(dsn_mapping, dict):
-                raise ValueError("dsn_to_database_schema must contain key-value pairs")
-
-            for _key, value in dsn_mapping.items():
-                if not isinstance(value, str):
-                    raise ValueError(
-                        "dsn_to_database_schema mapping values must be strings"
-                    )
-                parts = value.split(".")
-                if len(parts) != 1 and len(parts) != 2:
-                    raise ValueError(
-                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
-                        "expected 'database' or 'database.schema'"
-                    )
-                # Reject blank segments (e.g. "project.", ".dataset", "."); an empty
-                # segment would otherwise backfill an empty database/schema level and
-                # produce malformed qualified names like "project..table".
-                if any(not part.strip() for part in parts):
-                    raise ValueError(
-                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
-                        "segments must not be blank or whitespace-only"
-                    )
-                # Normalise so downstream lookups need not re-strip; also collapses
-                # e.g. "prod . data" to "prod.data".
-                dsn_mapping[_key] = ".".join(part.strip() for part in parts)
-
+        validate_dsn_to_database_schema(self.dsn_to_database_schema)
         return self
 
     # Defined after validate_dsn_to_database_schema so shape errors win and the
@@ -1098,39 +1071,11 @@ class PowerBiDashboardSourceConfig(
     def _reject_case_insensitive_duplicate_dsn_keys(
         self,
     ) -> "PowerBiDashboardSourceConfig":
-        # Windows ODBC DSNs are case-insensitive, so DSN lookups fall back to a
-        # case- and brace-insensitive key match. Keys differing only in case or
-        # braces are allowed when they map to the same value (recipes written
-        # before that fallback had to list every spelling), but conflicting values
-        # would be picked by dict order. Values are compared the way they are consumed: platform names by
-        # exactly what normalize_platform_name resolves them to (e.g. "Amazon
-        # Redshift" and "AmazonRedshift" are both redshift; unrecognised names all
-        # resolve to None and are skipped identically), database/schema values
-        # ignoring case when lineage URNs are lowercased.
-        def platform(mapped: str) -> Optional[str]:
-            return normalize_platform_name(mapped)[0]
-
-        def database_schema(mapped: str) -> str:
-            return mapped.lower() if self.convert_lineage_urns_to_lowercase else mapped
-
-        checks: List[Tuple[str, Dict[str, str], Callable[[str], Optional[str]]]] = [
-            ("dsn_to_platform_name", self.dsn_to_platform_name, platform),
-            ("dsn_to_database_schema", self.dsn_to_database_schema, database_schema),
-        ]
-        for field_name, mapping, comparable in checks:
-            seen: Dict[str, str] = {}
-            for key, mapped in mapping.items():
-                folded = normalize_dsn_key(key)
-                if folded in seen and comparable(mapping[seen[folded]]) != comparable(
-                    mapped
-                ):
-                    raise ValueError(
-                        f"{field_name} maps keys that name the same DSN to "
-                        f"different values: {seen[folded]!r} and {key!r}. DSN names "
-                        "are case-insensitive and may be written with or without "
-                        "braces, so give each DSN a single value."
-                    )
-                seen.setdefault(folded, key)
+        reject_case_insensitive_duplicate_dsn_keys(
+            self.dsn_to_platform_name,
+            self.dsn_to_database_schema,
+            self.convert_lineage_urns_to_lowercase,
+        )
         return self
 
     def get_from_dataset_type_mapping(
