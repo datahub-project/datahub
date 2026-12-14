@@ -193,6 +193,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         context: str,
         *,
         ingestion_note: str = "",
+        missing_bucket_skips: bool = False,
     ) -> List[T]:
         self._refuse_if_unavailable()
         # A factory, not an iterable: the listing is created inside the error
@@ -207,7 +208,11 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             out.append(item)
             return True
 
-        with self._storage_errors(context, ingestion_note=ingestion_note):
+        with self._storage_errors(
+            context,
+            ingestion_note=ingestion_note,
+            missing_bucket_skips=missing_bucket_skips,
+        ):
             # take closes the listing when it stops at the limit, so a
             # suspended wildcard-resolution generator ends deterministically.
             take(listing(), limit, keep=collect)
@@ -324,12 +329,20 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 "resolving tables",
                 ingestion_note=_INGESTION_SKIPS,
             )
+        dirname = self._display(listing_prefix(spec.include).prefix)
         roots = self._take(
             lambda: simple_listing_roots(spec.include, self._aws_config),
-            MAX_RESOLVED_PREFIXES,
-            f"listing {self._display(listing_prefix(spec.include).prefix)}",
+            MAX_RESOLVED_PREFIXES + 1,
+            f"listing {dirname}",
             ingestion_note=_INGESTION_SKIPS,
         )
+        if len(roots) > MAX_RESOLVED_PREFIXES:
+            roots = roots[:MAX_RESOLVED_PREFIXES]
+            self.warnings.append(
+                f"listed only the first {MAX_RESOLVED_PREFIXES} buckets matching "
+                f"'{dirname}', so this answer may be incomplete; narrow the "
+                f"include's bucket wildcard to see the rest"
+            )
         found: List[S3ObjectInfo] = []
         for root in roots:
             if len(found) >= limit:
@@ -344,6 +357,8 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 limit - len(found),
                 f"listing {self._display(root.prefix)}",
                 ingestion_note=_INGESTION_SKIPS,
+                # Ingestion warns "Missing bucket" and moves on to the next bucket.
+                missing_bucket_skips=True,
             )
         return [
             {
