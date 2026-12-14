@@ -66,7 +66,7 @@ public class SearchTemplateUtils {
    *     gets a decision over its real owners and type
    * @throws IllegalArgumentException if the template does not exist
    */
-  public static boolean canUpdateSearchTemplate(
+  public static boolean canModifySearchTemplate(
       @Nonnull OperationContext systemOperationContext,
       @Nonnull SearchTemplateService service,
       @Nonnull Urn urn,

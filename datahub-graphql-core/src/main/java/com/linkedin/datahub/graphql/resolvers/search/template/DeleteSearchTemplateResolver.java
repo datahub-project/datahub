@@ -38,7 +38,7 @@ public class DeleteSearchTemplateResolver implements DataFetcher<CompletableFutu
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
           final Urn urn = SearchTemplateUtils.requireSearchTemplateUrn(urnString);
-          if (!SearchTemplateUtils.canUpdateSearchTemplate(
+          if (!SearchTemplateUtils.canModifySearchTemplate(
               systemOperationContext, searchTemplateService, urn, null, context)) {
             throw new AuthorizationException(SearchTemplateUtils.UNAUTHORIZED_TO_CHANGE);
           }

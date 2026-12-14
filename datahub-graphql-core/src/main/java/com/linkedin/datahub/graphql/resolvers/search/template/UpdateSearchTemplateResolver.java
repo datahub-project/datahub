@@ -48,7 +48,7 @@ public class UpdateSearchTemplateResolver implements DataFetcher<CompletableFutu
           final Urn urn = SearchTemplateUtils.requireSearchTemplateUrn(urnString);
           final SearchTemplateType newType =
               input.getType() != null ? SearchTemplateUtils.mapType(input.getType()) : null;
-          if (!SearchTemplateUtils.canUpdateSearchTemplate(
+          if (!SearchTemplateUtils.canModifySearchTemplate(
               systemOperationContext, searchTemplateService, urn, newType, context)) {
             throw new AuthorizationException(SearchTemplateUtils.UNAUTHORIZED_TO_CHANGE);
           }

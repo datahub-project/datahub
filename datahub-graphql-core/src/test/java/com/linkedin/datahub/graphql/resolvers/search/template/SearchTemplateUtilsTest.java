@@ -78,7 +78,7 @@ public class SearchTemplateUtilsTest {
     SearchTemplateService service = service(TEMPLATE, properties(storedType));
 
     assertEquals(
-        SearchTemplateUtils.canUpdateSearchTemplate(
+        SearchTemplateUtils.canModifySearchTemplate(
             SYSTEM_CONTEXT, service, TEMPLATE, null, context(actor, manager)),
         expected);
   }
@@ -87,7 +87,7 @@ public class SearchTemplateUtilsTest {
   public void testStoredTemplateIsReadWithTheSystemContext() {
     SearchTemplateService service = service(TEMPLATE, properties(SearchTemplateType.PERSONAL));
 
-    SearchTemplateUtils.canUpdateSearchTemplate(
+    SearchTemplateUtils.canModifySearchTemplate(
         SYSTEM_CONTEXT, service, TEMPLATE, SearchTemplateType.GLOBAL, context(OWNER, false));
 
     verify(service).getSearchTemplateProperties(same(SYSTEM_CONTEXT), eq(TEMPLATE));
@@ -120,7 +120,7 @@ public class SearchTemplateUtilsTest {
     SearchTemplateService service = service(TEMPLATE, properties(storedType));
 
     assertEquals(
-        SearchTemplateUtils.canUpdateSearchTemplate(
+        SearchTemplateUtils.canModifySearchTemplate(
             SYSTEM_CONTEXT, service, TEMPLATE, newType, context(actor, manager)),
         expected);
   }
@@ -133,16 +133,16 @@ public class SearchTemplateUtilsTest {
     SearchTemplateService locked =
         service(TEMPLATE, properties(SearchTemplateType.GLOBAL).setEditable(false));
     assertFalse(
-        SearchTemplateUtils.canUpdateSearchTemplate(
+        SearchTemplateUtils.canModifySearchTemplate(
             SYSTEM_CONTEXT, locked, TEMPLATE, null, ownerManager));
     assertFalse(
-        SearchTemplateUtils.canUpdateSearchTemplate(
+        SearchTemplateUtils.canModifySearchTemplate(
             SYSTEM_CONTEXT, locked, TEMPLATE, SearchTemplateType.PERSONAL, ownerManager));
 
     // A shipped name alone does not make a template a system template.
     SearchTemplateService named = service(SYSTEM_TEMPLATE, properties(SearchTemplateType.GLOBAL));
     assertTrue(
-        SearchTemplateUtils.canUpdateSearchTemplate(
+        SearchTemplateUtils.canModifySearchTemplate(
             SYSTEM_CONTEXT, named, SYSTEM_TEMPLATE, null, ownerManager));
   }
 
@@ -156,10 +156,10 @@ public class SearchTemplateUtilsTest {
 
     assertTrue(SearchTemplateUtils.canCreateSearchTemplate(SearchTemplateType.GLOBAL, system));
     assertTrue(
-        SearchTemplateUtils.canUpdateSearchTemplate(
+        SearchTemplateUtils.canModifySearchTemplate(
             SYSTEM_CONTEXT, shipped, SYSTEM_TEMPLATE, null, system));
     assertTrue(
-        SearchTemplateUtils.canUpdateSearchTemplate(
+        SearchTemplateUtils.canModifySearchTemplate(
             SYSTEM_CONTEXT,
             service(TEMPLATE, properties(SearchTemplateType.PERSONAL)),
             TEMPLATE,
@@ -175,12 +175,12 @@ public class SearchTemplateUtilsTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            SearchTemplateUtils.canUpdateSearchTemplate(
+            SearchTemplateUtils.canModifySearchTemplate(
                 SYSTEM_CONTEXT, service, TEMPLATE, null, context));
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            SearchTemplateUtils.canUpdateSearchTemplate(
+            SearchTemplateUtils.canModifySearchTemplate(
                 SYSTEM_CONTEXT, service, TEMPLATE, SearchTemplateType.GLOBAL, context));
   }
 
