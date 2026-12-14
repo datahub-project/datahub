@@ -459,6 +459,7 @@ def test_workspace_apis_ingest_with_enrichment(
         workspace_apis_source_config(
             extract_model_relationships=True,
             extract_report_field_usage=True,
+            extract_report_filters=True,
             extract_report_visuals=True,
             extract_refresh_history=True,
             extract_dax_reference_lineage=True,
@@ -606,9 +607,10 @@ def test_workspace_apis_field_usage_without_visuals(
     mock_time: datetime.datetime,
     requests_mock: Any,
 ) -> None:
-    """With `extract_report_field_usage` on and `extract_report_visuals` left
-    at its default, the output is what the connector emitted before visual
-    charts existed: the golden was produced from that code."""
+    """With `extract_report_field_usage` and `extract_report_filters` on and
+    `extract_report_visuals` left at its default, the output is what the
+    connector emitted before visual charts existed: the golden was produced
+    from that code."""
     test_resources_dir = pytestconfig.rootpath / "tests/integration/powerbi"
     output_name = "powerbi_workspace_apis_field_usage_mces.json"
     pipeline = run_pipeline(
@@ -619,6 +621,7 @@ def test_workspace_apis_field_usage_without_visuals(
         workspace_apis_source_config(
             extract_model_relationships=True,
             extract_report_field_usage=True,
+            extract_report_filters=True,
         ),
     )
     pipeline.raise_from_status()

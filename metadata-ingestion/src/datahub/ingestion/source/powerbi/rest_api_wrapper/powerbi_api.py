@@ -1509,9 +1509,17 @@ class PowerBiAPI:
                 message="Some report or page filters in the report definition could not be read; they are missing from the `filters` properties and the page's inputFields.",
                 context=f"{context}, filters={parsed.failed_filters}",
             )
+        # Filter fields still join inputFields without extract_report_filters;
+        # only the filters themselves, whose conditions carry literal values,
+        # are opt-in.
+        keep_filters = self.__config.extract_report_filters
         # Visual-level filters only surface on visual charts, so their
-        # failures are only worth a warning when those are emitted.
-        if parsed.failed_visual_filters and self.__config.extract_report_visuals:
+        # failures are only worth a warning when those filters are emitted.
+        if (
+            parsed.failed_visual_filters
+            and keep_filters
+            and self.__config.extract_report_visuals
+        ):
             self.reporter.report_visual_filters_failed += len(
                 parsed.failed_visual_filters
             )
@@ -1520,7 +1528,8 @@ class PowerBiAPI:
                 message="Some visual-level filters in the report definition could not be read; they are missing from the visual chart's `filters` property.",
                 context=f"{context}, filters={parsed.failed_visual_filters}",
             )
-        report.filters = parsed.filters
+        if keep_filters:
+            report.filters = parsed.filters
         self.reporter.report_filters_parsed += len(parsed.filters)
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
@@ -1541,7 +1550,8 @@ class PowerBiAPI:
                 continue
             page.visual_count = len(parsed_page.visuals)
             page.visual_types = parsed_page.visual_types
-            page.filters = parsed_page.filters
+            if keep_filters:
+                page.filters = parsed_page.filters
             self.reporter.report_filters_parsed += len(parsed_page.filters)
             page.field_references = parsed.page_field_refs(parsed_page)
             if self.__config.extract_report_visuals:
@@ -1583,6 +1593,7 @@ class PowerBiAPI:
                 continue
             seen.add(parsed_visual.name)
             self.reporter.report_filters_parsed += len(parsed_visual.filters)
+            keep_filters = self.__config.extract_report_filters
             visuals.append(
                 Visual(
                     name=parsed_visual.name,
@@ -1590,7 +1601,7 @@ class PowerBiAPI:
                     title=parsed_visual.title,
                     visual_type=parsed_visual.visual_type,
                     field_references=list(parsed_visual.fields),
-                    filters=parsed_visual.filters,
+                    filters=parsed_visual.filters if keep_filters else [],
                 )
             )
         return visuals
