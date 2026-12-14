@@ -96,8 +96,7 @@ class Workspace:
     )  # key = artifact id
 
     def get_urn_part(self, workspace_id_as_urn_part: Optional[bool] = False) -> str:
-        # shouldn't use workspace name, as they can be the same?
-        return self.id if workspace_id_as_urn_part else self.name
+        return workspace_urn_part(self.id, self.name, workspace_id_as_urn_part)
 
     def get_workspace_key(
         self,
@@ -106,15 +105,59 @@ class Workspace:
         env: Optional[str] = None,
         workspace_id_as_urn_part: Optional[bool] = False,
     ) -> ContainerKey:
-        return WorkspaceKey(
-            workspace=self.get_urn_part(workspace_id_as_urn_part),
-            platform=platform_name,
-            instance=platform_instance,
+        return make_workspace_key(
+            workspace_id=self.id,
+            workspace_name=self.name,
+            platform_name=platform_name,
+            platform_instance=platform_instance,
             env=env,
+            workspace_id_as_urn_part=workspace_id_as_urn_part,
         )
 
     def format_name_for_logger(self) -> str:
         return f"{self.name} ({self.id})"
+
+
+def workspace_urn_part(
+    workspace_id: str,
+    workspace_name: str,
+    workspace_id_as_urn_part: Optional[bool] = False,
+) -> str:
+    # shouldn't use workspace name, as they can be the same?
+    return workspace_id if workspace_id_as_urn_part else workspace_name
+
+
+def workspace_dataset_identifier(
+    workspace_id: str,
+    workspace_name: str,
+    workspace_id_as_urn_part: Optional[bool] = False,
+) -> str:
+    """Workspace prefix of table dataset URNs. Anything that has to line up with
+    those URNs (semanticModel and metric paths) must build it from here."""
+    if workspace_id_as_urn_part:
+        return workspace_id
+    return workspace_name.replace(" ", "_").lower()
+
+
+def make_workspace_key(
+    *,
+    workspace_id: str,
+    workspace_name: str,
+    platform_name: str,
+    platform_instance: Optional[str] = None,
+    env: Optional[str] = None,
+    workspace_id_as_urn_part: Optional[bool] = False,
+) -> ContainerKey:
+    # Takes the id and name rather than a Workspace so a dataset can be keyed to
+    # its own workspace when it is reached through a report in another one.
+    return WorkspaceKey(
+        workspace=workspace_urn_part(
+            workspace_id, workspace_name, workspace_id_as_urn_part
+        ),
+        platform=platform_name,
+        instance=platform_instance,
+        env=env,
+    )
 
 
 @dataclass

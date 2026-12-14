@@ -1,5 +1,5 @@
 import logging
-from typing import Callable, List, Optional, Union
+from typing import AbstractSet, Callable, List, Optional, Set, Tuple, Union
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
@@ -87,6 +87,8 @@ class PowerBiSemanticModelMapper:
         ],
         data_platform_instance_aspect: Callable[[], DataPlatformInstanceClass],
         workspace_container_urn: Callable[[data_classes.Workspace], str],
+        dataset_workspace_container_urn: Callable[[data_classes.PowerBIDataset], str],
+        ingested_workspace_ids: AbstractSet[str],
         append_tag_mcp: Callable[
             [List[MetadataChangeProposalWrapper], str, str, List[str]], None
         ],
@@ -104,6 +106,11 @@ class PowerBiSemanticModelMapper:
         self._extract_profile = extract_profile
         self._data_platform_instance_aspect = data_platform_instance_aspect
         self._workspace_container_urn = workspace_container_urn
+        self._dataset_workspace_container_urn = dataset_workspace_container_urn
+        self._ingested_workspace_ids = ingested_workspace_ids
+        # to_datahub_dataset runs once per report/tile that uses a dataset, so the
+        # same model is mapped several times per run; count each URN once.
+        self._seen_urns: Set[str] = set()
         self._append_tag_mcp = append_tag_mcp
         self._owner_urn = owner_urn
         self._refresh_operation = refresh_operation
@@ -113,16 +120,20 @@ class PowerBiSemanticModelMapper:
         dataset: data_classes.PowerBIDataset,
         workspace: data_classes.Workspace,
     ) -> List[DatasetMcp]:
-        workspace_part = (
-            workspace.id
-            if self._config.workspace_id_as_urn_part
-            else workspace.name.replace(" ", "_").lower()
+        # `workspace` is the one being processed, which for a dataset shared into
+        # it from elsewhere is not the dataset's own. Model and metric identity
+        # come from the dataset's workspace so a shared dataset maps to one model.
+        workspace_part = data_classes.workspace_dataset_identifier(
+            dataset.workspace_id,
+            dataset.workspace_name,
+            self._config.workspace_id_as_urn_part,
         )
         model = self._semantic_model(dataset, workspace, workspace_part)
         model_urn = str(model.urn)
 
         mcps: List[DatasetMcp] = list(model.as_mcps())
-        self._report.semantic_models_emitted += 1
+        if self._first_seen(model_urn):
+            self._report.semantic_models_emitted += 1
 
         for table in dataset.tables:
             ds_urn = self._table_dataset_urn(table)
@@ -137,7 +148,8 @@ class PowerBiSemanticModelMapper:
             operation_mcp = self._refresh_operation(dataset, ds_urn)
             if operation_mcp is not None:
                 mcps.append(operation_mcp)
-            self._report.semantic_model_datasets_emitted += 1
+            if self._first_seen(ds_urn):
+                self._report.semantic_model_datasets_emitted += 1
             for measure in table.measures or []:
                 metric = self._metric(
                     dataset, table, measure, ds_urn, model_urn, workspace_part
@@ -151,9 +163,37 @@ class PowerBiSemanticModelMapper:
                         (MetadataChangeProposalWrapper, MetadataChangeProposalClass),
                     )
                     mcps.append(wu.metadata)
-                self._report.metrics_emitted += 1
+                if self._first_seen(str(metric.urn)):
+                    self._report.metrics_emitted += 1
 
         return mcps
+
+    def _parent_workspace(
+        self,
+        dataset: data_classes.PowerBIDataset,
+        workspace: data_classes.Workspace,
+    ) -> Tuple[str, str]:
+        """(name, container URN) of the workspace to file the model under.
+
+        The dataset's own workspace when this run emits its container; otherwise
+        (filtered out, excluded by the scan) the workspace being processed, so
+        the container and browse path never point at a container that does not
+        exist.
+        """
+        if (
+            dataset.workspace_id != workspace.id
+            and dataset.workspace_id in self._ingested_workspace_ids
+        ):
+            return dataset.workspace_name, self._dataset_workspace_container_urn(
+                dataset
+            )
+        return workspace.name, self._workspace_container_urn(workspace)
+
+    def _first_seen(self, urn: str) -> bool:
+        if urn in self._seen_urns:
+            return False
+        self._seen_urns.add(urn)
+        return True
 
     def _scoped_path(self, base: str) -> str:
         """Prefix a URN path with the platform instance so semanticModel/metric
@@ -171,13 +211,9 @@ class PowerBiSemanticModelMapper:
         workspace: data_classes.Workspace,
         workspace_part: str,
     ) -> SemanticModel:
+        parent_name, parent_urn = self._parent_workspace(dataset, workspace)
         browse_path = BrowsePathsV2Class(
-            path=[
-                BrowsePathEntryClass(
-                    id=workspace.name,
-                    urn=self._workspace_container_urn(workspace),
-                )
-            ]
+            path=[BrowsePathEntryClass(id=parent_name, urn=parent_urn)]
         )
         return SemanticModel(
             platform=Constant.PLATFORM_NAME,
@@ -198,6 +234,7 @@ class PowerBiSemanticModelMapper:
         workspace: data_classes.Workspace,
     ) -> List[MetadataChangeProposalWrapper]:
         alias = table.name
+        parent_name, parent_urn = self._parent_workspace(dataset, workspace)
         mcps: List[MetadataChangeProposalWrapper] = [
             MetadataChangeProposalWrapper(
                 entityUrn=ds_urn,
@@ -232,10 +269,7 @@ class PowerBiSemanticModelMapper:
                 entityUrn=ds_urn,
                 aspect=BrowsePathsV2Class(
                     path=[
-                        BrowsePathEntryClass(
-                            id=workspace.name,
-                            urn=self._workspace_container_urn(workspace),
-                        ),
+                        BrowsePathEntryClass(id=parent_name, urn=parent_urn),
                         BrowsePathEntryClass(
                             id=dataset.name or dataset.id, urn=model_urn
                         ),
@@ -249,15 +283,14 @@ class PowerBiSemanticModelMapper:
         # logical dataset drops off the workspace container page. Emitting it also
         # overwrites any stale dataset-container relationship left over from a run
         # that used `extract_datasets_to_containers` before switching to semantic
-        # mode. (The `semanticModel` entity itself has no `container` aspect, so it
+        # mode; with workspace containers off that stale link is left in place.
+        # (The `semanticModel` entity itself has no `container` aspect, so it
         # relies on `browsePathsV2` for workspace navigation.)
         if self._config.extract_workspaces_to_containers:
             mcps.append(
                 MetadataChangeProposalWrapper(
                     entityUrn=ds_urn,
-                    aspect=ContainerClass(
-                        container=self._workspace_container_urn(workspace)
-                    ),
+                    aspect=ContainerClass(container=parent_urn),
                 )
             )
 

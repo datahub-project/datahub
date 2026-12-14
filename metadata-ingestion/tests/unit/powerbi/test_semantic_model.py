@@ -1,3 +1,5 @@
+from typing import Any, Iterable, List, Optional, Set
+
 import pytest
 
 from datahub.ingestion.api.common import PipelineContext
@@ -10,6 +12,7 @@ from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     ResolvePlatformInstanceFromDatasetTypeMapping,
 )
 from datahub.ingestion.source.powerbi.powerbi import Mapper, PowerBiDashboardSource
+from datahub.ingestion.source.powerbi.powerbi_semantic_model import DatasetMcp
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Column,
     DatasetRefresh,
@@ -95,6 +98,13 @@ def _workspace() -> Workspace:
     )
 
 
+def _other_workspace() -> Workspace:
+    workspace = _workspace()
+    workspace.id = "00000000-0000-0000-0000-000000000001"
+    workspace.name = "OtherWorkspace"
+    return workspace
+
+
 def _dataset() -> PowerBIDataset:
     dataset = PowerBIDataset(
         id="ds-123",
@@ -140,8 +150,12 @@ def _dataset() -> PowerBIDataset:
     return dataset
 
 
-def _aspects_of(mcps, cls):
+def _aspects_of(mcps: Iterable[DatasetMcp], cls: type) -> List[Any]:
     return [mcp.aspect for mcp in mcps if isinstance(mcp.aspect, cls)]
+
+
+def _urns_with(mcps: Iterable[DatasetMcp], cls: type) -> Set[Optional[str]]:
+    return {mcp.entityUrn for mcp in mcps if isinstance(mcp.aspect, cls)}
 
 
 def test_emits_semantic_model_metric_and_logical_dataset(mapper: Mapper) -> None:
@@ -224,6 +238,56 @@ def test_report_counts_semantic_entities(mapper: Mapper) -> None:
     assert report.semantic_models_emitted == 1
     assert report.semantic_model_datasets_emitted == 1
     assert report.metrics_emitted == 1
+
+
+def test_report_counts_a_shared_dataset_once(mapper: Mapper) -> None:
+    # A dataset used by several reports/tiles is mapped once per use.
+    mapper.to_datahub_dataset(_dataset(), _workspace())
+    mapper.to_datahub_dataset(_dataset(), _workspace())
+    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
+    assert report.semantic_models_emitted == 1
+    assert report.semantic_model_datasets_emitted == 1
+    assert report.metrics_emitted == 1
+
+
+def test_dataset_shared_into_another_workspace_keeps_one_identity(
+    mapper: Mapper,
+) -> None:
+    home = _workspace()
+    other = _other_workspace()
+    mapper.ingested_workspace_ids.update({home.id, other.id})
+
+    from_home = mapper.to_datahub_dataset(_dataset(), home)
+    from_other = mapper.to_datahub_dataset(_dataset(), other)
+
+    # Model and metric URNs come from the dataset's own workspace, not the one
+    # whose report reached it, so a shared dataset is one model, not two.
+    assert _urns_with(from_other, SemanticModelInfoClass) == _urns_with(
+        from_home, SemanticModelInfoClass
+    )
+    assert _urns_with(from_other, MetricInfoClass) == _urns_with(
+        from_home, MetricInfoClass
+    )
+    containers = _aspects_of(from_other, ContainerClass)
+    assert [c.container for c in containers] == [
+        mapper.make_container_urn_for_workspace(home)
+    ]
+
+
+def test_shared_dataset_falls_back_when_home_workspace_not_ingested(
+    mapper: Mapper,
+) -> None:
+    # The home workspace is filtered out, so its container is never emitted:
+    # file the model under the workspace being processed instead.
+    other = _other_workspace()
+    mapper.ingested_workspace_ids.add(other.id)
+
+    mcps = mapper.to_datahub_dataset(_dataset(), other)
+
+    containers = _aspects_of(mcps, ContainerClass)
+    assert [c.container for c in containers] == [
+        mapper.make_container_urn_for_workspace(other)
+    ]
 
 
 def test_logical_dataset_joins_workspace_container(mapper: Mapper) -> None:

@@ -165,6 +165,9 @@ class Mapper:
         self.__reporter = reporter
         self.__dataplatform_instance_resolver = dataplatform_instance_resolver
         self.workspace_key: Optional[ContainerKey] = None
+        # Workspaces whose containers this run emits; filled by the source once
+        # the scan has settled which workspaces it will process.
+        self.ingested_workspace_ids: Set[str] = set()
         self._semantic_mapper = PowerBiSemanticModelMapper(
             config=config,
             reporter=reporter,
@@ -174,6 +177,8 @@ class Mapper:
             extract_profile=self.extract_profile,
             data_platform_instance_aspect=self._get_data_platform_instance_aspect,
             workspace_container_urn=self.make_container_urn_for_workspace,
+            dataset_workspace_container_urn=self.make_container_urn_for_dataset_workspace,
+            ingested_workspace_ids=self.ingested_workspace_ids,
             append_tag_mcp=self.append_tag_mcp,
             owner_urn=self.create_datahub_owner_urn,
             refresh_operation=self._refresh_operation_mcp,
@@ -2049,6 +2054,18 @@ class Mapper:
     ) -> str:
         return self.make_container_key_for_workspace(workspace).as_urn()
 
+    def make_container_urn_for_dataset_workspace(
+        self, dataset: powerbi_data_classes.PowerBIDataset
+    ) -> str:
+        return powerbi_data_classes.make_workspace_key(
+            workspace_id=dataset.workspace_id,
+            workspace_name=dataset.workspace_name,
+            platform_name=self.__config.platform_name,
+            platform_instance=self.__config.platform_instance,
+            env=self.__config.env,
+            workspace_id_as_urn_part=self.__config.workspace_id_as_urn_part,
+        ).as_urn()
+
     def make_dashboard_urn_for_report(self, report: powerbi_data_classes.Report) -> str:
         return builder.make_dashboard_urn(
             platform=self.__config.platform_name,
@@ -2533,6 +2550,10 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 == PowerBiMetadataApiMode.WORKSPACE_APIS
             ):
                 self.powerbi_client.report_if_no_definitions_fetched()
+
+            self.mapper.ingested_workspace_ids.update(
+                set(workspace_ids) - excluded_workspace_ids
+            )
 
             # Phase 2: fetch the rest of the metadata per workspace. We skip
             # workspaces the scan excluded (inactive or wrong type) to avoid
