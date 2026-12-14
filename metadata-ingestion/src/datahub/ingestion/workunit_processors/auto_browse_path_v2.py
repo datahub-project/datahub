@@ -103,6 +103,14 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
             if not entity_supports_aspect(guess_entity_type(urn), BrowsePathsV2Class):
                 yield from batch
                 continue
+
+            if not any(wu.is_primary_source for wu in batch):
+                # Counted before the batch is yielded, because preview mode and
+                # failed runs can stop at any yield.
+                self._count_non_primary_batch(urn, batch, emitted_urns, skips)
+                yield from batch
+                continue
+
             container_path: Optional[List[BrowsePathEntryClass]] = None
             legacy_path: Optional[List[BrowsePathEntryClass]] = None
             browse_path_v2: Optional[List[BrowsePathEntryClass]] = None
@@ -191,22 +199,7 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
                             )
                         ),
                     ).as_workunit()
-            elif urn not in emitted_urns and (
-                guess_entity_type(urn) == "container"
-                or (
-                    self.platform_instance
-                    and guess_entity_type(urn) in ("dataFlow", "dataJob")
-                )
-            ):
-                if not any(wu.is_primary_source for wu in batch):
-                    # A source that only references an entity another source owns
-                    # (a non-primary workunit) must not give it a fallback path built
-                    # from its own platform and platform_instance. A source that owns
-                    # such an entity but emits it as non-primary must write its own
-                    # BrowsePathsV2. A later batch for the same urn can still give
-                    # it a path, which takes it back out of the count.
-                    skips.skipped(urn)
-                    continue
+            elif urn not in emitted_urns and self._gets_fallback_path(urn):
                 # Emit a browse path for:
                 # - Root containers (no Container aspect, need empty path)
                 # - DataFlow/DataJob when platform_instance is set, so they get
@@ -242,6 +235,27 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
                 "num_out_of_order": self.report.num_out_of_order,
             }
             telemetry.telemetry_instance.ping("incorrect_browse_path_v2", properties)
+
+    def _count_non_primary_batch(
+        self,
+        urn: str,
+        batch: List[MetadataWorkUnit],
+        emitted_urns: Set[str],
+        skips: "_NonPrimarySkips",
+    ) -> None:
+        # A source that only references an entity another source owns (a
+        # non-primary workunit) must not give it a fallback path built from its
+        # own platform and platform_instance. A source that owns such an entity
+        # but emits it as non-primary must write its own BrowsePathsV2.
+        if any(wu.get_aspect_of_type(BrowsePathsV2Class) for wu in batch):
+            skips.got_non_primary_path(urn)
+        elif urn not in emitted_urns and self._gets_fallback_path(urn):
+            skips.skipped(urn)
+
+    def _gets_fallback_path(self, urn: str) -> bool:
+        return guess_entity_type(urn) == "container" or bool(
+            self.platform_instance and guess_entity_type(urn) in ("dataFlow", "dataJob")
+        )
 
 
 class _NonPrimarySkips:

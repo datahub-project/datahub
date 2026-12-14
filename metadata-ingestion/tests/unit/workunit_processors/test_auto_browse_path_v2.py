@@ -660,7 +660,6 @@ def test_auto_browse_path_v2_skip_counted_when_stream_is_cut_short(
     processor = _make_processor(platform="sqs")
     stream = iter(processor.process([reference, other]))
     next(stream)
-    next(stream)
 
     assert processor.report.num_fallback_skipped_non_primary == 1
 
