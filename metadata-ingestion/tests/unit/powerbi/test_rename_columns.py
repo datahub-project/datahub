@@ -365,6 +365,26 @@ in
     ]
 
 
+def test_native_sql_output_matching_only_a_display_name_is_dropped() -> None:
+    # "Customer Account" loads from CustomerAccount. An output that is named
+    # after the display name does not feed the field: Power BI binds by
+    # sourceColumn.
+    expression = """\
+let
+    Source = Sql.Database("warehouse.example", "sales_db", [Query="select CustomerAccount, x AS [Customer Account] from gold.dim_customers"])
+in
+    Source
+"""
+    reporter = PowerBiDashboardSourceReport()
+    assert _upstream_columns(
+        expression,
+        [],
+        pbi_columns=[_column("Customer Account", source_column="CustomerAccount")],
+        reporter=reporter,
+    ) == {"Customer Account": ["customeraccount"]}
+    assert reporter.cll_dropped_not_a_source_column == 1
+
+
 def test_chained_renames_and_reused_names_walk_back_to_the_source() -> None:
     # Step one renames Account -> Acct and vacates "Account"; step two renames
     # Acct -> Customer Account and reuses the vacated name for Name.
