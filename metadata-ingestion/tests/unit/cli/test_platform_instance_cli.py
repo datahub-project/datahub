@@ -14,6 +14,7 @@ from datahub.ingestion.graph.client import DataHubGraph, StoredConnectionClaim
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
+    DataPlatformConnectionConflictClass,
     DataPlatformConnectionInfoClass,
     StatusClass,
 )
@@ -213,6 +214,52 @@ def test_list_filters_by_state_and_pipeline() -> None:
     assert namespaces("--claimed-by", "pipeline-b") == ["postgres://pg-b.internal:5432"]
     assert namespaces("--state", "retired") == ["postgres://pg-old.internal:5432"]
     assert namespaces("--platform", "snowflake") == []
+
+
+def _conflicted(address: str) -> DataPlatformConnectionInfoClass:
+    info = _info(address, "orders_prod", claimed_by=["pipeline-a"])
+    info.conflicts = [
+        DataPlatformConnectionConflictClass(pipeline="pipeline-adhoc", instance=None)
+    ]
+    return info
+
+
+def test_list_shows_and_filters_servers_recipes_disagree_on() -> None:
+    graph = _FakeGraph()
+    graph.add(_info("pg-a.internal:5432", "a_prod"))
+    graph.add(_conflicted("pg-b.internal:5432"), in_snapshot=False)
+
+    [row] = json.loads(_run(graph, "list", "--conflicted", "--format", "json").output)
+    by_pipeline = json.loads(
+        _run(graph, "list", "--claimed-by", "pipeline-adhoc", "--format", "json").output
+    )
+    text = _run(graph, "list", "--conflicted").output
+
+    assert row["namespace"] == "postgres://pg-b.internal:5432"
+    assert row["conflicted"]
+    assert row["conflicts"] == {"pipeline-adhoc": None}
+    assert [r["namespace"] for r in by_pipeline] == ["postgres://pg-b.internal:5432"]
+    assert "pipeline-adhoc uses no instance" in text
+
+
+def test_resolve_explains_a_server_recipes_disagree_on() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+
+    resolution = json.loads(
+        _run(
+            graph,
+            "resolve",
+            "pg.internal",
+            "--platform",
+            "postgres",
+            "--format",
+            "json",
+        ).output
+    )
+
+    assert not resolution["in_snapshot"]
+    assert "different platform instances" in resolution["verdict"]
 
 
 def test_list_hides_soft_deleted_claims_unless_asked() -> None:

@@ -1445,10 +1445,13 @@ resolve for an address. See the [Platform Instance Guide](./platform-instances.m
 
 `list` shows the stored claims. Filter with `--platform`, `--claimed-by <pipeline name>` and
 `--state active|retired`. Soft-deleted claims are hidden, because consumers ignore them; add
-`--include-deleted` to see them.
+`--include-deleted` to see them. `--conflicted` lists only the servers that recipes ingest with
+different platform instances: consumers do not resolve those until the recipes agree, and each
+one shows which pipeline uses which instance.
 
 ```shell
 datahub platform-instance list --platform postgres
+datahub platform-instance list --conflicted
 ```
 
 `resolve` takes an address as a consumer sees it (a host, a URL, a JDBC URL or an OpenLineage
