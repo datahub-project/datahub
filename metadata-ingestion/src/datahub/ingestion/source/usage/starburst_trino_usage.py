@@ -518,26 +518,31 @@ class TrinoUsageSource(Source):
     def _get_trino_history(self):
         query = self._make_usage_query()
         engine = self._make_sql_engine()
-        # SA 2.0 removed Engine.execute() and rejects bare SQL strings; run on a
-        # connection and materialize before it closes so the loop below is unchanged.
-        with engine.connect() as conn:
-            results = conn.execute(text(query)).fetchall()
         events = []
-        for row in results:
-            event_dict = row._asdict()
+        # Stream the rows rather than fetchall(): only the converted event dicts
+        # are kept, not a second full copy of the result set as Row objects.
+        try:
+            with engine.connect() as conn:
+                result = conn.execution_options(stream_results=True).execute(
+                    text(query)
+                )
+                for row in result:
+                    event_dict = row._asdict()
 
-            # stripping extra spaces caused by above _asdict() conversion
-            for k, v in event_dict.items():
-                if isinstance(v, str):
-                    event_dict[k] = v.strip()
+                    # stripping extra spaces caused by above _asdict() conversion
+                    for k, v in event_dict.items():
+                        if isinstance(v, str):
+                            event_dict[k] = v.strip()
 
-            if event_dict.get("starttime", None):
-                event_dict["starttime"] = event_dict.get("starttime").__str__()
-            if event_dict.get("endtime", None):
-                event_dict["endtime"] = event_dict.get("endtime").__str__()
+                    if event_dict.get("starttime", None):
+                        event_dict["starttime"] = event_dict.get("starttime").__str__()
+                    if event_dict.get("endtime", None):
+                        event_dict["endtime"] = event_dict.get("endtime").__str__()
 
-            logger.debug(f"event_dict: {event_dict}")
-            events.append(event_dict)
+                    logger.debug(f"event_dict: {event_dict}")
+                    events.append(event_dict)
+        finally:
+            engine.dispose()
 
         if events:
             return events
