@@ -29,5 +29,5 @@ Regenerate and preview:
 
 ```bash
 ./gradlew :metadata-ingestion:modelDocGen    # regenerate entity reference pages
-scripts/dev/datahub-dev.sh docs              # preview the docs site
+scripts/dev/datahub-dev.sh docs --build      # regenerate and preview the docs site
 ```
