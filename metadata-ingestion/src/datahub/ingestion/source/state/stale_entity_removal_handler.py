@@ -1,7 +1,7 @@
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, Optional, Set, Type, cast
+from typing import Callable, Dict, Iterable, List, Optional, Set, Type, cast
 
 import pydantic
 
@@ -59,6 +59,11 @@ class EntityTypeDeletionSummary:
 # WorkunitProcessorReport subclass on StaleEntityRemovalProcessor and register
 # it via source_report.workunit_processor_reports["stale_entity_removal"], so
 # stale-removal metrics are captured alongside other workunit processor metrics.
+class KeptFromStaleRemoval(pydantic.BaseModel):
+    scope: str
+    matches: Callable[[str], bool]
+
+
 @dataclass
 class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     soft_deleted_stale_entities: LossyList[str] = field(default_factory=LossyList)
@@ -66,6 +71,30 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     entity_type_deletion_summary: Dict[str, EntityTypeDeletionSummary] = field(
         default_factory=dict
     )
+    # A part of the source a run skipped (e.g. a folder whose listing failed) keeps
+    # its entities from the previous run, so stale removal can still run for the
+    # rest instead of being turned off by a failure.
+    stale_removal_kept_scopes: LossyList[str] = field(default_factory=LossyList)
+    stale_removal_kept_entities: int = 0
+    # Underscored so the report summary leaves the matchers out.
+    _stale_removal_keeps: List[KeptFromStaleRemoval] = field(
+        default_factory=list, repr=False
+    )
+
+    def keep_from_stale_removal(
+        self, scope: str, matches: Callable[[str], bool]
+    ) -> None:
+        self.stale_removal_kept_scopes.append(scope)
+        self._stale_removal_keeps.append(
+            KeptFromStaleRemoval(scope=scope, matches=matches)
+        )
+
+    @property
+    def stale_removal_keeps(self) -> List[KeptFromStaleRemoval]:
+        return self._stale_removal_keeps
+
+    def is_kept_from_stale_removal(self, urn: str) -> bool:
+        return any(keep.matches(urn) for keep in self._stale_removal_keeps)
 
     def report_stale_entity_soft_deleted(self, urn: str) -> None:
         self.soft_deleted_stale_entities.append(urn)
@@ -275,6 +304,19 @@ class StaleEntityRemovalHandler(
         cur_checkpoint_state = cast(GenericCheckpointState, cur_checkpoint.state)
 
         assert self.stateful_ingestion_config
+
+        if self.report.stale_removal_keeps:
+            for urn in last_checkpoint_state.urns:
+                if self.report.is_kept_from_stale_removal(urn):
+                    self.add_entity_to_state("", urn)
+                    self.report.stale_removal_kept_entities += 1
+            self.report.warning(
+                title="Kept entities the source skipped from stale entity removal",
+                message="Entities from the previous run under parts of the source "
+                "this run skipped were kept instead of being soft-deleted.",
+                context=", ".join(self.report.stale_removal_kept_scopes),
+                log=False,
+            )
 
         # Compute per-entity-type summary before any early-exit checks
         # so the summary is always available in the report.
