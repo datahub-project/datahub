@@ -927,11 +927,16 @@ class DbtSemanticModelMapper:
                     )
                     continue
                 index.by_name[key] = location
-        self._index_filtered_measures(index, filtered_nodes)
+        self._index_filtered_measures(
+            index, filtered_nodes, {prepared.alias for prepared in models}
+        )
         return index
 
     def _index_filtered_measures(
-        self, index: _MeasureIndex, filtered_nodes: List[DBTNode]
+        self,
+        index: _MeasureIndex,
+        filtered_nodes: List[DBTNode],
+        allowed_aliases: Set[str],
     ) -> None:
         """Index the measures of semantic models node_name_pattern filtered out.
 
@@ -952,6 +957,13 @@ class DbtSemanticModelMapper:
                 )
             )
             index.dataset_urn_by_dbt_name[node.dbt_name] = dataset_urn
+            # The model is not in the semanticModel, so its alias only
+            # qualifies expressions; it must not read as an allowed model's.
+            alias = (
+                node.name
+                if node.name not in allowed_aliases
+                else f"{node.dbt_package_name}_{node.name}"
+            )
             by_measure = index.by_model.setdefault(node.dbt_name, {})
             for measure in definition.measures:
                 if not measure.name or not measure.name.strip():
@@ -960,7 +972,7 @@ class DbtSemanticModelMapper:
                 location = _MeasureLocation(
                     dataset_urn=dataset_urn,
                     field_path=self._column_path(measure.name),
-                    expression=self._measure_expression(measure, node.name),
+                    expression=self._measure_expression(measure, alias),
                 )
                 by_measure.setdefault(key, location)
                 index.by_name.setdefault(key, location)

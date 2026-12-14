@@ -2317,7 +2317,7 @@ def _sample_metric_urn(name: str) -> str:
 
 
 def _run_sample_project(
-    node_name_pattern: Dict[str, Any],
+    node_name_pattern: Dict[str, Any], **overrides: Any
 ) -> Tuple[List[MetadataWorkUnit], DBTSourceReport]:
     """Ingest the semantic-model fixture manifest with a node_name_pattern.
 
@@ -2330,6 +2330,7 @@ def _run_sample_project(
         sources_path=str(_FIXTURES / "sample_dbt_sources_2.json"),
         emit_semantic_model_entities=True,
         node_name_pattern=node_name_pattern,
+        **overrides,
     )
     workunits = [
         wu for wu in source.get_workunits() if isinstance(wu, MetadataWorkUnit)
@@ -2430,6 +2431,56 @@ def test_metrics_on_a_filtered_semantic_model_keep_their_lineage_to_it() -> None
     assert payments not in annotated
     assert report.num_metrics_filtered == 0
     assert _reconciles(report)
+
+
+def test_metric_lineage_to_a_filtered_semantic_model_matches_an_unfiltered_run() -> (
+    None
+):
+    overrides = {"platform_instance": "my_instance", "convert_urns_to_lowercase": True}
+    unfiltered, _ = _run_sample_project({"allow": [".*"]}, **overrides)
+    filtered, _ = _run_sample_project(
+        {"deny": [r"semantic_model\.sample_dbt\.payments"]}, **overrides
+    )
+
+    def lineage(workunits: List[MetadataWorkUnit]) -> Dict[str, Any]:
+        expressions = {
+            urn: info.expression for urn, info in _aspects(workunits, MetricInfoClass)
+        }
+        return {
+            urn: (upstreams.to_obj(), expressions[urn])
+            for urn, upstreams in _aspects(workunits, MetricUpstreamsClass)
+        }
+
+    assert lineage(filtered) == lineage(unfiltered)
+
+
+def test_a_filtered_semantic_model_does_not_borrow_an_allowed_models_alias() -> None:
+    allowed = _sm_node("orders", _CUSTOMERS, package_name="pkg_a")
+    denied = _sm_node("orders", _ORDERS, package_name="pkg_b")
+    metrics = _metrics(
+        {
+            "metric.pkg_b.order_count": {
+                "name": "order_count",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "depends_on": {"nodes": ["semantic_model.pkg_b.orders"]},
+            }
+        }
+    )
+    workunits = list(
+        _mapper().emit(
+            semantic_model_nodes=[allowed],
+            metric_definitions=metrics,
+            filtered_semantic_model_nodes=[denied],
+        )
+    )
+
+    info = dict(_aspects(workunits, MetricInfoClass))[
+        "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_count)"
+    ]
+    assert (
+        _expression_of(info.expression).expression == "count(pkg_b_orders.order_count)"
+    )
 
 
 def test_metric_column_lineage_reaches_a_filtered_semantic_model() -> None:
