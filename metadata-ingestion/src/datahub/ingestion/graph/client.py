@@ -400,6 +400,11 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # TODO(oauth): also retain the declarative AuthConfig on the config, so a
         # client re-derived from graph.config keeps it, not just the session.
         graph._session.auth = emitter._session.auth
+        # The rebuild has no token, so the constructor may have baked the system
+        # credentials that the source emitter skipped because it had session auth.
+        # Keep the graph's Authorization header in line with the emitter's.
+        if "Authorization" not in emitter._session.headers:
+            graph._session.headers.pop("Authorization", None)
         return graph
 
     def _send_restli_request(self, method: str, url: str, **kwargs: Any) -> Dict:

@@ -117,9 +117,27 @@ def test_to_graph_does_not_re_resolve_env_auth(monkeypatch):
     # environment would raise before the verbatim auth copy could run, breaking
     # a to_graph() that has nothing to do with env auth.
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "azure_entra")  # required vars absent
+    # Same origin as the emitter, so the malformed config would apply (and raise)
+    # if from_emitter let the constructor re-resolve.
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
     auth = TokenProviderAuth(StaticTokenProvider("recipe-tok"), retry_on_401=False)
     graph = DataHubRestEmitter("http://gms", auth=auth).to_graph()
     assert graph._session.auth is auth
+
+
+def test_to_graph_does_not_bake_system_credentials_under_session_auth(monkeypatch):
+    # An emitter with session auth skips the system credentials. The graph rebuilt
+    # from it has no token, so its constructor would bake the system Basic header;
+    # from_emitter must leave the graph's headers matching the emitter's.
+    monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_ID", "sys")
+    monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_SECRET", "sys-secret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
+    auth = TokenProviderAuth(StaticTokenProvider("recipe-tok"), retry_on_401=False)
+    emitter = DataHubRestEmitter("http://gms", auth=auth)
+    assert "Authorization" not in emitter._session.headers
+    graph = emitter.to_graph()
+    assert graph._session.auth is auth
+    assert "Authorization" not in graph._session.headers
 
 
 @pytest.fixture
