@@ -1,4 +1,12 @@
-from typing import Dict, Optional, Protocol, Sequence, Union, runtime_checkable
+from typing import (
+    Dict,
+    Iterable,
+    Optional,
+    Protocol,
+    Sequence,
+    Union,
+    runtime_checkable,
+)
 
 from typing_extensions import LiteralString
 
@@ -7,6 +15,7 @@ from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.source.common.m_query.config import (
     BigQueryExternalQueryPlatformDetail,
     DataBricksPlatformDetail,
+    DataPlatformPair,
     OraclePlatformDetail,
 )
 from datahub.metadata.schema_classes import (
@@ -29,8 +38,8 @@ DataHubFieldType = Union[
 @runtime_checkable
 class AthenaTableOverride(Protocol):
     # Structural view of an Athena federated-table platform override; the
-    # engine only reads these four attributes when redirecting ODBC/Athena
-    # lineage to the real upstream platform.
+    # engine only reads these attributes when redirecting ODBC/Athena lineage
+    # to the real upstream platform.
     @property
     def database(self) -> str: ...
 
@@ -42,6 +51,12 @@ class AthenaTableOverride(Protocol):
 
     @property
     def dsn(self) -> Optional[str]: ...
+
+    @property
+    def platform_instance(self) -> Optional[str]: ...
+
+    @property
+    def env(self) -> Optional[str]: ...
 
 
 @runtime_checkable
@@ -67,6 +82,13 @@ class MQueryLineageConfig(Protocol):
     # structurally an ``AthenaTableOverride``.
     @property
     def athena_table_platform_override(self) -> Sequence[AthenaTableOverride]: ...
+
+    # Whether an upstream on this platform should be emitted at all. Power BI
+    # gates upstreams on dataset_type_mapping; a connector without such a
+    # filter returns True.
+    def is_upstream_platform_in_dataset_type_mapping(
+        self, platform_pair: DataPlatformPair
+    ) -> bool: ...
 
 
 @runtime_checkable
@@ -122,6 +144,8 @@ class MQueryReporter(Protocol):
     m_query_external_query_connections_resolved: int
     m_query_external_query_connections_unmapped: int
     m_query_external_query_failures: int
+
+    def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None: ...
 
     @property
     def warnings(self) -> LossyList[StructuredLogEntry]: ...

@@ -238,8 +238,9 @@ class UnityCatalogUsageExtractor:
         # other catalogs still reach the aggregator as query subjects. A usage-only
         # recipe (include_tables and include_views disabled) is scoped by its filter
         # patterns instead. The mode comes from config rather than from whether any
-        # table was found: metric views always land in table_refs, and a metadata
-        # recipe whose table listing failed must not widen to its patterns.
+        # table was found: a recipe that only finds metric views (left out of
+        # table_refs when they are emitted as semantic models) or whose table
+        # listing failed must not widen to its patterns.
         if not self._is_usage_only_recipe():
             # The aggregator passes the percent-encoded DatasetUrn name with the
             # resolver's platform_instance stripped, so derive the names from the URNs

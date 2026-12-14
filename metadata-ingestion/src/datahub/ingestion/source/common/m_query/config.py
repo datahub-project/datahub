@@ -1,13 +1,15 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Final, Optional, Sequence, Set, TypeVar
+from typing import Dict, Final, Optional, Sequence, Set, Tuple, TypeVar
 
 import pydantic
 from pydantic import field_validator, model_validator
 from typing_extensions import LiteralString
 
+import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
 from datahub.configuration.source_common import PlatformDetail
+from datahub.ingestion.source.common.m_query.odbc import normalize_dsn_key
 
 # Literal M-Query value emitted when a source argument resolves to null. Kept as a
 # constant because it is compared against parsed argument strings, not Python None.
@@ -131,19 +133,28 @@ class OraclePlatformDetail(PlatformDetail):
         description=(
             "Owner/schema applied to unqualified table references inside "
             '``Oracle.Database(…, Query="…")`` inline native SQL, so they resolve '
-            "to your ingested Oracle datasets. Not used by hierarchical navigation."
+            "to your ingested Oracle datasets. Also used for ODBC SQL queries "
+            "(``Odbc.Query``) when dsn_to_database_schema gives the DSN no schema. "
+            "Not used by hierarchical navigation."
         ),
     )
     default_database: Optional[str] = pydantic.Field(
         default=None,
         description=(
-            "Database segment prepended to the table name when the "
-            "``Oracle.Database`` connection is a bare TNS alias or descriptor "
-            "(which carries no database). Set this to match the database segment "
-            "your Oracle ingestion uses, only when that ingestion emits 3-part "
-            "``database.schema.table`` URNs (``add_database_name_to_urn: true``); "
-            "leave unset for the default 2-part URNs and for EZ-Connect "
-            "``host:port/service`` connections."
+            "Database segment prepended to the table name to opt into 3-part "
+            "``database.schema.table`` Oracle URNs. Used on three paths: (1) native "
+            "``Oracle.Database`` SQL when the connection is a bare TNS alias or "
+            "descriptor (which carries no database), (2) ODBC hierarchical "
+            "navigation when the navigation does not itself supply a database node, "
+            "and (3) ODBC SQL queries (``Odbc.Query``). On the ODBC paths a "
+            "navigation database wins, then the database segment of a "
+            "dsn_to_database_schema value (including a one-part value), and only "
+            "then default_database; without default_database, ODBC URNs carry no "
+            "database. Set this to match the "
+            "database segment your Oracle ingestion uses, only when that ingestion "
+            "emits 3-part ``database.schema.table`` URNs "
+            "(``add_database_name_to_urn: true``); leave unset for the default "
+            "2-part URNs and for EZ-Connect ``host:port/service`` connections."
         ),
     )
 
@@ -220,8 +231,10 @@ class AthenaPlatformOverride(ConfigModel):
     """
     Configuration for overriding the platform of Athena federated tables.
 
-    Use this when Athena queries data from federated sources (e.g., MySQL, PostgreSQL)
-    and you want the lineage to point to the actual source platform instead of Athena.
+    Use this when Athena queries data from federated sources (e.g., MySQL) and you
+    want the lineage to point to the actual source platform instead of Athena. The
+    rewritten URN keeps Athena's database.table name, so it only matches targets whose
+    own source plugin emits two-part names.
     """
 
     database: str = pydantic.Field(
@@ -234,12 +247,30 @@ class AthenaPlatformOverride(ConfigModel):
     )
     platform: str = pydantic.Field(
         min_length=1,
-        description="The target DataHub platform name (e.g., 'mysql', 'postgres').",
+        description="The target DataHub platform name (e.g., 'mysql'). The URN keeps "
+        "Athena's database.table name, so only targets whose source plugin emits "
+        "two-part names match; a three-tier target such as 'postgres' (which emits "
+        "database.schema.table) never joins.",
     )
     dsn: Optional[str] = pydantic.Field(
         default=None,
         description="Optional DSN to scope this override to a specific data source. "
         "If specified, this override only applies when the query comes from this DSN.",
+    )
+    platform_instance: Optional[str] = pydantic.Field(
+        default=None,
+        description="Optional platform_instance of the target platform. Set this when "
+        "the federated source (e.g. the MySQL server) is ingested under a "
+        "platform_instance, so the overridden lineage URN matches that connector's "
+        "entities. The Athena platform_instance is never carried over — it names an "
+        "Athena deployment, not the source. Leave unset to target instance-less "
+        "entities.",
+    )
+    env: Optional[str] = pydantic.Field(
+        default=None,
+        description="Optional environment of the target platform's entities (e.g. "
+        "'PROD'). Set this when the federated source is ingested under a different "
+        "env than the Athena server. Leave unset to keep the Athena server's env.",
     )
 
     # Overrides match by exact string, so padding would silently disable one.
@@ -247,6 +278,22 @@ class AthenaPlatformOverride(ConfigModel):
     @classmethod
     def _validate_optional_str(cls, value: Optional[str]) -> Optional[str]:
         return _strip_and_reject_blank(value)
+
+    @field_validator("platform_instance")
+    @classmethod
+    def _validate_platform_instance(cls, value: Optional[str]) -> Optional[str]:
+        return _strip_and_reject_blank(value)
+
+    @field_validator("env")
+    @classmethod
+    def _validate_env(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if value.upper() not in builder.ALL_ENV_TYPES:
+            raise ValueError(
+                f"env must be one of {builder.ALL_ENV_TYPES}, found {value}"
+            )
+        return value.upper()
 
 
 def validate_athena_platform_overrides(
@@ -263,6 +310,28 @@ def validate_athena_platform_overrides(
                 f"Known platforms: {sorted(known_platforms)}."
             )
 
+    # Matching ignores case, so entries for the same dsn/database/table
+    # (including ones that differ only in case) must not point at different
+    # targets, or the first one listed would win silently.
+    seen: Dict[
+        Tuple[Optional[str], str, str], Tuple[str, Optional[str], Optional[str]]
+    ] = {}
+    for override in overrides:
+        key = (
+            normalize_dsn_key(override.dsn) if override.dsn is not None else None,
+            override.database.casefold(),
+            override.table.casefold(),
+        )
+        target = (override.platform, override.platform_instance, override.env)
+        if key in seen and seen[key] != target:
+            raise ValueError(
+                "athena_table_platform_override: entries for "
+                f"{override.database}.{override.table} (dsn={override.dsn}) "
+                "map to different targets. Matching ignores case, so keep "
+                "one entry per table."
+            )
+        seen.setdefault(key, target)
+
 
 _V = TypeVar("_V")
 
@@ -275,15 +344,17 @@ def reject_case_insensitive_duplicate_server_keys(
     # contained both ``EDWPSFN`` and ``edwpsfn``, that fallback would pick
     # one silently by dict insertion order — a wrong-platform-instance
     # outcome. Reject the ambiguity at config-load time.
+    # The resolver's fallback also drops surrounding braces (ODBC DSN keys),
+    # so "{My DSN}" and "my dsn" collide the same way.
     seen: Dict[str, str] = {}
     for key in value:
-        lower = key.lower()
-        if lower in seen:
+        folded = normalize_dsn_key(key)
+        if folded in seen:
             raise ValueError(
                 "server_to_platform_instance has case-insensitive duplicate keys: "
-                f"{seen[lower]!r} and {key!r}. Recipe keys must differ in more "
-                "than just case (the resolver falls back to a case-insensitive "
-                "match for Oracle TNS aliases)."
+                f"{seen[folded]!r} and {key!r}. Recipe keys must differ in more "
+                "than case or surrounding braces (the resolver falls back to a "
+                "case-insensitive match for Oracle TNS aliases and ODBC DSNs)."
             )
-        seen[lower] = key
+        seen[folded] = key
     return value

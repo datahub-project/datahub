@@ -2,13 +2,13 @@ version = 1
 revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
-    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
-    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 supported-markers = [
@@ -21,6 +21,7 @@ constraints = [
     { name = "anyio", specifier = ">=4.14.2,<5.0.0" },
     { name = "authlib", specifier = ">=1.9.0,<2.0.0" },
     { name = "click", specifier = ">=8.3.3,<9.0.0" },
+    { name = "filelock", specifier = ">=4.3.0,<5.0.0" },
     { name = "fsspec", specifier = ">=2026.6.0" },
     { name = "idna", specifier = ">=3.15,<4.0.0" },
     { name = "jaraco-context", specifier = ">=6.1.0,<7" },
@@ -32,7 +33,7 @@ constraints = [
     { name = "pip", specifier = ">=26.2.2" },
     { name = "pyasn1", specifier = ">=0.6.5,<0.7.0" },
     { name = "pyjwt", specifier = ">=2.15.0,<3.0.0" },
-    { name = "pypdf", specifier = ">=6.19.0,<7.0.0" },
+    { name = "pypdf", specifier = ">=7.0.0,<8.0.0" },
     { name = "setuptools", specifier = ">=84.1.0" },
     { name = "soupsieve", specifier = ">=2.9.0" },
     { name = "soupsieve", marker = "python_full_version >= '3.11.5'", specifier = ">=4.0.0" },
@@ -363,6 +364,11 @@ confluence = [
     { name = "nltk" },
     { name = "unstructured", extra = ["md"] },
     { name = "unstructured-ingest", extra = ["confluence"] },
+]
+csv-enricher = [
+    { name = "boto3" },
+    { name = "botocore" },
+    { name = "smart-open", extra = ["s3"] },
 ]
 cube = [
     { name = "requests" },
@@ -1021,6 +1027,9 @@ gcs-slim = [
     { name = "tzdata" },
     { name = "ujson" },
     { name = "wcmatch" },
+]
+gitlab-documents = [
+    { name = "tenacity" },
 ]
 glue = [
     { name = "boto3" },
@@ -1774,6 +1783,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'aws-secret-manager'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'cockroachdb'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'confluence'", specifier = ">=1.35.0,<2.0.0" },
+    { name = "boto3", marker = "extra == 'csv-enricher'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'datahub-documents'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'datahub-pg-queue'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'dbt'", specifier = ">=1.35.0,<2.0.0" },
@@ -1812,6 +1822,7 @@ requires-dist = [
     { name = "botocore", marker = "extra == 'aws-secret-manager'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'cockroachdb'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'confluence'", specifier = "!=1.23.0,<2.0.0" },
+    { name = "botocore", marker = "extra == 'csv-enricher'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'datahub-documents'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'datahub-pg-queue'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'dbt'", specifier = "!=1.23.0,<2.0.0" },
@@ -2006,11 +2017,11 @@ requires-dist = [
     { name = "deltalake", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'dev'", specifier = ">=0.6.3,!=0.6.4,!=0.18.0,<1.0.0" },
     { name = "deltalake", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'docs'", specifier = ">=0.6.3,!=0.6.4,!=0.18.0,<1.0.0" },
     { name = "deltalake", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'integration-tests'", specifier = ">=0.6.3,!=0.6.4,!=0.18.0,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'all') or (sys_platform != 'darwin' and extra == 'all')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'delta-lake') or (sys_platform != 'darwin' and extra == 'delta-lake')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'dev') or (sys_platform != 'darwin' and extra == 'dev')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'docs') or (sys_platform != 'darwin' and extra == 'docs')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'integration-tests') or (sys_platform != 'darwin' and extra == 'integration-tests')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'all'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'delta-lake'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'dev'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'docs'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'integration-tests'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
     { name = "deprecated", specifier = "<2.0.0" },
     { name = "deprecated", marker = "extra == 'dev'", specifier = "<2.0.0" },
     { name = "deprecated", marker = "extra == 'docs'", specifier = "<2.0.0" },
@@ -2206,9 +2217,9 @@ requires-dist = [
     { name = "humanfriendly", marker = "extra == 'docs'", specifier = "<11.0.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0.0,<7.0.0" },
     { name = "hypothesis", marker = "extra == 'docs'", specifier = ">=6.0.0,<7.0.0" },
-    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' and extra == 'all') or (sys_platform == 'darwin' and extra == 'all')", specifier = ">=0.4.4,<0.5.0" },
-    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' and extra == 'db2') or (sys_platform == 'darwin' and extra == 'db2')", specifier = ">=0.4.4,<0.5.0" },
-    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' and extra == 'integration-tests') or (sys_platform == 'darwin' and extra == 'integration-tests')", specifier = ">=0.4.4,<0.5.0" },
+    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' or sys_platform == 'darwin') and extra == 'all'", specifier = ">=0.4.4,<0.5.0" },
+    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' or sys_platform == 'darwin') and extra == 'db2'", specifier = ">=0.4.4,<0.5.0" },
+    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' or sys_platform == 'darwin') and extra == 'integration-tests'", specifier = ">=0.4.4,<0.5.0" },
     { name = "ijson", specifier = ">=3.2.0,<4.0.0" },
     { name = "ijson", marker = "extra == 'dev'", specifier = ">=3.2.0,<4.0.0" },
     { name = "ijson", marker = "extra == 'docs'", specifier = ">=3.2.0,<4.0.0" },
@@ -2217,12 +2228,12 @@ requires-dist = [
     { name = "impyla", marker = "extra == 'docs'", specifier = ">=0.24.0,<1.0.0" },
     { name = "impyla", marker = "extra == 'hive'", specifier = ">=0.24.0,<1.0.0" },
     { name = "impyla", marker = "extra == 'integration-tests'", specifier = ">=0.24.0,<1.0.0" },
-    { name = "jdk4py", marker = "extra == 'all'", specifier = ">=21.0,<22.0" },
-    { name = "jdk4py", marker = "extra == 'dev'", specifier = ">=21.0,<22.0" },
-    { name = "jdk4py", marker = "extra == 'docs'", specifier = ">=21.0,<22.0" },
-    { name = "jdk4py", marker = "extra == 'informix'", specifier = ">=21.0,<22.0" },
-    { name = "jdk4py", marker = "extra == 'integration-tests'", specifier = ">=21.0,<22.0" },
-    { name = "jdk4py", marker = "extra == 'kafka-connect'", specifier = ">=21.0,<22.0" },
+    { name = "jdk4py", marker = "extra == 'all'", specifier = ">=21.0.13.1,<22.0" },
+    { name = "jdk4py", marker = "extra == 'dev'", specifier = ">=21.0.13.1,<22.0" },
+    { name = "jdk4py", marker = "extra == 'docs'", specifier = ">=21.0.13.1,<22.0" },
+    { name = "jdk4py", marker = "extra == 'informix'", specifier = ">=21.0.13.1,<22.0" },
+    { name = "jdk4py", marker = "extra == 'integration-tests'", specifier = ">=21.0.13.1,<22.0" },
+    { name = "jdk4py", marker = "extra == 'kafka-connect'", specifier = ">=21.0.13.1,<22.0" },
     { name = "jpype1", marker = "extra == 'all'", specifier = "<2.0.0" },
     { name = "jpype1", marker = "extra == 'dev'", specifier = "<2.0.0" },
     { name = "jpype1", marker = "extra == 'docs'", specifier = "<2.0.0" },
@@ -2657,6 +2668,7 @@ requires-dist = [
     { name = "smart-open", extras = ["azure", "s3"], marker = "extra == 'integration-tests'", specifier = ">=5.2.1,<8.0.0" },
     { name = "smart-open", extras = ["gcs", "s3"], marker = "extra == 'gcs'", specifier = ">=5.2.1,<8.0.0" },
     { name = "smart-open", extras = ["gcs", "s3"], marker = "extra == 'gcs-slim'", specifier = ">=5.2.1,<8.0.0" },
+    { name = "smart-open", extras = ["s3"], marker = "extra == 'csv-enricher'", specifier = ">=5.2.1,<8.0.0" },
     { name = "smart-open", extras = ["s3"], marker = "extra == 's3'", specifier = ">=5.2.1,<8.0.0" },
     { name = "smart-open", extras = ["s3"], marker = "extra == 's3-slim'", specifier = ">=5.2.1,<8.0.0" },
     { name = "smart-open", extras = ["s3"], marker = "extra == 'sql-queries'", specifier = ">=5.2.1,<8.0.0" },
@@ -2828,57 +2840,57 @@ requires-dist = [
     { name = "sqlglot", extras = ["c"], marker = "extra == 'trino'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'unity-catalog'", specifier = "==30.22.0" },
     { name = "sqlglot", extras = ["c"], marker = "extra == 'vertica'", specifier = "==30.22.0" },
-    { name = "sqlparse", marker = "extra == 'all'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'athena'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'azure-analysis-services'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'bigquery'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'bigquery-queries'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'clickhouse'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'clickhouse-usage'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'cockroachdb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'databricks'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'datahub'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'db2'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'dev'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'docs'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'doris'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'dremio'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'druid'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'fabric-onelake'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'glue'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hana'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hightouch'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hive'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'hive-metastore'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'integration-tests'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'kafka-connect'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mariadb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'matillion-dpc'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'microstrategy'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mssql'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mssql-odbc'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'mysql'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'oracle'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'postgres'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'powerbi'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'presto'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'presto-on-hive'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'redshift'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'redshift-slim'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'sigma'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'snowflake'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'snowflake-queries'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'snowflake-summary'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'sql-queries'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'sqlalchemy'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'starburst-trino-usage'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'starrocks'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'teradata'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'tidb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'timescaledb'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'trino'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'unity-catalog'", specifier = ">=0.6.0,<1.0.0" },
-    { name = "sqlparse", marker = "extra == 'vertica'", specifier = ">=0.6.0,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'all'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'athena'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'azure-analysis-services'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'bigquery'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'bigquery-queries'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'clickhouse'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'clickhouse-usage'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'cockroachdb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'databricks'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'datahub'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'db2'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'dev'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'docs'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'doris'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'dremio'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'druid'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'fabric-onelake'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'glue'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hana'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hightouch'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hive'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'hive-metastore'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'integration-tests'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'kafka-connect'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mariadb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'matillion-dpc'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'microstrategy'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mssql'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mssql-odbc'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'mysql'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'oracle'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'postgres'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'powerbi'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'presto'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'presto-on-hive'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'redshift'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'redshift-slim'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'sigma'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'snowflake'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'snowflake-queries'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'snowflake-summary'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'sql-queries'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'sqlalchemy'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'starburst-trino-usage'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'starrocks'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'teradata'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'tidb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'timescaledb'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'trino'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'unity-catalog'", specifier = ">=0.6.1,<1.0.0" },
+    { name = "sqlparse", marker = "extra == 'vertica'", specifier = ">=0.6.1,<1.0.0" },
     { name = "starlette", marker = "extra == 'datahub-lite'", specifier = ">=1.3.1,<2.0.0" },
     { name = "starlette", marker = "extra == 'dev'", specifier = ">=1.3.1,<2.0.0" },
     { name = "starlette", marker = "extra == 'docs'", specifier = ">=1.3.1,<2.0.0" },
@@ -2913,6 +2925,7 @@ requires-dist = [
     { name = "tenacity", marker = "extra == 'docs'", specifier = ">=8.0.1,!=8.4.0,<9.0.0" },
     { name = "tenacity", marker = "extra == 'fivetran'", specifier = ">=8.0.1,<9.0.0" },
     { name = "tenacity", marker = "extra == 'flink'", specifier = ">=8.0.1,<9.0.0" },
+    { name = "tenacity", marker = "extra == 'gitlab-documents'", specifier = ">=8.0.1,<9.0.0" },
     { name = "tenacity", marker = "extra == 'hive-metastore'", specifier = ">=8.0.1,<9.0.0" },
     { name = "tenacity", marker = "extra == 'integration-tests'", specifier = ">=8.0.1,!=8.4.0,<9.0.0" },
     { name = "tenacity", marker = "extra == 'mode'", specifier = ">=8.0.1,<9.0.0" },
@@ -3036,29 +3049,29 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'docs'", specifier = "<0.41.0" },
     { name = "vcrpy", marker = "extra == 'debug-recording'", specifier = ">=8.2.0,<9.0" },
     { name = "vcrpy", marker = "extra == 'integration-tests'", specifier = ">=8.2.0,<9.0" },
-    { name = "wcmatch", marker = "extra == 'abs'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'abs-slim'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'all'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'bigquery'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'bigquery-queries'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'bigquery-slim'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'delta-lake'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'dev'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'docs'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'excel'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'fivetran'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'gcs'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'gcs-slim'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'integration-tests'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'qlik-sense'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'redshift'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'redshift-slim'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 's3'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 's3-slim'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake-queries'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake-slim'", specifier = ">=10.1,<11.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake-summary'", specifier = ">=10.1,<11.0.0" },
+    { name = "wcmatch", marker = "extra == 'abs'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'abs-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'all'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'bigquery'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'bigquery-queries'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'bigquery-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'delta-lake'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'dev'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'docs'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'excel'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'fivetran'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'gcs'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'gcs-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'integration-tests'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'qlik-sense'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'redshift'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'redshift-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 's3'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 's3-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'snowflake'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'snowflake-queries'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'snowflake-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "extra == 'snowflake-summary'", specifier = ">=10.1,<13.0.0" },
     { name = "websocket-client", marker = "extra == 'all'", specifier = "<2.0.0" },
     { name = "websocket-client", marker = "extra == 'dev'", specifier = "<2.0.0" },
     { name = "websocket-client", marker = "extra == 'docs'", specifier = "<2.0.0" },
@@ -3070,7 +3083,7 @@ requires-dist = [
     { name = "zstd", marker = "extra == 'docs'", specifier = "<1.5.6.8" },
     { name = "zstd", marker = "extra == 'integration-tests'", specifier = "<1.5.6.8" },
 ]
-provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-analysis-services", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
+provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-analysis-services", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
 
 [[package]]
 name = "adlfs"
@@ -4044,7 +4057,7 @@ name = "build"
 version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "(os_name == 'nt' and platform_machine != 'arm64') or (os_name == 'nt' and sys_platform != 'darwin')" },
+    { name = "colorama", marker = "os_name == 'nt'" },
     { name = "packaging" },
     { name = "pyproject-hooks" },
 ]
@@ -5268,7 +5281,7 @@ dependencies = [
     { name = "tomlkit" },
     { name = "typing-extensions" },
     { name = "tzdata" },
-    { name = "win-precise-time", marker = "(python_full_version != '3.13.*' and os_name == 'nt' and platform_machine != 'arm64') or (python_full_version != '3.13.*' and os_name == 'nt' and sys_platform != 'darwin')" },
+    { name = "win-precise-time", marker = "python_full_version != '3.13.*' and os_name == 'nt'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/48/20/c47492cd3c78287133fbba98aa41192c8613a371b8db57738d5096d05b8b/dlt-1.26.0.tar.gz", hash = "sha256:1a066fed8df7ace96a695309d9102046f9e3b9d60692e1cb93e842406aaf55ec", size = 1042686, upload-time = "2026-04-28T17:52:20.379Z" }
 wheels = [
@@ -5485,11 +5498,11 @@ name = "feast"
 version = "0.47.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
-    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 dependencies = [
@@ -5533,7 +5546,7 @@ name = "feast"
 version = "0.67.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 dependencies = [
@@ -5575,11 +5588,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.10"
+version = "4.5.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a1/cf/05bcdacabdc0aec7dc8e19d76281bd82325df62dae3b6430e9ba57397689/filelock-4.2.10.tar.gz", hash = "sha256:fcc3c0cb8bfe7f4b3bb0e231c04b15dbad068cb3c2515f343d8fde4dce93bd5d", size = 670595, upload-time = "2026-11-09T18:58:00.54Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/95/a2/adc9a21c8f6de30a0851a76d169b1a46e0abf98decb4866fb23a8a742fd1/filelock-4.5.3.tar.gz", hash = "sha256:d61a1ef06e7eb38e07eff592fc365bbb57e1811fc3f916cd571518a1f2743f60", size = 770073, upload-time = "2026-12-13T04:21:31.447Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl", hash = "sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857", size = 218040, upload-time = "2026-11-09T18:57:59.088Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/f4/a6fdaf33401c9dd6de542823fa4855d0d8ec4379c4da841974cbe5264061/filelock-4.5.3-py3-none-any.whl", hash = "sha256:06886998a31a109eba424856c325ba935bc3a3d4c78e902b64a0179780f33ea9", size = 249744, upload-time = "2026-12-13T04:21:29.914Z" },
 ]
 
 [[package]]
@@ -6926,14 +6939,14 @@ wheels = [
 
 [[package]]
 name = "jdk4py"
-version = "21.0.8.0"
+version = "21.0.13.1"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e2/9e/1923f4d1c831af7319dd9357c3b6d3edf62c57f03770f344d54c7daa054f/jdk4py-21.0.8.0-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:44306d0cc69ec19809b8d8978884510a17cadd37bb5d073702b28ec724877245", size = 30727210, upload-time = "2025-10-14T19:15:43.913Z" },
-    { url = "https://files.pythonhosted.org/packages/71/65/520a1eed5793fb548c1fabd4537b30a6485a1cbf63b50c30aab1e2781fcd/jdk4py-21.0.8.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:3e7d3dfe0e67e895911b888dd21005502907d5a1335b0fb8b58f013186744ea9", size = 29534051, upload-time = "2025-10-14T19:15:47.979Z" },
-    { url = "https://files.pythonhosted.org/packages/d0/1e/f30581ddb82bc4aba51ab1bf16d12caea25527ebb1aefe95006feb1b5d02/jdk4py-21.0.8.0-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:7f92806d87536a02f26c1e6a0fe66b7660f5e736b36b2eef473ea1db61938f79", size = 33021446, upload-time = "2025-10-14T19:15:52.133Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/b8/6225b92a136482942e9c0e76964fb6362226a220dcd0745ea272b4b1b05c/jdk4py-21.0.8.0-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:28035f9f2dd99a2ffcecfc61f55849b32b906945217d1900fa8f100d264802c7", size = 33617454, upload-time = "2025-10-14T19:15:56.376Z" },
-    { url = "https://files.pythonhosted.org/packages/97/a2/aac69b73889e99ac89b25a96d3dec9aeb765c0b1b8904d82339cf9d2b7c3/jdk4py-21.0.8.0-py3-none-win_amd64.whl", hash = "sha256:d150b1812e71c3ad9ae79daf6d6a62edd78dcbaac94dad85d8d0b01654611bae", size = 30166051, upload-time = "2025-10-14T19:16:00.226Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/65/ca8f75c99de1ddf01b7821391dcc2b67b2275f867f7f1e37f67b7a38ed2b/jdk4py-21.0.13.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:7df5a59ef40709acd6a380e8c7dc71b8cbfa86546ba9a98558736be5a45bff3e", size = 29903392, upload-time = "2026-11-23T09:39:56.232Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/f2/86211abb8a532b75ad6a9d5990fa39b989ce612e47c1e400d7dfefb50ea9/jdk4py-21.0.13.1-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:30773865a98fb13ebfd9fd578f3826db0f97dd53f4110b8319c1ab698b2f3b11", size = 31094390, upload-time = "2026-11-23T09:40:00.698Z" },
+    { url = "https://files.pythonhosted.org/packages/67/0e/29544bd75288b827ebb7f39970754f3abfa1e8c3bdc2358059a2304b860b/jdk4py-21.0.13.1-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:8b732a11659bacc97414a2f5f0d7b33cdf3feaa6f1e77346d419c9a68079bef2", size = 33789272, upload-time = "2026-11-23T09:40:04.962Z" },
+    { url = "https://files.pythonhosted.org/packages/09/9c/705fba90518488a5a48ab7820bb9d5f8194657def8d4c92be25a9184ef5f/jdk4py-21.0.13.1-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:0a33a1f5ebec0f92db30e5635c190ce25ab4dab94ac1cf97df24c08ce4158cbd", size = 34383283, upload-time = "2026-11-23T09:40:09.621Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/45/e82d71b89ee5a1df31e53a6a42c2cb832cb0e0333738acc98a3e93ebb093/jdk4py-21.0.13.1-py3-none-win_amd64.whl", hash = "sha256:12c4f7b98ba96cf74df6a8e90740e27b4e5b83c0c58e20dd7d7bede10868994b", size = 30864793, upload-time = "2026-11-23T09:40:14.159Z" },
 ]
 
 [[package]]
@@ -8511,11 +8524,11 @@ name = "numpy"
 version = "1.26.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
-    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/65/6e/09db70a523a96d25e115e71cc56a6f9031e7b8cd166c1ac8438307c14058/numpy-1.26.4.tar.gz", hash = "sha256:2a02aba9ed12e4ac4eb3ea9421c420301a0c6460d9830d74a9df87efa4912010", size = 15786129, upload-time = "2024-02-06T00:26:44.495Z" }
@@ -8551,7 +8564,7 @@ name = "numpy"
 version = "2.5.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/95/b0/c7453d0b6e2073c3264468b106ee1563750cecc910965e67357e3698c83e/numpy-2.5.4.tar.gz", hash = "sha256:9a94cf751c9ad8ebaa835bcd3d40dacf8534ad086b88c38029b65123c7999d2a", size = 20866315, upload-time = "2026-10-10T20:05:31.422Z" }
@@ -8920,11 +8933,11 @@ name = "pandas"
 version = "2.1.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
-    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 dependencies = [
@@ -8960,7 +8973,7 @@ name = "pandas"
 version = "2.3.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 dependencies = [
@@ -10166,11 +10179,11 @@ wheels = [
 
 [[package]]
 name = "pypdf"
-version = "6.19.0"
+version = "7.3.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1f/ac/63d71aaedb59acbcdef491e6ca6469165e3771c9c74358204818fd9bc5a6/pypdf-6.19.0.tar.gz", hash = "sha256:bbc43aca292369ccc6cbc8a921991ecf2538a3587ab5a116eff06c321d647155", size = 7033266, upload-time = "2026-09-16T09:32:05.946Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e5/d0/f3a47dbd3f5b0cb678f4b58f0ee38e44eb168b0a9f0e1b462fa946be5a43/pypdf-7.3.1.tar.gz", hash = "sha256:b4ff1c72c540a8491e7bab197e34eb4f21db5d92e4c962a66b1cf4abf336e234", size = 7289174, upload-time = "2026-12-08T10:34:01.965Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3c/2c/c43c03eaf630435f023f1dc61ec4a4a78951ad5530a62c71cc89bde307b7/pypdf-6.19.0-py3-none-any.whl", hash = "sha256:7e5d6e730e7dae87d560a2cee218b852f6498c8be61966f3cd02ead971e48d14", size = 395480, upload-time = "2026-09-16T09:32:04.087Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/27/855f823c6d03844599493065fe6128070150f623bd009eb1cb6c5aa9f7b3/pypdf-7.3.1-py3-none-any.whl", hash = "sha256:2068a8b29c28e498eb1c1fe531c53ef8f9be323252cb42fb9b3d1d3190ea91c3", size = 437077, upload-time = "2026-12-08T10:34:00.251Z" },
 ]
 
 [[package]]
@@ -11624,7 +11637,7 @@ name = "soupsieve"
 version = "2.10"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/71/c3/1b817965ac12dc002d7c9cd7dfffdd7d4fbf9b45763ef2ffe7b86ee94670/soupsieve-2.10.tar.gz", hash = "sha256:49e9380d7d2905463583bafe285e818c7366a9ed7b3aee221c1ac79c905d8bc0", size = 124337, upload-time = "2026-09-24T02:36:35.048Z" }
@@ -11637,11 +11650,11 @@ name = "soupsieve"
 version = "4.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/95/48/21a393ff731b8f928fa4f8176f9a7ceba2252ee60a5149f25b45c292aa5c/soupsieve-4.1.tar.gz", hash = "sha256:ca9abf7126667010d8f6e9b39bfc1bc3b23c8aed9bcb0f54a754dde969bb8aab", size = 161955, upload-time = "2026-11-10T01:59:50.399Z" }
@@ -11919,11 +11932,11 @@ wheels = [
 
 [[package]]
 name = "sqlparse"
-version = "0.6.0"
+version = "0.6.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5f/d3/3f06a1006f2261d1342aefb3c71eed02f5d4ca5bdbecd86ebc12ad38306e/sqlparse-0.6.0.tar.gz", hash = "sha256:113c35c75365ab9cc9c7231d68c6428fb11c085fc8e9eb1ad659b7ddbf6cd2b9", size = 178477, upload-time = "2026-08-13T19:16:06.396Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/e0/361c764ea58cc1a75f7b4b424a74b08449db8bfa5e9199c7275999fdd1b9/sqlparse-0.6.1.tar.gz", hash = "sha256:ca722573f848ff2d30e40ea30f53a104b7dea7635ea9285891263eb2c58fb6e7", size = 182236, upload-time = "2026-11-01T18:06:45.951Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/50/f00935da0ec7cbf325f8dc4f772ae46fbc7b672dd62876e73f0a94adda57/sqlparse-0.6.0-py3-none-any.whl", hash = "sha256:b861c0288ce2fa56209a9a6412d2e066ac664b3873b89c26c9d8415e8e32996f", size = 50070, upload-time = "2026-08-13T19:16:04.062Z" },
+    { url = "https://files.pythonhosted.org/packages/df/ff/2fee788e82e75be8f210c65c5d103bf44c880e3769c884652a4cd911b8ba/sqlparse-0.6.1-py3-none-any.whl", hash = "sha256:3be5a72d04c873d690d7c6dedd33d6fae2ef82759881ceec02fc2efd0cba564f", size = 51200, upload-time = "2026-11-01T18:06:47.434Z" },
 ]
 
 [[package]]

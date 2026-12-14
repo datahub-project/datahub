@@ -4,6 +4,7 @@ import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.getQueryContext;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.getSearchEntityNames;
+import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
@@ -11,6 +12,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.SearchAcrossEntitiesInput;
 import com.linkedin.datahub.graphql.generated.SearchResults;
@@ -28,15 +30,19 @@ import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
+import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.view.DataHubViewInfo;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.function.FailableFunction;
 
 /** Resolver responsible for resolving 'searchAcrossEntities' field of the Query type */
 @Slf4j
@@ -56,7 +62,8 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(
+            context.getOperationContext(), input.getTypes(), input.getEntityTypeNames());
 
     // escape forward slash since it is a reserved character in Elasticsearch
     final String sanitizedQuery = ResolverUtils.escapeForwardSlash(input.getQuery());
@@ -105,42 +112,67 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                         baseFilter, maybeResolvedView.getDefinition().getFilter())
                     : baseFilter;
 
+            // Whether the caller's own filter, with its view, has a criterion before the defaults
+            final boolean callerFiltered = FilterUtils.hasCriterion(combinedFilter);
+
             // Add default entity filters (e.g. showInGlobalContext for documents).
-            combinedFilter =
-                DefaultEntityFiltersUtil.applyDefaultEntityFilters(
+            final DefaultEntityFiltersUtil.SearchFilters defaults =
+                DefaultEntityFiltersUtil.searchFilters(
                     combinedFilter, finalEntities, searchFlags, context);
+            combinedFilter = defaults.filter();
 
             boolean shouldIncludeStructuredPropertyFacets =
                 input.getSearchFlags() != null
                         && input.getSearchFlags().getIncludeStructuredPropertyFacets() != null
                     ? input.getSearchFlags().getIncludeStructuredPropertyFacets()
                     : false;
-            List<String> structuredPropertyFacets =
+            final List<String> structuredPropertyFacets =
                 shouldIncludeStructuredPropertyFacets
-                    ? getStructuredPropertyFacets(context, finalEntities)
+                    ? new ArrayList<>(getStructuredPropertyFacets(context, finalEntities))
                     : Collections.emptyList();
+            // Property facets come on top of the default facets. The search service adds the legacy
+            // "entity" facet only for an empty facet list or one that names the entity type, so
+            // name it to keep the facets a search without the flag returns.
+            if (!structuredPropertyFacets.isEmpty()) {
+              structuredPropertyFacets.add(INDEX_VIRTUAL_FIELD);
+            }
 
-            // Execute search and remove default filter fields from aggregations
+            // Execute search and remove default filter fields from aggregations. A template the
+            // caller names may embed the query; the keyword fallback is the same search without it,
+            // so with no template named there is none.
+            final Filter searchFilter = combinedFilter;
+            final FailableFunction<OperationContext, SearchResult, RemoteInvocationException>
+                search =
+                    opContext ->
+                        _entityClient.searchAcrossEntities(
+                            opContext,
+                            finalEntities,
+                            sanitizedQuery,
+                            searchFilter,
+                            start,
+                            count,
+                            sortCriteria,
+                            structuredPropertyFacets);
             SearchResult searchResult =
-                _entityClient.searchAcrossEntities(
+                QueryEmbeddingFailures.searchWithKeywordFallback(
                     context
                         .getOperationContext()
                         .withSearchFlags(flags -> searchFlags)
                         .withCallerOptionalFilterFields(
-                            DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter)),
-                    finalEntities,
-                    sanitizedQuery,
-                    combinedFilter,
-                    start,
-                    count,
-                    sortCriteria,
-                    structuredPropertyFacets);
+                            DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter))
+                        .withCallerFiltered(callerFiltered)
+                        .withAnchorFilter(defaults.anchorFilter()),
+                    search,
+                    searchFlags != null && searchFlags.hasSearchTemplate() ? search : null);
 
             // Cleanse aggregations to remove hidden/default filter fields
             searchResult =
                 DefaultEntityFiltersUtil.removeDefaultFilterFieldsFromAggregations(searchResult);
 
             return UrnSearchResultsMapper.map(context, searchResult);
+          } catch (DataHubGraphQLException e) {
+            // Already typed, as a query embedding failure is
+            throw e;
           } catch (Exception e) {
             log.error(
                 "Failed to execute search for multiple entities: entity types {}, query {}, filters: {}, start: {}, count: {}",

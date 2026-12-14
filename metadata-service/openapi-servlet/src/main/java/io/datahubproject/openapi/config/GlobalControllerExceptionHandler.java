@@ -11,6 +11,7 @@ import graphql.parser.InvalidSyntaxException;
 import io.datahubproject.metadata.exception.ActorAccessException;
 import io.datahubproject.openapi.exception.InvalidUrnException;
 import io.datahubproject.openapi.exception.UnauthorizedException;
+import io.datahubproject.openapi.exception.UnprocessableEntityException;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import jakarta.annotation.PostConstruct;
@@ -32,8 +33,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.NoHandlerFoundException;
@@ -90,6 +93,16 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
         Map.of("error", sanitizeExceptionMessage(e.getMessage())), HttpStatus.BAD_REQUEST);
   }
 
+  // Missing or unbindable request parameters are checked exceptions, so they would otherwise reach
+  // the catch-all handler and be reported as 500. The exception's own status keeps a path variable
+  // missing from the URI template, which is a server mapping error, at 500.
+  @ExceptionHandler(ServletRequestBindingException.class)
+  public static ResponseEntity<Map<String, String>> handleRequestBindingException(
+      ServletRequestBindingException e) {
+    return new ResponseEntity<>(
+        Map.of("error", sanitizeExceptionMessage(e.getMessage())), e.getStatusCode());
+  }
+
   @ExceptionHandler(APIThrottleException.class)
   public static ResponseEntity<Map<String, String>> handleThrottleException(
       APIThrottleException e) {
@@ -103,6 +116,13 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
         Map.of("error", e.getMessage()), headers, HttpStatus.TOO_MANY_REQUESTS);
   }
 
+  @ExceptionHandler(HttpClientErrorException.class)
+  public static ResponseEntity<Map<String, String>> handleHttpClientErrorException(
+      HttpClientErrorException e) {
+    return new ResponseEntity<>(
+        Map.of("error", sanitizeExceptionMessage(e.getStatusText())), e.getStatusCode());
+  }
+
   @ExceptionHandler(UnauthorizedException.class)
   public static ResponseEntity<Map<String, String>> handleUnauthorizedException(
       UnauthorizedException e) {
@@ -112,6 +132,13 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
   @ExceptionHandler(ActorAccessException.class)
   public static ResponseEntity<Map<String, String>> actorAccessException(ActorAccessException e) {
     return new ResponseEntity<>(Map.of("error", e.getMessage()), HttpStatus.FORBIDDEN);
+  }
+
+  @ExceptionHandler(UnprocessableEntityException.class)
+  public static ResponseEntity<Map<String, String>> handleUnprocessableEntityException(
+      UnprocessableEntityException e) {
+    return new ResponseEntity<>(
+        Map.of("error", sanitizeExceptionMessage(e.getMessage())), HttpStatus.UNPROCESSABLE_ENTITY);
   }
 
   private static final long ASYNC_TIMEOUT_RETRY_AFTER_SECONDS = 30;

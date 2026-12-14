@@ -6,6 +6,8 @@ import static org.mockito.Mockito.doReturn;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
@@ -90,7 +92,10 @@ public class DatahubUsageEventsImplTest extends AbstractTestNGSpringContextTests
   public void testViewAnalyticsAloneIsDenied() {
     actAs("view-analytics-only");
     grantOnly(Set.of("VIEW_ANALYTICS"));
-    assertThrows(UnauthorizedException.class, () -> analyticsController.raw(""));
+    UnauthorizedException e =
+        expectThrows(UnauthorizedException.class, () -> analyticsController.raw(""));
+    // The denial names the caller, not the system actor the request runs as internally.
+    assertTrue(e.getMessage().contains("urn:li:corpuser:view-analytics-only"), e.getMessage());
   }
 
   @Test

@@ -1,4 +1,10 @@
+import fs from 'fs';
+import yaml from 'js-yaml';
+import path from 'path';
+
+import buildEntityRegistryV2 from '@app/buildEntityRegistryV2';
 import {
+    APPLIES_TO_ENTITIES,
     canBeAssetBadge,
     getAllowedValueKey,
     getBadgeUrnToReplace,
@@ -217,5 +223,31 @@ describe('getFilteredSortedStructuredProperties', () => {
         const newer = makeSp({ displayName: 'test two', time: 2 });
         const result = getFilteredSortedStructuredProperties([older, newer], 'test');
         expect(result.map((p) => p.definition.created?.time)).toEqual([2, 1]);
+    });
+});
+
+describe('APPLIES_TO_ENTITIES', () => {
+    const ENTITY_REGISTRY_YAML = path.resolve(
+        __dirname,
+        '../../../../../../metadata-models/src/main/resources/entity-registry.yml',
+    );
+    // Entities with the structuredProperties aspect that are deliberately left out of "Applies to".
+    // User and group profiles have no Properties tab to show or edit values on.
+    const EXCLUDED = new Set(['corpuser', 'corpGroup']);
+
+    it('offers every entity with the structuredProperties aspect that has a UI', () => {
+        const uiRegistry = buildEntityRegistryV2();
+        const { entities } = yaml.load(fs.readFileSync(ENTITY_REGISTRY_YAML, 'utf8')) as {
+            entities: { name: string; aspects?: string[] }[];
+        };
+        const expected = entities
+            .filter((e) => e.aspects?.includes('structuredProperties'))
+            .map((e) => e.name)
+            .filter((name) => uiRegistry.getTypeFromGraphName(name) && !EXCLUDED.has(name));
+
+        // Graph names are what getEntityTypeUrn writes into the property definition.
+        const offered = APPLIES_TO_ENTITIES.map((type) => uiRegistry.getGraphNameFromType(type));
+
+        expect(offered.sort()).toEqual(expected.sort());
     });
 });

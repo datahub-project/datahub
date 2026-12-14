@@ -14,6 +14,7 @@ from datahub.ingestion.source.common.m_query.config import (
     AthenaPlatformOverride,
     BigQueryExternalQueryPlatformDetail,
     DataBricksPlatformDetail,
+    DataPlatformPair,
     OraclePlatformDetail,
     reject_case_insensitive_duplicate_server_keys,
     validate_athena_platform_overrides,
@@ -271,6 +272,13 @@ class AzureAnalysisServicesConfig(
     ) -> "AzureAnalysisServicesConfig":
         validate_athena_platform_overrides(self.athena_table_platform_override)
         return self
+
+    def is_upstream_platform_in_dataset_type_mapping(
+        self, platform_pair: DataPlatformPair
+    ) -> bool:
+        # Power BI gates upstreams on its dataset_type_mapping; Analysis Services
+        # has no such filter, so every platform the engine resolves is emitted.
+        return True
 
     @model_validator(mode="after")
     def _validate_platform_endpoint(self) -> "AzureAnalysisServicesConfig":

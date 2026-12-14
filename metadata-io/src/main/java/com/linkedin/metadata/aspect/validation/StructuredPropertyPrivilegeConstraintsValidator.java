@@ -6,6 +6,7 @@ import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
+import com.linkedin.assertion.AssertionInfo;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -14,11 +15,15 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.authorization.AssertionAuthorizationUtils;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -55,13 +60,28 @@ public class StructuredPropertyPrivilegeConstraintsValidator
     List<AspectValidationException> failures = new ArrayList<>();
 
     Map<Urn, Aspect> currentAspects = fetchCurrentAspects(operationContext, items, aspectRetriever);
+    Map<Urn, Boolean> entityExists = entityExists(operationContext, items, aspectRetriever);
 
     for (BatchItem item : items) {
-      if (STRUCTURED_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())) {
-        failures.addAll(
-            validateStructuredProperties(
-                session, item, aspectRetriever, currentAspects.get(item.getUrn())));
+      if (!STRUCTURED_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())) {
+        continue;
       }
+      // A missing answer is not "does not exist": that would classify the write as a create and
+      // let Create Entity authorize a change to an entity that may already exist.
+      if (existenceUnknown(item, entityExists)) {
+        failures.add(
+            AspectValidationException.forAuth(
+                item, "Cannot authorize a structured property write without an existence result"));
+        continue;
+      }
+      failures.addAll(
+          validateStructuredProperties(
+              operationContext,
+              session,
+              item,
+              aspectRetriever,
+              currentAspects.get(item.getUrn()),
+              entityExists));
     }
     return failures;
   }
@@ -93,10 +113,12 @@ public class StructuredPropertyPrivilegeConstraintsValidator
   }
 
   private List<AspectValidationException> validateStructuredProperties(
+      @Nonnull OperationFingerprint operationContext,
       AuthorizationSession session,
       BatchItem item,
       AspectRetriever aspectRetriever,
-      @Nullable Aspect currentAspect) {
+      @Nullable Aspect currentAspect,
+      @Nonnull Map<Urn, Boolean> entityExists) {
     StructuredProperties currentProps =
         currentAspect == null
             ? null
@@ -125,12 +147,45 @@ public class StructuredPropertyPrivilegeConstraintsValidator
       return Collections.emptyList();
     }
     if (!AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-        session, item.getUrn(), difference)) {
+            session,
+            item.getUrn(),
+            difference,
+            operationFor(item.getUrn(), item.getChangeType(), entityExists))
+        && !isAuthorizedViaAssertedEntities(
+            operationContext, session, aspectRetriever, item.getUrn())) {
       return List.of(
           AspectValidationException.forAuth(
               item, "Unauthorized to modify one or more structured property Urns: " + difference));
     }
     return Collections.emptyList();
+  }
+
+  /**
+   * An assertion's properties may also be set by an actor who manages the assertion through the
+   * entities it asserts: Edit Entity Assertions or Edit Entity on every one of them, as for the
+   * other assertion writes. This covers every property, whatever the property privilege's
+   * sub-resource list. An assertion with no stored target has nothing to authorize against.
+   */
+  private static boolean isAuthorizedViaAssertedEntities(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull AuthorizationSession session,
+      @Nonnull AspectRetriever aspectRetriever,
+      @Nonnull Urn urn) {
+    if (!AssertionAuthorizationUtils.isAssertionEntity(urn)) {
+      return false;
+    }
+    // Stored targets decide, so a lagging replica must not hide them.
+    OperationFingerprint primary =
+        operationContext instanceof OperationContext opContext
+            ? opContext.withReadPreference(ReadPreference.PRIMARY)
+            : operationContext;
+    AssertionInfo info =
+        AssertionAuthorizationUtils.fetchAssertionInfos(primary, aspectRetriever, Set.of(urn))
+            .get(urn);
+    return AssertionAuthorizationUtils.isAuthorizedToEditAssertionsOnEntities(
+        session,
+        AssertionAuthorizationUtils.resolveAssertedEntityUrns(
+            aspectRetriever.getEntityRegistry(), info));
   }
 
   /** A property URN is "changed" if it was added, removed, or its values differ. */
@@ -167,5 +222,42 @@ public class StructuredPropertyPrivilegeConstraintsValidator
                 StructuredPropertyValueAssignment::getPropertyUrn,
                 a -> Optional.ofNullable(a.getValues()).orElse(new PrimitivePropertyValueArray()),
                 (a, b) -> b));
+  }
+
+  @Nullable
+  private static Map<Urn, Boolean> entityExists(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull List<? extends BatchItem> items,
+      @Nonnull AspectRetriever aspectRetriever) {
+    Set<Urn> urns =
+        items.stream()
+            .filter(
+                item ->
+                    AuthUtil.subResourceWriteOperationNeedsExistence(
+                        item.getChangeType(), item.getUrn()))
+            .map(BatchItem::getUrn)
+            .collect(Collectors.toSet());
+    if (urns.isEmpty()) {
+      return Map.of();
+    }
+    return aspectRetriever.entityExists(operationContext, urns);
+  }
+
+  /**
+   * True when the operation depends on existence and the lookup did not answer for this URN. An
+   * explicit {@code false} is an answer; a null map, a missing key, or a null value is not.
+   */
+  private static boolean existenceUnknown(
+      @Nonnull BatchItem item, @Nullable Map<Urn, Boolean> entityExists) {
+    if (!AuthUtil.subResourceWriteOperationNeedsExistence(item.getChangeType(), item.getUrn())) {
+      return false;
+    }
+    return entityExists == null || entityExists.get(item.getUrn()) == null;
+  }
+
+  private static ApiOperation operationFor(
+      @Nonnull Urn urn, @Nonnull ChangeType changeType, @Nonnull Map<Urn, Boolean> entityExists) {
+    return AuthUtil.subResourceWriteOperation(
+        changeType, urn, Boolean.TRUE.equals(entityExists.get(urn)));
   }
 }

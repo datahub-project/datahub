@@ -208,7 +208,6 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("deletePageTemplate", Outcome.WROTE),
               Map.entry("linkPhysicalChild", Outcome.WROTE),
               Map.entry("setLogicalParent", Outcome.WROTE),
-              Map.entry("submitFormPrompt", Outcome.WROTE),
               Map.entry("unlinkPhysicalChild", Outcome.WROTE),
               // PRECONDITION: the generated arguments fail an existence or input check that runs
               // before the authorization check (the check exists on the success path).
@@ -229,9 +228,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("patchEntity", Outcome.RETURNED),
               // FOLLOW-UP: baselined, see follow-up.
               Map.entry("batchUpdateStepStates", Outcome.WROTE),
-              Map.entry("createDataHubFile", Outcome.FAILED),
-              Map.entry("deleteAssertion", Outcome.WROTE),
-              Map.entry("deleteQuery", Outcome.WROTE)));
+              Map.entry("createDataHubFile", Outcome.FAILED)));
 
   /**
    * Query fields that are not refused for an actor without privileges, with the outcome observed
@@ -249,6 +246,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("connection", Outcome.RETURNED),
               Map.entry("corpGroup", Outcome.RETURNED),
               Map.entry("corpUser", Outcome.RETURNED),
+              Map.entry("customFabricType", Outcome.RETURNED),
               Map.entry("dataPlatform", Outcome.RETURNED),
               Map.entry("dataPlatformInstance", Outcome.RETURNED),
               Map.entry("docPropagationSettings", Outcome.RETURNED),
@@ -259,6 +257,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("globalViewsSettings", Outcome.RETURNED),
               Map.entry("isAnalyticsEnabled", Outcome.RETURNED),
               Map.entry("latestProductUpdate", Outcome.RETURNED),
+              Map.entry("listCustomFabricTypes", Outcome.RETURNED),
               Map.entry("listLifecycleStages", Outcome.RETURNED),
               Map.entry("role", Outcome.RETURNED),
               Map.entry("structuredProperty", Outcome.RETURNED),
@@ -363,6 +362,8 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
           Map.entry("form", "urn:li:form:sweep"),
           Map.entry("domain", "urn:li:domain:sweep"),
           Map.entry("tag", "urn:li:tag:sweep"),
+          // siblingGroups takes dataset urns; matched before "group".
+          Map.entry("sibling", "urn:li:dataset:(urn:li:dataPlatform:hive,sweep,PROD)"),
           Map.entry("group", "urn:li:corpGroup:sweep"),
           Map.entry("member", "urn:li:corpuser:sweep-victim"),
           Map.entry("user", "urn:li:corpuser:sweep-victim"),
@@ -830,6 +831,13 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
       @Override
       public int getMaxParentDepth() {
         return 10;
+      }
+
+      // siblingGroups is off by default (GRAPHQL_QUERY_MAX_SIBLING_GROUP_URNS 0); turn it on so
+      // the sweep reaches its view checks instead of the "off" error.
+      @Override
+      public int getMaxSiblingGroupUrns() {
+        return 30;
       }
     };
   }

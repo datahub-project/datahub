@@ -1,3 +1,4 @@
+import json
 from typing import Any, Callable, Dict, Iterable, List
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
@@ -81,6 +82,45 @@ def test_rejected_select_names_the_username_setting(fetch: Fetch) -> None:
     assert graph_error in str(raised.value)
 
 
+@pytest.mark.parametrize("fetch", _FETCHES)
+def test_rejected_select_names_the_extra_attributes_setting(fetch: Fetch) -> None:
+    source = _make_source(user_select_attributes=["costCentre"])
+    _respond_with(
+        source,
+        400,
+        '{"error": {"message": "Could not find a property named \'costCentre\'"}}',
+    )
+
+    with pytest.raises(Exception) as raised:
+        list(fetch(source))
+
+    assert "user_select_attributes" in str(raised.value)
+    assert "costCentre" in str(raised.value)
+
+
+@pytest.mark.parametrize("bad", ["", "  ", "a,b", "a b", "a&b", "a?b", "a#b"])
+def test_user_select_attributes_rejects_unusable_names(bad: str) -> None:
+    with pytest.raises(ValueError):
+        AzureADConfig.model_validate(
+            {
+                "client_id": "c",
+                "tenant_id": "t",
+                "client_secret": "s",
+                "authority": "a",
+                "token_url": "u",
+                "user_select_attributes": [bad],
+            }
+        )
+
+
+def test_user_select_attributes_strips_and_drops_mapped_names() -> None:
+    source = _make_source(
+        user_select_attributes=[" officeLocation ", "department", "mail"]
+    )
+
+    assert source.config.user_select_attributes == ["officeLocation"]
+
+
 @pytest.mark.parametrize("status_code", [401, 403])
 def test_permission_errors_do_not_blame_the_username_setting(status_code: int) -> None:
     source = _make_source()
@@ -88,7 +128,11 @@ def test_permission_errors_do_not_blame_the_username_setting(status_code: int) -
         source, status_code, '{"error": {"code": "Authorization_RequestDenied"}}'
     )
 
-    with pytest.raises(Exception) as raised:
+    # A 401 triggers one token refresh and a retry before the error surfaces.
+    with (
+        patch.object(AzureADSource, "get_token", return_value="token"),
+        pytest.raises(Exception) as raised,
+    ):
         list(source._get_azure_ad_users())
 
     assert "azure_ad_response_to_username_attr" not in str(raised.value)
@@ -101,6 +145,73 @@ def test_user_country_comes_from_usage_location_not_mobile_phone() -> None:
     )
 
     assert info.countryCode == "GB"
+
+
+def _requested_query(source: AzureADSource) -> Dict[str, List[str]]:
+    session = _respond_with(source, 200, '{"value": []}')
+    list(source._get_azure_ad_users())
+    return parse_qs(urlparse(session.get.call_args.args[0]).query)
+
+
+def test_select_includes_department_company_and_extra_attributes() -> None:
+    source = _make_source(user_select_attributes=["officeLocation", "employeeId"])
+
+    selected = _requested_query(source)["$select"][0].split(",")
+
+    assert {"department", "companyName", "officeLocation", "employeeId"} <= set(
+        selected
+    )
+
+
+def test_user_mapping_department_and_custom_properties() -> None:
+    source = _make_source(user_select_attributes=["officeLocation", "employeeId"])
+    azure_ad_user: Dict[str, object] = {
+        "displayName": "Jane Doe",
+        "userPrincipalName": "jane@example.com",
+        "department": "Data & AI",
+        "companyName": "Example Corp",
+        "officeLocation": "Madrid",
+        "employeeId": None,
+    }
+
+    info = source._map_azure_ad_user_to_corp_user(azure_ad_user)
+
+    assert info.departmentName == "Data & AI"
+    # Unset attributes are left out rather than stored as "None".
+    assert info.customProperties == {
+        "companyName": "Example Corp",
+        "officeLocation": "Madrid",
+    }
+
+
+def test_custom_properties_serialise_non_strings_as_json_and_skip_empty() -> None:
+    source = _make_source(
+        user_select_attributes=[
+            "businessPhones",
+            "proxyAddresses",
+            "otherMails",
+            "showInAddressList",
+            "employeeOrgData",
+        ]
+    )
+
+    info = source._map_azure_ad_user_to_corp_user(
+        {
+            "displayName": "Jane Doe",
+            "businessPhones": ["+1 555 0100", "+1 555 0101"],
+            "otherMails": ["josé@example.com"],
+            "proxyAddresses": [],
+            "showInAddressList": True,
+            "employeeOrgData": {"division": "R&D", "costCenter": "42"},
+        }
+    )
+
+    assert info.customProperties == {
+        "businessPhones": '["+1 555 0100", "+1 555 0101"]',
+        "otherMails": '["josé@example.com"]',
+        "showInAddressList": "true",
+        "employeeOrgData": '{"costCenter": "42", "division": "R&D"}',
+    }
 
 
 def test_warns_when_graph_omits_account_enabled() -> None:
@@ -128,3 +239,62 @@ def test_no_account_enabled_warning_when_graph_returns_it() -> None:
         list(source.get_workunits_internal())
 
     assert not list(source.report.warnings)
+
+
+def test_expired_token_is_refreshed_once_and_the_page_is_retried() -> None:
+    source = _make_source()
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(status_code=401, text="Invalid token lifetime"),
+        MagicMock(status_code=200, text='{"value": [1]}'),
+    ]
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        assert list(source._get_azure_ad_users()) == [[1]]
+
+    refresh.assert_called_once()
+    assert session.get.call_count == 2
+    assert session.get.call_args.kwargs["headers"] == {"Authorization": "Bearer fresh"}
+
+
+def test_token_refresh_is_attempted_only_once_per_page() -> None:
+    source = _make_source()
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=401, text="Invalid token lifetime")
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        with pytest.raises(Exception, match="error 401"):
+            list(source._get_azure_ad_users())
+
+    refresh.assert_called_once()
+    assert session.get.call_count == 2
+
+
+def test_refreshed_token_is_kept_for_later_pages() -> None:
+    source = _make_source()
+    link = "https://graph.microsoft.com/v1.0/users?$skiptoken=2"
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(
+            status_code=200,
+            text=json.dumps({"value": [1], "@odata.nextLink": link}),
+        ),
+        MagicMock(status_code=401, text="Invalid token lifetime"),
+        MagicMock(
+            status_code=200,
+            text=json.dumps({"value": [2], "@odata.nextLink": link + "3"}),
+        ),
+        MagicMock(status_code=200, text='{"value": [3]}'),
+    ]
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh") as refresh:
+        assert list(source._get_azure_ad_users()) == [[1], [2], [3]]
+
+    refresh.assert_called_once()
+    auth = [c.kwargs["headers"]["Authorization"] for c in session.get.call_args_list]
+    assert auth == ["Bearer token", "Bearer token", "Bearer fresh", "Bearer fresh"]
+    assert session.get.call_args_list[2].args[0] == link  # same page retried
+    assert source.token == "fresh"
