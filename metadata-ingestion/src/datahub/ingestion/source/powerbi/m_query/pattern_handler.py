@@ -334,14 +334,14 @@ def _remap_column_lineage_to_pbi_fields(
         return column_lineage
 
     pbi_col_map: Dict[str, str] = {
-        _source_column_name(col).lower(): col.name
+        _source_column_name(col).casefold(): col.name
         for col in _source_columns(pbi_columns)
     }
 
     remapped: List[ColumnLineageInfo] = []
     for cll_info in column_lineage:
         if cll_info.downstream and cll_info.downstream.column:
-            pbi_name = pbi_col_map.get(cll_info.downstream.column.lower())
+            pbi_name = pbi_col_map.get(cll_info.downstream.column.casefold())
             if pbi_name and pbi_name != cll_info.downstream.column:
                 cll_info = ColumnLineageInfo(
                     downstream=DownstreamColumnRef(
@@ -1025,18 +1025,11 @@ class AbstractLineage(ABC):
         logger.debug(f"Native Query parsed result={parsed_result}")
         logger.debug(f"Generated dataplatform_tables={dataplatform_tables}")
 
-        # sqlglot returns downstream columns in the SQL's alias casing, which
-        # rarely matches the casing PowerBI stores its fields in. Remap in this
-        # shared SQL-parsing path so the downstream column resolves to the real
-        # PowerBI field regardless of the platform driving the parse.
-        column_lineage = _remap_column_lineage_to_pbi_fields(
-            _rename_sql_output_columns(
-                parsed_result.column_lineage
-                if parsed_result.column_lineage is not None
-                else [],
-                self.column_rename_steps,
-                self.table.columns,
-            ),
+        column_lineage = _rename_sql_output_columns(
+            parsed_result.column_lineage
+            if parsed_result.column_lineage is not None
+            else [],
+            self.column_rename_steps,
             self.table.columns,
         )
 
@@ -1051,16 +1044,19 @@ class AbstractLineage(ABC):
 
         # An output column that is not a source column of the Power BI table
         # (a calculated column of the same name, or a column the model
-        # dropped) would become an edge onto a field it does not feed. The
-        # remap above already turned matched outputs into display names.
+        # dropped) would become an edge onto a field it does not feed. Power
+        # BI binds a loaded column by its sourceColumn, so the output name is
+        # matched against that, not the display name: a field renamed in the
+        # model keeps no edge from an output that only shares its display name.
         if self.table.columns:
-            source_field_names = {
-                col.name.casefold() for col in _source_columns(self.table.columns)
+            source_column_names = {
+                _source_column_name(col).casefold()
+                for col in _source_columns(self.table.columns)
             }
             kept: List[ColumnLineageInfo] = []
             for cll in column_lineage:
                 downstream_name = cll.downstream.column if cll.downstream else ""
-                if downstream_name.casefold() in source_field_names:
+                if downstream_name.casefold() in source_column_names:
                     kept.append(cll)
                 else:
                     self.reporter.cll_dropped_not_a_source_column += 1
@@ -1068,6 +1064,14 @@ class AbstractLineage(ABC):
                         f"{self.table.full_name}.{downstream_name}"
                     )
             column_lineage = kept
+
+        # sqlglot returns downstream columns in the SQL's alias casing, which
+        # rarely matches the casing PowerBI stores its fields in. Remap in this
+        # shared SQL-parsing path so the downstream column resolves to the real
+        # PowerBI field regardless of the platform driving the parse.
+        column_lineage = _remap_column_lineage_to_pbi_fields(
+            column_lineage, self.table.columns
+        )
 
         return Lineage(
             upstreams=dataplatform_tables,
