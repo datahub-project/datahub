@@ -5,10 +5,17 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 import com.linkedin.gms.factory.search.SearchClusterRegistry;
+import com.linkedin.metadata.config.SystemMetadataServiceConfig;
 import com.linkedin.metadata.config.search.SearchComponent;
+import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
+import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
+import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
+import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
+import com.linkedin.metadata.shared.ElasticSearchIndexed;
+import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
 import com.linkedin.metadata.systemmetadata.ElasticSearchSystemMetadataService;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
@@ -18,6 +25,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.mockito.ArgumentCaptor;
 import org.opensearch.action.admin.indices.settings.put.UpdateSettingsRequest;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.indices.GetIndexRequest;
@@ -56,7 +64,34 @@ public class LoadIndicesIndexManagerTest {
 
     // Create a fresh instance for each test to avoid state accumulation
     indexManager =
-        new LoadIndicesIndexManager(mockSearchClient, mockIndexConvention, mockIndexBuilder);
+        new LoadIndicesIndexManager(
+            mockSearchClient, mockIndexConvention, mockIndexBuilder, defaultIndexedServices());
+  }
+
+  /** The default deployment: graph and system metadata both on Elasticsearch. */
+  private List<ElasticSearchIndexed> defaultIndexedServices() {
+    return List.of(esGraphService(), esSystemMetadataService());
+  }
+
+  private ElasticSearchGraphService esGraphService() {
+    return new ElasticSearchGraphService(
+        mock(LineageRegistry.class),
+        mock(ESBulkProcessor.class),
+        mockIndexConvention,
+        mock(ESGraphWriteDAO.class),
+        mock(ESGraphQueryDAO.class),
+        mockIndexBuilder,
+        "MD5");
+  }
+
+  private ElasticSearchSystemMetadataService esSystemMetadataService() {
+    return new ElasticSearchSystemMetadataService(
+        mock(ESBulkProcessor.class),
+        mockIndexConvention,
+        mock(ESSystemMetadataDAO.class),
+        mockIndexBuilder,
+        "MD5",
+        mock(SystemMetadataServiceConfig.class));
   }
 
   @Test
@@ -178,6 +213,50 @@ public class LoadIndicesIndexManagerTest {
     assertTrue(
         result.stream().anyMatch(c -> c.name().equals("datahub_system_metadata_service_v1")));
     assertTrue(result.stream().anyMatch(c -> c.name().equals("datahub_datasetindex_v2_semantic")));
+
+    // The global indices come from the Elasticsearch services, in the order previously hard-coded.
+    ArgumentCaptor<GetIndexRequest> requests = ArgumentCaptor.forClass(GetIndexRequest.class);
+    verify(mockSearchClient, times(4))
+        .getIndex(eq(mockOpContext), requests.capture(), any(RequestOptions.class));
+    assertEquals(
+        requests.getAllValues().stream().map(r -> r.indices()[0]).toList(),
+        List.of(
+            "datahub_*index_v2",
+            "datahub_graph_service_v1",
+            "datahub_system_metadata_service_v1",
+            "datahub_*index_v2_semantic"));
+  }
+
+  @Test
+  public void testGraphIndexNotManagedWhenGraphServiceIsNotOnElasticsearch() throws IOException {
+    // A graph on another backend (e.g. Neo4j) is not ElasticSearchIndexed, so only the system
+    // metadata service contributes a global index.
+    LoadIndicesIndexManager nonEsGraphManager =
+        new LoadIndicesIndexManager(
+            mockSearchClient,
+            mockIndexConvention,
+            mockIndexBuilder,
+            List.of(esSystemMetadataService()));
+
+    when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
+        .thenReturn(List.of("datahub_*index_v2"));
+    GetIndexResponse emptyResponse = mock(GetIndexResponse.class);
+    when(emptyResponse.getIndices()).thenReturn(new String[0]);
+    when(mockSearchClient.getIndex(
+            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
+        .thenReturn(emptyResponse);
+
+    nonEsGraphManager.discoverDataHubIndexConfigs(mockOpContext);
+
+    ArgumentCaptor<GetIndexRequest> requests = ArgumentCaptor.forClass(GetIndexRequest.class);
+    verify(mockSearchClient, times(3))
+        .getIndex(eq(mockOpContext), requests.capture(), any(RequestOptions.class));
+    assertEquals(
+        requests.getAllValues().stream().map(r -> r.indices()[0]).toList(),
+        List.of(
+            "datahub_*index_v2",
+            "datahub_system_metadata_service_v1",
+            "datahub_*index_v2_semantic"));
   }
 
   @Test
@@ -540,7 +619,11 @@ public class LoadIndicesIndexManagerTest {
 
     LoadIndicesIndexManager splitManager =
         new LoadIndicesIndexManager(
-            mockSearchClient, mockIndexConvention, mockIndexBuilder, registry);
+            mockSearchClient,
+            mockIndexConvention,
+            mockIndexBuilder,
+            defaultIndexedServices(),
+            registry);
 
     List<ReindexConfig> configs = splitManager.discoverDataHubIndexConfigs(mockOpContext);
     assertEquals(configs.size(), 3);
@@ -581,7 +664,11 @@ public class LoadIndicesIndexManagerTest {
 
     LoadIndicesIndexManager splitManager =
         new LoadIndicesIndexManager(
-            mockSearchClient, mockIndexConvention, mockIndexBuilder, registry);
+            mockSearchClient,
+            mockIndexConvention,
+            mockIndexBuilder,
+            defaultIndexedServices(),
+            registry);
 
     assertThrows(
         IllegalArgumentException.class,
