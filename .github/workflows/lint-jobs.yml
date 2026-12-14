@@ -208,7 +208,7 @@ jobs:
       issues: write
     steps:
       - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
-      - uses: reviewdog/action-actionlint@619a81ec64ff8c0211cd6146eb2b21e8f1d7f440 # v1
+      - uses: reviewdog/action-actionlint@21b0d2b49e827194ccb5d015624c00b5a84c093b # v1.85.0
         with:
           reporter: github-pr-review
 
