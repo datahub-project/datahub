@@ -38,6 +38,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
@@ -263,6 +264,34 @@ public class AspectsBatchImplTest {
     StringMap remaining = item.getSystemMetadata().getProperties();
     assertFalse(remaining.containsKey(APP_SOURCE));
     assertFalse(remaining.containsKey(SEMANTIC_APPLY_PROPERTY));
+  }
+
+  @Test
+  public void buildStripsAVersionSnapshotMarkerFromANonSystemWrite() {
+    // Validators and mutation hooks skip marked rows, so a caller must never keep a marker, even
+    // when the snapshot feature (and with it the write guard) is off.
+    Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)");
+    StringMap properties = new StringMap();
+    properties.put(VersionSnapshotMarker.SYSTEM_METADATA_KEY, urn.toString());
+    properties.put(VersionSnapshotMarker.HEAD_KEY, urn.toString());
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(urn)
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(new SystemMetadata().setProperties(properties))
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    assertFalse(VersionSnapshotMarker.isSnapshotRow(item));
+    assertFalse(
+        item.getSystemMetadata().getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY));
   }
 
   @Test

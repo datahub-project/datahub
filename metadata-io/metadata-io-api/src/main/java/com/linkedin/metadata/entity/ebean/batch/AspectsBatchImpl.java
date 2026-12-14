@@ -16,6 +16,7 @@ import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -452,17 +453,20 @@ public class AspectsBatchImpl implements AspectsBatch {
         this.items = Collections.emptyList();
       }
 
-      // A non-system writer must not keep appSource=systemUpdate, semanticApply, or
-      // aspectCreated. Auth validators no longer trust the app-source stamp, the refresh hook
-      // treats semanticApply as a system apply that already set current, and aspectCreated is
-      // server-owned.
+      // A non-system writer must not keep appSource=systemUpdate, semanticApply, aspectCreated or
+      // a version snapshot marker. Auth validators no longer trust the app-source stamp, the
+      // refresh hook treats semanticApply as a system apply that already set current,
+      // aspectCreated is server-owned, and validators and mutation hooks skip marked rows.
       if (operationContext == null || !operationContext.isSystemAuth()) {
         for (BatchItem item : this.items) {
           SystemMetadata systemMetadata = item.getSystemMetadata();
           boolean strippedAppSource = SystemMetadataUtils.stripReservedAppSource(systemMetadata);
           boolean strippedApply = SystemMetadataUtils.stripSemanticApply(systemMetadata);
           boolean strippedCreated = SystemMetadataUtils.stripAspectCreated(systemMetadata);
-          if ((strippedAppSource || strippedApply || strippedCreated) && item instanceof MCPItem) {
+          boolean strippedMarker = stripVersionSnapshotMarker(systemMetadata);
+          boolean stripped =
+              strippedAppSource || strippedApply || strippedCreated || strippedMarker;
+          if (stripped && item instanceof MCPItem) {
             ((MCPItem) item).setSystemMetadata(systemMetadata);
           }
         }
@@ -491,6 +495,20 @@ public class AspectsBatchImpl implements AspectsBatch {
           this.retrieverContext,
           this.rejectedProposals,
           this.failsOnRejection);
+    }
+
+    /** Removes the snapshot marker and HEAD pointer; true when either was present. */
+    private static boolean stripVersionSnapshotMarker(@Nullable SystemMetadata systemMetadata) {
+      final boolean hasMarker = VersionSnapshotMarker.hasMarker(systemMetadata);
+      final boolean hasHeadPointer =
+          systemMetadata != null
+              && systemMetadata.hasProperties()
+              && systemMetadata.getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY);
+      if (!hasMarker && !hasHeadPointer) {
+        return false;
+      }
+      VersionSnapshotMarker.strip(systemMetadata);
+      return true;
     }
 
     private AspectsBatchImpl build() {
