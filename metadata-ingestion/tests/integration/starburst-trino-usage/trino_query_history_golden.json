@@ -48,41 +48,35 @@
 {
     "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.ctas_table,PROD)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "upstreamLineage",
     "aspect": {
-        "json": {
-            "upstreams": [
-                {
+        "json": [
+            {
+                "op": "add",
+                "path": "/upstreams/urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD)",
+                "value": {
                     "auditStamp": {
                         "time": 1629795600000,
                         "actor": "urn:li:corpuser:_ingestion"
                     },
                     "created": {
-                        "time": 1629712920000,
-                        "actor": "urn:li:corpuser:etl-user@acryl.io"
+                        "time": 1629712923000,
+                        "actor": "urn:li:corpuser:etl-user"
                     },
                     "dataset": "urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD)",
                     "type": "TRANSFORMED",
                     "query": "urn:li:query:5c5b79e30dfbd35d751947fe65a47d388221783f4124b0dd6a5607265bc908f0"
                 }
-            ],
-            "fineGrainedLineages": [
-                {
-                    "upstreamType": "FIELD_SET",
-                    "upstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD),column1)"
-                    ],
-                    "downstreamType": "FIELD",
-                    "downstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.ctas_table,PROD),column1)"
-                    ],
-                    "transformOperation": "COPY: \"testtable\".\"column1\" AS \"column1\"",
-                    "confidenceScore": 0.2,
-                    "query": "urn:li:query:5c5b79e30dfbd35d751947fe65a47d388221783f4124b0dd6a5607265bc908f0"
+            },
+            {
+                "op": "add",
+                "path": "/fineGrainedLineages/COPY: \"testtable\".\"column1\" AS \"column1\"/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.ctas_table,PROD),column1)/urn:li:query:5c5b79e30dfbd35d751947fe65a47d388221783f4124b0dd6a5607265bc908f0/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD),column1)",
+                "value": {
+                    "confidenceScore": 0.2
                 }
-            ]
-        }
+            }
+        ]
     },
     "systemMetadata": {
         "lastObserved": 1629795600000,
@@ -184,7 +178,7 @@
             "uniqueUserCount": 1,
             "userCounts": [
                 {
-                    "user": "urn:li:corpuser:etl-user@acryl.io",
+                    "user": "urn:li:corpuser:etl-user",
                     "count": 1
                 }
             ]
@@ -199,67 +193,59 @@
 {
     "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.target_table,PROD)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "upstreamLineage",
     "aspect": {
-        "json": {
-            "upstreams": [
-                {
+        "json": [
+            {
+                "op": "add",
+                "path": "/upstreams/urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.source_table,PROD)",
+                "value": {
                     "auditStamp": {
                         "time": 1629795600000,
                         "actor": "urn:li:corpuser:_ingestion"
                     },
                     "created": {
-                        "time": 1629712860000,
-                        "actor": "urn:li:corpuser:test-name@acryl.io"
+                        "time": 1629712865000,
+                        "actor": "urn:li:corpuser:test-name"
                     },
                     "dataset": "urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.source_table,PROD)",
                     "type": "TRANSFORMED",
                     "query": "urn:li:query:a34b90c0db96619b6800efbf8c5c4fc86ba9f1cb596b101e5cdfe3999d6d75f2"
-                },
-                {
+                }
+            },
+            {
+                "op": "add",
+                "path": "/upstreams/urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD)",
+                "value": {
                     "auditStamp": {
                         "time": 1629795600000,
                         "actor": "urn:li:corpuser:_ingestion"
                     },
                     "created": {
-                        "time": 1629712860000,
-                        "actor": "urn:li:corpuser:test-name@acryl.io"
+                        "time": 1629712865000,
+                        "actor": "urn:li:corpuser:test-name"
                     },
                     "dataset": "urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD)",
                     "type": "TRANSFORMED",
                     "query": "urn:li:query:e33fc43fe7f87d60697b879d1882bc9dca624212f1a853870cf652850deaa085"
                 }
-            ],
-            "fineGrainedLineages": [
-                {
-                    "upstreamType": "FIELD_SET",
-                    "upstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD),column1)"
-                    ],
-                    "downstreamType": "FIELD",
-                    "downstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.target_table,PROD),column1)"
-                    ],
-                    "transformOperation": "COPY: \"testtable\".\"column1\" AS \"column1\"",
-                    "confidenceScore": 0.2,
-                    "query": "urn:li:query:e33fc43fe7f87d60697b879d1882bc9dca624212f1a853870cf652850deaa085"
-                },
-                {
-                    "upstreamType": "FIELD_SET",
-                    "upstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD),column2)"
-                    ],
-                    "downstreamType": "FIELD",
-                    "downstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.target_table,PROD),column2)"
-                    ],
-                    "transformOperation": "COPY: \"testtable\".\"column2\" AS \"column2\"",
-                    "confidenceScore": 0.2,
-                    "query": "urn:li:query:e33fc43fe7f87d60697b879d1882bc9dca624212f1a853870cf652850deaa085"
+            },
+            {
+                "op": "add",
+                "path": "/fineGrainedLineages/COPY: \"testtable\".\"column1\" AS \"column1\"/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.target_table,PROD),column1)/urn:li:query:e33fc43fe7f87d60697b879d1882bc9dca624212f1a853870cf652850deaa085/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD),column1)",
+                "value": {
+                    "confidenceScore": 0.2
                 }
-            ]
-        }
+            },
+            {
+                "op": "add",
+                "path": "/fineGrainedLineages/COPY: \"testtable\".\"column2\" AS \"column2\"/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.target_table,PROD),column2)/urn:li:query:e33fc43fe7f87d60697b879d1882bc9dca624212f1a853870cf652850deaa085/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:trino,testcatalog.testschema.testtable,PROD),column2)",
+                "value": {
+                    "confidenceScore": 0.2
+                }
+            }
+        ]
     },
     "systemMetadata": {
         "lastObserved": 1629795600000,
@@ -355,7 +341,7 @@
             "uniqueUserCount": 1,
             "userCounts": [
                 {
-                    "user": "urn:li:corpuser:etl-user@acryl.io",
+                    "user": "urn:li:corpuser:etl-user",
                     "count": 1
                 }
             ]
@@ -467,7 +453,7 @@
             "uniqueUserCount": 1,
             "userCounts": [
                 {
-                    "user": "urn:li:corpuser:test-name@acryl.io",
+                    "user": "urn:li:corpuser:test-name",
                     "count": 1
                 }
             ]
@@ -570,7 +556,7 @@
             "uniqueUserCount": 1,
             "userCounts": [
                 {
-                    "user": "urn:li:corpuser:test-name@acryl.io",
+                    "user": "urn:li:corpuser:test-name",
                     "count": 1
                 }
             ]
@@ -667,7 +653,7 @@
             "uniqueUserCount": 1,
             "userCounts": [
                 {
-                    "user": "urn:li:corpuser:unknown@acryl.io",
+                    "user": "urn:li:corpuser:unknown",
                     "count": 1
                 }
             ]

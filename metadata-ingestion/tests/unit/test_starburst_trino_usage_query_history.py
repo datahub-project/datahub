@@ -6,9 +6,15 @@ import pytest
 from pydantic import ValidationError
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.usage.starburst_trino_usage import (
     TrinoUsageConfig,
     TrinoUsageSource,
+)
+from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
+    DatasetUsageStatisticsClass,
+    MetadataChangeProposalClass,
 )
 from datahub.metadata.urns import CorpUserUrn
 from datahub.sql_parsing.sql_parsing_aggregator import ObservedQuery
@@ -86,7 +92,7 @@ def test_query_history_sql_defaults(make_source: SourceFactory) -> None:
     assert '"my_audit"."public".completed_queries' in sql
     assert "query_state = 'FINISHED'" in sql
     assert "query_type IN ('SELECT', 'INSERT', 'MERGE', 'UPDATE', 'DELETE')" in sql
-    assert "create_time >= timestamp '2024-01-01 00:00:00.000000 UTC'" in sql
+    assert "end_time >= timestamp '2024-01-01 00:00:00.000000 UTC'" in sql
     assert "end_time < timestamp '2024-01-02 00:00:00.000000 UTC'" in sql
     assert "LIMIT" not in sql
 
@@ -113,6 +119,7 @@ def test_query_history_sql_overrides(make_source: SourceFactory) -> None:
         {"query_log_catalog": 'audit"; drop table x; --'},
         {"query_log_schema": "public.completed_queries --"},
         {"audit_catalog": "bad catalog"},
+        {"query_log_catalog": "audit\n"},
         {"query_history_query_types": ["SELECT', 'x"]},
         {"query_history_query_types": []},
         {"max_query_history_rows": 0},
@@ -138,12 +145,13 @@ def test_observed_query_mapping(make_source: SourceFactory) -> None:
     (observed,) = _observed(source, [_row(usr=" alice ")])
 
     assert observed.query == "select * from my_catalog.my_schema.events"
-    assert observed.user == CorpUserUrn("alice@example.com")
+    # Same user URN as the usage path's datasetUsageStatistics.
+    assert observed.user == CorpUserUrn("alice")
     assert observed.default_db == "my_catalog"
     assert observed.default_schema == "my_schema"
     assert observed.source_query_id == "20240101_000000_00001_abcde"
-    # Naive backend timestamps are UTC instants.
-    assert observed.timestamp == datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    # end_time, a naive UTC instant from the backend database.
+    assert observed.timestamp == datetime(2024, 1, 1, 12, 0, 1, tzinfo=timezone.utc)
 
 
 def test_observed_query_keeps_email_and_defaults_unknown_user(
@@ -155,15 +163,15 @@ def test_observed_query_keeps_email_and_defaults_unknown_user(
         source,
         [
             _row(usr="bob@corp.example", catalog=None, schema=" "),
-            _row(usr=None, create_time="2024-01-01 12:00:00.000000 UTC"),
+            _row(usr=None, end_time="2024-01-01 12:00:01.000000 UTC"),
         ],
     )
 
-    assert with_email.user == CorpUserUrn("bob@corp.example")
+    assert with_email.user == CorpUserUrn("bob")
     assert with_email.default_db is None
     assert with_email.default_schema is None
-    assert without_user.user == CorpUserUrn("unknown@example.com")
-    assert without_user.timestamp == datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    assert without_user.user == CorpUserUrn("unknown")
+    assert without_user.timestamp == datetime(2024, 1, 1, 12, 0, 1, tzinfo=timezone.utc)
 
 
 def test_observed_queries_skip_empty_and_filtered_users(
@@ -219,11 +227,59 @@ def test_allowed_table_uses_catalog_pattern(make_source: SourceFactory) -> None:
     assert not source._is_allowed_query_history_table("my_catalog.my_schema.events")
 
 
-def test_aggregator_does_not_generate_dataset_usage(make_source: SourceFactory) -> None:
-    source = make_source(include_query_history=True, include_operations=True)
+def _history_workunits(
+    source: TrinoUsageSource, rows: List[Dict[str, Any]]
+) -> List[MetadataWorkUnit]:
+    with (
+        patch.object(TrinoUsageSource, "_get_trino_history", return_value=None),
+        patch.object(TrinoUsageSource, "_get_query_history_rows", return_value=rows),
+    ):
+        return list(source.get_workunits_internal())
 
-    assert source.aggregator is not None
-    assert not source.aggregator.generate_usage_statistics
-    assert source.aggregator.generate_query_usage_statistics
-    assert source.aggregator.generate_lineage
-    assert source.aggregator.generate_operations
+
+def _lineage_mcps(
+    workunits: List[MetadataWorkUnit],
+) -> List[MetadataChangeProposalClass]:
+    return [
+        wu.metadata
+        for wu in workunits
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "upstreamLineage"
+    ]
+
+
+INSERT_ROW = _row(
+    query="insert into my_catalog.my_schema.target select col_a from my_schema.events",
+    query_type="INSERT",
+)
+
+
+def test_query_history_emits_lineage_patch_and_no_dataset_usage(
+    make_source: SourceFactory,
+) -> None:
+    source = make_source(include_query_history=True)
+
+    workunits = _history_workunits(source, [INSERT_ROW])
+
+    target = (
+        "urn:li:dataset:(urn:li:dataPlatform:trino,my_catalog.my_schema.target,PROD)"
+    )
+    # A patch, so the trino source's connector lineage on the same URN survives.
+    assert [(mcp.entityUrn, mcp.changeType) for mcp in _lineage_mcps(workunits)] == [
+        (target, ChangeTypeClass.PATCH)
+    ]
+    # Dataset usage comes only from the accessed_metadata usage path.
+    assert not [
+        wu for wu in workunits if wu.get_aspect_of_type(DatasetUsageStatisticsClass)
+    ]
+
+
+def test_query_history_keeps_platform_instance_case(make_source: SourceFactory) -> None:
+    source = make_source(include_query_history=True, platform_instance="Prod")
+
+    workunits = _history_workunits(source, [INSERT_ROW])
+
+    # Matches the trino source and the usage path, which keep the instance's case.
+    assert [mcp.entityUrn for mcp in _lineage_mcps(workunits)] == [
+        "urn:li:dataset:(urn:li:dataPlatform:trino,Prod.my_catalog.my_schema.target,PROD)"
+    ]

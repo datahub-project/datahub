@@ -6,14 +6,14 @@ The module reads finished `SELECT` queries from `completed_queries` and aggregat
 
 #### Query history and lineage
 
-With `include_query_history: true`, the module also reads finished statements of the types in `query_history_query_types` (`SELECT`, `INSERT`, `MERGE`, `UPDATE` and `DELETE` by default; `INSERT` also covers `CREATE TABLE AS`) within the `start_time`/`end_time` window. Each statement is parsed with the session catalog and schema it ran with, so unqualified table names resolve the way Trino resolved them. The module emits:
+With `include_query_history: true`, the module also reads finished statements of the types in `query_history_query_types` (`SELECT`, `INSERT`, `MERGE`, `UPDATE` and `DELETE` by default; `INSERT` also covers `CREATE TABLE AS`) whose `end_time` falls within the `start_time`/`end_time` window, so a long statement that spans two runs is read once. Each statement is parsed with the session catalog and schema it ran with, so unqualified table names resolve the way Trino resolved them. The module emits:
 
 - a Query entity for each distinct statement, with its users and run times
 - query usage statistics, which surface popular queries on each dataset
-- table- and column-level lineage from `INSERT`, `CREATE TABLE AS` and `MERGE` statements, when `include_query_lineage` is enabled (default)
+- table- and column-level lineage from `INSERT`, `CREATE TABLE AS` and `MERGE` statements, when `include_query_lineage` is enabled (default). Lineage is written as a patch, so it adds to the connector lineage that the `trino` module writes on the same datasets instead of replacing it.
 - operation aspects for written tables, when `include_operations` is enabled
 
-Dataset usage statistics keep coming from `accessed_metadata` only, so enabling query history does not double-count usage. Dataset URNs match those of the `trino` module (platform `trino`, `<catalog>.<schema>.<table>`, same `platform_instance` and `env`).
+Dataset usage statistics keep coming from `accessed_metadata` only, so enabling query history does not double-count usage. Query entities and dataset usage statistics use the same user URNs. Dataset URNs match those of the `trino` module (platform `trino`, `<catalog>.<schema>.<table>`, same `platform_instance` and `env`).
 
 By default, only statements that read or write a table in the catalog set in `database` are kept. Set `query_history_catalog_pattern` to cover other catalogs, for example:
 
@@ -30,6 +30,7 @@ query_history_catalog_pattern:
 - Only `FINISHED` statements are read; failed and cancelled queries are ignored.
 - Column-level lineage needs the schemas of the tables involved; ingest them with the `trino` module first and run this module with a DataHub connection (for example the `datahub-rest` sink).
 - Statements that the SQL parser cannot handle produce no lineage; they are counted in the ingestion report.
+- Because query lineage is written as a patch, an upstream that a later statement no longer reads is not removed automatically.
 - SEP keeps `completed_queries` rows until its data retention setting (`insights.data-retention.max-age`) removes them, so the time window can only reach back as far as SEP retained the rows.
 
 ### Troubleshooting

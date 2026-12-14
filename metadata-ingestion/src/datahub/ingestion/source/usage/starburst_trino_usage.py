@@ -5,7 +5,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from email.utils import parseaddr
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from dateutil import parser
 from pydantic import PositiveInt, field_validator, model_validator
@@ -17,6 +17,7 @@ from sqlalchemy.engine import Engine
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.time_window_config import get_time_bucket
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SourceCapability,
@@ -26,6 +27,9 @@ from datahub.ingestion.api.decorators import (
     platform_name,
     support_status,
 )
+from datahub.ingestion.api.incremental_lineage_helper import (
+    convert_upstream_lineage_to_patch,
+)
 from datahub.ingestion.api.source import Source, SourceReport
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -33,8 +37,11 @@ from datahub.ingestion.source.sql.trino import TrinoConfig
 from datahub.ingestion.source.usage.usage_common import (
     BaseUsageConfig,
     GenericAggregatedDataset,
+    default_user_urn_builder,
 )
+from datahub.metadata.schema_classes import UpstreamLineageClass
 from datahub.metadata.urns import CorpUserUrn
+from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlAggregatorReport,
@@ -68,7 +75,9 @@ ORDER BY end_time desc
 
 # Every statement of the query history window, fed to the SqlParsingAggregator for
 # Query entities, query-derived lineage and query usage. catalog and schema are the
-# session defaults that unqualified table names resolve against.
+# session defaults that unqualified table names resolve against. The window is on
+# end_time alone, so a statement that runs across a window boundary is read exactly
+# once, by the run whose window holds its end.
 # Security: catalog/schema are validated identifiers (STARBURST_IDENTIFIER_PATTERN),
 # query types are checked against STARBURST_QUERY_TYPES, times are rendered by
 # strftime and the limit is a validated positive int, so nothing user-supplied reaches
@@ -80,14 +89,13 @@ SELECT query_id,
         "catalog",
         "schema",
         query_type,
-        create_time,
         end_time
 FROM "{query_log_catalog}"."{query_log_schema}".completed_queries
 WHERE query_state = 'FINISHED'
 AND query_type IN ({query_types})
-AND create_time >= timestamp '{start_time}'
+AND end_time >= timestamp '{start_time}'
 AND end_time < timestamp '{end_time}'
-ORDER BY create_time DESC
+ORDER BY end_time DESC
 """.strip()
 
 # Values of completed_queries.query_type: the queryType values of resource group
@@ -115,6 +123,48 @@ DEFAULT_QUERY_HISTORY_QUERY_TYPES = ["SELECT", "INSERT", "MERGE", "UPDATE", "DEL
 STARBURST_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
 
 TrinoTableRef = str
+
+
+@dataclasses.dataclass(frozen=True)
+class StarburstQueryHistoryRow:
+    query_id: Optional[str]
+    query: Optional[str]
+    usr: Optional[str]
+    catalog: Optional[str]
+    schema_name: Optional[str]
+    end_time: Optional[datetime]
+
+    @classmethod
+    def from_mapping(cls, row: Mapping[str, Any]) -> "StarburstQueryHistoryRow":
+        query_id = row.get("query_id")
+        return cls(
+            query_id=str(query_id) if query_id else None,
+            query=_strip_or_none(row.get("query")),
+            usr=_strip_or_none(row.get("usr")),
+            catalog=_strip_or_none(row.get("catalog")),
+            schema_name=_strip_or_none(row.get("schema")),
+            end_time=_to_utc_datetime(row.get("end_time")),
+        )
+
+
+def _strip_or_none(value: Any) -> Optional[str]:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _to_utc_datetime(value: Any) -> Optional[datetime]:
+    if isinstance(value, str):
+        value = parser.parse(value)
+    if not isinstance(value, datetime):
+        return None
+    # A naive value from the backend database is a UTC instant; tag it rather than
+    # astimezone(), which would read it as the host's local time.
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 AggregatedDataset = GenericAggregatedDataset[TrinoTableRef]
 
 
@@ -228,7 +278,7 @@ class TrinoUsageConfig(TrinoConfig, BaseUsageConfig, EnvBasedSourceBaseConfig):
                 ("query_log_catalog", self.get_query_log_catalog()),
                 ("query_log_schema", self.get_query_log_schema()),
             ):
-                if not STARBURST_IDENTIFIER_PATTERN.match(value):
+                if not STARBURST_IDENTIFIER_PATTERN.fullmatch(value):
                     raise ValueError(
                         f"{field_name} {value!r} must contain only letters, digits, "
                         "underscores and hyphens"
@@ -297,11 +347,23 @@ class TrinoUsageSource(Source):
         self.config = config
         self.report = TrinoUsageReport()
         self.aggregator: Optional[SqlParsingAggregator] = None
+        self.schema_resolver: Optional[SchemaResolver] = None
         if self.config.include_query_history:
+            # keep_platform_instance_case: the trino source and the usage path keep
+            # the platform instance's case in dataset URNs; only the table name is
+            # lowercased.
+            self.schema_resolver = SchemaResolver(
+                platform="trino",
+                platform_instance=self.config.platform_instance,
+                env=self.config.env,
+                graph=ctx.graph,
+                keep_platform_instance_case=True,
+            )
             self.aggregator = SqlParsingAggregator(
                 platform="trino",
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
+                schema_resolver=self.schema_resolver,
                 graph=ctx.graph,
                 eager_graph_load=False,
                 generate_lineage=self.config.include_query_lineage,
@@ -343,10 +405,24 @@ class TrinoUsageSource(Source):
     def _get_query_history_workunits(
         self, aggregator: SqlParsingAggregator
     ) -> Iterable[MetadataWorkUnit]:
-        self.report.new_stage("Query history extraction")
-        for observed_query in self._get_observed_queries():
-            aggregator.add(observed_query)
-        yield from auto_workunit(aggregator.gen_metadata())
+        with self.report.new_stage("Query history extraction"):
+            for observed_query in self._get_observed_queries():
+                aggregator.add(observed_query)
+            for wu in auto_workunit(aggregator.gen_metadata()):
+                yield self._as_lineage_patch(wu)
+
+    @staticmethod
+    def _as_lineage_patch(wu: MetadataWorkUnit) -> MetadataWorkUnit:
+        # The trino source writes upstreamLineage (to connector datasets) on the
+        # same dataset URNs. Query lineage is emitted as a patch so that neither
+        # source overwrites the other's upstreams.
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper) and isinstance(
+            wu.metadata.aspect, UpstreamLineageClass
+        ):
+            return convert_upstream_lineage_to_patch(
+                wu.get_urn(), wu.metadata.aspect, wu.metadata.systemMetadata
+            )
+        return wu
 
     def _is_allowed_query_history_table(self, name: str) -> bool:
         # name is the dataset URN name without the platform instance:
@@ -371,23 +447,45 @@ class TrinoUsageSource(Source):
             sql += f"\nLIMIT {int(self.config.max_query_history_rows)}"
         return sql
 
-    def _get_query_history_rows(self) -> List[Dict[str, Any]]:
+    def _get_query_history_rows(self) -> Iterable[Mapping[str, Any]]:
+        # Stream the rows: a long time window can hold many large statements.
         engine = self._make_sql_engine()
         try:
             with engine.connect() as conn:
-                results = conn.execute(
+                result = conn.execution_options(stream_results=True).execute(
                     text(self._make_query_history_query())
-                ).fetchall()
+                )
+                for row in result:
+                    yield dict(row._mapping)
         finally:
             engine.dispose()
-        return [dict(row._mapping) for row in results]
 
     def _get_observed_queries(self) -> Iterable[ObservedQuery]:
-        rows = self._get_query_history_rows()
-        self.report.num_query_history_rows = len(rows)
+        for raw_row in self._get_query_history_rows():
+            self.report.num_query_history_rows += 1
+            row = StarburstQueryHistoryRow.from_mapping(raw_row)
+            if not row.query:
+                self.report.num_query_history_rows_skipped_no_query += 1
+                continue
+
+            user_email = self._make_user_email(row.usr)
+            if not self.config.user_email_pattern.allowed(user_email):
+                self.report.num_query_history_rows_skipped_user_filter += 1
+                continue
+
+            yield ObservedQuery(
+                query=row.query,
+                timestamp=row.end_time,
+                # Same user URN as the dataset usage statistics of the usage path.
+                user=CorpUserUrn.from_string(default_user_urn_builder(user_email)),
+                default_db=row.catalog,
+                default_schema=row.schema_name,
+                source_query_id=row.query_id,
+            )
+
         if (
             self.config.max_query_history_rows is not None
-            and len(rows) >= self.config.max_query_history_rows
+            and self.report.num_query_history_rows >= self.config.max_query_history_rows
         ):
             self.report.warning(
                 title="Query history truncated",
@@ -395,48 +493,6 @@ class TrinoUsageSource(Source):
                 "reached max_query_history_rows; only the newest rows were read.",
                 context=f"max_query_history_rows={self.config.max_query_history_rows}",
             )
-
-        for row in rows:
-            query = row.get("query")
-            if isinstance(query, str):
-                query = query.strip()
-            if not query:
-                self.report.num_query_history_rows_skipped_no_query += 1
-                continue
-
-            usr = row.get("usr")
-            user_email = self._make_user_email(
-                usr.strip() if isinstance(usr, str) else None
-            )
-            if not self.config.user_email_pattern.allowed(user_email):
-                self.report.num_query_history_rows_skipped_user_filter += 1
-                continue
-
-            query_id = row.get("query_id")
-            yield ObservedQuery(
-                query=query,
-                timestamp=self._to_utc(row.get("create_time")),
-                user=CorpUserUrn(user_email),
-                default_db=self._strip_or_none(row.get("catalog")),
-                default_schema=self._strip_or_none(row.get("schema")),
-                source_query_id=str(query_id) if query_id else None,
-            )
-
-    @staticmethod
-    def _strip_or_none(value: Any) -> Optional[str]:
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        return None
-
-    def _to_utc(self, value: Any) -> Optional[datetime]:
-        timestamp = self._convert_str_to_datetime(value)
-        if timestamp is None:
-            return None
-        # A naive value from the backend database is a UTC instant; tag it rather
-        # than astimezone(), which would read it as the host's local time.
-        if timestamp.tzinfo is None:
-            return timestamp.replace(tzinfo=timezone.utc)
-        return timestamp.astimezone(timezone.utc)
 
     def _make_user_email(self, usr: Optional[str]) -> str:
         # add @<email_domain> to usernames that are not emails:
@@ -600,4 +656,6 @@ class TrinoUsageSource(Source):
     def close(self) -> None:
         if self.aggregator is not None:
             self.aggregator.close()
+        if self.schema_resolver is not None:
+            self.schema_resolver.close()
         super().close()
