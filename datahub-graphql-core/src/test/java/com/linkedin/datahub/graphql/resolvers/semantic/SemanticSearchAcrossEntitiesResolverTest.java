@@ -59,7 +59,9 @@ import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
 import com.linkedin.metadata.search.SemanticSearchDisabledException;
 import com.linkedin.metadata.search.SemanticSearchService;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFailClosedException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateMetrics;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateNoAnchorException;
 import com.linkedin.metadata.service.FormService;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -171,6 +173,44 @@ public class SemanticSearchAcrossEntitiesResolverTest {
             eq(0),
             eq(15),
             anyList()); // facets
+  }
+
+  @Test
+  public void testSemanticSearchHonoursEntityTypeNames() throws Exception {
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setTypes(Collections.singletonList(EntityType.DATASET));
+    input.setEntityTypeNames(Collections.singletonList("chart"));
+    input.setQuery("revenue");
+    when(mockEnvironment.getArgument("input")).thenReturn(input);
+    when(mockSemanticSearchService.semanticSearchAcrossEntities(
+            any(OperationContext.class),
+            anyList(),
+            anyString(),
+            any(),
+            anyList(),
+            anyInt(),
+            anyInt(),
+            anyList()))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(new SearchEntityArray())
+                .setFrom(0)
+                .setPageSize(10)
+                .setNumEntities(0)
+                .setMetadata(new SearchResultMetadata()));
+
+    resolver.get(mockEnvironment).get();
+
+    verify(mockSemanticSearchService)
+        .semanticSearchAcrossEntities(
+            any(OperationContext.class),
+            eq(Arrays.asList("dataset", "chart")),
+            eq("revenue"),
+            any(),
+            anyList(),
+            anyInt(),
+            anyInt(),
+            anyList());
   }
 
   @Test
@@ -1031,6 +1071,8 @@ public class SemanticSearchAcrossEntitiesResolverTest {
         DefaultEntityFiltersUtil.applyDefaultEntityFilters(
             null, Collections.singletonList("document"), null, mockQueryContext));
     assertFalse(searching.getValue().getSearchContext().getCallerFiltered());
+    // A URN query the template routes to similarity holds its anchor to the same defaults
+    assertEquals(searching.getValue().getSearchContext().getAnchorFilter(), filter.getValue());
     assertEquals(
         result.getFacets().stream().map(FacetMetadata::getField).toList(),
         Collections.singletonList("platform"));
@@ -1245,14 +1287,15 @@ public class SemanticSearchAcrossEntitiesResolverTest {
         .incrementMicrometer(
             SearchTemplateMetrics.KEYWORD_FALLBACK, 1, "reason", QueryEmbeddingException.REJECTED);
 
-    // An embedding service can name any reason; the tag counts one outside the known codes as
-    // failed, so its values stay bounded
+    // An embedding service can name any reason; the tag and the result's keywordFallback count
+    // one outside the known codes as failed, so their values stay the documented codes
     embeddingFails("tenantQuotaExceeded");
-    resolver.get(mockEnvironment).get();
+    SearchResults unknownReason = resolver.get(mockEnvironment).get();
 
     verify(metrics)
         .incrementMicrometer(
             SearchTemplateMetrics.KEYWORD_FALLBACK, 1, "reason", QueryEmbeddingException.FAILED);
+    assertEquals(unknownReason.getKeywordFallback(), QueryEmbeddingException.FAILED);
   }
 
   @Test
@@ -1276,6 +1319,45 @@ public class SemanticSearchAcrossEntitiesResolverTest {
 
     assertFalse(failure.getCause() instanceof DataHubGraphQLException);
     verifyNoInteractions(mockEntityClient);
+  }
+
+  /**
+   * On the template path an entity URN routes to similarity. One that cannot anchor the search,
+   * such as a URN of a type with no embedding profile, is a bad request, not a server error, and no
+   * keyword fallback covers it. Another fail-closed failure is not mapped to it.
+   */
+  @Test
+  public void testAUrnThatCannotAnchorIsABadRequest() throws Exception {
+    SearchAcrossEntitiesInput input = new SearchAcrossEntitiesInput();
+    input.setTypes(Collections.singletonList(EntityType.DOCUMENT));
+    input.setQuery("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    SearchFlags flags = new SearchFlags();
+    flags.setKeywordFallbackOnEmbeddingFailure(true);
+    input.setSearchFlags(flags);
+    when(mockEnvironment.getArgument("input")).thenReturn(input);
+    when(mockSemanticSearchService.isServedByTemplate(any())).thenReturn(true);
+    doThrow(
+            new RuntimeException(
+                "Search failed",
+                new SearchTemplateNoAnchorException(
+                    "Search template urn:li:searchTemplate:similarity finds similar entities")))
+        .when(mockSemanticSearchService)
+        .semanticSearchAcrossEntitiesByTemplate(
+            any(), anyList(), anyString(), any(), any(), anyInt(), any(), anyList());
+
+    assertEquals(typedError().errorCode(), DataHubGraphQLErrorCode.BAD_REQUEST);
+    verifyNoInteractions(mockEntityClient);
+
+    doThrow(
+            new RuntimeException(
+                "Search failed", new SearchTemplateFailClosedException("kNN unavailable")))
+        .when(mockSemanticSearchService)
+        .semanticSearchAcrossEntitiesByTemplate(
+            any(), anyList(), anyString(), any(), any(), anyInt(), any(), anyList());
+    CompletionException other =
+        org.testng.Assert.expectThrows(
+            CompletionException.class, () -> resolver.get(mockEnvironment).join());
+    assertFalse(other.getCause() instanceof DataHubGraphQLException, other.toString());
   }
 
   private void embeddingFails(String reason) {

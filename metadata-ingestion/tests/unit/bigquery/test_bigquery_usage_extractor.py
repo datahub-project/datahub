@@ -2,6 +2,7 @@
 storing them in BigQueryUsageState, and turning them into operation and usage
 workunits."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Collection, Optional, Sequence
 from unittest.mock import MagicMock, create_autospec, patch
@@ -410,6 +411,150 @@ class TestViewUsage:
 
         assert list(extractor.generate_read_events_from_query(event)) == []
         assert extractor.report.num_view_query_events_failed_sql_parsing == 1
+
+
+class TestFailureWarningsHoldNoEventData:
+    SECRET_QUERY = "SELECT 'secret_literal' FROM src"
+
+    def _assert_context(
+        self,
+        report: BigQueryV2Report,
+        caplog: pytest.LogCaptureFixture,
+        message: str,
+        expected: str,
+        exc_type: str,
+    ) -> None:
+        context = " ".join(
+            c for w in report.warnings if w.message == message for c in w.context or []
+        )
+        assert expected in context
+        assert not report.failures
+        # The report names the exception type only; its text goes to DEBUG.
+        assert context.endswith(f": {exc_type}")
+        debug = [
+            r.exc_info
+            for r in caplog.records
+            if r.levelno == logging.DEBUG and r.exc_info and r.getMessage() == message
+        ]
+        assert debug and debug[0]
+        exc_text = str(debug[0][1])
+        above_debug = [r for r in caplog.records if r.levelno > logging.DEBUG]
+        assert not any(r.exc_info for r in above_debug)
+        assert not any(exc_text in r.getMessage() for r in above_debug)
+        dumped = str(report.as_obj())
+        assert "secret_literal" not in dumped
+        assert ACTOR not in dumped
+
+    @pytest.mark.parametrize(
+        "message",
+        ["Unable to store usage event", "Unable to generate operation workunit"],
+    )
+    def test_audit_event_failures_name_the_job_only(
+        self, message: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        extractor = make_extractor()
+        event = AuditEvent(query_event=query_event(query=self.SECRET_QUERY))
+        # Like a date parser's error, the exception text quotes event data.
+        failing = ValueError(f"Unknown string format: {ACTOR}")
+        workunit = MagicMock()
+
+        with caplog.at_level(logging.DEBUG):
+            if message == "Unable to store usage event":
+                with patch.object(
+                    extractor, "_store_usage_event", side_effect=[failing, 1]
+                ) as store:
+                    extractor._ingest_events([event, event], set(), MagicMock())
+                # The event after the bad one is still stored.
+                assert store.call_count == 2
+            else:
+                usage_state = MagicMock()
+                usage_state.standalone_events.return_value = [event, event]
+                with patch.object(
+                    extractor,
+                    "_create_operation_workunit",
+                    side_effect=[failing, workunit],
+                ):
+                    workunits = list(
+                        extractor._generate_operational_workunits(usage_state, set())
+                    )
+                assert workunits == [workunit]
+
+        self._assert_context(
+            extractor.report,
+            caplog,
+            message,
+            f"projects/{PROJECT}/jobs/job_1",
+            "ValueError",
+        )
+
+    def test_unparseable_log_entry_names_the_project_only(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        extractor = make_extractor()
+        broken = v1_query_entry(query=self.SECRET_QUERY)
+        del broken.payload["serviceData"]["jobCompletedEvent"]["job"]["jobStatistics"]
+        logging_client = MagicMock()
+        logging_client.list_entries.return_value = [broken, v1_query_entry()]
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch.object(
+                BigQueryV2Config,
+                "make_gcp_logging_client",
+                return_value=logging_client,
+            ),
+        ):
+            # The entry after the bad one is still parsed.
+            assert len(list(extractor._get_parsed_bigquery_log_events(PROJECT))) == 1
+
+        self._assert_context(
+            extractor.report,
+            caplog,
+            "Unable to parse usage log entry",
+            PROJECT,
+            "KeyError",
+        )
+
+    def test_read_event_without_a_job_names_the_table(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        extractor = make_extractor()
+        event = read_event("users", reason="TABLEDATA_LIST_REQUEST")
+        event.jobName = None
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch.object(
+                extractor, "_store_usage_event", side_effect=RuntimeError("boom")
+            ),
+        ):
+            extractor._ingest_events([AuditEvent(read_event=event)], set(), MagicMock())
+
+        self._assert_context(
+            extractor.report,
+            caplog,
+            "Unable to store usage event",
+            "read of projects/",
+            "RuntimeError",
+        )
+
+    def test_entry_with_missing_keys_is_not_logged_in_full(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        extractor = make_extractor()
+        entry = v1_query_entry(query=self.SECRET_QUERY)
+        job_event = entry.payload["serviceData"]["jobCompletedEvent"]
+        job_event["renamed_job"] = job_event.pop("job")
+        entry.insert_id = "insert-1"  # type: ignore[attr-defined]
+
+        with caplog.at_level(logging.WARNING):
+            assert extractor._parse_bigquery_log_entry(entry) is None
+
+        warnings = " ".join(r.getMessage() for r in caplog.records)
+        assert "Unable to parse" in warnings
+        assert "insert-1" in warnings
+        assert "secret_literal" not in warnings
+        assert ACTOR not in warnings
 
 
 @pytest.mark.parametrize("skip", [True, False])

@@ -32,6 +32,8 @@ from datahub.ingestion.source.sqlmesh.sqlmesh_source import SqlmeshSource
 from datahub.metadata.schema_classes import (
     AssertionInfoClass,
     DataPlatformInstanceClass,
+    GenericAspectClass,
+    MetadataChangeProposalClass,
     SiblingsClass,
     UpstreamLineageClass,
 )
@@ -62,6 +64,7 @@ FROZEN_TIME = "2024-07-01 00:00:00+00:00"
 INTEGRATION_DIR = pathlib.Path(__file__).parent
 GOLDEN_FILE = INTEGRATION_DIR / "sqlmesh_mces_golden.json"
 HAPPY_PATH_GOLDEN_FILE = INTEGRATION_DIR / "sqlmesh_mces_happy_path_golden.json"
+DEV_GOLDEN_FILE = INTEGRATION_DIR / "sqlmesh_mces_dev_golden.json"
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +121,16 @@ def _make_snapshot(model_name: str, physical_name: str) -> MagicMock:
 
 
 def _build_fake_sqlmesh_context() -> MagicMock:
-    """Three interconnected SQLMesh models with realistic column types."""
+    """Three interconnected SQLMesh models with realistic column types, reading
+    an external model (a warehouse table SQLMesh doesn't build) with mixed-case
+    columns, plus an undeclared table."""
+    web_orders = _make_model(
+        name="raw.web_orders",
+        columns={"OrderId": "BIGINT", "OrderTotal": "DOUBLE"},
+        depends_on=set(),
+        description="Orders table loaded by another tool.",
+        kind="EXTERNAL",
+    )
     raw_orders = _make_model(
         name="myschema.raw_orders",
         columns={
@@ -128,7 +140,7 @@ def _build_fake_sqlmesh_context() -> MagicMock:
             "amount": "DOUBLE",
             "created_at": "TIMESTAMP",
         },
-        depends_on=set(),
+        depends_on={"raw.web_orders", "raw.store_orders"},
         description="Raw orders loaded from source system.",
         kind="FULL",
     )
@@ -181,6 +193,7 @@ def _build_fake_sqlmesh_context() -> MagicMock:
     )
 
     models: dict[str, Any] = {
+        "raw.web_orders": web_orders,
         "myschema.raw_orders": raw_orders,
         "myschema.orders": orders,
         "myschema.order_items": order_items,
@@ -217,17 +230,9 @@ def _build_fake_sqlmesh_context() -> MagicMock:
     return ctx
 
 
-# ---------------------------------------------------------------------------
-# Golden-file integration test
-# ---------------------------------------------------------------------------
-
-
-@time_machine.travel(FROZEN_TIME)
-def test_sqlmesh_ingestion_golden_file(
-    pytestconfig: pytest.Config, tmp_path: pathlib.Path
+def _run_golden_pipeline(
+    output_path: pathlib.Path, ctx: MagicMock, environment: str, env: str
 ) -> None:
-    output_path = tmp_path / "sqlmesh_mces.json"
-
     pipeline = Pipeline.create(
         {
             # Pin the run id so systemMetadata.runId is deterministic; the
@@ -239,25 +244,24 @@ def test_sqlmesh_ingestion_golden_file(
                 "config": {
                     "project_path": "/fake/sqlmesh_project",
                     "gateway": "my_warehouse",
-                    "environment": "prod",
+                    "environment": environment,
                     "target_platform": "snowflake",
-                    "env": "PROD",
+                    "env": env,
                     "convert_urns_to_lowercase": True,
                 },
             },
             "sink": {"type": "file", "config": {"filename": str(output_path)}},
         }
     )
-
     with (
         patch(
             "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
-            return_value=_build_fake_sqlmesh_context(),
+            return_value=ctx,
         ),
         # Degraded path: state store and warehouse unreachable, so no
         # fingerprint-rebuild operations or row-count profiles are emitted.
-        # Pin it explicitly rather than relying on how the MagicMock context
-        # happens to answer the probe — the happy-path golden covers the
+        # Pinned explicitly rather than relying on how the MagicMock context
+        # happens to answer the probe; the happy-path golden covers the
         # full-signal case.
         patch(
             "datahub.ingestion.source.sqlmesh.sqlmesh_source._probe_capabilities",
@@ -267,8 +271,45 @@ def test_sqlmesh_ingestion_golden_file(
         ),
     ):
         pipeline.run()
-
     pipeline.raise_from_status()
+
+
+@time_machine.travel(FROZEN_TIME)
+def test_sqlmesh_dev_environment_golden_file(
+    pytestconfig: pytest.Config, tmp_path: pathlib.Path
+) -> None:
+    """Outside prod, managed models link to their environment's views
+    (myschema__dev.orders), while the external model and the undeclared table
+    keep their own names, because SQLMesh doesn't make environment copies of them."""
+    ctx = _build_fake_sqlmesh_context()
+    ctx.config.environment_suffix_target = "EnvironmentSuffixTarget.SCHEMA"
+    ctx.config.environment_catalog_mapping = {}
+    output_path = tmp_path / "sqlmesh_dev_mces.json"
+
+    _run_golden_pipeline(output_path, ctx, environment="dev", env="DEV")
+
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=output_path,
+        golden_path=DEV_GOLDEN_FILE,
+        ignore_paths=mce_helpers.IGNORE_PATH_TIMESTAMPS,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Golden-file integration test
+# ---------------------------------------------------------------------------
+
+
+@time_machine.travel(FROZEN_TIME)
+def test_sqlmesh_ingestion_golden_file(
+    pytestconfig: pytest.Config, tmp_path: pathlib.Path
+) -> None:
+    output_path = tmp_path / "sqlmesh_mces.json"
+
+    _run_golden_pipeline(
+        output_path, _build_fake_sqlmesh_context(), environment="prod", env="PROD"
+    )
 
     mce_helpers.check_golden_file(
         pytestconfig,
@@ -409,7 +450,8 @@ def test_sqlmesh_happy_path_golden_file(
 
 @time_machine.travel(FROZEN_TIME)
 def test_sqlmesh_event_count_and_coverage() -> None:
-    """All three entity types and key aspects must appear in the output."""
+    """All entity types and key aspects must appear in the output. The fixture
+    has three managed models and one external model."""
     config = SqlmeshSourceConfig.model_validate(
         {
             "project_path": "/fake/proj",
@@ -439,41 +481,93 @@ def test_sqlmesh_event_count_and_coverage() -> None:
     assert "SiblingsClass" in aspect_types, "Missing Siblings"
     assert "DataPlatformInstanceClass" in aspect_types, "Missing DataPlatformInstance"
 
-    # Event count: 3 models × (dataPlatformInstance + schemaMetadata + datasetProperties)
-    # + 2 upstreamLineage + 3 SiblingsClass writes + 3 warehouse sibling patches
-    # = 17 minimum from get_workunits_internal()
-    assert len(workunits) >= 17, f"Too few events: {len(workunits)}"
+    # Event count: 4 models × (dataPlatformInstance + schemaMetadata + datasetProperties)
+    # + 4 upstreamLineage + 4 SiblingsClass writes + 4 warehouse sibling patches
+    # = 24 minimum from get_workunits_internal()
+    assert len(workunits) >= 24, f"Too few events: {len(workunits)}"
 
     # Siblings: each model writes one SiblingsClass aspect on the SQLMesh entity;
     # the warehouse counterpart is a DatasetPatchBuilder patch (GenericAspect,
-    # is_primary_source=False), not a SiblingsClass. So exactly 3 SiblingsClass.
+    # is_primary_source=False), not a SiblingsClass. So exactly 4 SiblingsClass.
     sibling_wus = [
         wu
         for wu in workunits
         if isinstance(getattr(wu.metadata, "aspect", None), SiblingsClass)
     ]
-    assert len(sibling_wus) == 3, (
-        f"Expected 3 SiblingsClass MCPs, got {len(sibling_wus)}"
+    assert len(sibling_wus) == 4, (
+        f"Expected 4 SiblingsClass MCPs, got {len(sibling_wus)}"
     )
 
     # ... plus one warehouse-side sibling patch per model, marked non-authoritative.
-    warehouse_sibling_patches = [
+    warehouse_patches = [
         wu
         for wu in workunits
         if wu.is_primary_source is False
         and "snowflake" in str(getattr(wu.metadata, "entityUrn", ""))
     ]
-    assert len(warehouse_sibling_patches) == 3, (
-        f"Expected 3 warehouse sibling patches, got {len(warehouse_sibling_patches)}"
+    warehouse_sibling_patches = [
+        wu
+        for wu in warehouse_patches
+        if getattr(wu.metadata, "aspectName", None) == "siblings"
+    ]
+    assert len(warehouse_sibling_patches) == 4, (
+        f"Expected 4 warehouse sibling patches, got {len(warehouse_sibling_patches)}"
     )
 
-    # Lineage: orders → raw_orders, order_items → orders
-    lineage_wus = [
+    # ... and one model -> warehouse table lineage patch per managed model, so
+    # lineage opened from the warehouse table reaches the SQLMesh side (dbt does
+    # the same). The external model's edge runs the other way, in its own upstreams.
+    warehouse_lineage_patches = [
         wu
-        for wu in workunits
-        if isinstance(getattr(wu.metadata, "aspect", None), UpstreamLineageClass)
+        for wu in warehouse_patches
+        if getattr(wu.metadata, "aspectName", None) == "upstreamLineage"
     ]
-    assert len(lineage_wus) == 2, f"Expected 2 lineage edges, got {len(lineage_wus)}"
+    assert len(warehouse_lineage_patches) == 3, (
+        f"Expected 3 warehouse lineage patches, got {len(warehouse_lineage_patches)}"
+    )
+    for wu in warehouse_lineage_patches:
+        assert isinstance(wu.metadata, MetadataChangeProposalClass)
+        assert isinstance(wu.metadata.aspect, GenericAspectClass)
+        warehouse_urn = str(wu.metadata.entityUrn)
+        sqlmesh_urn = warehouse_urn.replace(
+            "urn:li:dataPlatform:snowflake", "urn:li:dataPlatform:sqlmesh"
+        )
+        patch_ops = json.loads(wu.metadata.aspect.value)
+        assert {
+            "op": "add",
+            "path": f"/upstreams/{sqlmesh_urn}",
+            "value": {
+                "auditStamp": {"time": 0, "actor": "urn:li:corpuser:unknown"},
+                "dataset": sqlmesh_urn,
+                "type": "COPY",
+            },
+        } in patch_ops, f"{warehouse_urn} should list {sqlmesh_urn} as its upstream"
+
+    # Lineage: raw_orders → web_orders (external) + raw.store_orders (undeclared,
+    # a warehouse table), web_orders → its warehouse table, orders → raw_orders,
+    # order_items → orders
+    upstreams_by_urn = {
+        wu.get_urn(): [u.dataset for u in aspect.upstreams]
+        for wu in workunits
+        for aspect in [getattr(wu.metadata, "aspect", None)]
+        if isinstance(aspect, UpstreamLineageClass)
+    }
+
+    def sqlmesh(name: str) -> str:
+        return f"urn:li:dataset:(urn:li:dataPlatform:sqlmesh,{name},PROD)"
+
+    def snowflake(name: str) -> str:
+        return f"urn:li:dataset:(urn:li:dataPlatform:snowflake,{name},PROD)"
+
+    assert upstreams_by_urn == {
+        sqlmesh("raw.web_orders"): [snowflake("raw.web_orders")],
+        sqlmesh("myschema.raw_orders"): [
+            snowflake("raw.store_orders"),
+            sqlmesh("raw.web_orders"),
+        ],
+        sqlmesh("myschema.orders"): [sqlmesh("myschema.raw_orders")],
+        sqlmesh("myschema.order_items"): [sqlmesh("myschema.orders")],
+    }
 
     # dataPlatformInstance emitted for each logical model (SDK V2 auto-emits).
     # Containers also emit dataPlatformInstance, so filter to dataset entities only.
@@ -483,8 +577,8 @@ def test_sqlmesh_event_count_and_coverage() -> None:
         if isinstance(getattr(wu.metadata, "aspect", None), DataPlatformInstanceClass)
         and "dataset" in getattr(wu.metadata, "entityType", "").lower()
     ]
-    assert len(platform_instance_wus) == 3, (
-        f"Expected 3 dataPlatformInstance aspects on datasets, got {len(platform_instance_wus)}"
+    assert len(platform_instance_wus) == 4, (
+        f"Expected 4 dataPlatformInstance aspects on datasets, got {len(platform_instance_wus)}"
     )
 
     # Audits on the orders model become CUSTOM assertions (never FRESHNESS/VOLUME,
@@ -497,5 +591,5 @@ def test_sqlmesh_event_count_and_coverage() -> None:
         "All SQLMesh audits must map to AssertionType.CUSTOM"
     )
 
-    assert source.report.models_scanned == 3
+    assert source.report.models_scanned == 4
     assert len(source.report.models_failed) == 0

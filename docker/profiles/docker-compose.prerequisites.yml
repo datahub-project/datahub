@@ -1,10 +1,3 @@
-# Common environment
-x-search-datastore-search: &search-datastore-environment
-  ELASTICSEARCH_HOST: search
-  ELASTICSEARCH_PORT: 9200
-  ELASTICSEARCH_PROTOCOL: http
-  ELASTICSEARCH_USE_SSL: ${ELASTICSEARCH_USE_SSL:-false}
-
 # Primary Storage Profiles
 x-mysql-profiles-quickstart: &mysql-profiles-quickstart
   - quickstart

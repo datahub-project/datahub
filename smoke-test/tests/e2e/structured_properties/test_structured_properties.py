@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from random import randint
 from typing import Iterable, List, Optional, Union
 
@@ -17,6 +18,13 @@ from datahub.emitter.mce_builder import make_dataset_urn, make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
+    AssertionInfoClass,
+    AssertionResultClass,
+    AssertionResultTypeClass,
+    AssertionRunEventClass,
+    AssertionRunStatusClass,
+    AssertionTypeClass,
+    CustomAssertionInfoClass,
     EntityTypeInfoClass,
     PropertyValueClass,
     StructuredPropertiesClass,
@@ -29,7 +37,9 @@ from datahub.utilities.urns.urn import Urn
 from tests.e2e.utils import (
     delete_urns,
     delete_urns_from_file,
+    execute_graphql,
     ingest_file_via_rest,
+    unique_suffix,
     with_test_retry,
 )
 from utilities.consistency_utils import wait_for_writes_to_sync
@@ -844,3 +854,96 @@ def test_structured_properties_list(ingest_cleanup_data, graph_client, caplog):
 
     assert property1.dict() == retrieved_property1.dict()
     assert property2.dict() == retrieved_property2.dict()
+
+
+def test_assertion_structured_property(
+    ingest_cleanup_data, auth_session, graph_client: DataHubGraph
+):
+    property_name = f"assertionTier{unique_suffix()}"
+    property_urn = f"urn:li:structuredProperty:{default_namespace}.{property_name}"
+    assertion_urn = f"urn:li:assertion:sp-test-{unique_suffix()}"
+    create_property_definition(property_name, graph_client, entity_types=["assertion"])
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=assertion_urn,
+            aspect=AssertionInfoClass(
+                type=AssertionTypeClass.CUSTOM,
+                customAssertion=CustomAssertionInfoClass(
+                    type="my_check", entity=dataset_urns[0]
+                ),
+            ),
+        )
+    )
+    try:
+        execute_graphql(
+            auth_session,
+            """mutation upsert($input: UpsertStructuredPropertiesInput!) {
+                upsertStructuredProperties(input: $input) { properties { associatedUrn } }
+            }""",
+            {
+                "input": {
+                    "assetUrn": assertion_urn,
+                    "structuredPropertyInputParams": [
+                        {
+                            "structuredPropertyUrn": property_urn,
+                            "values": [{"stringValue": "gold"}],
+                        }
+                    ],
+                }
+            },
+        )
+
+        res = execute_graphql(
+            auth_session,
+            """query assertion($urn: String!) {
+                assertion(urn: $urn) {
+                    structuredProperties { properties {
+                        structuredProperty { urn }
+                        values { ... on StringValue { stringValue } }
+                    } }
+                }
+            }""",
+            {"urn": assertion_urn},
+        )
+        properties = res["data"]["assertion"]["structuredProperties"]["properties"]
+        assert properties[0]["structuredProperty"]["urn"] == property_urn
+        assert properties[0]["values"] == [{"stringValue": "gold"}]
+
+        @with_test_retry(max_attempts=15)
+        def _assert_assertion_found_by_property() -> None:
+            urns = list(
+                graph_client.get_urns_by_filter(
+                    entity_types=["assertion"],
+                    extraFilters=[
+                        {
+                            "field": to_es_filter_name(property_name),
+                            "negated": False,
+                            "condition": "EQUAL",
+                            "values": ["gold"],
+                        }
+                    ],
+                    skip_cache=True,
+                )
+            )
+            assert urns == [assertion_urn]
+
+        _assert_assertion_found_by_property()
+
+        # A run event also updates the assertion's search document; the property must survive it.
+        graph_client.emit(
+            MetadataChangeProposalWrapper(
+                entityUrn=assertion_urn,
+                aspect=AssertionRunEventClass(
+                    timestampMillis=int(time.time() * 1000),
+                    runId=f"run-{unique_suffix()}",
+                    asserteeUrn=dataset_urns[0],
+                    assertionUrn=assertion_urn,
+                    status=AssertionRunStatusClass.COMPLETE,
+                    result=AssertionResultClass(type=AssertionResultTypeClass.SUCCESS),
+                ),
+            )
+        )
+        wait_for_writes_to_sync()
+        _assert_assertion_found_by_property()
+    finally:
+        delete_urns(graph_client, [assertion_urn])

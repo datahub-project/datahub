@@ -55,6 +55,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.opensearch.common.settings.Settings;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -438,6 +439,7 @@ public class MultiEntityMappingsBuilderTest {
                       : feedsItself
                           ? properties.containsKey(destination)
                           : copyTo(properties, source).contains(destination)
+                              || aspectCopyTo(properties, source).contains(destination)
                               || parsedNameCopiesTo(properties, source, destination),
               entitySpec.getName() + " " + source + " -> " + destination);
           checked++;
@@ -477,7 +479,9 @@ public class MultiEntityMappingsBuilderTest {
             assertNotNull(
                 properties.get(fieldName), entitySpec.getName() + " is missing root " + fieldName);
             boolean copiesToSharedField =
-                copyTo(properties, fieldName).stream()
+                Stream.concat(
+                        copyTo(properties, fieldName).stream(),
+                        aspectCopyTo(properties, fieldName).stream())
                     .anyMatch(destination -> !String.valueOf(destination).startsWith("_"));
             boolean isExactSharedField =
                 annotation.resolvedForV3().getSearchLabel().filter(fieldName::equals).isPresent();
@@ -496,6 +500,27 @@ public class MultiEntityMappingsBuilderTest {
       }
     }
     assertTrue(checked > 100, String.valueOf(checked));
+  }
+
+  /** Every shared field the aspect copies of this field name copy into. */
+  @SuppressWarnings("unchecked")
+  private static List<String> aspectCopyTo(Map<String, Object> properties, String field) {
+    Map<String, Object> aspects = (Map<String, Object>) properties.get("_aspects");
+    List<String> destinations = new ArrayList<>();
+    if (aspects == null) {
+      return destinations;
+    }
+    for (Object aspect : ((Map<String, Object>) aspects.get("properties")).values()) {
+      Map<String, Object> fields =
+          (Map<String, Object>) ((Map<String, Object>) aspect).get("properties");
+      if (fields != null && fields.get(field) instanceof Map<?, ?> mapping) {
+        Object copyTo = mapping.get("copy_to");
+        if (copyTo instanceof Collection<?> targets) {
+          targets.forEach(target -> destinations.add(String.valueOf(target)));
+        }
+      }
+    }
+    return destinations;
   }
 
   /** A URN's parsed-name keyword under {@code _aspects} copies into the shared field. */
@@ -600,6 +625,30 @@ public class MultiEntityMappingsBuilderTest {
     assertEquals(
         aspectBooleanCopyTo(shared, "businessAttributeInfo", "hasDescription"),
         List.of("hasDescription"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testRichTextBodyCopiesToOtherFromAnUnindexedRoot() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    IndexMapping mapping =
+        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+            .getIndexMappings(registryContext)
+            .iterator()
+            .next();
+    Map<String, Object> properties = getProperties(mapping.getMappings());
+
+    Map<String, Object> instructions = (Map<String, Object>) properties.get("instructions");
+    assertEquals(instructions.get("type"), "keyword");
+    assertEquals(instructions.get("index"), Boolean.FALSE);
+    assertEquals(instructions.get("doc_values"), Boolean.FALSE);
+    assertTrue(((Collection<?>) instructions.get("copy_to")).contains("other"));
+    assertTrue(
+        ((Map<String, Object>) ((Map<String, Object>) properties.get("other")).get("fields"))
+            .containsKey("text"),
+        "other is analyzed, so the copied body is searchable");
   }
 
   private static String aspectOf(String aspectPath) {
@@ -712,9 +761,16 @@ public class MultiEntityMappingsBuilderTest {
             .contains("name"),
         "The dataset key id copies to name");
     assertTrue(
-        ((Collection<?>) ((Map<String, Object>) chartProperties.get("createdAt")).get("copy_to"))
+        ((Collection<?>)
+                getAspectFieldMapping(chartProperties, "chartInfo", "createdAt").get("copy_to"))
             .contains("sourceCreatedAt"),
-        "An unlabeled createdAt root copies to the canonical sourceCreatedAt field");
+        "A labeled createdAt copies to sourceCreatedAt through its aspect");
+    assertFalse(
+        ((Collection<?>)
+                ((Map<String, Object>) chartProperties.get("createdAt"))
+                    .getOrDefault("copy_to", List.of()))
+            .contains("sourceCreatedAt"),
+        "An unlabeled createdAt does not reach sourceCreatedAt through the shared root");
     Map<String, Object> sharedProperties = null;
     for (Map<String, Object> properties : propertiesByIndex.values()) {
       if (sharedProperties == null) {
@@ -1628,7 +1684,8 @@ public class MultiEntityMappingsBuilderTest {
   /**
    * Deliberate V3 change: a root field that is a keyword for one entity and a word-gram name for
    * another is a raw keyword like every string root, with no word-gram or ngram subfields; the name
-   * is searched in name, which its label still copies it into.
+   * is searched in name, which the labelled aspect copy fills. The root copy does not carry the
+   * label, because an unlabelled source of the same root would receive it too.
    */
   @Test
   @SuppressWarnings("unchecked")
@@ -1676,10 +1733,13 @@ public class MultiEntityMappingsBuilderTest {
     assertEquals(aspectTitle.get("index"), false);
     assertEquals(aspectTitle.get("doc_values"), false);
     assertFalse(aspectTitle.containsKey("fields"), aspectTitle.toString());
+    assertFalse(
+        ((Collection<?>) rootTitle.getOrDefault("copy_to", List.of())).contains("name"),
+        "The root copy must not carry a label another source of the root does not have");
     assertEquals(
-        rootTitle.get("copy_to"),
+        aspectTitle.get("copy_to"),
         List.of("name"),
-        "Root projection should keep its search-label copy target");
+        "The labelled aspect copy carries the search label");
   }
 
   /**

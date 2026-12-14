@@ -39,24 +39,34 @@ public class TraceIdGenerator implements IdGenerator {
   }
 
   /**
-   * Extracts the epoch millis encoded in a DataHub trace ID. Returns null if the trace ID is
-   * malformed, too short, or encodes an implausible timestamp (e.g., external W3C trace IDs from
-   * OTel service meshes where the first 16 hex chars are random, not epoch micros).
+   * Extracts the epoch millis encoded in a DataHub trace ID. Returns null if the first 16
+   * characters are not hex digits, or encode an implausible timestamp (e.g., external W3C trace IDs
+   * from OTel service meshes where the first 16 hex chars are random, not epoch micros).
+   *
+   * <p>The web UI test and the Python emitter implement the same rule; trace-id-vectors.json keeps
+   * the three in step.
    */
   @Nullable
   public static Long getTimestampMillis(@Nullable String traceId) {
     if (traceId == null || traceId.length() < 16) {
       return null;
     }
-    try {
-      long epochMillis = Long.parseUnsignedLong(traceId.substring(0, 16), 16) / 1000;
-      if (epochMillis >= MIN_PLAUSIBLE_EPOCH_MS
-          && epochMillis <= System.currentTimeMillis() + MAX_CLOCK_SKEW_MS) {
-        return epochMillis;
+    String timestampHex = traceId.substring(0, 16);
+    // Long.parseUnsignedLong also accepts a leading '+', which the other implementations reject.
+    for (int i = 0; i < timestampHex.length(); i++) {
+      if (!isHexDigit(timestampHex.charAt(i))) {
+        return null;
       }
-    } catch (NumberFormatException e) {
-      // Not valid hex — e.g., non-hex characters in trace ID
+    }
+    long epochMillis = Long.divideUnsigned(Long.parseUnsignedLong(timestampHex, 16), 1000);
+    if (epochMillis >= MIN_PLAUSIBLE_EPOCH_MS
+        && epochMillis <= System.currentTimeMillis() + MAX_CLOCK_SKEW_MS) {
+      return epochMillis;
     }
     return null;
+  }
+
+  private static boolean isHexDigit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
   }
 }

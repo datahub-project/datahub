@@ -21,6 +21,7 @@ public final class SearchTemplateMetrics {
   public static final String KEYWORD_FALLBACK = "search.template.keywordFallback";
   public static final String RUNG = "search.template.rung";
   public static final String CLAUSE_BUDGET = "search.template.clause.budget.reduction";
+  public static final String UNMATCHABLE_MINIMUM = "search.template.clauses.unmatchableMinimum";
   public static final String CACHE_AGE = "search.template.cache.age";
   public static final String CACHE = "search.template.cache";
   public static final String SHADOW = "search.template.shadow";
@@ -96,8 +97,9 @@ public final class SearchTemplateMetrics {
   }
 
   /**
-   * Semantic search served keyword results because it could not embed the query and the caller
-   * opted in, by the reason the embedding failed.
+   * Semantic search, or a keyword search through a template the caller named, served keyword
+   * results because it could not embed the query and the caller opted in, by the reason the
+   * embedding failed.
    */
   public static void keywordFallback(@Nonnull OperationContext opContext, @Nonnull String reason) {
     counter(opContext, KEYWORD_FALLBACK, "reason", reason);
@@ -114,6 +116,11 @@ public final class SearchTemplateMetrics {
 
   public static void clauseBudget(@Nonnull OperationContext opContext, @Nonnull String kind) {
     counter(opContext, CLAUSE_BUDGET, "kind", kind);
+  }
+
+  /** A search whose clauses minimum asks for more should clauses than the merged query has. */
+  public static void unmatchableMinimum(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    counter(opContext, UNMATCHABLE_MINIMUM, "template", templateLabel(urn));
   }
 
   /** {@code ageMillis} is how long the served merge has been cached. */

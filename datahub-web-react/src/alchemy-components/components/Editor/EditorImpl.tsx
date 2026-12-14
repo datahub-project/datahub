@@ -39,6 +39,7 @@ import { FileDragDropExtension } from '@components/components/Editor/extensions/
 import { htmlToMarkdown } from '@components/components/Editor/extensions/htmlToMarkdown';
 import { markdownToHtml } from '@components/components/Editor/extensions/markdownToHtml';
 import { DataHubMentionsExtension } from '@components/components/Editor/extensions/mentions/DataHubMentionsExtension';
+import { MermaidPreviewExtension } from '@components/components/Editor/extensions/mermaid/MermaidPreviewExtension';
 import { CodeBlockToolbar } from '@components/components/Editor/toolbar/CodeBlockToolbar';
 import { FloatingToolbar } from '@components/components/Editor/toolbar/FloatingToolbar';
 import { TableCellMenu } from '@components/components/Editor/toolbar/TableCellMenu';
@@ -58,8 +59,10 @@ registerEditorCodeLanguages();
  * so dark mode needs a genuinely dark-tuned palette rather than a recolored
  * background.
  */
+const DARK_THEME_ID = 'themeV2Dark';
+
 function getSyntaxTheme(themeId: string): CodeBlockOptions['syntaxTheme'] {
-    return themeId === 'themeV2Dark' ? 'a11y_dark' : 'base16_ateliersulphurpool_light';
+    return themeId === DARK_THEME_ID ? 'a11y_dark' : 'base16_ateliersulphurpool_light';
 }
 
 export const Editor = forwardRef((props: EditorProps, ref) => {
@@ -90,6 +93,7 @@ export const Editor = forwardRef((props: EditorProps, ref) => {
     const editorTheme = useMemo(() => getEditorTheme(styledTheme), [styledTheme]);
     const editorClassNames = useEditorTypographyClassNames();
     const syntaxTheme = getSyntaxTheme(styledTheme.id);
+    const isDarkTheme = styledTheme.id === DARK_THEME_ID;
 
     const { manager, state, getContext } = useRemirror({
         extensions: () => [
@@ -117,6 +121,7 @@ export const Editor = forwardRef((props: EditorProps, ref) => {
             new ItalicExtension(),
             new LinkExtension({ autoLink: true, defaultTarget: '_blank' }),
             new ListItemExtension({}),
+            new MermaidPreviewExtension({ dark: isDarkTheme }),
             new MarkdownExtension({ htmlSanitizer: DOMPurify.sanitize, htmlToMarkdown, markdownToHtml }),
             new OrderedListExtension(),
             new UnderlineExtension(),
@@ -139,7 +144,8 @@ export const Editor = forwardRef((props: EditorProps, ref) => {
     // when the user toggles dark mode has to be told about the new syntax theme.
     useEffect(() => {
         manager.getExtension(CodeBlockExtension).setOptions({ syntaxTheme });
-    }, [manager, syntaxTheme]);
+        manager.getExtension(MermaidPreviewExtension).setOptions({ dark: isDarkTheme });
+    }, [manager, syntaxTheme, isDarkTheme]);
 
     useEffect(() => {
         if (readOnly && isPresent(content)) {

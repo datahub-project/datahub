@@ -35,6 +35,7 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotation.FieldType;
 import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.extractor.FieldExtractor;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.search.utils.SearchDocumentSanitizer;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -198,6 +199,26 @@ public class SearchDocumentTransformer {
   }
 
   /**
+   * The document to write to a V2 base entity index: a copy without the semantic-only root fields
+   * ({@link SemanticEmbeddingMappings#V2_BASE_EXCLUDED_ROOT_FIELDS}), which belong to the semantic
+   * sidecar. Empty when stripping removed those fields and left nothing but {@code urn}, so a
+   * semanticContent-only event has nothing to write to the base index. A document that carried none
+   * of those fields is returned unchanged, including a urn-only one from an aspect with no
+   * searchable fields.
+   */
+  public static Optional<ObjectNode> toV2BaseIndexDocument(@Nonnull ObjectNode searchDocument) {
+    final ObjectNode copy = searchDocument.deepCopy();
+    boolean removedAny = false;
+    for (String field : SemanticEmbeddingMappings.V2_BASE_EXCLUDED_ROOT_FIELDS) {
+      removedAny |= copy.remove(field) != null;
+    }
+    if (removedAny && copy.size() == 1 && copy.has("urn")) {
+      return Optional.empty();
+    }
+    return Optional.of(copy);
+  }
+
+  /**
    * While initially created to handle object type UPSERTS where the new value to upsert removes a
    * previous key for enabling structured properties, this has been extended for removing other
    * fields and nested values.
@@ -275,8 +296,10 @@ public class SearchDocumentTransformer {
       final Boolean forDelete,
       final AuditStamp mclCreateAuditStamp)
       throws RemoteInvocationException, URISyntaxException {
+    final EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     final Map<SearchableFieldSpec, List<Object>> extractedSearchableFields =
-        FieldExtractor.extractFields(aspect, aspectSpec.getSearchableFieldSpecs(), maxValueLength);
+        FieldExtractor.extractFields(
+            aspect, entityDocumentFieldSpecs(entitySpec, aspectSpec), maxValueLength);
     final Map<SearchableRefFieldSpec, List<Object>> extractedSearchRefFields =
         FieldExtractor.extractFields(
             aspect, aspectSpec.getSearchableRefFieldSpecs(), maxValueLength);
@@ -289,7 +312,6 @@ public class SearchDocumentTransformer {
     searchDocument.put("urn", urn.toString());
 
     // Check if the entity has any searchable aspects
-    EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     boolean entityHasSearchableAspects = !entitySpec.getSearchableFieldSpecs().isEmpty();
 
     if (!extractedSearchableFields.isEmpty()
@@ -334,6 +356,29 @@ public class SearchDocumentTransformer {
       }
     }
     return result;
+  }
+
+  /**
+   * A timeseries aspect is written into the entity document as a partial update, so a field it
+   * shares with a versioned aspect of the same entity (both include the same record, e.g.
+   * CustomProperties or ExternalReference) would replace that aspect's value on every event, or
+   * clear it when the event does not carry the field. The versioned aspect owns such a field.
+   */
+  private static List<SearchableFieldSpec> entityDocumentFieldSpecs(
+      @Nonnull final EntitySpec entitySpec, @Nonnull final AspectSpec aspectSpec) {
+    if (!aspectSpec.isTimeseries()) {
+      return aspectSpec.getSearchableFieldSpecs();
+    }
+    final Set<String> versionedFieldNames =
+        entitySpec.getAspectSpecs().stream()
+            .filter(spec -> !spec.isTimeseries())
+            .flatMap(spec -> spec.getSearchableFieldSpecs().stream())
+            .map(spec -> spec.getSearchableAnnotation().getFieldName())
+            .collect(Collectors.toSet());
+    return aspectSpec.getSearchableFieldSpecs().stream()
+        .filter(
+            spec -> !versionedFieldNames.contains(spec.getSearchableAnnotation().getFieldName()))
+        .collect(Collectors.toList());
   }
 
   public void setSearchableValue(
@@ -758,11 +803,17 @@ public class SearchDocumentTransformer {
       searchDocument.set("embeddings", JsonNodeFactory.instance.nullNode());
       searchDocument.set("skipReason", JsonNodeFactory.instance.nullNode());
       searchDocument.set("skippedAt", JsonNodeFactory.instance.nullNode());
+      // V3 stores the entity marker at the document root. A delete has to null it or
+      // doc_as_upsert keeps the previous marker.
+      if (v3Projection()) {
+        searchDocument.set("refreshMarker", JsonNodeFactory.instance.nullNode());
+      }
       return;
     }
     try {
       // Direct pass-through - PDL camelCase matches OpenSearch camelCase
       ObjectMapper mapper = new ObjectMapper();
+      boolean projectProfileState = v3Projection();
       Object embeddings = aspect.data().get("embeddings");
       // An empty embeddings map (skip marker) must project as an explicit null: under
       // doc_as_upsert an empty object is a merge no-op, so {} could not clear a previous
@@ -772,7 +823,21 @@ public class SearchDocumentTransformer {
       if (embeddings instanceof Map && ((Map<?, ?>) embeddings).isEmpty()) {
         searchDocument.set("embeddings", JsonNodeFactory.instance.nullNode());
       } else {
-        searchDocument.set("embeddings", mapper.valueToTree(embeddings));
+        JsonNode embeddingsNode = mapper.valueToTree(embeddings);
+        // The V2 sidecar maps chunks and the source digest only. V3 mappings include the
+        // profile state, and the lift step copies whatever this projection wrote.
+        if (!projectProfileState) {
+          stripProfileControlFields(embeddingsNode);
+        }
+        searchDocument.set("embeddings", embeddingsNode);
+      }
+      if (projectProfileState) {
+        Object refreshMarker = aspect.data().get("refreshMarker");
+        searchDocument.set(
+            "refreshMarker",
+            refreshMarker != null
+                ? mapper.valueToTree(refreshMarker)
+                : JsonNodeFactory.instance.nullNode());
       }
       // Skip marker fields are ALWAYS set (value or explicit null): index updates merge via
       // doc_as_upsert, so omitting them after a real embed would leave a previous skip marker
@@ -793,6 +858,38 @@ public class SearchDocumentTransformer {
     } catch (Exception e) {
       log.error("Error transforming SemanticContent aspect to search document", e);
     }
+  }
+
+  /**
+   * The V2 semantic sidecar maps chunks and sourceTextSha256 only. Control fields stay on the
+   * aspect and on the V3 document.
+   */
+  private static final List<String> PROFILE_CONTROL_FIELDS =
+      List.of(
+          "vectorState",
+          "workState",
+          "stateReason",
+          "policyVersion",
+          "current",
+          "refreshMarker",
+          "dirty",
+          "partial",
+          "contentHash",
+          "vectorDimension",
+          "textVersion");
+
+  private static void stripProfileControlFields(JsonNode embeddingsNode) {
+    if (!(embeddingsNode instanceof ObjectNode embeddings)) {
+      return;
+    }
+    embeddings
+        .fields()
+        .forEachRemaining(
+            entry -> {
+              if (entry.getValue() instanceof ObjectNode profile) {
+                profile.remove(PROFILE_CONTROL_FIELDS);
+              }
+            });
   }
 
   public void setSearchableRefValue(
