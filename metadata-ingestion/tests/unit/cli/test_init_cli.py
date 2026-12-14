@@ -3,6 +3,7 @@ from typing import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from click.testing import CliRunner
 
 from datahub.entrypoints import init
@@ -91,6 +92,7 @@ class TestNonInteractiveCLIFlags:
             password="secret123",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
 
         # Verify generated token was written
@@ -163,6 +165,62 @@ class TestNonInteractiveCLIFlags:
         assert "new-token" in temp_config.read_text()
 
 
+class TestFrontendUrl:
+    """--frontend-url for instances whose frontend is not on the guessed port."""
+
+    def test_frontend_url_passed_to_token_generation(
+        self, temp_config: Path, clean_env: None, mock_generate_token: MagicMock
+    ) -> None:
+        result = CliRunner().invoke(
+            init,
+            [
+                "--host",
+                "http://localhost:13080",
+                "--frontend-url",
+                "http://localhost:14002",
+                "--username",
+                "datahub",
+                "--password",
+                "datahub",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        mock_generate_token.assert_called_once_with(
+            username="datahub",
+            password="datahub",
+            gms_url="http://localhost:13080",
+            validity="ONE_MONTH",
+            frontend_url="http://localhost:14002",
+        )
+
+    def test_login_404_suggests_frontend_url(
+        self, temp_config: Path, clean_env: None
+    ) -> None:
+        response = requests.Response()
+        response.status_code = 404
+        error = requests.HTTPError(
+            response=response,
+            request=requests.Request("POST", "http://localhost:13080/logIn").prepare(),
+        )
+        with patch("datahub.entrypoints.generate_access_token", side_effect=error):
+            result = CliRunner().invoke(
+                init,
+                [
+                    "--host",
+                    "http://localhost:13080",
+                    "--username",
+                    "datahub",
+                    "--password",
+                    "datahub",
+                ],
+            )
+
+        assert result.exit_code != 0
+        assert "--frontend-url" in result.output
+        assert not temp_config.exists()
+
+
 class TestNonInteractiveEnvVars:
     """Tests for non-interactive init with environment variables."""
 
@@ -207,6 +265,7 @@ class TestNonInteractiveEnvVars:
             password="secret456",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
 
     def test_cli_args_override_env_vars(
@@ -382,6 +441,7 @@ class TestBackwardCompatibility:
             password="secret123",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
 
     def test_partial_args_prompts_for_missing(
@@ -485,6 +545,7 @@ class TestRealWorldScenarios:
             password="datahub",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
 
     def test_ci_cd_scenario(
@@ -531,6 +592,7 @@ class TestAutoDetectionAndDeprecation:
             password="secret",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
         assert "Generated token (expires: ONE_MONTH)" in result.output
 
@@ -564,6 +626,7 @@ class TestAutoDetectionAndDeprecation:
             password="secret",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
 
 
@@ -751,6 +814,7 @@ class TestTokenDuration:
             password="secret",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
 
     def test_init_with_no_expiry_duration(
@@ -779,6 +843,7 @@ class TestTokenDuration:
             password="secret",
             gms_url="http://localhost:8080",
             validity="NO_EXPIRY",
+            frontend_url=None,
         )
 
     def test_init_case_insensitive_duration(
@@ -807,6 +872,7 @@ class TestTokenDuration:
             password="secret",
             gms_url="http://localhost:8080",
             validity="ONE_WEEK",
+            frontend_url=None,
         )
 
     def test_init_default_duration_localhost(
@@ -833,6 +899,7 @@ class TestTokenDuration:
             password="secret",
             gms_url="http://localhost:8080",
             validity="ONE_MONTH",
+            frontend_url=None,
         )
 
     def test_init_default_duration_remote(
@@ -859,6 +926,7 @@ class TestTokenDuration:
             password="secret",
             gms_url="https://my-instance.acryl.io/gms",
             validity="ONE_HOUR",
+            frontend_url=None,
         )
 
     def test_init_with_password_flag_and_duration(
@@ -889,6 +957,7 @@ class TestTokenDuration:
             password="secret",
             gms_url="http://localhost:8080",
             validity="ONE_YEAR",
+            frontend_url=None,
         )
 
     def test_init_env_vars_with_duration(
@@ -919,4 +988,5 @@ class TestTokenDuration:
             password="secret456",
             gms_url="http://localhost:8080",
             validity="THREE_MONTHS",
+            frontend_url=None,
         )

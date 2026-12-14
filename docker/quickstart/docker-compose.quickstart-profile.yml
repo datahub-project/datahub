@@ -179,7 +179,7 @@ services:
       target: 8080
     - mode: ingress
       protocol: tcp
-      published: '4319'
+      published: ${DATAHUB_MAPPED_GMS_MANAGEMENT_PORT:-4319}
       target: 4319
     profiles:
     - quickstart
@@ -263,7 +263,7 @@ services:
 
       /etc/confluent/docker/run
     environment:
-      KAFKA_ADVERTISED_LISTENERS: BROKER://broker:29092,EXTERNAL://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: BROKER://broker:29092,EXTERNAL://localhost:${DATAHUB_MAPPED_KAFKA_BROKER_PORT:-9092}
       KAFKA_BROKER_ID: '1'
       KAFKA_CONFLUENT_SUPPORT_METRICS_ENABLE: 'false'
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
@@ -295,7 +295,7 @@ services:
     ports:
     - mode: ingress
       protocol: tcp
-      published: '9092'
+      published: ${DATAHUB_MAPPED_KAFKA_BROKER_PORT:-9092}
       target: 9092
     profiles:
     - quickstart
@@ -355,7 +355,7 @@ services:
     ports:
     - mode: ingress
       protocol: tcp
-      published: '3306'
+      published: ${DATAHUB_MAPPED_MYSQL_PORT:-3306}
       target: 3306
     profiles:
     - quickstart
@@ -406,7 +406,7 @@ services:
     ports:
     - mode: ingress
       protocol: tcp
-      published: '9200'
+      published: ${DATAHUB_MAPPED_ELASTIC_PORT:-9200}
       target: 9200
     profiles:
     - quickstart

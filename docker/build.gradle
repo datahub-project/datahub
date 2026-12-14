@@ -573,6 +573,10 @@ task generateQuickstartComposeConfig {
         composeExecutor.parameters.environment.put("DATAHUB_MAPPED_GMS_PORT", '58080')
         composeExecutor.parameters.environment.put("DATAHUB_MAPPED_FRONTEND_PORT", '59002')
         composeExecutor.parameters.environment.put("DATAHUB_MAPPED_AI_PORT", '59005')
+        composeExecutor.parameters.environment.put("DATAHUB_MAPPED_GMS_MANAGEMENT_PORT", '54319')
+        composeExecutor.parameters.environment.put("DATAHUB_MAPPED_MYSQL_PORT", '53306')
+        composeExecutor.parameters.environment.put("DATAHUB_MAPPED_KAFKA_BROKER_PORT", '59092')
+        composeExecutor.parameters.environment.put("DATAHUB_MAPPED_ELASTIC_PORT", '59200')
         composeExecutor.parameters.environment.put("DATAHUB_AI_MCP_ENABLED", '__AI_MCP_ENABLED__')
         composeExecutor.parameters.environment.put("MCP_SERVER_ENABLED", '__MCP_SERVER_ENABLED__')
         composeExecutor.parameters.environment.put("DATAHUB_AI_IMAGE", '__AI_IMAGE__')
@@ -637,6 +641,12 @@ task generateQuickstartComposeConfig {
         configOutput = configOutput.replace("published: '58080'", 'published: ${DATAHUB_MAPPED_GMS_PORT:-8080}')
         configOutput = configOutput.replace("published: '59002'", 'published: ${DATAHUB_MAPPED_FRONTEND_PORT:-9002}')
         configOutput = configOutput.replace("published: '59005'", 'published: ${DATAHUB_MAPPED_AI_PORT:-9005}')
+        // `datahub docker quickstart --mysql-port/--kafka-broker-port/--elastic-port` set these.
+        configOutput = configOutput.replace("published: '54319'", 'published: ${DATAHUB_MAPPED_GMS_MANAGEMENT_PORT:-4319}')
+        configOutput = configOutput.replace("published: '53306'", 'published: ${DATAHUB_MAPPED_MYSQL_PORT:-3306}')
+        configOutput = configOutput.replace("published: '59092'", 'published: ${DATAHUB_MAPPED_KAFKA_BROKER_PORT:-9092}')
+        configOutput = configOutput.replace('EXTERNAL://localhost:59092', 'EXTERNAL://localhost:${DATAHUB_MAPPED_KAFKA_BROKER_PORT:-9092}')
+        configOutput = configOutput.replace("published: '59200'", 'published: ${DATAHUB_MAPPED_ELASTIC_PORT:-9200}')
 
         // Preserve create_host_path so host dirs (e.g. ~/.datahub/plugins) are created on first run
         configOutput = configOutput.replace("bind: {}", "bind:\n        create_host_path: true")

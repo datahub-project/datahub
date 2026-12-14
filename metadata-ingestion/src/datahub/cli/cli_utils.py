@@ -6,6 +6,7 @@ import typing
 from datetime import datetime
 from functools import wraps
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
+from urllib.parse import urlparse
 
 import click
 import requests
@@ -391,14 +392,36 @@ def is_same_gms_origin(configured_url: str, server: str) -> bool:
     )
 
 
+# The frontend proxies GMS under /api/gms, and DataHub Cloud serves it under /gms,
+# so in both cases the frontend is the URL root.
+_GMS_PATH_SUFFIXES = ("/api/gms", "/gms")
+_DEFAULT_GMS_PORT = 8080
+_DEFAULT_FRONTEND_PORT = 9002
+
+
 def guess_frontend_url_from_gms_url(gms_url: str) -> str:
-    gms_url = fixup_gms_url(gms_url)
-    url = gms_url
-    if url.endswith("/gms"):
-        url = gms_url.rstrip("/gms")
-    if url.endswith("8080"):
-        url = url[:-4] + "9002"
+    """Best guess at the frontend URL for a GMS URL.
+
+    Only the default port pair (GMS 8080, frontend 9002) can be guessed from a bare
+    GMS URL; for any other port, pass the frontend URL (or its ``/api/gms`` URL)
+    explicitly.
+    """
+    url = fixup_gms_url(gms_url)
+    for suffix in _GMS_PATH_SUFFIXES:
+        if url.endswith(suffix):
+            return url[: -len(suffix)]
+    parsed = urlparse(url)
+    if parsed.port == _DEFAULT_GMS_PORT and parsed.hostname:
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        url = parsed._replace(netloc=f"{host}:{_DEFAULT_FRONTEND_PORT}").geturl()
     return url
+
+
+def resolve_frontend_url(gms_url: str, frontend_url: Optional[str] = None) -> str:
+    """The explicit frontend URL if given, else a guess from the GMS URL."""
+    if frontend_url:
+        return frontend_url.rstrip("/")
+    return guess_frontend_url_from_gms_url(gms_url)
 
 
 def generate_access_token(
@@ -407,8 +430,14 @@ def generate_access_token(
     gms_url: str,
     token_name: Optional[str] = None,
     validity: str = "ONE_HOUR",
+    frontend_url: Optional[str] = None,
 ) -> Tuple[str, str]:
-    frontend_url = guess_frontend_url_from_gms_url(gms_url)
+    """Log in to the frontend and mint a personal access token.
+
+    ``frontend_url`` defaults to a guess from ``gms_url``; see
+    ``guess_frontend_url_from_gms_url``.
+    """
+    frontend_url = resolve_frontend_url(gms_url, frontend_url)
     session = get_frontend_session_login_as(
         username=username,
         password=password,
