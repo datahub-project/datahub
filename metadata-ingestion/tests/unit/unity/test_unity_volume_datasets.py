@@ -14,6 +14,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
 )
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.proxy_types import (
     Catalog,
@@ -26,6 +27,8 @@ from datahub.ingestion.source.unity.proxy_types import (
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.ingestion.source.unity.volume_datasets import (
     VolumeFileFormat,
+    spec_may_hold,
+    urn_encoded_length,
     volume_file_format,
 )
 from datahub.metadata.schema_classes import (
@@ -328,18 +331,95 @@ def test_schema_not_inferred(
     assert getattr(source.report, counter) == 1
 
 
-def test_missing_schema_extra_is_reported() -> None:
-    source = _source(include_volume_dataset_schemas=True)
-    source.unity_catalog_api_proxy.download_volume_file = (  # type: ignore[assignment]
-        lambda path, max_bytes: b"id\n1\n"
+def test_missing_schema_extra_stops_downloads() -> None:
+    source = _source(
+        include_volume_dataset_schemas=True,
+        volume_path_specs=[{"include": f"{ROOT}/{{table}}/*.csv"}],
     )
+    downloads: List[str] = []
+
+    def _download(path: str, max_bytes: int) -> bytes:
+        downloads.append(path)
+        return b"id\n1\n"
+
+    source.unity_catalog_api_proxy.download_volume_file = _download  # type: ignore[assignment]
     with patch(
-        "datahub.ingestion.source.unity.source.infer_volume_file_schema",
+        "datahub.ingestion.source.unity.source.volume_schema_inferrer",
         side_effect=ImportError("tableschema"),
     ):
-        _run(source, _volume(), [_file("raw/orders/2025/x.csv")])
-    assert source.report.num_volume_dataset_schema_failed == 1
-    assert any("extra" in str(w.title) for w in source.report.warnings)
+        _run(source, _volume(), [_file("a/x.csv"), _file("b/y.csv")])
+    assert downloads == []
+    assert source.report.num_volume_dataset_schema_failed == 2
+    assert [w for w in source.report.warnings if "extra" in str(w.title)]
+
+
+def test_partial_listing_omits_file_stats() -> None:
+    source = _source()
+
+    def _volume_files(volume, dir_allowed):
+        source.report.num_volume_files_list_failed += 1
+        yield _file("raw/orders/2025/a.parquet", day=1)
+
+    source.unity_catalog_api_proxy.volume_files = _volume_files  # type: ignore[assignment]
+    wus = list(source.process_volume_datasets(_volume()))
+    urn = source.gen_volume_dataset_urn(f"{ROOT}/raw/orders", None)
+    [props] = _aspects(wus, urn, DatasetPropertiesClass)
+    assert props.customProperties == {"volume": "c.s.landing"}
+    assert props.lastModified is None
+
+
+def test_folders_differing_by_case_are_one_dataset_when_urns_lowercased() -> None:
+    source = _source(volume_path_specs=[{"include": f"{ROOT}/{{table}}/*.csv"}])
+    with patch.object(mce_builder, "DATASET_URN_TO_LOWER", True):
+        wus = _run(source, _volume(), [_file("Orders/x.csv"), _file("orders/y.csv")])
+        urn = source.gen_volume_dataset_urn(f"{ROOT}/orders", None)
+    [props] = _aspects(wus, urn, DatasetPropertiesClass)
+    assert props.customProperties["number_of_files"] == "2"
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"include": f"{ROOT}/raw/{{table}}"},
+        {"include": f"{ROOT}/raw/{{table}}/**", "allow_double_stars": True},
+        {
+            "include": f"{ROOT}/raw/{{table}}/*/*.parquet",
+            "tables_filter_pattern": {"allow": ["^orders$"]},
+        },
+    ],
+)
+def test_specs_that_dir_allowed_rejects_still_cover_the_volume(spec: dict) -> None:
+    source = _source(volume_path_specs=[spec])
+    seen_dirs: List[str] = []
+
+    def _volume_files(volume, dir_allowed):
+        for directory in (
+            f"{ROOT}/raw",
+            f"{ROOT}/raw/orders",
+            f"{ROOT}/raw/orders/2025",
+        ):
+            if dir_allowed(directory):
+                seen_dirs.append(directory)
+        yield _file("raw/orders/2025/a.parquet")
+
+    source.unity_catalog_api_proxy.volume_files = _volume_files  # type: ignore[assignment]
+    wus = list(source.process_volume_datasets(_volume()))
+    assert len(seen_dirs) == 3
+    urn = source.gen_volume_dataset_urn(f"{ROOT}/raw/orders", None)
+    assert _aspects(wus, urn, DatasetPropertiesClass)
+
+
+def test_spec_may_hold_prunes_other_folders() -> None:
+    spec = PathSpec(include=f"{ROOT}/raw/{{table}}/*.csv")
+    assert spec_may_hold(spec, f"{ROOT}/")
+    assert spec_may_hold(spec, f"{ROOT}/raw/orders")
+    assert not spec_may_hold(spec, f"{ROOT}/tmp")
+    assert not spec_may_hold(spec, f"{ROOT}/raw/orders/2025")
+    assert not spec_may_hold(spec, "/Volumes/c/s/other/")
+
+
+def test_urn_encoded_length_counts_tilde_as_java_does() -> None:
+    assert urn_encoded_length("a~b") == len("a%7Eb")
 
 
 @pytest.mark.parametrize(
@@ -364,6 +444,8 @@ def test_volume_file_format(path: str, expected: Optional[VolumeFileFormat]) -> 
         (f"{ROOT}/raw/orders", f"{ROOT}/raw/orders"),
         (f"{ROOT}/raw/orders/", f"{ROOT}/raw/orders"),
         (f"{ROOT}/raw/orders/{{2025,2026}}", f"{ROOT}/raw/orders"),
+        (f"{ROOT}/raw/a,b/2025/x.parquet", f"{ROOT}/raw/a,b"),
+        (f"{ROOT}/raw/orders/2025/x.txt", None),
         (f"{ROOT}/other/orders/2025/a.parquet", None),
         (f"{ROOT}/raw", None),
         ("/Volumes/c/s", None),
@@ -386,6 +468,7 @@ def test_lineage_path_resolves_to_volume_dataset(
         {"volume_pattern": {"deny": ["c.s.landing"]}},
         {"schema_pattern": {"deny": ["c.s"]}},
         {"catalog_pattern": {"deny": ["c"]}},
+        {"catalogs": ["other"]},
     ],
 )
 def test_lineage_path_in_filtered_volume_is_unmatched(extra: dict) -> None:
@@ -403,6 +486,13 @@ def test_table_lineage_points_at_volume_dataset() -> None:
     table.external_upstreams = {
         ExternalTableReference(
             path=f"{ROOT}/raw/orders/2025/a.parquet",
+            has_permission=True,
+            name=None,
+            type=None,
+            storage_location=None,
+        ),
+        ExternalTableReference(
+            path=f"{ROOT}/raw/orders/2026/b.parquet",
             has_permission=True,
             name=None,
             type=None,

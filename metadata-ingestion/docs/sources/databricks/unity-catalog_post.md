@@ -212,7 +212,7 @@ When `include_volumes` is enabled, each Unity Catalog volume is ingested as a co
 
 ##### Datasets inside volumes
 
-Volumes often hold the raw files that tables are loaded from. To catalog them, list the folders that hold datasets in `volume_path_specs`. Each entry uses the same `include` syntax as the S3 and ABS sources, starting with `/Volumes/<catalog>/<schema>/<volume>/` and naming the dataset folder with `{table}`. Every folder that matches `{table}` becomes one dataset with the `Volume Data` subtype, and the files under it are its partitions. Single files are not ingested as datasets.
+Volumes often hold the raw files that tables are loaded from. To catalog them, list the folders that hold datasets in `volume_path_specs`. Each entry uses the same `include` syntax as the S3 and ABS sources, starting with `/Volumes/<catalog>/<schema>/<volume>/` and naming the dataset folder with a whole `{table}` path segment. Every folder that matches `{table}` becomes one dataset with the `Volume Data` subtype, and the files under it are its partitions. Single files are not ingested as datasets.
 
 ```yaml
 source:
@@ -226,13 +226,13 @@ source:
 
 For `/Volumes/my_catalog/analytics/landing/raw/orders/2026/part-0.parquet`, the dataset is `orders`, with `/Volumes/my_catalog/analytics/landing/raw/orders` as its qualified name and urn. Each dataset records the number of files, their total size and the latest modification time. Folders between the volume and the dataset (`raw` here) are emitted as `Folder` containers; set `include_volume_folders: false` to put datasets directly under the volume.
 
-Files are listed with the Databricks Files API, which needs `READ VOLUME` on the volume and a token with the `files` scope. Only folders a path spec can match are walked. Volumes the principal can only browse are skipped with a warning. If a folder cannot be listed, the run reports a failure so stateful ingestion does not remove datasets it could not see.
+Files are listed with the Databricks Files API, which needs `READ VOLUME` on the volume and a token with the `files` scope. Only folders a path spec can match are walked. Volumes the principal can only browse are skipped with a warning. If a folder cannot be listed, the run reports a failure so stateful ingestion does not remove datasets it could not see, and that volume's datasets are emitted without file counts, sizes or modification times.
 
 Set `include_volume_dataset_schemas: true` to infer each dataset's schema from its most recently modified `parquet`, `csv`, `tsv`, `json`, `jsonl` or `avro` file. This needs the `databricks-volume-schemas` extra (`pip install 'acryl-datahub[unity-catalog,databricks-volume-schemas]'`). `volume_schema_max_rows` (default 100) limits the rows sampled, and files over `volume_schema_max_bytes` (default 100 MiB) or compressed files are skipped. A dataset whose schema cannot be inferred is still emitted, without a schema.
 
 ##### Lineage to volume datasets
 
-When a table's lineage reports a read from a `/Volumes/...` path (with or without a `dbfs:` prefix), the path is matched against `volume_path_specs` and the table gets an upstream to that volume dataset. The match uses the path alone, so it works for files and folders without listing them. Paths that no path spec matches, or that fall in a volume, schema or catalog the recipe filters out, get no upstream and are counted in the report as `num_external_upstreams_volume_unmatched`.
+When a table's lineage reports a read from a `/Volumes/...` path (with or without a `dbfs:` prefix), the path is matched against `volume_path_specs` and the table gets an upstream to that volume dataset. The match uses the path alone, so it works for files and folders without listing them. Paths that no path spec matches, files whose extension the path spec does not ingest, and paths in a volume, schema or catalog the recipe filters out get no upstream and are counted in the report as `num_external_upstreams_volume_unmatched`.
 
 #### Lakehouse Federation (foreign catalogs)
 

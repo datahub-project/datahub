@@ -169,7 +169,9 @@ from datahub.ingestion.source.unity.volume_datasets import (
     MAX_URN_BYTES,
     VolumeDataset,
     infer_volume_file_schema,
+    spec_may_hold,
     urn_encoded_length,
+    volume_schema_inferrer,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     GlobalTags,
@@ -484,6 +486,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         # Global map of service principal application id -> ServicePrincipal
         self.service_principals: Dict[str, ServicePrincipal] = {}
+        # Set once the databricks-volume-schemas extra is found missing, so the
+        # remaining datasets are not downloaded for nothing.
+        self._volume_schema_extra_missing = False
         self.groups: List[str] = []
         # Global set of table refs
         self.table_refs: Set[TableReference] = set()
@@ -1170,7 +1175,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _volume_path_specs(self, volume: Volume) -> List[PathSpec]:
         root = f"{volume.fs_root}/"
         return [
-            spec for spec in self.config.volume_path_specs if spec.dir_allowed(root)
+            spec for spec in self.config.volume_path_specs if spec_may_hold(spec, root)
         ]
 
     def process_volume_datasets(self, volume: Volume) -> Iterable[MetadataWorkUnit]:
@@ -1187,25 +1192,33 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
             return
 
+        metastore = volume.schema.catalog.metastore
+        # Keyed by urn: with lowercased urns, folders differing only by case
+        # are one dataset.
         datasets: Dict[str, VolumeDataset] = {}
+        list_failures = self.report.num_volume_files_list_failed
         for volume_file in self.unity_catalog_api_proxy.volume_files(
             volume,
-            dir_allowed=lambda path: any(spec.dir_allowed(path) for spec in specs),
+            dir_allowed=lambda path: any(spec_may_hold(spec, path) for spec in specs),
         ):
             spec = next((s for s in specs if s.allowed(volume_file.path)), None)
             if spec is None:
                 continue
             name, path = spec.extract_table_name_and_path(volume_file.path)
-            dataset = datasets.get(path)
+            urn = self.gen_volume_dataset_urn(path, metastore)
+            dataset = datasets.get(urn)
             if dataset is None:
-                dataset = datasets[path] = VolumeDataset(name=name, path=path)
+                dataset = datasets[urn] = VolumeDataset(name=name, path=path)
             dataset.add(volume_file)
+        # File counts, sizes and the schema sample would describe only part of
+        # a dataset when some folder could not be listed.
+        listing_complete = self.report.num_volume_files_list_failed == list_failures
 
         emitted_folders: Set[str] = set()
         for dataset in datasets.values():
             try:
                 yield from self._gen_volume_dataset_workunits(
-                    volume, dataset, emitted_folders
+                    volume, dataset, emitted_folders, listing_complete
                 )
             except Exception as e:
                 # A failure, not a warning, so stale-entity removal keeps the
@@ -1218,7 +1231,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 )
 
     def _gen_volume_dataset_workunits(
-        self, volume: Volume, dataset: VolumeDataset, emitted_folders: Set[str]
+        self,
+        volume: Volume,
+        dataset: VolumeDataset,
+        emitted_folders: Set[str],
+        listing_complete: bool = True,
     ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = self.gen_volume_dataset_urn(
             dataset.path, volume.schema.catalog.metastore
@@ -1261,11 +1278,17 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 qualifiedName=dataset.path,
                 customProperties={
                     "volume": volume.id,
-                    "number_of_files": str(dataset.num_files),
-                    "total_size": str(dataset.total_size),
+                    **(
+                        {
+                            "number_of_files": str(dataset.num_files),
+                            "total_size": str(dataset.total_size),
+                        }
+                        if listing_complete
+                        else {}
+                    ),
                 },
                 lastModified=TimeStampClass(make_ts_millis(dataset.last_modified))
-                if dataset.last_modified
+                if dataset.last_modified and listing_complete
                 else None,
                 externalUrl=self._volume_external_url(volume),
             ),
@@ -1290,24 +1313,31 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         self, dataset: VolumeDataset
     ) -> Optional[SchemaMetadataClass]:
         sample, file_format = dataset.sample_file, dataset.sample_format
-        if sample is None or file_format is None:
+        max_bytes = self.config.volume_schema_max_bytes
+        if (
+            sample is None
+            or file_format is None
+            or (sample.size is not None and sample.size > max_bytes)
+        ):
             self.report.num_volume_dataset_schema_skipped += 1
             return None
-        max_bytes = self.config.volume_schema_max_bytes
-        if sample.size is not None and sample.size > max_bytes:
-            self.report.num_volume_dataset_schema_skipped += 1
+        if self._volume_schema_extra_missing:
+            self.report.num_volume_dataset_schema_failed += 1
             return None
         try:
+            # Built before the download: it raises ImportError without the extra.
+            inferrer = volume_schema_inferrer(
+                file_format, self.config.volume_schema_max_rows
+            )
             contents = self.unity_catalog_api_proxy.download_volume_file(
                 sample.path, max_bytes
             )
             if contents is None:
                 self.report.num_volume_dataset_schema_skipped += 1
                 return None
-            fields = infer_volume_file_schema(
-                file_format, contents, self.config.volume_schema_max_rows
-            )
+            fields = infer_volume_file_schema(inferrer, contents)
         except ImportError as e:
+            self._volume_schema_extra_missing = True
             self.report.num_volume_dataset_schema_failed += 1
             self.report.warning(
                 title="Volume dataset schemas need an extra",
@@ -1769,6 +1799,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         if self.config.include_external_lineage:
+            volume_upstreams: Set[str] = set()
             for external_ref in table.external_upstreams:
                 if not external_ref.has_permission or not external_ref.path:
                     self.report.num_external_upstreams_lacking_permissions += 1
@@ -1781,7 +1812,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     )
                     if volume_urn is None:
                         self.report.num_external_upstreams_volume_unmatched += 1
-                    else:
+                    elif volume_urn not in volume_upstreams:
+                        volume_upstreams.add(volume_urn)
                         self.report.num_external_upstreams_volume_resolved += 1
                         upstreams.append(
                             UpstreamClass(
@@ -1827,14 +1859,18 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             return None
         parts: List[str] = []
         for part in path.removeprefix("dbfs:").split("/")[1:]:
-            # A trailing brace-list partition set, as for S3 paths.
-            if _S3_PARTITION_ILLEGAL_CHARS.search(part):
+            # A brace-list partition set (`{2025,2026}`) ends the path, as for
+            # S3; a folder name that only contains a comma does not.
+            if part.startswith("{") and part.endswith("}"):
                 break
             if part:
                 parts.append(part)
         if len(parts) < 4 or f"/{parts[0]}/" != VOLUMES_ROOT:
             return None
         catalog, schema, volume = parts[1], parts[2], parts[3]
+        pinned = self.config.pinned_catalogs()
+        if pinned is not None and catalog not in pinned:
+            return None
         catalog_id = escape_unity_name(catalog)
         if metastore:
             catalog_id = f"{metastore.id}.{catalog_id}"
@@ -1852,6 +1888,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 table_path: Optional[str] = spec.extract_table_name_and_path(
                     normalized
                 )[1]
+            elif spec.allowed(normalized, ignore_ext=True):
+                # A file the spec does not ingest: its folder may hold no
+                # dataset, so no lineage rather than a dangling urn.
+                continue
             else:
                 table_path = spec.fold_dir_to_table(normalized).table_path
             if table_path is None:

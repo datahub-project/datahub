@@ -182,6 +182,13 @@ def test_warehouse_id_must_be_present_test_connection():
             "dataset folder",
         ),
         (
+            {
+                "include_volumes": True,
+                "volume_path_specs": [{"include": "/Volumes/c/s/v/tbl_{table}/*.csv"}],
+            },
+            "whole",
+        ),
+        (
             {"include_volumes": True, "include_volume_dataset_schemas": True},
             "include_volume_dataset_schemas",
         ),

@@ -1,10 +1,13 @@
+import fnmatch
 import io
+import re
 import urllib.parse
 from datetime import datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict
 
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.unity.proxy_types import VolumeFile
 from datahub.metadata.schema_classes import SchemaFieldClass
@@ -20,7 +23,31 @@ MAX_URN_BYTES = 512
 def urn_encoded_length(urn: str) -> int:
     """The urn's length as GMS checks it: URL-encoded the way Java's URLEncoder
     does it."""
-    return len(urllib.parse.quote_plus(urn, safe="*"))
+    # quote_plus never escapes `~`; URLEncoder writes it as %7E.
+    return len(urllib.parse.quote_plus(urn, safe="*")) + 2 * urn.count("~")
+
+
+def spec_may_hold(spec: PathSpec, directory: str) -> bool:
+    """Whether files this spec admits can sit at or under `directory`.
+
+    PathSpec.dir_allowed is not used: it rejects a volume root when the
+    include ends in `{table}` or when tables_filter_pattern rejects its
+    placeholder table name, which would skip the whole volume."""
+    globs = re.sub(r"\{[^}]+\}", "*", spec.include).split("/")
+    # An include ending in {table} or ** admits files at any depth below it.
+    open_ended = spec.include.endswith(("{table}", "**"))
+    parts = directory.rstrip("/").split("/")
+    for i, part in enumerate(parts):
+        if i >= len(globs):
+            return open_ended
+        if globs[i] == "**":
+            return True
+        if i == len(globs) - 1 and not open_ended:
+            # The last segment names files, not directories.
+            return False
+        if not fnmatch.fnmatchcase(part, globs[i]):
+            return False
+    return True
 
 
 class VolumeFileFormat(StrEnum):
@@ -45,7 +72,9 @@ def volume_file_format(path: str) -> Optional[VolumeFileFormat]:
         return None
 
 
-def _inferrer(file_format: VolumeFileFormat, max_rows: int) -> SchemaInferenceBase:
+def volume_schema_inferrer(
+    file_format: VolumeFileFormat, max_rows: int
+) -> SchemaInferenceBase:
     # Imported here because each inferrer needs the databricks-volume-schemas
     # extra; an ImportError tells the caller that extra is missing.
     if file_format == VolumeFileFormat.PARQUET:
@@ -70,9 +99,9 @@ def _inferrer(file_format: VolumeFileFormat, max_rows: int) -> SchemaInferenceBa
 
 
 def infer_volume_file_schema(
-    file_format: VolumeFileFormat, contents: bytes, max_rows: int
+    inferrer: SchemaInferenceBase, contents: bytes
 ) -> List[SchemaFieldClass]:
-    return _inferrer(file_format, max_rows).infer_schema(io.BytesIO(contents))
+    return inferrer.infer_schema(io.BytesIO(contents))
 
 
 class VolumeDataset(BaseModel):

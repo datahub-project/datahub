@@ -1054,11 +1054,13 @@ class UnityCatalogSourceConfig(
                 )
             # ["", "Volumes", catalog, schema, volume, ...]: the dataset folder
             # has to sit inside a volume.
+            # A whole segment, so the dataset path is the real folder: with
+            # `tbl_{table}` it would drop the `tbl_` prefix.
             segments = path_spec.include.split("/")
-            if not any("{table}" in segment for segment in segments[5:]):
+            if "{table}" not in segments[5:]:
                 raise ValueError(
                     "volume_path_specs include must name a dataset folder inside "
-                    f"the volume with {{table}}: {path_spec.include}"
+                    f"the volume with a whole {{table}} segment: {path_spec.include}"
                 )
         if self.include_volume_dataset_schemas and not self.volume_path_specs:
             raise ValueError(
