@@ -15,6 +15,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.proxy_types import (
     Catalog,
@@ -30,6 +31,7 @@ from datahub.ingestion.source.unity.volume_datasets import (
     spec_may_hold,
     urn_encoded_length,
     volume_file_format,
+    volume_schema_inferrer,
 )
 from datahub.metadata.schema_classes import (
     ContainerClass,
@@ -106,7 +108,7 @@ def _file(path: str, size: int = 10, day: Optional[int] = None) -> VolumeFile:
 def _run(
     source: UnityCatalogSource, volume: Volume, files: List[VolumeFile]
 ) -> List[MetadataWorkUnit]:
-    def _volume_files(volume, dir_allowed):
+    def _volume_files(volume, dir_allowed, failed_dirs=None):
         return iter(files)
 
     source.unity_catalog_api_proxy.volume_files = _volume_files  # type: ignore[assignment]
@@ -334,38 +336,65 @@ def test_schema_not_inferred(
 def test_missing_schema_extra_stops_downloads() -> None:
     source = _source(
         include_volume_dataset_schemas=True,
-        volume_path_specs=[{"include": f"{ROOT}/{{table}}/*.csv"}],
+        volume_path_specs=[{"include": f"{ROOT}/{{table}}/*.*"}],
     )
     downloads: List[str] = []
 
     def _download(path: str, max_bytes: int) -> bytes:
         downloads.append(path)
-        return b"id\n1\n"
+        return b'{"id": 1}\n'
 
     source.unity_catalog_api_proxy.download_volume_file = _download  # type: ignore[assignment]
+    real_inferrer = volume_schema_inferrer
+
+    def _inferrer(file_format: VolumeFileFormat, max_rows: int) -> SchemaInferenceBase:
+        if file_format == VolumeFileFormat.CSV:
+            raise ImportError("tableschema")
+        return real_inferrer(file_format, max_rows)
+
     with patch(
         "datahub.ingestion.source.unity.source.volume_schema_inferrer",
-        side_effect=ImportError("tableschema"),
+        side_effect=_inferrer,
     ):
-        _run(source, _volume(), [_file("a/x.csv"), _file("b/y.csv")])
-    assert downloads == []
+        _run(
+            source,
+            _volume(),
+            [_file("a/x.csv"), _file("b/y.csv"), _file("c/z.jsonl")],
+        )
+    # Only the format whose extra is missing stops downloading.
+    assert downloads == [f"{ROOT}/c/z.jsonl"]
     assert source.report.num_volume_dataset_schema_failed == 2
     assert [w for w in source.report.warnings if "extra" in str(w.title)]
 
 
-def test_partial_listing_omits_file_stats() -> None:
-    source = _source()
+@pytest.mark.parametrize(
+    "failed_dir, complete",
+    [
+        (f"{ROOT}/raw/orders/2026", False),
+        (f"{ROOT}/raw", False),
+        (f"{ROOT}/raw/customers", True),
+    ],
+)
+def test_partial_listing_omits_stats_and_schema_of_affected_datasets(
+    failed_dir: str, complete: bool
+) -> None:
+    source = _source(include_volume_dataset_schemas=True)
+    source.unity_catalog_api_proxy.download_volume_file = (  # type: ignore[assignment]
+        lambda path, max_bytes: b"id,name\n1,a\n"
+    )
 
-    def _volume_files(volume, dir_allowed):
-        source.report.num_volume_files_list_failed += 1
-        yield _file("raw/orders/2025/a.parquet", day=1)
+    def _volume_files(volume, dir_allowed, failed_dirs):
+        failed_dirs.add(failed_dir)
+        yield _file("raw/orders/2025/a.csv", day=1)
 
     source.unity_catalog_api_proxy.volume_files = _volume_files  # type: ignore[assignment]
     wus = list(source.process_volume_datasets(_volume()))
     urn = source.gen_volume_dataset_urn(f"{ROOT}/raw/orders", None)
     [props] = _aspects(wus, urn, DatasetPropertiesClass)
-    assert props.customProperties == {"volume": "c.s.landing"}
-    assert props.lastModified is None
+    assert ("number_of_files" in props.customProperties) == complete
+    assert (props.lastModified is not None) == complete
+    assert bool(_aspects(wus, urn, SchemaMetadataClass)) == complete
+    assert source.report.num_volume_dataset_schema_skipped == (0 if complete else 1)
 
 
 def test_folders_differing_by_case_are_one_dataset_when_urns_lowercased() -> None:
@@ -392,7 +421,7 @@ def test_specs_that_dir_allowed_rejects_still_cover_the_volume(spec: dict) -> No
     source = _source(volume_path_specs=[spec])
     seen_dirs: List[str] = []
 
-    def _volume_files(volume, dir_allowed):
+    def _volume_files(volume, dir_allowed, failed_dirs=None):
         for directory in (
             f"{ROOT}/raw",
             f"{ROOT}/raw/orders",

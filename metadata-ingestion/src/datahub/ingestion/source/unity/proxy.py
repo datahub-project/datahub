@@ -688,11 +688,15 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                     )
 
     def volume_files(
-        self, volume: Volume, dir_allowed: Callable[[str], bool]
+        self,
+        volume: Volume,
+        dir_allowed: Callable[[str], bool],
+        failed_dirs: Optional[Set[str]] = None,
     ) -> Iterable[VolumeFile]:
         """Every file under the volume, walking only directories dir_allowed
         accepts. A directory that cannot be listed is reported as a failure, so
-        stale-entity removal does not delete datasets it could not see."""
+        stale-entity removal does not delete datasets it could not see, and is
+        added to failed_dirs."""
         root = volume.fs_root
         pending: List[str] = [root]
         # A self-referential listing would otherwise loop forever.
@@ -711,6 +715,8 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                 )
             except Exception as e:
                 self._report_volume_list_failure(volume, directory_path, e)
+                if failed_dirs is not None:
+                    failed_dirs.add(directory_path)
                 continue
             for entry in entries:
                 path = (entry.path or "").rstrip("/")

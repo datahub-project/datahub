@@ -168,6 +168,7 @@ from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
 from datahub.ingestion.source.unity.volume_datasets import (
     MAX_URN_BYTES,
     VolumeDataset,
+    VolumeFileFormat,
     infer_volume_file_schema,
     spec_may_hold,
     urn_encoded_length,
@@ -274,6 +275,17 @@ def _strip_s3_partition_from_path(path: str) -> str:
 
 
 _VOLUME_LINEAGE_PREFIXES = (VOLUMES_ROOT, f"dbfs:{VOLUMES_ROOT}")
+
+
+def _listed_completely(dataset_path: str, failed_dirs: Set[str]) -> bool:
+    """False when a folder at, under or above the dataset could not be listed,
+    so its file counts, sizes and schema sample would be partial."""
+    return not any(
+        failed == dataset_path
+        or failed.startswith(f"{dataset_path}/")
+        or dataset_path.startswith(f"{failed}/")
+        for failed in failed_dirs
+    )
 
 
 # PyYAML's safe_load follows YAML 1.1, which coerces bareword keys/values
@@ -486,9 +498,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         # Global map of service principal application id -> ServicePrincipal
         self.service_principals: Dict[str, ServicePrincipal] = {}
-        # Set once the databricks-volume-schemas extra is found missing, so the
-        # remaining datasets are not downloaded for nothing.
-        self._volume_schema_extra_missing = False
+        # Formats whose inferrer failed to import, so later datasets in that
+        # format are not downloaded for nothing.
+        self._volume_schema_formats_missing: Set[VolumeFileFormat] = set()
         self.groups: List[str] = []
         # Global set of table refs
         self.table_refs: Set[TableReference] = set()
@@ -1196,10 +1208,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         # Keyed by urn: with lowercased urns, folders differing only by case
         # are one dataset.
         datasets: Dict[str, VolumeDataset] = {}
-        list_failures = self.report.num_volume_files_list_failed
+        failed_dirs: Set[str] = set()
         for volume_file in self.unity_catalog_api_proxy.volume_files(
             volume,
             dir_allowed=lambda path: any(spec_may_hold(spec, path) for spec in specs),
+            failed_dirs=failed_dirs,
         ):
             spec = next((s for s in specs if s.allowed(volume_file.path)), None)
             if spec is None:
@@ -1210,15 +1223,15 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             if dataset is None:
                 dataset = datasets[urn] = VolumeDataset(name=name, path=path)
             dataset.add(volume_file)
-        # File counts, sizes and the schema sample would describe only part of
-        # a dataset when some folder could not be listed.
-        listing_complete = self.report.num_volume_files_list_failed == list_failures
 
         emitted_folders: Set[str] = set()
         for dataset in datasets.values():
             try:
                 yield from self._gen_volume_dataset_workunits(
-                    volume, dataset, emitted_folders, listing_complete
+                    volume,
+                    dataset,
+                    emitted_folders,
+                    listing_complete=_listed_completely(dataset.path, failed_dirs),
                 )
             except Exception as e:
                 # A failure, not a warning, so stale-entity removal keeps the
@@ -1298,7 +1311,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 dataset_name=f"{volume.id}{dataset.path[len(volume.fs_root) :]}"
             ),
         ]
-        if self.config.include_volume_dataset_schemas:
+        if self.config.include_volume_dataset_schemas and not listing_complete:
+            # A sample picked from a partial listing may not be the newest file.
+            self.report.num_volume_dataset_schema_skipped += 1
+        elif self.config.include_volume_dataset_schemas:
             schema_metadata = self._volume_dataset_schema(dataset)
             if schema_metadata is not None:
                 aspects.append(schema_metadata)
@@ -1321,7 +1337,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         ):
             self.report.num_volume_dataset_schema_skipped += 1
             return None
-        if self._volume_schema_extra_missing:
+        if file_format in self._volume_schema_formats_missing:
             self.report.num_volume_dataset_schema_failed += 1
             return None
         try:
@@ -1329,6 +1345,18 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             inferrer = volume_schema_inferrer(
                 file_format, self.config.volume_schema_max_rows
             )
+        except ImportError as e:
+            self._volume_schema_formats_missing.add(file_format)
+            self.report.num_volume_dataset_schema_failed += 1
+            self.report.warning(
+                title="Volume dataset schemas need an extra",
+                message="Install acryl-datahub[databricks-volume-schemas] to infer "
+                "volume dataset schemas.",
+                context=f"{file_format}: {sample.path}",
+                exc=e,
+            )
+            return None
+        try:
             contents = self.unity_catalog_api_proxy.download_volume_file(
                 sample.path, max_bytes
             )
@@ -1336,17 +1364,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 self.report.num_volume_dataset_schema_skipped += 1
                 return None
             fields = infer_volume_file_schema(inferrer, contents)
-        except ImportError as e:
-            self._volume_schema_extra_missing = True
-            self.report.num_volume_dataset_schema_failed += 1
-            self.report.warning(
-                title="Volume dataset schemas need an extra",
-                message="Install acryl-datahub[databricks-volume-schemas] to infer "
-                "volume dataset schemas.",
-                context=sample.path,
-                exc=e,
-            )
-            return None
         except Exception as e:
             self.report.num_volume_dataset_schema_failed += 1
             self.report.warning(
@@ -1541,7 +1558,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     )
                 self.report.volumes.processed(volume.id)
         except Exception as e:
-            self.report.warning(
+            # A failure, so this run removes no stale entities rather than the
+            # volumes and datasets it could not list.
+            self.report.failure(
                 title="Failed to ingest volumes",
                 message="Volumes in this schema were skipped. Check the READ VOLUME or BROWSE privilege.",
                 context=schema.id,
