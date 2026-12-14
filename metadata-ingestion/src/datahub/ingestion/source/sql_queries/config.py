@@ -21,6 +21,9 @@ from datahub.ingestion.source.elastic_search_common import (
 )
 from datahub.ingestion.source.usage.usage_common import BaseUsageConfig
 
+# Elasticsearch time units accepted for a scroll keepalive, e.g. "5m", "30s".
+ES_TIME_UNIT_RE = re.compile(r"^\d+(d|h|m|s|ms|micros|nanos)$")
+
 
 class QueryFieldMappings(ConfigModel):
     """Where each query-record field is found in a backend record.
@@ -103,7 +106,6 @@ class ElasticsearchQuerySourceConfig(MappedQuerySourceConfig):
         description="Selects the Elasticsearch/OpenSearch backend."
     )
     connection: ElasticsearchConnectionConfig = Field(
-        default_factory=ElasticsearchConnectionConfig,
         description="Elasticsearch/OpenSearch connection settings, including AWS IAM "
         "(SigV4) authentication via connection.aws_config. That is separate from the "
         "top-level aws_config, which is only used to read an s3:// query_file.",
@@ -151,9 +153,19 @@ class ElasticsearchQuerySourceConfig(MappedQuerySourceConfig):
     max_retries: int = Field(
         3,
         ge=0,
-        description="How many times a request is retried after a timeout or a "
-        "connection error before the run fails.",
+        description="How many times a request is retried after a connection error "
+        "before the run fails. Timeouts and 502/503/504 responses are not retried: "
+        "a scroll request may already have advanced, so a resend could skip a page.",
     )
+
+    @field_validator("scroll_keepalive")
+    @classmethod
+    def validate_scroll_keepalive(cls, v: str) -> str:
+        if not ES_TIME_UNIT_RE.match(v):
+            raise ValueError(
+                "scroll_keepalive must be an Elasticsearch time unit such as 5m or 30s"
+            )
+        return v
 
     @property
     def label(self) -> str:
@@ -234,6 +246,17 @@ class SqlQueriesSourceConfig(
     def validate_query_source(self) -> "SqlQueriesSourceConfig":
         if bool(self.query_file) == bool(self.query_source):
             raise ValueError("Exactly one of query_file or query_source must be set.")
+        return self
+
+    @model_validator(mode="after")
+    def validate_aws_config_target(self) -> "SqlQueriesSourceConfig":
+        # aws_config only reads an s3:// query_file; with a query_source it
+        # would be silently ignored, e.g. when meant for connection.aws_config.
+        if self.query_source is not None and self.aws_config is not None:
+            raise ValueError(
+                "aws_config only applies to an s3:// query_file. For AWS IAM auth "
+                "to the query_source, set it under query_source.connection."
+            )
         return self
 
     @model_validator(mode="after")

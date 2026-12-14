@@ -53,6 +53,15 @@ from datahub.sql_parsing.sqlglot_utils import get_query_fingerprint
 
 logger = logging.getLogger(__name__)
 
+ALL_FAILED_FILE_MESSAGE = (
+    "Every input record failed to parse — check the file format "
+    "(expected newline-delimited JSON)"
+)
+ALL_FAILED_QUERY_SOURCE_MESSAGE = (
+    "Every input record failed to parse — check the query_source field "
+    "mappings and record format"
+)
+
 
 @platform_name("SQL Queries", id="sql-queries")
 @config_class(SqlQueriesSourceConfig)
@@ -197,15 +206,14 @@ class SqlQueriesSource(Source):
         skipped = self.report.num_entries_skipped_no_query
         if processed == 0:
             if failed > 0:
-                hint = (
-                    "check the file format (expected newline-delimited JSON)"
-                    if self.config.query_file
-                    else "check the query_source field mappings and record format"
-                )
                 self.report.failure(
                     title="All entries failed to parse",
-                    message=f"Every input record failed to parse — {hint}",
-                    context=f"{failed} entries failed",
+                    message=(
+                        ALL_FAILED_FILE_MESSAGE
+                        if self.config.query_file
+                        else ALL_FAILED_QUERY_SOURCE_MESSAGE
+                    ),
+                    context=f"{failed} entries failed in {self._input_label()}",
                 )
             elif skipped > 0:
                 # Usually field_mappings.query names a field or column that

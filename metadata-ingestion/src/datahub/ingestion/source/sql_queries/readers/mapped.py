@@ -1,7 +1,6 @@
 import logging
 from abc import abstractmethod
-from collections import Counter
-from typing import Any, Dict, Generic, Iterable, Optional
+from typing import Any, Counter, Dict, Generic, Iterable, Optional
 
 from datahub.ingestion.source.sql_queries.config import MappedQuerySourceConfig
 from datahub.ingestion.source.sql_queries.query_entry import QueryEntry
@@ -29,15 +28,21 @@ def lookup_path(record: Any, path: str) -> Any:
     shippers often write flattened keys like "db.statement". A path through an
     array takes the array's first element.
     """
-    if isinstance(record, dict) and path in record:
-        return _first_if_list(record[path])
-    current = record
-    for part in path.split("."):
-        current = _first_if_list(current)
-        if not isinstance(current, dict):
-            return None
-        current = current.get(part)
-    return _first_if_list(current)
+    current = _first_if_list(record)
+    if not isinstance(current, dict):
+        return None
+    if path in current:
+        return _first_if_list(current[path])
+    # A flattened key can also sit below a nested one, e.g.
+    # {"event": {"db.statement": ...}}, so try every split point.
+    parts = path.split(".")
+    for i in range(1, len(parts)):
+        head = ".".join(parts[:i])
+        if head in current:
+            found = lookup_path(current[head], ".".join(parts[i:]))
+            if found is not None:
+                return found
+    return None
 
 
 def coerce_text(value: Any) -> Any:
@@ -48,7 +53,8 @@ def coerce_text(value: Any) -> Any:
     "b'...'" repr rather than the statement, and makes an empty b"" look
     non-empty.
     """
-    if isinstance(value, (bytes, bytearray)):
+    # psycopg2 returns bytea as memoryview rather than bytes.
+    if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).decode("utf-8", errors="replace")
     return value
 
@@ -72,7 +78,8 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
         self.config = config
         self.report = report
         self._records_with_query = 0
-        self._missing_fields: Counter = Counter()
+        self._missing_fields: Counter[str] = Counter()
+        self._read_failed = False
 
     @abstractmethod
     def _read_records(self) -> Iterable[RecordT]:
@@ -93,13 +100,23 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
         logger.info(f"Reading query records from {self.config.label}")
         self._records_with_query = 0
         self._missing_fields.clear()
+        self._read_failed = False
         records = guard_read_errors(self._read_records(), self._report_read_error)
-        yield from tolerant_query_entries(
-            records, self._to_entry, self.report, self._context_of
-        )
+        try:
+            yield from tolerant_query_entries(
+                records, self._to_entry, self.report, self._context_of
+            )
+        except Exception:
+            if not self._read_failed:
+                raise
+            # A long read that fails late would otherwise discard every query
+            # read so far. The failure is already reported, so the run still
+            # fails, but what was read is emitted.
+            return
         self._report_unmapped_fields()
 
     def _report_read_error(self, e: Exception) -> None:
+        self._read_failed = True
         self.report.failure(
             title="Query source read error",
             message="Failed to read query records from the query_source backend. "
@@ -164,8 +181,9 @@ class MappedQueryLogReader(QueryLogReader, Generic[RecordT]):
             if missing == self._records_with_query:
                 self.report.warning(
                     title="Mapped field never found",
-                    message=f"field_mappings.{name} is set to '{mapped[name]}', but "
-                    "no record with SQL had a value there, so it is empty for "
-                    "every query. Check the field name and its case.",
-                    context=self.config.label,
+                    message="A mapped field had no value in any record with SQL, "
+                    "so it is empty for every query. Check the field name and its "
+                    "case.",
+                    context=f"{self.config.label}: field_mappings.{name} = "
+                    f"'{mapped[name]}'",
                 )

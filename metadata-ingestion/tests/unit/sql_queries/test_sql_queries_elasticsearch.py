@@ -1,5 +1,5 @@
 import pathlib
-from typing import Any, Dict, List
+from typing import Any, Dict
 from unittest.mock import Mock, patch
 
 import pytest
@@ -22,7 +22,10 @@ from datahub.ingestion.source.sql_queries.config import (
 from datahub.ingestion.source.sql_queries.readers.elasticsearch import (
     ElasticsearchQueryLogReader,
 )
-from datahub.ingestion.source.sql_queries.readers.mapped import lookup_path
+from datahub.ingestion.source.sql_queries.readers.mapped import (
+    coerce_text,
+    lookup_path,
+)
 from datahub.ingestion.source.sql_queries.report import SqlQueriesSourceReport
 from datahub.ingestion.source.sql_queries.source import SqlQueriesSource
 from datahub.metadata.urns import CorpUserUrn
@@ -43,6 +46,7 @@ FIELD_MAPPINGS = {
 def _es_config(**overrides: Any) -> ElasticsearchQuerySourceConfig:
     base: Dict[str, Any] = {
         "type": "elasticsearch",
+        "connection": {"host": "localhost:9200"},
         "index": "audit-*",
         "field_mappings": FIELD_MAPPINGS,
     }
@@ -80,6 +84,7 @@ def _source(**overrides: Any) -> SqlQueriesSource:
             },
             "query_source": {
                 "type": "elasticsearch",
+                "connection": {"host": "localhost:9200"},
                 "index": "audit-*",
                 "field_mappings": FIELD_MAPPINGS,
                 "email_domain": "example.com",
@@ -93,6 +98,24 @@ def _source(**overrides: Any) -> SqlQueriesSource:
 
 
 class TestConfig:
+    def test_top_level_aws_config_is_rejected_with_a_query_source(self) -> None:
+        with pytest.raises(ValueError, match="query_source.connection"):
+            SqlQueriesSourceConfig.model_validate(
+                {
+                    "platform": "mysql",
+                    "aws_config": {"aws_region": "us-east-1"},
+                    "query_source": {
+                        "type": "elasticsearch",
+                        "connection": {"host": "localhost:9200"},
+                        "index": "audit-*",
+                    },
+                }
+            )
+
+    def test_invalid_scroll_keepalive_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="scroll_keepalive"):
+            _es_config(scroll_keepalive="5 m")
+
     @pytest.mark.parametrize(
         "config",
         [
@@ -101,7 +124,11 @@ class TestConfig:
                 {
                     "platform": "mysql",
                     "query_file": "queries.json",
-                    "query_source": {"type": "elasticsearch", "index": "audit-*"},
+                    "query_source": {
+                        "type": "elasticsearch",
+                        "connection": {"host": "localhost:9200"},
+                        "index": "audit-*",
+                    },
                 },
                 id="both",
             ),
@@ -137,6 +164,10 @@ class TestLookupPath:
         record = {"principal": [{"user": ["alice", "bob"]}]}
         assert lookup_path(record, "principal.user") == "alice"
 
+    def test_flattened_key_below_a_nested_one(self) -> None:
+        record = {"event": {"db.statement": "select 1"}}
+        assert lookup_path(record, "event.db.statement") == "select 1"
+
     def test_missing_path_is_none(self) -> None:
         assert lookup_path({"event": "not-a-dict"}, "event.sql") is None
 
@@ -164,6 +195,17 @@ class TestMapping:
         # A connect/disconnect audit event carries no SQL in the query field.
         assert _reader()._to_entry(_hit("1", username="u", object="")) is None
         assert _reader()._to_entry(_hit("2", username="u")) is None
+
+    def test_user_that_is_already_an_email_keeps_its_domain(self) -> None:
+        entry = _reader(email_domain="example.com")._to_entry(
+            _hit("1", object="select 1", username="bob@corp.com")
+        )
+        assert entry is not None
+        assert entry.user == CorpUserUrn("bob@corp.com")
+
+    def test_bytes_and_memoryview_sql_are_decoded(self) -> None:
+        for raw in (b"select 1", memoryview(b"select 1")):
+            assert coerce_text(raw) == "select 1"
 
     def test_blank_user_with_email_domain_is_dropped(self) -> None:
         # A blank actor must not become a domain-only "@example.com" URN.
@@ -249,6 +291,7 @@ class TestReader:
         assert client_kwargs == {
             "timeout": 90,
             "retry_on_timeout": False,
+            "retry_on_status": (),
             "max_retries": 5,
         }
         mock_get_client.return_value.close.assert_called_once()
@@ -273,27 +316,23 @@ class TestReader:
         ]
         assert warning.context and warning.context[0].startswith("audit-2026.01/2 ")
 
-    def test_connection_error_is_reported_and_raised(self) -> None:
+    def test_connection_error_is_reported_as_a_failure(self) -> None:
         reader = _reader()
-        with (
-            patch(SCAN, side_effect=OpenSearchConnectionError("N/A", "refused", None)),
-            pytest.raises(OpenSearchConnectionError),
-        ):
-            list(reader.get_query_entries())
+        with patch(SCAN, side_effect=OpenSearchConnectionError("N/A", "refused", None)):
+            assert list(reader.get_query_entries()) == []
 
         assert [f.title for f in reader.report.failures] == ["Query source read error"]
 
-    def test_expired_scroll_mid_run_is_reported_and_raised(self) -> None:
+    def test_expired_scroll_mid_run_keeps_what_was_read(self) -> None:
         def hits():
             yield _hit("1", object="select 1")
             raise NotFoundError(404, "search_context_missing_exception", {})
 
         reader = _reader()
-        seen: List[str] = []
-        with patch(SCAN, return_value=hits()), pytest.raises(NotFoundError):
-            for entry in reader.get_query_entries():
-                seen.append(entry.query)
+        with patch(SCAN, return_value=hits()):
+            seen = [entry.query for entry in reader.get_query_entries()]
 
+        # The run still fails, but the queries read before the error are kept.
         assert seen == ["select 1"]
         assert [f.title for f in reader.report.failures] == ["Query source read error"]
 
@@ -315,7 +354,7 @@ class TestReader:
         (warning,) = [
             w for w in reader.report.warnings if w.title == "Mapped field never found"
         ]
-        assert "field_mappings.user" in (warning.message or "")
+        assert warning.context and "field_mappings.user" in warning.context[0]
 
 
 class TestSource:
