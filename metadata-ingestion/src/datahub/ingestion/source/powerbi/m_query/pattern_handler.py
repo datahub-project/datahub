@@ -2550,6 +2550,11 @@ class OdbcLineage(AbstractLineage):
         server_name = extract_server(connect_string)
 
         dsn = extract_dsn(connect_string)
+        if not dsn and data_platform:
+            # A Fabric SQL analytics endpoint is usually reached with only
+            # Driver and Server; the host stands in for the DSN that keys the
+            # dsn_* mappings.
+            dsn = fabric_sql_endpoint_host(server_name)
         if not dsn:
             self.reporter.warning(
                 title="Can not determine ODBC DSN",

@@ -612,9 +612,21 @@ def test_value_native_query_over_endpoint_is_swapped() -> None:
     assert report.warnings == []
 
 
-def test_odbc_query_over_endpoint_is_swapped() -> None:
+@pytest.mark.parametrize(
+    "connect",
+    [
+        pytest.param(
+            ODBC_CONNECT.format(server=f"tcp:{ENDPOINT_HOST},1433"), id="with_dsn"
+        ),
+        pytest.param(
+            "driver={ODBC Driver 18 for SQL Server};"
+            f"server=tcp:{ENDPOINT_HOST},1433;database=Claims_Warehouse",
+            id="driver_and_server_only",
+        ),
+    ],
+)
+def test_odbc_query_over_endpoint_is_swapped(connect: str) -> None:
     mapper = _mapper()
-    connect = ODBC_CONNECT.format(server=f"tcp:{ENDPOINT_HOST},1433")
     lineage = _lineage(
         mapper,
         _workspace([_warehouse()]),
@@ -628,9 +640,18 @@ def test_odbc_query_over_endpoint_is_swapped() -> None:
     assert _report(mapper).fabric_endpoint_references_resolved == 1
 
 
-def test_odbc_navigation_over_endpoint_is_swapped() -> None:
+@pytest.mark.parametrize(
+    "connect",
+    [
+        pytest.param(ODBC_CONNECT.format(server=ENDPOINT_HOST), id="with_dsn"),
+        pytest.param(
+            f"driver={{ODBC Driver 18 for SQL Server}};server={ENDPOINT_HOST}",
+            id="driver_and_server_only",
+        ),
+    ],
+)
+def test_odbc_navigation_over_endpoint_is_swapped(connect: str) -> None:
     mapper = _mapper()
-    connect = ODBC_CONNECT.format(server=ENDPOINT_HOST)
     expression = (
         "let\n"
         f'    Source = Odbc.DataSource("{connect}", [HierarchicalNavigation=true]),\n'

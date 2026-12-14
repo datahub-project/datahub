@@ -342,7 +342,9 @@ class FabricDefinitionResolver:
     ) -> Optional[LakehouseSqlEndpoint]:
         """The SQL analytics endpoint a DirectLake model's shared expression
         points at (``Sql.Database(server, <endpoint id>)``); None when the
-        lakehouse reports none yet."""
+        lakehouse reports none yet. The host is None unless it is a Fabric
+        SQL endpoint host: it gates display-name matching, so a wrong one
+        would block every match."""
         body = self._get(
             f"{self._base_url}/workspaces/{workspace_id}/lakehouses/{lakehouse_id}"
         )
@@ -353,7 +355,7 @@ class FabricDefinitionResolver:
             return None
         return LakehouseSqlEndpoint(
             id=endpoint_id,
-            connection_string=endpoint_host_from_connection_string(
+            connection_string=fabric_sql_endpoint_host(
                 endpoint.get(KEY_CONNECTION_STRING)
             ),
         )
@@ -362,26 +364,27 @@ class FabricDefinitionResolver:
         self, workspace_id: str, warehouse_id: str
     ) -> Optional[str]:
         """The SQL endpoint host of a warehouse's workspace (every endpoint of
-        a workspace shares it); None when the properties name none."""
+        a workspace shares it); None when the properties name no Fabric SQL
+        endpoint host, since a wrong host would block every display-name
+        match."""
         body = self._get(
             f"{self._base_url}/workspaces/{workspace_id}/warehouses/{warehouse_id}"
         )
         properties = body.get(KEY_PROPERTIES) or {}
         # The host sits in one of these depending on the warehouse's API
-        # version; prefer one that is a Fabric endpoint host.
+        # version.
         candidates = [properties.get(KEY_CONNECTION_STRING)]
         for key in (KEY_SQL_ENDPOINT_PROPERTIES, KEY_CONNECTION_INFO):
             nested = properties.get(key)
             if isinstance(nested, dict):
                 candidates.append(nested.get(KEY_CONNECTION_STRING))
-        hosts = [
-            host
-            for host in map(endpoint_host_from_connection_string, candidates)
-            if host is not None
-        ]
         return next(
-            (host for host in hosts if is_fabric_sql_endpoint_host(host)),
-            hosts[0] if hosts else None,
+            (
+                host
+                for host in map(fabric_sql_endpoint_host, candidates)
+                if host is not None
+            ),
+            None,
         )
 
     def get_item_definition(
