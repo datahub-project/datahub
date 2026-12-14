@@ -9,6 +9,7 @@ from typing import (
     Dict,
     FrozenSet,
     List,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -59,7 +60,6 @@ from datahub.ingestion.source.common.m_query.instance_resolver import (
 from datahub.ingestion.source.common.m_query.interfaces import (
     MQueryColumn,
     MQueryLineageConfig,
-    MQueryReporter,
     MQueryTable,
 )
 from datahub.ingestion.source.common.m_query.odbc import (
@@ -72,6 +72,7 @@ from datahub.ingestion.source.common.m_query.odbc import (
     normalize_dsn_key,
     normalize_platform_name,
 )
+from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 from datahub.metadata.schema_classes import SchemaFieldDataTypeClass
 from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.sqlglot_lineage import (
@@ -124,7 +125,7 @@ class _InstanceSplitName:
     table_name: str
 
 
-def _lookup_dsn(mapping: Dict[str, str], dsn: str) -> Optional[str]:
+def _lookup_dsn(mapping: Mapping[str, str], dsn: str) -> Optional[str]:
     # Windows ODBC DSN names are case-insensitive, but recipe keys are
     # case-sensitive strings; an exact key still wins over a case-only match.
     if dsn in mapping:
@@ -532,7 +533,7 @@ class AbstractLineage(ABC):
     ctx: PipelineContext
     table: MQueryTable
     config: MQueryLineageConfig
-    reporter: MQueryReporter
+    reporter: MQueryLineageReport
     platform_instance_resolver: AbstractDataPlatformInstanceResolver
 
     def __init__(
@@ -540,7 +541,7 @@ class AbstractLineage(ABC):
         ctx: PipelineContext,
         table: MQueryTable,
         config: MQueryLineageConfig,
-        reporter: MQueryReporter,
+        reporter: MQueryLineageReport,
         platform_instance_resolver: AbstractDataPlatformInstanceResolver,
         column_rename_steps: Optional[List[ColumnRenameStep]] = None,
     ) -> None:
@@ -708,7 +709,7 @@ class AbstractLineage(ABC):
         # lineage is only partial. Count it as an EXTERNAL_QUERY parse error so the run
         # summary reflects the partial loss, then return whatever federation we resolved.
         self._report_external_query_failure(
-            message="Fail to parse native sql present in PowerBI M-Query; "
+            message="Fail to parse native sql present in M-Query; "
             "only federated EXTERNAL_QUERY upstreams were resolved.",
             context=context,
         )
@@ -759,7 +760,7 @@ class AbstractLineage(ABC):
 
         if extraction.parse_failed:
             self._report_external_query_failure(
-                message="Fail to parse PowerBI M-Query containing EXTERNAL_QUERY; "
+                message="Fail to parse M-Query containing EXTERNAL_QUERY; "
                 "federated lineage will be skipped.",
                 context=f"table-name={self.table.full_name}, sql={query}",
             )
@@ -816,7 +817,7 @@ class AbstractLineage(ABC):
             )
             if parsed_result is None or table_error is not None:
                 self._report_external_query_failure(
-                    message="Fail to parse federated EXTERNAL_QUERY SQL in PowerBI M-Query",
+                    message="Fail to parse federated EXTERNAL_QUERY SQL in M-Query",
                     context=(
                         f"table-name={self.table.full_name}, connection={reference.connection}, "
                         f"platform={connection_detail.platform}, error={table_error}, "
@@ -921,7 +922,7 @@ class AbstractLineage(ABC):
                 # dropping it silently. Pass the parser diagnostic through so the structured
                 # report keeps the exact tokenizer error.
                 self._report_external_query_failure(
-                    message="Fail to tokenize PowerBI M-Query while detecting "
+                    message="Fail to tokenize M-Query while detecting "
                     "EXTERNAL_QUERY federation; lineage for this query is skipped.",
                     context=f"table-name={self.table.full_name}, sql={query}",
                     exc=exc,
@@ -967,7 +968,7 @@ class AbstractLineage(ABC):
                 )
             self.reporter.info(
                 title=SQL_PARSING_FAILURE,
-                message="Fail to parse native sql present in PowerBI M-Query",
+                message="Fail to parse native sql present in M-Query",
                 context=f"table-name={self.table.full_name}, sql={query}",
             )
             return Lineage.empty()
@@ -982,7 +983,7 @@ class AbstractLineage(ABC):
                 )
             self.reporter.warning(
                 title=SQL_PARSING_FAILURE,
-                message="Fail to parse native sql present in PowerBI M-Query",
+                message="Fail to parse native sql present in M-Query",
                 context=context,
             )
             return Lineage.empty()
@@ -998,7 +999,7 @@ class AbstractLineage(ABC):
             self.reporter.warning(
                 title="No upstream tables found in native SQL",
                 message=(
-                    "The SQL in this PowerBI M-Query resolved to no upstream "
+                    "The SQL in this M-Query resolved to no upstream "
                     "tables, so lineage is skipped. The SQL may use syntax the "
                     "parser does not support."
                 ),
@@ -1474,7 +1475,7 @@ class OracleLineage(AbstractLineage):
                     'Oracle.Database(…, Query="…") references unqualified tables '
                     "but no default_schema is configured for this server. Add "
                     "'default_schema: <schema>' under server_to_platform_instance "
-                    "in your PowerBI recipe."
+                    "in your recipe."
                 ),
                 context=f"table={self.table.full_name}, server={server}",
             )
@@ -2432,7 +2433,7 @@ class OdbcLineage(AbstractLineage):
                         "Odbc.Query references unqualified tables but no schema is "
                         "configured for this DSN. Add 'dsn_to_database_schema: "
                         "{<dsn>: <database>.<schema>}' or 'default_schema' under "
-                        "server_to_platform_instance in your PowerBI recipe."
+                        "server_to_platform_instance in your recipe."
                     ),
                     context=f"table-name={self.table.full_name}, dsn={dsn}",
                 )
@@ -2858,7 +2859,7 @@ class OdbcLineage(AbstractLineage):
                     "the qualified table name, and no mapping supplied the rest. "
                     "Skipping lineage. Add the missing level(s) via "
                     "'dsn_to_database_schema: {<dsn>: <database>[.<schema>]}' "
-                    "in your PowerBI recipe."
+                    "in your recipe."
                 ),
                 context=context,
             )
@@ -2891,14 +2892,14 @@ class OdbcLineage(AbstractLineage):
                         "ODBC navigation exposed no schema level, and no mapping "
                         "supplied one; skipping lineage. Add "
                         "'dsn_to_database_schema: {<dsn>: <database>.<schema>}' "
-                        "to your PowerBI recipe."
+                        "to your recipe."
                     )
                 else:
                     message = (
                         "ODBC navigation exposed no schema level, and no mapping "
                         "supplied one; skipping lineage. Add "
                         "'dsn_to_database_schema: {<dsn>: <schema>}' "
-                        "to your PowerBI recipe."
+                        "to your recipe."
                     )
                 self.reporter.warning(
                     title="Cannot build two-tier ODBC table name",
@@ -2932,7 +2933,7 @@ class OdbcLineage(AbstractLineage):
                             "which does not match any Databricks catalog; skipping "
                             "lineage rather than emitting a URN that never joins. "
                             "Add 'dsn_to_database_schema: {<dsn>: <catalog>}' (for "
-                            "example hive_metastore) to your PowerBI recipe."
+                            "example hive_metastore) to your recipe."
                         ),
                         context=context,
                     )
@@ -3039,7 +3040,7 @@ class OdbcLineage(AbstractLineage):
                     message=(
                         "An ODBC navigation step has no Kind of Database, Schema, "
                         "Table or View, so its level is unknown; skipping lineage. "
-                        "Add the Kind to the navigation step in Power BI."
+                        "Add the Kind to the navigation step of the M-Query."
                     ),
                     context=f"table-name={self.table.full_name}, navigation-step={items}",
                 )

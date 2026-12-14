@@ -11,6 +11,13 @@ NodeIdMap = dict[int, dict]
 
 _BUNDLE_PATH = Path(__file__).parent / "mquery_bridge" / "bundle.js.gz"
 
+# The engine ships inside every connector extra that parses M-Query rather than
+# an extra of its own, so the hint names the connector's extra generically.
+_REINSTALL_HINT = (
+    "Re-installing acryl-datahub with the extra of the connector you are "
+    "running (for example acryl-datahub[powerbi]) may fix this."
+)
+
 
 class MQueryBridgeError(RuntimeError):
     """V8 context error or malformed response from the M-Query bridge."""
@@ -30,15 +37,15 @@ class MQueryBridge:
     def __init__(self) -> None:
         if not _BUNDLE_PATH.exists():
             raise ImportError(
-                f"M-Query bridge bundle not found at {_BUNDLE_PATH}. "
-                "Re-installing acryl-datahub[powerbi] may fix this."
+                f"M-Query bridge bundle not found at {_BUNDLE_PATH}. {_REINSTALL_HINT}"
             )
         try:
             from py_mini_racer import MiniRacer
         except ImportError as e:
             raise ImportError(
-                "PowerBI M-Query parsing requires 'mini-racer'. "
-                "Install it with: pip install 'acryl-datahub[powerbi]'"
+                "M-Query parsing requires 'mini-racer'. Install the extra of the "
+                "connector you are running, for example: "
+                "pip install 'acryl-datahub[powerbi]'"
             ) from e
 
         # Decompress bundle.js.gz in memory — fast (~50ms for 500KB) and happens once per process.
@@ -47,7 +54,7 @@ class MQueryBridge:
         except (gzip.BadGzipFile, OSError, EOFError) as e:
             raise ImportError(
                 f"M-Query bridge bundle at {_BUNDLE_PATH} appears to be corrupt: {e}. "
-                "Re-installing acryl-datahub[powerbi] may fix this."
+                f"{_REINSTALL_HINT}"
             ) from e
         self._ctx = MiniRacer()
         self._ctx.eval(bundle_js)

@@ -464,6 +464,10 @@ delta_lake = {
     "deltalake>=0.6.3, != 0.6.4, <1.0.0; platform_system != 'Darwin' or platform_machine != 'arm64'",
 }
 
+# Dependencies of the shared M-Query lineage engine (source/common/m_query),
+# kept apart so every connector that parses M-Query pulls the same set.
+m_query_common = {"sqlparse>=0.6.1,<1.0.0", "mini-racer==0.14.1"} | sqlglot_lib
+
 powerbi_report_server = {"requests<3.0.0", "requests_ntlm<2.0.0"}
 
 # The shared M-Query lineage engine (common/m_query), used by powerbi and

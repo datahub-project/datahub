@@ -354,6 +354,79 @@ class TestExtraSourcePaths:
         assert "powerbi" in connectors
         assert "powerbi_report_server" in connectors
 
+    def test_extra_source_path_inside_shared_dir_wins(self, repo_root):
+        src = (
+            repo_root
+            / "metadata-ingestion"
+            / "src"
+            / "datahub"
+            / "ingestion"
+            / "source"
+        )
+        # source/common/ is a shared dir that other connectors import; powerbi
+        # claims only its m_query/ subdirectory.
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "shared.py").write_text("class Shared: pass\n")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.shared import Shared\n"
+            "class KafkaSource(Shared): pass\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py"
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} == {"powerbi"}
+
+        # The rest of source/common/ still reaches its importers.
+        d = classify(
+            ["metadata-ingestion/src/datahub/ingestion/source/common/shared.py"],
+            repo_root,
+        )
+        assert "kafka" in {e["connector"] for e in d.test_matrix}
+
+    def test_importer_of_extra_source_path_is_triggered(self, repo_root):
+        src = (
+            repo_root
+            / "metadata-ingestion"
+            / "src"
+            / "datahub"
+            / "ingestion"
+            / "source"
+        )
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "parser.py").write_text("def parse(): pass\n")
+        # kafka stands in for a second connector built on the shared engine.
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.m_query.parser import parse\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py"
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} >= {"powerbi", "kafka"}
+
 
 class TestExtraTestPaths:
     """Connectors with extra_test_paths include all test dirs."""

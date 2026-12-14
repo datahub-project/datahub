@@ -1,0 +1,94 @@
+from dataclasses import dataclass, field
+from typing import List, Mapping, Optional, Sequence, Union
+
+from datahub.configuration.source_common import PlatformDetail
+from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.common.m_query import parser
+from datahub.ingestion.source.common.m_query.config import (
+    BigQueryExternalQueryPlatformDetail,
+    DataBricksPlatformDetail,
+    DataPlatformPair,
+    OraclePlatformDetail,
+)
+from datahub.ingestion.source.common.m_query.instance_resolver import (
+    ServerToPlatformInstanceResolver,
+)
+from datahub.ingestion.source.common.m_query.interfaces import (
+    AthenaTableOverride,
+    MQueryColumn,
+)
+from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
+
+# Deliberately imports nothing from datahub.ingestion.source.powerbi: these
+# stand-ins carry only what the engine's Protocols declare, so the test fails
+# if the engine starts reading an attribute only Power BI's types provide.
+
+
+@dataclass
+class _Config:
+    server_to_platform_instance: Mapping[
+        str, Union[OraclePlatformDetail, DataBricksPlatformDetail, PlatformDetail]
+    ]
+    native_query_parsing: bool = True
+    m_query_parse_timeout: int = 60
+    enable_advance_lineage_sql_construct: bool = False
+    convert_lineage_urns_to_lowercase: bool = True
+    dsn_to_platform_name: Mapping[str, str] = field(default_factory=dict)
+    dsn_to_database_schema: Mapping[str, str] = field(default_factory=dict)
+    bigquery_external_query_connection_to_platform: Mapping[
+        str, BigQueryExternalQueryPlatformDetail
+    ] = field(default_factory=dict)
+    athena_table_platform_override: Sequence[AthenaTableOverride] = ()
+
+    def is_upstream_platform_in_dataset_type_mapping(
+        self, platform_pair: DataPlatformPair
+    ) -> bool:
+        return True
+
+
+@dataclass
+class _Table:
+    name: str
+    full_name: str
+    expression: Optional[str]
+    columns: Optional[List[MQueryColumn]] = None
+
+
+def test_engine_resolves_lineage_from_non_powerbi_objects() -> None:
+    config = _Config(
+        server_to_platform_instance={
+            "my-account.snowflakecomputing.com": PlatformDetail(
+                platform_instance="my_instance", env="DEV"
+            )
+        }
+    )
+    table = _Table(
+        name="events",
+        full_name="my_model.events",
+        expression=(
+            "let\n"
+            '    Source = Snowflake.Databases("my-account.snowflakecomputing.com",'
+            '"MY_WAREHOUSE"),\n'
+            '    MY_DB_Database = Source{[Name="MY_DB",Kind="Database"]}[Data],\n'
+            '    MY_SCHEMA_Schema = MY_DB_Database{[Name="MY_SCHEMA",Kind="Schema"]}[Data],\n'
+            '    EVENTS_Table = MY_SCHEMA_Schema{[Name="EVENTS",Kind="Table"]}[Data]\n'
+            "in\n"
+            "    EVENTS_Table"
+        ),
+    )
+    reporter = MQueryLineageReport()
+
+    lineage = parser.get_upstream_tables(
+        table=table,
+        reporter=reporter,
+        platform_instance_resolver=ServerToPlatformInstanceResolver(config),
+        ctx=PipelineContext(run_id="m-query-engine-contract"),
+        config=config,
+    )
+
+    assert [upstream.urn for entry in lineage for upstream in entry.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "my_instance.my_db.my_schema.events,DEV)"
+    ]
+    assert reporter.m_query_parse_successes == 1
+    assert reporter.m_query_resolver_successes == 1

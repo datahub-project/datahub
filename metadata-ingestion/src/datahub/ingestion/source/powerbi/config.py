@@ -30,16 +30,19 @@ from datahub.ingestion.agent.verdicts import Verdict, VerdictContext, ancestors_
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
+from datahub.ingestion.source.common.m_query import config as m_query_config
+
+# The M-Query platform types now live in the shared engine; they are
+# re-exported here (``X as X``) because callers historically imported them from
+# this module.
 from datahub.ingestion.source.common.m_query.config import (
     AthenaPlatformOverride as AthenaPlatformOverride,
     BigQueryExternalQueryPlatformDetail as BigQueryExternalQueryPlatformDetail,
-    DataBricksPlatformDetail,
-    DataPlatformPair,
-    OraclePlatformDetail,
-    # Re-exported for backward compatibility; the M-Query platform types now
-    # live in the shared engine but historically were imported from here.
+    DataBricksPlatformDetail as DataBricksPlatformDetail,
+    DataPlatformPair as DataPlatformPair,
+    OraclePlatformDetail as OraclePlatformDetail,
     PowerBIPlatformDetail as PowerBIPlatformDetail,
-    SupportedDataPlatform,
+    SupportedDataPlatform as SupportedDataPlatform,
     reject_case_insensitive_duplicate_dsn_keys,
     reject_case_insensitive_duplicate_server_keys,
     validate_athena_platform_overrides,
@@ -175,10 +178,12 @@ class Constant:
     APP_SUB_TYPE = "App"
     STATE = "state"
     ACTIVE = ACTIVE_WORKSPACE_STATE
-    SQL_PARSING_FAILURE = "SQL Parsing Failure"
-    EXTERNAL_QUERY_NOT_MAPPED = "BigQuery EXTERNAL_QUERY connection not mapped"
-    M_QUERY_NAVIGATION_UNRESOLVED = "M-Query navigation not resolved to a table"
-    M_QUERY_NULL = '"null"'
+    # Aliases of the shared engine's constants: the engine emits these titles,
+    # so Power BI code that matches on them must not hold its own copy.
+    SQL_PARSING_FAILURE = m_query_config.SQL_PARSING_FAILURE
+    EXTERNAL_QUERY_NOT_MAPPED = m_query_config.EXTERNAL_QUERY_NOT_MAPPED
+    M_QUERY_NAVIGATION_UNRESOLVED = m_query_config.M_QUERY_NAVIGATION_UNRESOLVED
+    M_QUERY_NULL = m_query_config.M_QUERY_NULL
     REPORT_WEB_URL = "reportWebUrl"
     USERS = "users"
     TILES = "tiles"
