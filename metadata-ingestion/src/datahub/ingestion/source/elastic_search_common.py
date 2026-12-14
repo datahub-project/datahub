@@ -1,6 +1,6 @@
 import base64
 import time
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from botocore.credentials import (
     Credentials,
@@ -9,7 +9,7 @@ from botocore.credentials import (
 )
 from botocore.exceptions import BotoCoreError, ClientError
 from opensearchpy import OpenSearch, Urllib3AWSV4SignerAuth
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import field_validator, model_validator
 from pydantic.fields import Field
 
 from datahub.configuration.common import (
@@ -23,6 +23,7 @@ from datahub.ingestion.source.aws.aws_common import (
     ASSUMED_ROLE_REFRESH_BUFFER,
     AwsConnectionConfig,
 )
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.utilities.config_clean import remove_protocol
 
 # SigV4 service name for Amazon OpenSearch Service managed domains.
@@ -30,12 +31,10 @@ _AWS_SIGV4_SERVICE = "es"
 _ASSUMED_ROLE_RECHECK_INTERVAL_SECONDS = 60.0
 _MAX_REFRESH_BACKOFF_SECONDS = 240.0
 
-ApiKey = Union[Tuple[str, TransparentSecretStr], TransparentSecretStr]
 
-
-def _encode_api_key_pair(key_id: str, secret: SecretStr) -> str:
+def _encode_api_key_pair(key_id: str, secret: str) -> str:
     # Elasticsearch expects an (id, api_key) pair as base64("id:api_key").
-    return base64.b64encode(f"{key_id}:{secret.get_secret_value()}".encode()).decode()
+    return base64.b64encode(f"{key_id}:{secret}".encode()).decode()
 
 
 class ElasticsearchConnectionConfig(ConfigModel):
@@ -50,7 +49,7 @@ class ElasticsearchConnectionConfig(ConfigModel):
     password: Optional[TransparentSecretStr] = Field(
         default=None, description="The password credential."
     )
-    api_key: Optional[ApiKey] = Field(
+    api_key: Optional[TransparentSecretStr] = Field(
         default=None,
         description="API Key authentication. Accepts either a list with id and api_key (UTF-8 representation), or a base64 encoded string of id and api_key combined by ':'.",
     )
@@ -96,15 +95,19 @@ class ElasticsearchConnectionConfig(ConfigModel):
         description="AWS connection settings for IAM authentication against an Amazon OpenSearch Service domain. When set, every request is signed with AWS Signature Version 4 using the resolved credentials (explicit keys, profile, role assumption, or the default credential chain). aws_region, use_ssl: True and verify_certs: True are required. Cannot be combined with username/password or api_key, and aws_role cannot be combined with aws_profile or explicit keys. OpenSearch Serverless collections are not supported.",
     )
 
-    @field_validator("api_key", mode="after")
+    @field_validator("api_key", mode="before")
     @classmethod
-    def encode_api_key_pair(cls, api_key: Optional[ApiKey]) -> Optional[ApiKey]:
+    def encode_api_key_pair(cls, api_key: Any) -> Any:
         # Secret masking and redaction only see SecretStr fields, not a secret
-        # inside a tuple, so the [id, api_key] form is stored as the encoded
-        # token it is sent as.
-        if isinstance(api_key, tuple):
+        # inside a list, so the [id, api_key] form is stored as the encoded
+        # token it is sent as. The raw key is registered too, since that is
+        # what an error or log line quoting the recipe would contain.
+        if isinstance(api_key, (list, tuple)):
+            if len(api_key) != 2 or not all(isinstance(p, str) for p in api_key):
+                raise ValueError("api_key as a list must be [id, api_key]")
             key_id, secret = api_key
-            return TransparentSecretStr(_encode_api_key_pair(key_id, secret))
+            SecretRegistry.get_instance().register_secret("api_key", secret)
+            return _encode_api_key_pair(key_id, secret)
         return api_key
 
     @field_validator("host", mode="after")
@@ -170,6 +173,12 @@ class ElasticsearchConnectionConfig(ConfigModel):
         return self
 
     @property
+    def hosts(self) -> List[str]:
+        # host accepts a comma-separated list; opensearch-py takes a list, and
+        # reads one comma-joined string as a single host whose port fails to parse.
+        return [entry.strip() for entry in self.host.split(",") if entry.strip()]
+
+    @property
     def http_auth(self) -> Optional[Tuple[str, str]]:
         if self.username is None:
             return None
@@ -186,10 +195,9 @@ class ElasticsearchConnectionConfig(ConfigModel):
         # sent as an Authorization header instead.
         extra_client_args: Dict[str, Any] = dict(client_kwargs)
         if self.api_key is not None:
-            # encode_api_key_pair has already turned a pair into its token.
-            assert isinstance(self.api_key, SecretStr)
             extra_client_args["headers"] = {
-                "Authorization": f"ApiKey {self.api_key.get_secret_value()}"
+                **(extra_client_args.get("headers") or {}),
+                "Authorization": f"ApiKey {self.api_key.get_secret_value()}",
             }
         http_auth: Optional[Union[Tuple[str, str], Urllib3AWSV4SignerAuth]] = (
             self.http_auth
@@ -197,7 +205,7 @@ class ElasticsearchConnectionConfig(ConfigModel):
         if self.aws_config is not None:
             http_auth = _aws_sigv4_auth(self.aws_config, report)
         return OpenSearch(
-            self.host,
+            self.hosts,
             http_auth=http_auth,
             use_ssl=self.use_ssl,
             verify_certs=self.verify_certs,
