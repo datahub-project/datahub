@@ -19,6 +19,10 @@ the one you are on and the one you are moving to, not just the target.
 
 The `sql-queries` source is now the package `datahub.ingestion.source.sql_queries` ([PR #20345](https://github.com/datahub-project/datahub/pull/20345)). Recipes are unchanged. Python code that imports from the old module must use the new paths, for example `datahub.ingestion.source.sql_queries.source.SqlQueriesSource` and `datahub.ingestion.source.sql_queries.config.SqlQueriesSourceConfig`. The report failures `Local file read error` and `S3 read error` are now both titled `Query file open error`; update any alerting that matches the old titles. A run where more query entries fail to parse than succeed now reports a `Most entries failed to parse` failure, so the run fails instead of finishing with per-entry warnings; fix or remove the malformed entries.
 
+### sql-queries: per-row `default_db` and `default_schema` in query files are now read
+
+A `query_file` row that carries `default_db` or `default_schema` now uses them to resolve that row's unqualified table names ([PR #20353](https://github.com/datahub-project/datahub/pull/20353)). Before, these keys were ignored and every row used the recipe's values. If your query files already carry these keys, lineage for those rows may now point at different tables, and their queries get new Query URNs. A non-text value in either key now fails that row. Remove the keys from the file to keep the old behaviour.
+
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
