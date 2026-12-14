@@ -165,8 +165,8 @@ class Mapper:
         self.__reporter = reporter
         self.__dataplatform_instance_resolver = dataplatform_instance_resolver
         self.workspace_key: Optional[ContainerKey] = None
-        # Workspaces whose containers this run emits; filled by the source once
-        # the scan has settled which workspaces it will process.
+        # Workspaces whose containers this run emits; filled by the source
+        # before phase 2.
         self.ingested_workspace_ids: Set[str] = set()
         self._semantic_mapper = PowerBiSemanticModelMapper(
             config=config,
@@ -2551,6 +2551,10 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             ):
                 self.powerbi_client.report_if_no_definitions_fetched()
 
+            # Every workspace that reaches phase 2 gets its container emitted,
+            # even when its phase 2 fails (see below), so shared datasets can be
+            # filed under their home workspace without depending on the order
+            # the workspaces are processed in.
             self.mapper.ingested_workspace_ids.update(
                 set(workspace_ids) - excluded_workspace_ids
             )
@@ -2585,6 +2589,15 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                         context=f"workspace={workspace.name} id={workspace.id}",
                         exc=e,
                     )
+                    # Semantic models of datasets shared out of this workspace
+                    # may already point at its container.
+                    if (
+                        self.source_config.emit_semantic_model_entities
+                        and self.source_config.extract_workspaces_to_containers
+                    ):
+                        yield from self.mapper.generate_container_for_workspace(
+                            workspace
+                        )
                     continue
 
                 if self.source_config.modified_since:

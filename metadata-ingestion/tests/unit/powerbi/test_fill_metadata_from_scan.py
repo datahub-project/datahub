@@ -588,6 +588,33 @@ def test_get_workunits_internal_processes_all_when_no_workspaces_excluded():
     assert processed == ["WS-A", "WS-B"]
 
 
+def test_semantic_mode_emits_container_of_workspace_whose_phase_2_fails():
+    """Shared semantic models are filed under their home workspace whenever it
+    is ingested, regardless of processing order, so the home container must
+    exist even if that workspace's Phase 2 fetch fails."""
+    ws_ok = _make_workspace("WS-OK")
+    ws_failed = _make_workspace("WS-FAILED")
+    ws_excluded = _make_workspace("WS-EXCLUDED")
+    source = _make_source(
+        workspaces_to_return=[ws_ok, ws_failed, ws_excluded],
+        excluded_ids={"WS-EXCLUDED"},
+        emit_semantic_model_entities=True,
+    )
+
+    def _fail_one(workspace: Workspace) -> None:
+        if workspace.id == "WS-FAILED":
+            raise RuntimeError("phase 2 failed")
+
+    source.powerbi_client.fill_regular_metadata_detail = mock.MagicMock(  # type: ignore[method-assign]
+        side_effect=_fail_one
+    )
+
+    container_urns = {wu.get_urn() for wu in source.get_workunits_internal()}
+
+    assert source.mapper.ingested_workspace_ids == {"WS-OK", "WS-FAILED"}
+    assert container_urns == {source.mapper.make_container_urn_for_workspace(ws_failed)}
+
+
 def test_get_workunits_internal_modified_since_branch_runs_per_workspace():
     """When modified_since is configured, each workspace must register a fresh
     job_id with the stale entity removal handler before yielding workunits.

@@ -175,8 +175,9 @@ class PowerBiSemanticModelMapper:
     ) -> Tuple[str, str]:
         """(name, container URN) of the workspace to file the model under.
 
-        The dataset's own workspace when this run emits its container; otherwise
-        (filtered out, excluded by the scan) the workspace being processed, so
+        The dataset's own workspace when this run emits its container (the
+        source emits it even if that workspace's phase 2 fails); otherwise
+        (filtered out or excluded by the scan) the workspace being processed, so
         the container and browse path never point at a container that does not
         exist.
         """
