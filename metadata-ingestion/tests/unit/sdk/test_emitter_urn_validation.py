@@ -6,15 +6,26 @@ subsequent typed-URN read of that entity then fails forever. See
 https://github.com/datahub-project/datahub/issues/19086.
 """
 
+import json
 from unittest.mock import patch
 
 import pytest
 
 from datahub.emitter.kafka_emitter import DatahubKafkaEmitter, KafkaEmitterConfig
-from datahub.emitter.mcp import MetadataChangeProposalWrapper, validate_emitted_urn
+from datahub.emitter.mcp import (
+    MetadataChangeProposalWrapper,
+    validate_emitted_mcp,
+    validate_emitted_urn,
+)
 from datahub.emitter.rest_emitter import DatahubRestEmitter
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import MetadataChangeEvent
-from datahub.metadata.schema_classes import DatasetSnapshotClass, StatusClass
+from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
+    DatasetSnapshotClass,
+    GenericAspectClass,
+    MetadataChangeProposalClass,
+    StatusClass,
+)
 from datahub.utilities.urns.error import InvalidUrnError
 
 # Shape taken from a real incident: parentheses are URN structural characters
@@ -113,3 +124,43 @@ class TestGuardAcceptsWhatReadersAccept:
         rejected.
         """
         assert _mcp(UNPARSEABLE_URN).entityUrn == UNPARSEABLE_URN
+
+
+class TestSoftDeleteOfAStoredBadUrnIsAllowed:
+    """`datahub delete` and stateful ingestion's stale-entity removal write
+    Status(removed=True). Rejecting it would leave an already-stored bad urn
+    with no way out but a hard delete.
+    """
+
+    def test_mcpw_soft_delete_is_accepted(self):
+        validate_emitted_mcp(
+            MetadataChangeProposalWrapper(
+                entityUrn=UNPARSEABLE_URN, aspect=StatusClass(removed=True)
+            )
+        )
+
+    def test_raw_mcp_soft_delete_is_accepted(self):
+        validate_emitted_mcp(
+            MetadataChangeProposalClass(
+                entityType="dashboard",
+                entityUrn=UNPARSEABLE_URN,
+                changeType=ChangeTypeClass.UPSERT,
+                aspectName="status",
+                aspect=GenericAspectClass(
+                    value=json.dumps({"removed": True}).encode(),
+                    contentType="application/json",
+                ),
+            )
+        )
+
+    def test_undelete_is_still_rejected(self):
+        with pytest.raises(InvalidUrnError):
+            validate_emitted_mcp(_mcp(UNPARSEABLE_URN))
+
+    def test_kafka_emitter_accepts_soft_delete(self, kafka_emitter):
+        kafka_emitter.emit_mcp_async(
+            MetadataChangeProposalWrapper(
+                entityUrn=UNPARSEABLE_URN, aspect=StatusClass(removed=True)
+            ),
+            lambda e, m: None,
+        )

@@ -24,6 +24,7 @@ from datahub.metadata.schema_classes import (
     MetadataChangeEventClass,
     MetadataChangeLogClass,
     MetadataChangeProposalClass,
+    StatusClass,
     SystemMetadataClass,
     _Aspect,
 )
@@ -56,6 +57,34 @@ def validate_emitted_urn(urn: Optional[str]) -> None:
         # The generated urn classes name the offending field but not its value,
         # which is undiagnosable when emitting in bulk.
         raise InvalidUrnError(f"Cannot emit {urn}: {e}") from e
+
+
+def _is_soft_delete(
+    mcp: Union[MetadataChangeProposalClass, "MetadataChangeProposalWrapper"],
+) -> bool:
+    if mcp.aspectName != "status":
+        return False
+    if isinstance(mcp.aspect, StatusClass):
+        return mcp.aspect.removed
+    if isinstance(mcp.aspect, GenericAspectClass):
+        try:
+            return json.loads(mcp.aspect.value).get("removed") is True
+        except (ValueError, AttributeError):
+            return False
+    return False
+
+
+def validate_emitted_mcp(
+    mcp: Union[MetadataChangeProposalClass, "MetadataChangeProposalWrapper"],
+) -> None:
+    """validate_emitted_urn, except that a soft delete is always let through.
+
+    `datahub delete` and stateful ingestion's stale-entity removal write
+    Status(removed=True). Rejecting it would leave an urn stored before this
+    guard existed with no way out but a hard delete.
+    """
+    if not _is_soft_delete(mcp):
+        validate_emitted_urn(mcp.entityUrn)
 
 
 def _make_generic_aspect(codegen_obj: DictWrapper) -> GenericAspectClass:

@@ -596,3 +596,49 @@ def test_write_record_async_fails_only_the_invalid_record():
 
     sink.executor.submit.assert_called_once()
     write_callback.on_failure.assert_called_once()
+
+
+def test_sync_mode_reports_rejected_record_as_failure():
+    """SYNC must count a rejected record in the sink report like the async
+    modes do; the default LoggingCallback only logs, so the run would pass."""
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.SYNC
+    )
+    sink.report = MagicMock()
+    sink._emitter_thread_local = threading.local()
+    sink._emitter_thread_local.emitter = DatahubRestEmitter(MOCK_GMS_ENDPOINT)
+    sink._gms_emit_mode = EmitMode.SYNC_PRIMARY
+
+    bad = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(looker,my_dashboard (copy))",
+        aspect=models.StatusClass(removed=False),
+    )
+    write_callback = MagicMock()
+    sink.write_record_async(RecordEnvelope(bad, metadata={}), write_callback)
+
+    write_callback.on_failure.assert_called_once()
+    sink.report.report_failure.assert_called_once()
+
+
+def test_async_batch_lets_soft_delete_of_bad_urn_through():
+    """Stale-entity removal soft-deletes urns stored by earlier runs."""
+    from datahub.utilities.partition_executor import BatchPartitionExecutor
+
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.ASYNC_BATCH
+    )
+    sink.report = MagicMock()
+    sink.executor = MagicMock(spec=BatchPartitionExecutor)
+    sink._gms_emit_mode = EmitMode.ASYNC
+
+    soft_delete = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(looker,my_dashboard (copy))",
+        aspect=models.StatusClass(removed=True),
+    )
+    write_callback = MagicMock()
+    sink.write_record_async(RecordEnvelope(soft_delete, metadata={}), write_callback)
+
+    sink.executor.submit.assert_called_once()
+    write_callback.on_failure.assert_not_called()

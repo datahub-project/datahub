@@ -26,7 +26,7 @@ from datahub.emitter.generic_emitter import (
 from datahub.emitter.mcp import (
     MetadataChangeProposalWrapper,
     mcps_from_mce,
-    validate_emitted_urn,
+    validate_emitted_mcp,
 )
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
@@ -334,7 +334,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
         mcp: Union[MetadataChangeProposal, MetadataChangeProposalWrapper],
         callback: KafkaOnDelivery,
     ) -> None:
-        validate_emitted_urn(mcp.entityUrn)
+        validate_emitted_mcp(mcp)
         # Call poll to trigger any callbacks on success / failure of previous writes
         producer: SerializingProducer = self.producers[MCP_KEY]
         producer.poll(0)

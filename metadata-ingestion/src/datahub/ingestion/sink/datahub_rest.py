@@ -29,6 +29,7 @@ from datahub.configuration.env_vars import (
 from datahub.emitter.mcp import (
     MetadataChangeProposalWrapper,
     mcps_from_mce,
+    validate_emitted_mcp,
     validate_emitted_urn,
 )
 from datahub.emitter.rest_emitter import (
@@ -503,7 +504,10 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 # siblings. The other modes emit one record per call, where the emitter's
                 # own guard already fails exactly the record that caused it.
                 try:
-                    validate_emitted_urn(_get_urn(record_envelope))
+                    if isinstance(record, MetadataChangeEvent):
+                        validate_emitted_urn(record.proposedSnapshot.urn)
+                    else:
+                        validate_emitted_mcp(record)
                 except InvalidUrnError as e:
                     self.report.report_failure({"error": str(e)})
                     write_callback.on_failure(record_envelope, e, {})
@@ -526,6 +530,15 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                     self._emit_wrapper(record, emit_mode=self._gms_emit_mode)
                     write_callback.on_success(record_envelope, success_metadata={})
                 except Exception as e:
+                    # Same reporting as _write_done_callback: the default
+                    # LoggingCallback only logs, so without this the run passes.
+                    if (
+                        isinstance(e, OperationalError)
+                        and self.treat_errors_as_warnings
+                    ):
+                        self.report.report_warning({"warning": str(e)})
+                    else:
+                        self.report.report_failure({"error": str(e)})
                     write_callback.on_failure(record_envelope, e, failure_metadata={})
 
     def emit_async(
