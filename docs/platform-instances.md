@@ -159,7 +159,7 @@ claim is written through the recipe's DataHub connection (the `datahub-rest` sin
 A recipe must also set `pipeline_name`: a claim records the pipelines that present it, which is
 what lets it follow a recipe and be retired later. Ingestion sources created in the UI have one. A
 `--dry-run` or `--preview` run claims nothing. The run report lists the claims written, unchanged,
-rejected and retired, and a claim that could not be written is a run warning.
+conflicting and retired, and a claim that could not be written is a run warning.
 
 The server id is a fingerprint: an identity that survives a change of address. Reading it needs
 a grant on some platforms; without it the claim is still made, and the run report says why it has
@@ -198,11 +198,15 @@ the producing and consuming pipelines with the same CLI version to clear it.
   server's tables across several recipes for horizontal scaling works this way.
 - **Two recipes, same server, same instance, different env.** The claim drops its env, so each
   consumer keeps the env of its own recipe, and the runs report `Platform instance claim env differs`.
-- **Two recipes, same server, different instances.** The first claim stays. The second run reports
-  `Platform instance claim rejected`, and consumers keep resolving to the first.
+- **Two recipes, same server, different instances.** A server should have one platform instance,
+  so neither recipe wins: the claim lists the second recipe as a conflict and stops resolving, and
+  consumers build URNs exactly as they would without the registry. Ingestion is not affected. Every
+  run of either recipe reports `Platform instance differs between recipes`. The claim resolves
+  again once the recipes agree, or once one of them stops ingesting the server. A manual claim
+  resolves regardless.
 - **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
-  claim, the claim follows it on its next run. When other recipes share the claim, its run is
-  rejected and it leaves the claim; once every recipe on the claim has changed, the last one moves
+  claim, the claim follows it on its next run. When other recipes share the claim, it is listed as
+  a conflict until they agree again; once every recipe on the claim has changed, the last one moves
   it and the others join on their next run.
 - **A recipe stops ingesting a server**, or turns claiming off. Its claim is released. When no
   recipe presents it any more, the claim is retired. A retired claim still resolves, so consumers that still see the old
@@ -211,7 +215,10 @@ the producing and consuming pipelines with the same CLI version to clear it.
   GMS to change that, or `0` to keep them.
 - **A recipe drops its `platform_instance`.** When it is the only recipe on the claim, the claim is
   retired without an instance, so consumers stop resolving the old one and another recipe may claim
-  the server. When other recipes share the claim, the recipe leaves it.
+  the server. When other recipes make the claim, no instance counts as a different instance: the
+  recipe is listed as a conflict and the claim stops resolving. A recipe without an instance on a
+  server nobody has claimed creates nothing, so the conflict shows up only once a recipe with an
+  instance has claimed the server and the recipe without one runs again.
 - **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
   again. Hard-delete it to let the next run claim the address anew.
 
@@ -250,7 +257,7 @@ with get_default_graph() as graph:
 
 - **One instance per server address.** Every database on a server resolves to the same instance.
   Two recipes that give different instances to databases of the same server conflict, and the
-  second is rejected.
+  server does not resolve automatically.
 - **Different addresses do not match on their own.** A consumer that reaches a server through a
   DNS alias, a load balancer, a private endpoint or another port finds no claim. Map the instance
   in the consumer's recipe.

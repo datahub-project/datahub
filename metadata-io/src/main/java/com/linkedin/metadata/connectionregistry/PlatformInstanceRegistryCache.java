@@ -7,7 +7,9 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionConflict;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.entity.EntityService;
@@ -21,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -241,6 +244,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       // urn:li:dataPlatformInstance:(urn:li:dataPlatform:<platform>,<instance id>)
       instance = info.getInstance().getEntityKey().get(1);
     }
+    List<DataPlatformConnectionConflict> conflicts =
+        info.hasConflicts() ? info.getConflicts() : List.of();
     return Claim.builder()
         .urn(connectionUrn)
         .platform(info.getPlatform().getId())
@@ -248,8 +253,28 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
         .env(FabricTypeNames.get(info, "env"))
         .state(info.getState().name())
         .claimedBy(info.hasClaimedBy() ? List.copyOf(info.getClaimedBy()) : List.of())
+        .conflictingPipelines(
+            conflicts.stream().map(DataPlatformConnectionConflict::getPipeline).toList())
+        .conflicted(isConflicted(info, conflicts))
         .normalizerVersion(info.getNormalizerVersion())
         .build();
+  }
+
+  /**
+   * Whether pipelines reach this connection with another platform instance (or none), so it must
+   * not resolve: either instance would be wrong for the other recipe's tables. A manual claim
+   * resolves regardless, as it is how an operator pins such a server. Mirrored by is_conflicted in
+   * the Python claims module.
+   */
+  private static boolean isConflicted(
+      @Nonnull DataPlatformConnectionInfo info,
+      @Nonnull List<DataPlatformConnectionConflict> conflicts) {
+    if (info.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL) {
+      return false;
+    }
+    Urn instance = info.hasInstance() ? info.getInstance() : null;
+    return conflicts.stream()
+        .anyMatch(c -> !Objects.equals(c.hasInstance() ? c.getInstance() : null, instance));
   }
 
   @Override
@@ -260,7 +285,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   }
 
   @Value
-  @Builder
+  @Builder(toBuilder = true)
   public static class Claim {
     Urn urn;
     String platform;
@@ -279,12 +304,26 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** Pipelines that presented this connection on their last run. */
     List<String> claimedBy;
 
+    /** Pipelines that reach this connection with another platform instance, or with none. */
+    @Builder.Default List<String> conflictingPipelines = List.of();
+
+    /**
+     * True while pipelines disagree on the instance of a connector claim. Such a claim is left out
+     * of the snapshot, so consumers build URNs as they would without one.
+     */
+    boolean conflicted;
+
     /** The key rules version the claim was built with, or null when it was written by hand. */
     @Nullable Integer normalizerVersion;
 
     /** The connection entity id: sha256 of platform | namespace. */
     public String getKey() {
       return urn.getId();
+    }
+
+    /** Whether the pipeline is listed on this claim, as a claimant or as a conflict. */
+    public boolean isListing(@Nonnull String pipeline) {
+      return claimedBy.contains(pipeline) || conflictingPipelines.contains(pipeline);
     }
   }
 }
