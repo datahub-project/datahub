@@ -100,6 +100,9 @@ class SchemaResolverProvider:
                 extraFilters=extra_filters,
                 batch_size=self._batch_size,
             ):
+                if schema_info is None:
+                    # Only yielded with include_schemaless, which this load does not ask for.
+                    continue
                 try:
                     resolver.add_graphql_schema_metadata(urn, schema_info)
                     count += 1

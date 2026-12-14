@@ -6,6 +6,7 @@ import math
 import operator
 import random
 import textwrap
+import threading
 import time
 from datetime import datetime
 from json.decoder import JSONDecodeError
@@ -60,7 +61,7 @@ from datahub.ingestion.graph.filters import (
     RawSearchFilter,
     RawSearchFilterRule,
     RemovedStatusFilter,
-    SearchFilterRule,
+    dataset_key_filters,
     generate_filter,
 )
 from datahub.ingestion.graph.links import make_url_for_urn
@@ -109,6 +110,7 @@ from datahub.specific.aspect_helpers.structured_properties import (
 )
 from datahub.telemetry.telemetry import telemetry_instance
 from datahub.utilities.server_state_disk_cache import ServerStateDiskCache
+from datahub.utilities.urn_aliases.resolver import dataset_aliases_backfilled
 from datahub.utilities.urns.structured_properties_urn import (
     make_structured_property_urn,
 )
@@ -270,6 +272,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         self._entity_aspect_specs: Optional[
             Tuple[Optional[str], "EntityAspectSpecs"]
         ] = None
+        # The dataset aliases backfill marker, read once it is read successfully.
+        self._dataset_aliases_ready_lock = threading.Lock()
+        self._dataset_aliases_ready: Optional[bool] = None
 
     def _graphql_input_type_has_field(self, input_type: str, field_name: str) -> bool:
         if input_type not in self._graphql_input_fields_cache:
@@ -1108,10 +1113,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         status: RemovedStatusFilter = RemovedStatusFilter.NOT_SOFT_DELETED,
         batch_size: int = 100,
         extraFilters: Optional[List[RawSearchFilterRule]] = None,
-    ) -> Iterable[Tuple[str, "GraphQLSchemaMetadata"]]:
+        extra_or_filters: Optional[RawSearchFilter] = None,
+        include_schemaless: bool = False,
+    ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
         """Fetch schema info for datasets that match all of the given filters.
 
         :return: An iterable of (urn, schema info) tuple that match the filters.
+            With `include_schemaless`, datasets without a schema yield (urn, None).
         """
         types = self._get_types(["dataset"])
 
@@ -1119,7 +1127,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         query = query or "*"
 
         orFilters = generate_filter(
-            platform, platform_instance, env, container, status, extraFilters
+            platform,
+            platform_instance,
+            env,
+            container,
+            status,
+            extraFilters,
+            extra_or_filters=extra_or_filters,
         )
 
         graphql_query = textwrap.dedent(
@@ -1171,6 +1185,8 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         for entity in self._scroll_across_entities(graphql_query, variables):
             if entity.get("schemaMetadata"):
                 yield entity["urn"], entity["schemaMetadata"]
+            elif include_schemaless:
+                yield entity["urn"], None
 
     def get_urns_by_filter(
         self,
@@ -1331,16 +1347,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         Matched on `urn` as well as `aliases.lowercasedUrn`: GMS skips the alias for a
         dataset already equal to its lowercased form, so that one is findable only by urn.
         """
-        or_filters: RawSearchFilter = [
-            {
-                "and": [
-                    SearchFilterRule(
-                        field=field, condition="EQUAL", values=[lowercased_urn]
-                    ).to_raw()
-                ]
-            }
-            for field in ("lowercasedUrn", "urn")
-        ]
+        or_filters = dataset_key_filters(lowercased_urn)
         # Deduped: matching under both fields would otherwise read as a casing collision.
         return list(
             dict.fromkeys(
@@ -1886,6 +1893,17 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             if batch_size is not None:
                 payload_obj["batchSize"] = batch_size
             self._restore_index_call(payload_obj)
+
+    def dataset_aliases_ready(self) -> bool:
+        """Whether the dataset aliases backfill has succeeded on this server.
+
+        Read once per graph. A failed read is not kept: the caller fails, and a
+        long-lived graph reads again on its next call.
+        """
+        with self._dataset_aliases_ready_lock:
+            if self._dataset_aliases_ready is None:
+                self._dataset_aliases_ready = dataset_aliases_backfilled(self)
+            return self._dataset_aliases_ready
 
     @functools.lru_cache
     def _make_schema_resolver(

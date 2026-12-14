@@ -507,6 +507,17 @@ def get_sql_agg_query_log() -> str:
     return os.getenv("DATAHUB_SQL_AGG_QUERY_LOG", "DISABLED")
 
 
+def get_schema_resolver_v2_mode() -> str:
+    """SchemaResolver v2: "off" (default), "on" ("true"/"1"), or "shadow"
+    (v2 runs alongside v1, which still answers)."""
+    value = os.getenv("DATAHUB_SCHEMA_RESOLVER_V2", "").lower()
+    if value == "shadow":
+        return "shadow"
+    if value in ("true", "1"):
+        return "on"
+    return "off"
+
+
 def get_sql_agg_skip_joins() -> bool:
     """Skip join processing in SQL aggregator (default: False)."""
     return os.getenv("DATAHUB_SQL_AGG_SKIP_JOINS", "").lower() == "true"
