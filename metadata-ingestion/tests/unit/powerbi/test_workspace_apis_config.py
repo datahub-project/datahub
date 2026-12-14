@@ -89,6 +89,11 @@ def test_workspace_apis_rejects_admin_only_features(
             id="field_usage_needs_reports",
         ),
         pytest.param(
+            {"metadata_api_mode": "workspace_apis", "extract_report_filters": True},
+            "extract_report_field_usage",
+            id="report_filters_need_field_usage",
+        ),
+        pytest.param(
             {
                 "metadata_api_mode": "workspace_apis",
                 "extract_model_relationships": True,
