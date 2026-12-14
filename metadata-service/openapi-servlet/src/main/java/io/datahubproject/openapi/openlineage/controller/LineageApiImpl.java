@@ -119,7 +119,9 @@ public class LineageApiImpl implements LineageApi {
   /**
    * The batch counterpart of {@link #postRunEventRaw(String)}. Each event is checked and converted
    * on its own, so one unusable event does not reject the rest of the array — the point of a batch
-   * for a streaming producer — while the resulting proposals are still ingested as a single write.
+   * for a streaming producer — while the resulting proposals are still submitted as one batch. The
+   * batch is queued asynchronously and queuing is not atomic, so the per-event guarantee holds only
+   * up to validation: an event is queued whole or left out.
    *
    * <p>Authorization is not per event: it is a property of the actor, so a batch touching anything
    * the caller may not write is refused whole, exactly as a single event would be. A caller who
@@ -201,7 +203,7 @@ public class LineageApiImpl implements LineageApi {
   }
 
   /**
-   * Builds the batch so that each event is written whole or not at all. A proposal the builder or a
+   * Builds the batch so that each event is queued whole or left out. A proposal the builder or a
    * validator rejects fails only its own event rather than the request, and the rest of that
    * event's proposals are left out too: acknowledging an event with part of its metadata silently
    * missing would tell the producer it is stored. Events that lose a proposal are removed from
