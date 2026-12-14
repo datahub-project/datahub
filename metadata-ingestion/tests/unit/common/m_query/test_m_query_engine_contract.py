@@ -9,6 +9,7 @@ from datahub.ingestion.source.common.m_query.config import (
     DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
+    SupportedDataPlatform,
 )
 from datahub.ingestion.source.common.m_query.instance_resolver import (
     ServerToPlatformInstanceResolver,
@@ -92,3 +93,55 @@ def test_engine_resolves_lineage_from_non_powerbi_objects() -> None:
     ]
     assert reporter.m_query_parse_successes == 1
     assert reporter.m_query_resolver_successes == 1
+
+
+def test_native_sql_entry_point_cleans_tsql_and_prefixes_metastore() -> None:
+    config = _Config(
+        server_to_platform_instance={
+            "my-sql-server": PlatformDetail(env="DEV"),
+            "my-workspace.azuredatabricks.net": DataBricksPlatformDetail(
+                metastore="my_metastore"
+            ),
+        }
+    )
+    table = _Table(name="events", full_name="my_model.events", expression=None)
+    reporter = MQueryLineageReport()
+    resolver = ServerToPlatformInstanceResolver(config)
+    ctx = PipelineContext(run_id="m-query-engine-contract")
+
+    # SET ... ON and GO are not valid inside one statement for the SQL parser;
+    # the engine strips them, as it does for Value.NativeQuery.
+    mssql = parser.get_native_sql_lineage(
+        table=table,
+        reporter=reporter,
+        platform_instance_resolver=resolver,
+        ctx=ctx,
+        config=config,
+        query="SET NOCOUNT ON\nGO\nSELECT col_a FROM my_schema.events",
+        platform_pair=SupportedDataPlatform.MS_SQL.value,
+        server="my-sql-server",
+        database="my_db",
+        schema="dbo",
+    )
+    assert [u.urn for u in mssql.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,my_db.my_schema.events,DEV)"
+    ]
+
+    # The metastore goes ahead of three-part names only.
+    databricks = parser.get_native_sql_lineage(
+        table=table,
+        reporter=reporter,
+        platform_instance_resolver=resolver,
+        ctx=ctx,
+        config=config,
+        query="SELECT * FROM my_catalog.my_schema.events JOIN my_schema.other",
+        platform_pair=SupportedDataPlatform.DATABRICKS_SQL.value,
+        server="my-workspace.azuredatabricks.net",
+        database=None,
+        schema=None,
+    )
+    assert sorted(u.urn for u in databricks.upstreams) == [
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,"
+        "my_metastore.my_catalog.my_schema.events,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,my_schema.other,PROD)",
+    ]

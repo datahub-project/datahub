@@ -427,6 +427,41 @@ class TestExtraSourcePaths:
         assert d.run_all_integration is False
         assert {e["connector"] for e in d.test_matrix} >= {"powerbi", "kafka"}
 
+    def test_extra_source_path_change_survives_entry_point_narrowing(self, repo_root):
+        mi = repo_root / "metadata-ingestion"
+        src = mi / "src" / "datahub" / "ingestion" / "source"
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "parser.py").write_text("def parse(): pass\n")
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.m_query.parser import parse\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+        # An entry point makes source/powerbi/ narrowable, so a change to
+        # powerbi.py alone would narrow it to the powerbi tests.
+        (mi / "setup.py").write_text(
+            "entry_points = {\n"
+            '    "datahub.ingestion.source.plugins": [\n'
+            '        "powerbi = datahub.ingestion.source.powerbi.powerbi:PowerBISource",\n'
+            "    ]\n"
+            "}\n"
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/powerbi/powerbi.py",
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py",
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} >= {"powerbi", "kafka"}
+
 
 class TestExtraTestPaths:
     """Connectors with extra_test_paths include all test dirs."""

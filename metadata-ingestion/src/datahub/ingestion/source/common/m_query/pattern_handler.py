@@ -3154,6 +3154,42 @@ class OdbcLineage(AbstractLineage):
         return SupportedDataPlatform.ODBC.value
 
 
+def native_sql_lineage(
+    ctx: PipelineContext,
+    table: MQueryTable,
+    config: MQueryLineageConfig,
+    reporter: MQueryLineageReport,
+    platform_instance_resolver: AbstractDataPlatformInstanceResolver,
+    query: str,
+    platform_pair: DataPlatformPair,
+    server: str,
+    database: Optional[str],
+    schema: Optional[str],
+) -> Lineage:
+    # Runs SQL found outside an M expression through the same path as
+    # Value.NativeQuery and Odbc.Query, so the T-SQL cleanup, EXTERNAL_QUERY
+    # handling and Databricks metastore prefixing stay in one place. The ODBC
+    # handler is used because its platform is chosen at runtime, as here.
+    handler = OdbcLineage(
+        ctx=ctx,
+        table=table,
+        config=config,
+        reporter=reporter,
+        platform_instance_resolver=platform_instance_resolver,
+    )
+    platform_detail = handler._resolve_platform_detail(server, platform_pair)
+    lineage = handler.parse_custom_sql(
+        query=query,
+        server=server,
+        database=database,
+        schema=schema,
+        platform_pair=platform_pair,
+        platform_detail=platform_detail,
+        report_empty_result=True,
+    )
+    return handler._prefix_databricks_metastore(lineage, platform_pair, platform_detail)
+
+
 class SupportedPattern(Enum):
     DATABRICKS_QUERY = (
         DatabricksLineage,

@@ -13,6 +13,7 @@ from datahub.ingestion.source.common.m_query._bridge import (
     _clear_bridge,
     get_bridge,
 )
+from datahub.ingestion.source.common.m_query.config import DataPlatformPair
 from datahub.ingestion.source.common.m_query.data_classes import (
     TRACE_POWERBI_MQUERY_PARSER,
     Lineage,
@@ -215,3 +216,35 @@ def get_upstream_tables(
             exc=e,
         )
         return []
+
+
+def get_native_sql_lineage(
+    table: MQueryTable,
+    reporter: MQueryLineageReport,
+    platform_instance_resolver: AbstractDataPlatformInstanceResolver,
+    ctx: PipelineContext,
+    config: MQueryLineageConfig,
+    query: str,
+    platform_pair: DataPlatformPair,
+    server: str,
+    database: Optional[str],
+    schema: Optional[str],
+) -> Lineage:
+    """Return upstream lineage for native SQL a source holds outside an M
+    expression, such as an Analysis Services query partition, using the same SQL
+    handling as Value.NativeQuery and Odbc.Query in M.
+
+    Parse failures are reported on *reporter* and give an empty Lineage.
+    """
+    return pattern_handler.native_sql_lineage(
+        ctx=ctx,
+        table=table,
+        config=config,
+        reporter=reporter,
+        platform_instance_resolver=platform_instance_resolver,
+        query=query,
+        platform_pair=platform_pair,
+        server=server,
+        database=database,
+        schema=schema,
+    )
