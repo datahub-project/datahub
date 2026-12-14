@@ -127,6 +127,8 @@ def _emit(
         mapper.emit(
             semantic_model_nodes=nodes,
             metric_definitions=metrics or [],
+            filtered_semantic_model_nodes=[],
+            filtered_metric_names={},
         )
     )
 
@@ -1787,8 +1789,6 @@ def test_patch_keeps_server_owners_tags_and_terms_on_metrics(
         source._create_semantic_model_workunits(
             project,
             [node],
-            project.metrics,
-            filtered_metric_names=set(),
             filtered_semantic_model_nodes=[],
         )
     )
@@ -2332,6 +2332,9 @@ def _run_sample_project(
         node_name_pattern=node_name_pattern,
         **overrides,
     )
+    # nodes_filtered samples past its cap; keep it whole so tests can assert
+    # on every filtered id.
+    source.report.nodes_filtered.max_elements = 1000
     workunits = [
         wu for wu in source.get_workunits() if isinstance(wu, MetadataWorkUnit)
     ]
@@ -2368,77 +2371,100 @@ def test_node_name_pattern_denies_a_top_level_metric() -> None:
         workunits
     )
     assert _sample_metric_urn("payment_count") in _emitted_metric_urns(workunits)
-    assert report.num_metrics_filtered == 1
-    assert list(report.metrics_filtered) == ["metric.sample_dbt.large_payment_amount"]
+    assert "metric.sample_dbt.large_payment_amount" in report.nodes_filtered
     # Never built, so neither read from the manifest nor emitted nor dropped.
     assert report.num_metrics_from_manifest == 4
     assert report.num_metrics_dropped == 0
     assert _reconciles(report)
 
 
-def test_node_name_pattern_denies_a_metric_that_echoes_a_create_metric_measure() -> (
+def test_a_pattern_allowing_only_models_filters_every_metric() -> None:
+    workunits, report = _run_sample_project({"allow": [r"model\..*"]})
+
+    assert _emitted_metric_urns(workunits) == set()
+    assert {
+        f"metric.sample_dbt.{name}"
+        for name in (
+            "average_payment",
+            "discounted_payments",
+            "large_payment_amount",
+            "payment_amount",
+            "payment_count",
+        )
+    } <= set(report.nodes_filtered)
+
+
+def test_a_filtered_metric_is_not_emitted_but_metrics_built_on_it_keep_their_edge() -> (
     None
 ):
     """dbt writes a top-level `metrics:` entry for every `create_metric` measure.
 
-    Denying that entry must not let the measure re-emit the same urn.
+    Denying that entry must not let the measure re-emit the same urn, and a
+    metric derived from it keeps its edge, as any dbt node keeps its lineage
+    to a filtered upstream.
     """
     workunits, report = _run_sample_project(
         {"deny": [r"metric\.sample_dbt\.payment_amount"]}
     )
 
     assert _sample_metric_urn("payment_amount") not in _emitted_metric_urns(workunits)
-    assert report.num_metrics_filtered == 1
     assert report.num_metrics_from_measures == 0
-    assert _reconciles(report)
-
-
-def test_a_metric_built_on_a_filtered_metric_keeps_no_edge_and_no_warning() -> None:
-    workunits, report = _run_sample_project(
-        {"deny": [r"metric\.sample_dbt\.payment_amount"]}
-    )
-
     rels = dict(_aspects(workunits, MetricRelationshipsClass))
-    assert (
-        _destinations(rels[_sample_metric_urn("discounted_payments")].derivedFrom) == []
-    )
+    assert _destinations(
+        rels[_sample_metric_urn("discounted_payments")].derivedFrom
+    ) == [_sample_metric_urn("payment_amount")]
     assert not [
         w
         for w in report.warnings
         if w.title == "dbt metric references an unknown metric"
     ]
-
-
-def test_metrics_on_a_filtered_semantic_model_keep_their_lineage_to_it() -> None:
-    """As any dbt node keeps its lineage to a filtered upstream."""
-    workunits, report = _run_sample_project(
-        {"deny": [r"semantic_model\.sample_dbt\.payments"]}
-    )
-    payments = "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
-
-    assert len(_emitted_metric_urns(workunits)) == 5
-    upstreams = dict(_aspects(workunits, MetricUpstreamsClass))
-    for name in ("payment_amount", "payment_count", "large_payment_amount"):
-        assert _destinations(upstreams[_sample_metric_urn(name)].datasetUpstreams) == [
-            payments
-        ]
-    assert _destinations(
-        upstreams[_sample_metric_urn("payment_amount")].fieldUpstreams
-    ) == [f"urn:li:schemaField:({payments},payment_amount)"]
-    assert report.num_metrics_without_upstreams == 0
-    # The filtered semantic model itself is still not annotated.
-    annotated = {urn for urn, _ in _aspects(workunits, SemanticModelPropertiesClass)}
-    assert payments not in annotated
-    assert report.num_metrics_filtered == 0
     assert _reconciles(report)
 
 
-def test_metric_lineage_to_a_filtered_semantic_model_matches_an_unfiltered_run() -> (
+def test_a_filtered_unreadable_metric_is_not_warned_about_or_rebuilt() -> None:
+    source = _source(
+        target_platform="bigquery",
+        emit_semantic_model_entities=True,
+        node_name_pattern={"deny": [r"metric\.p\.order_total"]},
+    )
+    metrics = extract_dbt_metrics(
+        manifest_metrics={
+            "metric.p.order_total": {
+                "name": "order_total",
+                "type_params": "not an object",
+            }
+        },
+        tag_prefix="",
+    )
+    project = DBTProject(
+        nodes=[_sm_node("orders", _ORDERS, package_name="p")],
+        exposures=[],
+        metrics=metrics,
+        platform_instance=None,
+        project_name="p",
+        manifest_path=None,
+        artifact_props={},
+        catalog_generated_at=None,
+        manifest_generated_at=None,
+    )
+    workunits = [
+        wu for wu in source._emit_project(project) if isinstance(wu, MetadataWorkUnit)
+    ]
+
+    assert not [
+        w for w in source.report.warnings if w.title == "Could not read a dbt metric"
+    ]
+    assert "metric.p.order_total" in source.report.nodes_filtered
+    assert _emitted_metric_urns(workunits) == set()
+
+
+def test_metrics_on_a_filtered_semantic_model_keep_the_lineage_of_an_unfiltered_run() -> (
     None
 ):
+    """As any dbt node keeps its lineage to a filtered upstream."""
     overrides = {"platform_instance": "my_instance", "convert_urns_to_lowercase": True}
     unfiltered, _ = _run_sample_project({"allow": [".*"]}, **overrides)
-    filtered, _ = _run_sample_project(
+    filtered, report = _run_sample_project(
         {"deny": [r"semantic_model\.sample_dbt\.payments"]}, **overrides
     )
 
@@ -2451,7 +2477,35 @@ def test_metric_lineage_to_a_filtered_semantic_model_matches_an_unfiltered_run()
             for urn, upstreams in _aspects(workunits, MetricUpstreamsClass)
         }
 
+    assert len(lineage(filtered)) == 5
     assert lineage(filtered) == lineage(unfiltered)
+    assert report.num_metrics_without_upstreams == 0
+
+    # The filtered semantic model itself is still not annotated.
+    def annotated(workunits: List[MetadataWorkUnit]) -> Set[str]:
+        return {urn for urn, _ in _aspects(workunits, SemanticModelPropertiesClass)}
+
+    assert annotated(unfiltered) - annotated(filtered) == {
+        "urn:li:dataset:(urn:li:dataPlatform:dbt,"
+        "my_instance.semantic_model.sample_dbt.payments,PROD)"
+    }
+    assert _reconciles(report)
+
+
+def _emit_with_filtered(
+    mapper: DbtSemanticModelMapper,
+    nodes: List[DBTNode],
+    filtered: List[DBTNode],
+    metrics: List[DBTMetric],
+) -> List[MetadataWorkUnit]:
+    return list(
+        mapper.emit(
+            semantic_model_nodes=nodes,
+            metric_definitions=metrics,
+            filtered_semantic_model_nodes=filtered,
+            filtered_metric_names={},
+        )
+    )
 
 
 def test_a_filtered_semantic_model_does_not_borrow_an_allowed_models_alias() -> None:
@@ -2467,13 +2521,7 @@ def test_a_filtered_semantic_model_does_not_borrow_an_allowed_models_alias() -> 
             }
         }
     )
-    workunits = list(
-        _mapper().emit(
-            semantic_model_nodes=[allowed],
-            metric_definitions=metrics,
-            filtered_semantic_model_nodes=[denied],
-        )
-    )
+    workunits = _emit_with_filtered(_mapper(), [allowed], [denied], metrics)
 
     info = dict(_aspects(workunits, MetricInfoClass))[
         "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_count)"
@@ -2497,13 +2545,7 @@ def test_metric_column_lineage_reaches_a_filtered_semantic_model() -> None:
         }
     )
     mapper = _mapper()
-    workunits = list(
-        mapper.emit(
-            semantic_model_nodes=[customers],
-            metric_definitions=metrics,
-            filtered_semantic_model_nodes=[orders],
-        )
-    )
+    workunits = _emit_with_filtered(mapper, [customers], [orders], metrics)
 
     metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_count)"
     upstreams = dict(_aspects(workunits, MetricUpstreamsClass))
@@ -2512,9 +2554,19 @@ def test_metric_column_lineage_reaches_a_filtered_semantic_model() -> None:
     ]
     assert _field_upstreams(workunits)[metric] == [_field(orders, "order_count")]
     # The filtered model is neither annotated nor rebuilt as create_metric
-    # metrics, and nothing about it is reported.
+    # metrics.
     annotated = {urn for urn, _ in _aspects(workunits, SemanticModelPropertiesClass)}
     assert annotated == {customers.get_urn("dbt", "PROD", None)}
     assert _emitted_metric_urns(workunits) == {metric}
-    assert not mapper.report.warnings
     assert _reconciles(mapper.report)
+
+
+def test_an_ambiguous_measure_on_a_filtered_semantic_model_is_warned_about() -> None:
+    orders = _sm_node("orders", _ORDERS)
+    more_orders = _sm_node("more_orders", _ORDERS)
+    mapper = _mapper()
+    _emit_with_filtered(
+        mapper, [_sm_node("customers", _CUSTOMERS)], [orders, more_orders], []
+    )
+
+    assert [w.title for w in mapper.report.warnings] == ["Ambiguous dbt measure name"]
