@@ -4,7 +4,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, NoSuchModuleError
 
 from datahub.ingestion.source.sql_queries.config import SqlTableQuerySourceConfig
 from datahub.ingestion.source.sql_queries.readers.mapped import (
@@ -42,6 +42,10 @@ class SqlTableQueryLogReader(MappedQueryLogReader[Row]):
         connection = self.sql_config.connection
         try:
             return create_engine(connection.get_sql_alchemy_url(), **connection.options)
+        except NoSuchModuleError:
+            # A subclass of ArgumentError, but its message only names the missing
+            # dialect or driver (no URL), and that name is what the user needs.
+            raise
         except ArgumentError:
             # SQLAlchemy echoes the whole URL, password included, when it can't
             # parse it, so don't let that message reach the logs or the report.

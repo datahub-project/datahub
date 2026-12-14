@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import time_machine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import NoSuchModuleError, OperationalError
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.graph.client import DataHubGraph
@@ -82,6 +82,12 @@ def _source(uri: str, **overrides: Any) -> SqlQueriesSource:
         {
             "platform": "mysql",
             "use_schema_resolver": False,
+            # The default usage window is fixed at import time from the real
+            # clock, so the fixture dates need an explicit one to count.
+            "usage": {
+                "start_time": "2026-01-01T00:00:00Z",
+                "end_time": "2026-01-02T00:00:00Z",
+            },
             "query_source": _sql_config(
                 uri, email_domain="example.com", **overrides
             ).model_dump(),
@@ -188,6 +194,15 @@ class TestReader:
         (failure,) = reader.report.failures
         assert "hunter2" not in str(failure)
 
+    def test_unknown_driver_keeps_its_name_in_the_error(self) -> None:
+        reader = _reader("nosuchdb+nodriver://user:hunter2@host/db")
+
+        with pytest.raises(NoSuchModuleError, match="nosuchdb"):
+            list(reader.get_query_entries())
+
+        (failure,) = reader.report.failures
+        assert "hunter2" not in str(failure)
+
     def test_connection_error_is_reported_and_engine_disposed(self) -> None:
         engine = MagicMock()
         engine.connect.side_effect = OperationalError("connect", {}, Exception("down"))
@@ -265,6 +280,8 @@ class TestSource:
         workunits = list(source.get_workunits())
 
         assert not source.report.failures
+        assert source.report.sql_aggregator is not None
+        assert source.report.sql_aggregator.num_query_usage_stats_outside_window == 0
         output = tmp_path / "sql_table.json"
         write_metadata_file(output, [wu.metadata for wu in workunits])
         mce_helpers.check_golden_file(

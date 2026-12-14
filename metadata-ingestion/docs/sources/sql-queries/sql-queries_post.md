@@ -101,7 +101,8 @@ source:
 Notes:
 
 - The `query` is executed as written. Connect with a dedicated read-only account that can only read the audit table; the database grants are the authorization boundary, not this connector.
-- `connection` accepts either the individual fields shown above or a full `sqlalchemy_uri`. Install the driver for your database alongside the `sql-queries` extra.
+- `connection` always needs `scheme` and `host_port`. Set `sqlalchemy_uri` as well to replace the URL built from the individual fields. Install the driver for your database alongside the `sql-queries` extra.
+- The query is read through a server-side cursor that stays open while records are processed. On MySQL a long run can exceed `net_write_timeout`; raise it for the session, for example with `connection.options.connect_args.init_command: "SET SESSION net_write_timeout=600"`, or narrow the query's time range.
 - Every run executes the same `query`, so put the time range in its `WHERE` clause. `ORDER BY` the timestamp column so session temporary-table lineage resolves correctly.
 - Column names in `field_mappings` are matched exactly, then case-insensitively, since databases differ in how they case unquoted names. A mapped column the query doesn't return fails the run and lists the columns it did return.
 - Binary columns (such as `BLOB` SQL text) are decoded as UTF-8. Timestamps without a time zone are read as UTC, so convert local-time columns to UTC in the `query`.
