@@ -167,6 +167,8 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         self._dataset_store_sources = {}
         self._dataset_store_field_sources = {}
         self._dataset_store_fields_unknown = set()
+        self._dataset_file_names = {}
+        self._app_stored_file_names = {}
         self._untyped_tables = {}
         self._dataset_field_types = {}
         self._field_names_by_id = {}

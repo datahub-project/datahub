@@ -193,6 +193,7 @@ class ItemsMixin(OnPremBinaryMixin):
                     unmapped_file_stores=previous.unmapped_file_stores,
                     read_unmapped_file_urns=previous.read_unmapped_file_urns,
                     read_graph_named_urns=previous.read_graph_named_urns,
+                    dataset_store_tables=previous.dataset_store_tables,
                     field_names=previous.field_names,
                 ),
             )
@@ -237,6 +238,7 @@ class ItemsMixin(OnPremBinaryMixin):
                 unmapped_file_stores=kept.unmapped_file_stores,
                 read_unmapped_file_urns=previous.read_unmapped_file_urns,
                 read_graph_named_urns=previous.read_graph_named_urns,
+                dataset_store_tables=previous.dataset_store_tables,
                 field_names=previous.field_names,
             ),
         )
