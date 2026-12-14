@@ -1688,10 +1688,12 @@ class _ScriptParser(BaseModel):
         path = self._expanded_file_path(store.group("path"))
         if format_name == "qvd":
             file = self._qvd_reference(path)
-            self.has_unresolved_store |= file is None
+            self.has_unresolved_store = self.has_unresolved_store or file is None
         else:
             file = self._file_reference(path, [])
-            self.has_unresolved_file_store |= file is None
+            self.has_unresolved_file_store = (
+                self.has_unresolved_file_store or file is None
+            )
         if file is None:
             return
         what = store.group("what")

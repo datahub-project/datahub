@@ -233,7 +233,9 @@ def app_qvd_lineage(
         unresolved = len(resolver.unresolved)
         urn = qvd_urn(store.file)
         if urn is None:
-            lineage.has_unresolved_store |= len(resolver.unresolved) > unresolved
+            lineage.has_unresolved_store = (
+                lineage.has_unresolved_store or len(resolver.unresolved) > unresolved
+            )
             continue
         stored = table(store.label)
         # The data model's fields are complete even when a LOAD * hid them
