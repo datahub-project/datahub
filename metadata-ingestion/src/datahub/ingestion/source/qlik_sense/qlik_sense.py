@@ -193,7 +193,7 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         self._change_check_failures = []
         self._checkpoint_load_failures = []
         self._checkpoint_unread_apps = set()
-        if config.skips_unchanged_apps() and not self._skips_unchanged_apps():
+        if config.skip_unchanged_apps and not self._skips_unchanged_apps():
             self.reporter.warning(
                 title="skip_unchanged_apps is ignored",
                 message="Skipping unchanged apps needs stateful ingestion, so every "
