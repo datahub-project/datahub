@@ -34,10 +34,7 @@ from datahub.ingestion.source.sql_queries.readers.elasticsearch import (
     ElasticsearchQueryLogReader,
 )
 from datahub.ingestion.source.sql_queries.readers.file import FileQueryLogReader
-from datahub.ingestion.source.sql_queries.readers.secops import (
-    SecOpsQueryLogReader,
-    TimeWindow,
-)
+from datahub.ingestion.source.sql_queries.readers.secops import SecOpsQueryLogReader
 from datahub.ingestion.source.sql_queries.readers.sql_table import (
     SqlTableQueryLogReader,
 )
@@ -59,6 +56,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     SqlParsingAggregator,
 )
 from datahub.sql_parsing.sqlglot_utils import get_query_fingerprint
+from datahub.utilities.time import TimeWindow
 
 logger = logging.getLogger(__name__)
 
@@ -155,8 +153,8 @@ class SqlQueriesSource(Source):
                 query_source,
                 self.report,
                 time_range=TimeWindow(
-                    start=self.config.usage.start_time,
-                    end=self.config.usage.end_time,
+                    start_time=self.config.usage.start_time,
+                    end_time=self.config.usage.end_time,
                 ),
             )
         assert_never(query_source)

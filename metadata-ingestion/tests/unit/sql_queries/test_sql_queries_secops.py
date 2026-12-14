@@ -16,22 +16,25 @@ from datahub.ingestion.sink.file import write_metadata_file
 from datahub.ingestion.source.common.gcp_credentials_config import GCPCredential
 from datahub.ingestion.source.common.gcp_session import build_authorized_session
 from datahub.ingestion.source.sql_queries.config import (
-    SECOPS_MAX_EVENTS_PER_SEARCH,
     SecOpsQuerySourceConfig,
     SqlQueriesSourceConfig,
 )
 from datahub.ingestion.source.sql_queries.readers.secops import (
     SecOpsApiError,
     SecOpsQueryLogReader,
-    TimeWindow,
 )
 from datahub.ingestion.source.sql_queries.report import SqlQueriesSourceReport
 from datahub.ingestion.source.sql_queries.source import SqlQueriesSource
 from datahub.metadata.urns import CorpUserUrn
 from datahub.testing import mce_helpers
+from datahub.utilities.time import TimeWindow
 
 GOLDEN_DIR = pathlib.Path(__file__).parent / "golden"
 START = datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc)
+UDM_SEARCH_PATH = (
+    "/v1/projects/my-project/locations/europe/"
+    "instances/11111111-2222-3333-4444-555555555555:udmSearch"
+)
 BUILD_SESSION = (
     "datahub.ingestion.source.sql_queries.readers.secops.build_authorized_session"
 )
@@ -93,8 +96,8 @@ class _FakeSession:
         self.closed = False
 
     def get(self, url: str, params: Dict[str, Any], timeout: int) -> _FakeResponse:
-        start = datetime.fromisoformat(params["timeRange.startTime"])
-        end = datetime.fromisoformat(params["timeRange.endTime"])
+        start = datetime.fromisoformat(params["timeRange.start_time"])
+        end = datetime.fromisoformat(params["timeRange.end_time"])
         self.urls.append(url)
         self.windows.append((start, end))
         events, more = self._respond(start, end)
@@ -133,6 +136,10 @@ class TestConfig:
             "projects/my-project/locations/europe/"
             "instances/11111111-2222-3333-4444-555555555555"
         )
+
+    def test_plain_http_endpoint_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="https"):
+            _config(endpoint="http://chronicle.internal")
 
     def test_query_mapping_is_required(self) -> None:
         with pytest.raises(ValueError):
@@ -186,17 +193,19 @@ class TestSession:
         adc.assert_called_once_with(scopes=["scope-a"])
 
     def test_rate_limited_call_is_retried(self, httpserver: HTTPServer) -> None:
-        path = (
-            "/v1/projects/my-project/locations/europe/"
-            "instances/11111111-2222-3333-4444-555555555555:udmSearch"
-        )
+        path = UDM_SEARCH_PATH
         httpserver.expect_ordered_request(path).respond_with_data(
             "slow down", status=429, headers={"Retry-After": "0"}
         )
         httpserver.expect_ordered_request(path).respond_with_json(
             {"events": [_event("SELECT 1", 0)], "moreDataAvailable": False}
         )
-        reader = _reader(_config(endpoint=httpserver.url_for("/")), hours=1)
+        # endpoint must be https; model_copy skips validation so the plain-http
+        # test server can stand in for it.
+        reader = _reader(
+            _config().model_copy(update={"endpoint": httpserver.url_for("/")}),
+            hours=1,
+        )
 
         with patch(
             BUILD_SESSION, return_value=AuthorizedSession(AnonymousCredentials())
@@ -318,9 +327,7 @@ class TestWindows:
 
         assert len(entries) == 1
         assert report.secops_windows_truncated == 1
-        assert any(
-            str(SECOPS_MAX_EVENTS_PER_SEARCH) in str(w.message) for w in report.warnings
-        )
+        assert [f.title for f in report.failures] == ["SecOps search window truncated"]
 
     def test_events_within_a_window_are_ordered_by_timestamp(self) -> None:
         # Temp tables resolve from earlier statements, so order matters.
@@ -382,6 +389,40 @@ class TestErrors:
 
         assert [f.title for f in reader.report.failures] == ["Query source read error"]
         session.close.assert_called_once()
+
+    def test_server_errors_past_the_retries_fail_the_read(
+        self, httpserver: HTTPServer
+    ) -> None:
+        httpserver.expect_request(UDM_SEARCH_PATH).respond_with_data(
+            "unavailable", status=503, headers={"Retry-After": "0"}
+        )
+        reader = _reader(
+            _config(max_retries=1).model_copy(
+                update={"endpoint": httpserver.url_for("/")}
+            ),
+            hours=1,
+        )
+
+        with (
+            patch(
+                BUILD_SESSION, return_value=AuthorizedSession(AnonymousCredentials())
+            ),
+            pytest.raises(SecOpsApiError, match="HTTP 503"),
+        ):
+            list(reader.get_query_entries())
+
+        assert len(httpserver.log) == 2
+        assert [f.title for f in reader.report.failures] == ["Query source read error"]
+
+    def test_empty_response_reads_nothing(self) -> None:
+        session = Mock()
+        session.get.return_value = _FakeResponse({})
+
+        entries, report = _read(_config(), session, hours=1)
+
+        assert entries == []
+        assert not report.failures
+        assert report.secops_searches == 1
 
 
 class TestSource:

@@ -252,7 +252,8 @@ class SecOpsQuerySourceConfig(MappedQuerySourceConfig):
     )
     endpoint: Optional[str] = Field(
         None,
-        description="Override the Chronicle API base URL, e.g. for a private endpoint.",
+        description="Override the Chronicle API base URL, e.g. for a private "
+        "endpoint. Must be https, since each request carries an OAuth token.",
     )
     credential: Optional[GCPCredential] = Field(
         None,
@@ -281,7 +282,7 @@ class SecOpsQuerySourceConfig(MappedQuerySourceConfig):
         1,
         gt=0,
         description="Smallest window to split down to. A window this short that still "
-        "hits the cap is read as is, its extra events are missed, and a warning is "
+        "hits the cap is read as is, its extra events are missed, and a failure is "
         "reported.",
     )
     request_timeout_seconds: int = Field(
@@ -293,6 +294,14 @@ class SecOpsQuerySourceConfig(MappedQuerySourceConfig):
         description="How many times a udmSearch call is retried, with backoff, after "
         "a rate-limit (429) or server (5xx) response or a connection error.",
     )
+
+    @field_validator("endpoint")
+    @classmethod
+    def validate_endpoint_is_https(cls, v: Optional[str]) -> Optional[str]:
+        # Every request carries a Google OAuth bearer token.
+        if v is not None and not v.lower().startswith("https://"):
+            raise ValueError("endpoint must be an https:// URL")
+        return v
 
     @field_validator("project_id", "location", "instance_id")
     @classmethod
@@ -362,7 +371,10 @@ class SqlQueriesSourceConfig(
         description="The usage config to use when generating usage statistics. "
         "Its start_time and end_time also set the time range read from a secops "
         "query_source.",
-        default=BaseUsageConfig(),
+        # A factory, so the default window ends when the run starts rather than
+        # when this module was imported (a long-lived worker would otherwise
+        # keep reading the same stale window).
+        default_factory=BaseUsageConfig,
     )
 
     use_schema_resolver: HiddenFromDocs[bool] = Field(

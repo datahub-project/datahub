@@ -146,9 +146,9 @@ source:
 Notes:
 
 - The service account needs the `chronicle.events.udmSearch` permission on the SecOps instance, for example through the Chronicle API Viewer role (`roles/chronicle.viewer`).
-- Events are read between `usage.start_time` and `usage.end_time`, which default to the start of the previous UTC day through the time the source is loaded. Relative values such as `-7 days` are accepted.
+- Events are read between `usage.start_time` and `usage.end_time`, which default to the start of the previous UTC day through the start of the run. Relative values such as `-7 days` are accepted.
 - Which UDM field holds the SQL depends on the log type's parser, so `field_mappings.query` has no default. Open a sample event in UDM Search to find it. A path through a repeated field, such as `principal.user.emailAddresses`, takes its first element.
-- `udmSearch` returns at most 10,000 events per call and has no paging. The source reads the time range in `window_minutes` windows (60 by default) and splits any window that hits the cap in half, down to `min_window_seconds`. If a window that short still hits the cap, the extra events are skipped, a warning is reported, and the report counts it under `secops_windows_truncated`. Narrow `udm_query` if that happens.
+- `udmSearch` returns at most 10,000 events per call and has no paging. The source reads the time range in `window_minutes` windows (60 by default) and splits any window that hits the cap in half, down to `min_window_seconds`. If a window that short still hits the cap, the extra events are skipped, the run reports a failure, and the report counts it under `secops_windows_truncated`. Narrow `udm_query` if that happens.
 - Windows are read oldest first, and events in a window are sorted by the mapped `timestamp`, so session temporary-table lineage resolves correctly. Events without a usable timestamp are counted and reported.
 - Rate-limit (429) and server (5xx) responses are retried up to `max_retries` times with backoff. Any other error response fails the run, and the report includes the API's error message.
 

@@ -1,5 +1,4 @@
 import logging
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
@@ -18,6 +17,7 @@ from datahub.ingestion.source.sql_queries.readers.mapped import (
     lookup_path,
 )
 from datahub.ingestion.source.sql_queries.report import SqlQueriesSourceReport
+from datahub.utilities.time import TimeWindow
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +32,6 @@ Event = Dict[str, Any]
 
 class SecOpsApiError(Exception):
     """udmSearch returned an error response."""
-
-
-@dataclass(frozen=True)
-class TimeWindow:
-    start: datetime
-    end: datetime
 
 
 def _rfc3339(value: datetime) -> str:
@@ -82,9 +76,7 @@ class SecOpsQueryLogReader(MappedQueryLogReader[Event]):
             raise_on_status=False,
         )
         adapter = HTTPAdapter(max_retries=retry)
-        session.mount("https://", adapter)
-        # endpoint may point at a plain-http private endpoint.
-        session.mount("http://", adapter)
+        session.mount(self.secops_config.api_base_url(), adapter)
         return session
 
     def _search(
@@ -93,8 +85,10 @@ class SecOpsQueryLogReader(MappedQueryLogReader[Event]):
         config = self.secops_config
         params: Dict[str, Union[str, int]] = {
             "query": config.udm_query,
-            "timeRange.startTime": _rfc3339(window.start),
-            "timeRange.endTime": _rfc3339(window.end),
+            # Interval's fields are start_time and end_time:
+            # https://docs.cloud.google.com/chronicle/docs/reference/rest/v1alpha/Interval
+            "timeRange.start_time": _rfc3339(window.start_time),
+            "timeRange.end_time": _rfc3339(window.end_time),
             "limit": SECOPS_MAX_EVENTS_PER_SEARCH,
         }
         response = session.get(
@@ -108,7 +102,7 @@ class SecOpsQueryLogReader(MappedQueryLogReader[Event]):
             # the instance/location is wrong; the error body does.
             raise SecOpsApiError(
                 f"udmSearch returned HTTP {response.status_code} for "
-                f"{_rfc3339(window.start)} - {_rfc3339(window.end)}: "
+                f"{_rfc3339(window.start_time)} - {_rfc3339(window.end_time)}: "
                 f"{response.text[:ERROR_BODY_MAX_CHARS]}"
             )
         body = response.json()
@@ -116,9 +110,9 @@ class SecOpsQueryLogReader(MappedQueryLogReader[Event]):
 
     def _initial_windows(self) -> Iterator[TimeWindow]:
         step = timedelta(minutes=self.secops_config.window_minutes)
-        start = self.time_range.start
-        while start < self.time_range.end:
-            end = min(start + step, self.time_range.end)
+        start = self.time_range.start_time
+        while start < self.time_range.end_time:
+            end = min(start + step, self.time_range.end_time)
             yield TimeWindow(start, end)
             start = end
 
@@ -131,30 +125,30 @@ class SecOpsQueryLogReader(MappedQueryLogReader[Event]):
         while pending:
             window = pending.pop()
             events, truncated = self._search(session, window)
-            if truncated and window.end - window.start > min_window:
-                middle = window.start + (window.end - window.start) / 2
+            if truncated and window.end_time - window.start_time > min_window:
+                middle = window.start_time + (window.end_time - window.start_time) / 2
                 pending.extend(
-                    [TimeWindow(middle, window.end), TimeWindow(window.start, middle)]
+                    [
+                        TimeWindow(middle, window.end_time),
+                        TimeWindow(window.start_time, middle),
+                    ]
                 )
                 continue
             if truncated:
                 self.report.secops_windows_truncated += 1
-                self.report.warning(
+                # Events past the cap are lost, so this is a partial read.
+                self.report.failure(
                     title="SecOps search window truncated",
                     message=f"More than {SECOPS_MAX_EVENTS_PER_SEARCH} events matched "
                     "a window that can't be split further; the rest were not read. "
                     "Narrow udm_query or lower min_window_seconds.",
-                    context=f"{_rfc3339(window.start)} - {_rfc3339(window.end)}",
+                    context=f"{_rfc3339(window.start_time)} - {_rfc3339(window.end_time)}",
                 )
             yield from self._sorted_by_time(events)
 
     def _sorted_by_time(self, events: List[Event]) -> List[Event]:
-        keyed = [
-            (self._event_time(event), index, event)
-            for index, event in enumerate(events)
-        ]
-        keyed.sort(key=lambda item: (item[0], item[1]))
-        return [event for _, _, event in keyed]
+        # sorted() is stable, so events with equal times keep the API's order.
+        return sorted(events, key=self._event_time)
 
     def _event_time(self, event: Event) -> datetime:
         """An event's timestamp for ordering.
@@ -169,15 +163,16 @@ class SecOpsQueryLogReader(MappedQueryLogReader[Event]):
         if value:
             try:
                 return parse_user_datetime(str(value))
-            except (ValueError, OverflowError):
+            # OSError: an out-of-range epoch value on some platforms.
+            except (ValueError, OverflowError, OSError):
                 pass
         self.report.secops_events_without_timestamp += 1
         return OLDEST
 
     def _read_records(self) -> Iterable[Event]:
         logger.info(
-            f"Reading UDM events between {self.time_range.start} and "
-            f"{self.time_range.end}"
+            f"Reading UDM events between {self.time_range.start_time} and "
+            f"{self.time_range.end_time}"
         )
         session = self._session()
         try:
