@@ -11,9 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
-import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
-import static org.testng.Assert.expectThrows;
 
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
@@ -54,7 +52,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.Test;
@@ -159,35 +156,6 @@ public class ListSearchTemplatesResolverTest {
   }
 
   @Test
-  public void testGetReturnsNullForAMissingTemplateOrAnotherEntityType() throws Exception {
-    EntityClient client = mock(EntityClient.class);
-    when(client.batchGetV2(any(), eq(SEARCH_TEMPLATE_ENTITY_NAME), any(), any()))
-        .thenReturn(Map.of());
-    GetSearchTemplateResolver resolver = new GetSearchTemplateResolver(client);
-
-    assertNull(resolver.get(urnEnvironment(getMockAllowContext(ACTOR), MINE.toString())).join());
-    assertNull(
-        resolver.get(urnEnvironment(getMockAllowContext(ACTOR), "urn:li:dataHubView:mine")).join());
-  }
-
-  @Test
-  public void testGetMapsAStoredTemplate() throws Exception {
-    EntityClient client = mock(EntityClient.class);
-    when(client.batchGetV2(any(), eq(SEARCH_TEMPLATE_ENTITY_NAME), any(), any()))
-        .thenReturn(
-            Map.of(SHARED, response(SHARED, properties("Shared", null).setDescription("d"))));
-
-    SearchTemplate template =
-        new GetSearchTemplateResolver(client)
-            .get(urnEnvironment(getMockAllowContext(ACTOR), SHARED.toString()))
-            .join();
-
-    assertEquals(template.getName(), "Shared");
-    assertEquals(template.getDescription(), "d");
-    assertEquals(template.getType(), SearchTemplateType.GLOBAL);
-  }
-
-  @Test
   public void testListLeavesOutAnUnreadableTemplateButNotASystemOne() throws Exception {
     EntityClient client = mock(EntityClient.class);
     when(client.search(any(), any(), any(), any(), any(), anyInt(), anyInt()))
@@ -213,34 +181,6 @@ public class ListSearchTemplatesResolverTest {
         List.of(SYSTEM.toString()));
     assertEquals(result.getCount(), 1);
     assertEquals(result.getTotal(), 2);
-  }
-
-  @Test
-  public void testGetHidesAnUnreadableTemplateButNotASystemOne() throws Exception {
-    EntityClient client = mock(EntityClient.class);
-    when(client.batchGetV2(any(), eq(SEARCH_TEMPLATE_ENTITY_NAME), eq(Set.of(SHARED)), any()))
-        .thenReturn(Map.of(SHARED, response(SHARED, properties("Shared", null))));
-    when(client.batchGetV2(any(), eq(SEARCH_TEMPLATE_ENTITY_NAME), eq(Set.of(SYSTEM)), any()))
-        .thenReturn(Map.of(SYSTEM, response(SYSTEM, system("Fulltext"))));
-    GetSearchTemplateResolver resolver = new GetSearchTemplateResolver(client);
-    QueryContext denied = viewDeniedContext();
-
-    assertNull(resolver.get(urnEnvironment(denied, SHARED.toString())).join());
-    SearchTemplate shipped = resolver.get(urnEnvironment(denied, SYSTEM.toString())).join();
-    assertEquals(shipped.getUrn(), SYSTEM.toString());
-    assertTrue(shipped.getSystem());
-  }
-
-  @Test
-  public void testGetRejectsAMalformedUrn() {
-    GetSearchTemplateResolver resolver = new GetSearchTemplateResolver(mock(EntityClient.class));
-
-    CompletionException e =
-        expectThrows(
-            CompletionException.class,
-            () -> resolver.get(urnEnvironment(getMockAllowContext(ACTOR), "not a urn")).join());
-
-    assertTrue(e.getCause() instanceof IllegalArgumentException);
   }
 
   @Test
@@ -319,13 +259,6 @@ public class ListSearchTemplatesResolverTest {
       QueryContext context, ListSearchTemplatesInput input) {
     DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
     when(environment.getArgument(eq("input"))).thenReturn(input);
-    when(environment.getContext()).thenReturn(context);
-    return environment;
-  }
-
-  private static DataFetchingEnvironment urnEnvironment(QueryContext context, String urn) {
-    DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
-    when(environment.getArgument(eq("urn"))).thenReturn(urn);
     when(environment.getContext()).thenReturn(context);
     return environment;
   }

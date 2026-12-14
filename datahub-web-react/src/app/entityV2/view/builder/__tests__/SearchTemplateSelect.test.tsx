@@ -118,13 +118,26 @@ describe('SearchTemplateSelect', () => {
         );
     });
 
-    it('shows a saved template that is not listed by its urn when it cannot be read', () => {
+    it('shows a saved template that is not listed by its urn when it does not exist', () => {
         renderSelect({ value: 'urn:li:searchTemplate:hidden' });
 
         expect(mockGet).toHaveBeenLastCalledWith(
             expect.objectContaining({ variables: { urn: 'urn:li:searchTemplate:hidden' }, skip: false }),
         );
         expect(screen.getByText('urn:li:searchTemplate:hidden')).toBeInTheDocument();
+    });
+
+    it('shows a saved template the caller may not read by its urn and keeps it', () => {
+        // The query refuses an unreadable template with an authorization error
+        mockGet.mockImplementation(({ skip }) =>
+            skip
+                ? { data: undefined, loading: false }
+                : { data: undefined, loading: false, error: new Error('Unauthorized to read search template') },
+        );
+        const { onChange } = renderSelect({ value: 'urn:li:searchTemplate:hidden', viewType: DataHubViewType.Global });
+
+        expect(screen.getByText('urn:li:searchTemplate:hidden')).toBeInTheDocument();
+        expect(onChange).not.toHaveBeenCalled();
     });
 
     it('offers a typed full urn that is not listed', () => {

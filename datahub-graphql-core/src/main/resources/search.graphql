@@ -9,7 +9,9 @@ extend type Query {
   ): ListSearchTemplatesResult
 
   """
-  A search template by urn. Null when it does not exist or the caller may not read it.
+  A search template by urn. Null when it does not exist or the urn is not a search template. An
+  authorization error when the caller may not read it, whether or not it exists. A system template
+  is returned to every caller.
   """
   searchTemplate(urn: String!): SearchTemplate
 
