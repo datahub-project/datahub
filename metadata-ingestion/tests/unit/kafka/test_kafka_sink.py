@@ -1447,3 +1447,34 @@ def test_kafka_sink_invalid_urn_does_not_block_later_deletes(mock_producer):
     assert kafka_sink.report.failures
     assert not kafka_sink._delivery_failed.is_set()
     kafka_sink.close()
+
+
+@patch("datahub.emitter.kafka_emitter.SerializingProducer", autospec=True)
+def test_kafka_sink_mixed_mce_with_invalid_urn_produces_nothing(mock_producer):
+    """A soft-delete aspect must not be produced ahead of a sibling aspect the
+    guard rejects: the record would then be failed with a write in flight."""
+    callback = MagicMock(spec=WriteCallback)
+    kafka_sink = DatahubKafkaSink.create(
+        {"connection": {"bootstrap": "foobar:9092"}}, PipelineContext(run_id="test")
+    )
+    mce = MetadataChangeEvent(
+        proposedSnapshot=models.DashboardSnapshotClass(
+            urn="urn:li:dashboard:(looker,my_dashboard (copy))",
+            aspects=[
+                StatusClass(removed=True),
+                models.OwnershipClass(owners=[]),
+            ],
+        )
+    )
+    re: RecordEnvelope[
+        Union[
+            MetadataChangeEvent,
+            MetadataChangeProposal,
+            MetadataChangeProposalWrapper,
+        ]
+    ] = RecordEnvelope(record=mce, metadata={})
+    kafka_sink.write_record_async(re, callback)
+
+    kafka_sink.emitter.producers[MCP_KEY].produce.assert_not_called()
+    callback.on_failure.assert_called_once()
+    kafka_sink.close()

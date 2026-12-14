@@ -13,7 +13,7 @@ from datahub.emitter.kafka_emitter import (
     MessageTooLargeError,
     _AggregatingKafkaCallback,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, validate_emitted_mce
 from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.emitter.rest_emitter import DataHubRestEmitter, EmitMode
 from datahub.ingestion.api.common import RecordEnvelope, WorkUnit
@@ -344,6 +344,7 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
             # behavior and ensures all aspects are processed by the always-enabled
             # MCP consumer (the MCE consumer is disabled by default).
             if isinstance(record, MetadataChangeEvent):
+                validate_emitted_mce(record)
                 logger.debug(
                     f"Unpacking MCE for {record.proposedSnapshot.urn} into individual MCPs"
                 )

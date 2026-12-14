@@ -31,8 +31,8 @@ from datahub.configuration.env_vars import (
 from datahub.emitter.mcp import (
     MetadataChangeProposalWrapper,
     mcps_from_mce,
+    validate_emitted_mce,
     validate_emitted_mcp,
-    validate_emitted_urn,
 )
 from datahub.emitter.response_helper import RejectedProposal
 from datahub.emitter.rest_emitter import (
@@ -673,7 +673,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 # own guard already fails exactly the record that caused it.
                 try:
                     if isinstance(record, MetadataChangeEvent):
-                        validate_emitted_urn(record.proposedSnapshot.urn)
+                        validate_emitted_mce(record)
                     else:
                         validate_emitted_mcp(record)
                 except InvalidUrnError as e:

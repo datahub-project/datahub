@@ -1355,3 +1355,29 @@ def test_async_batch_lets_soft_delete_of_bad_urn_through():
 
     sink.executor.submit.assert_called_once()
     write_callback.on_failure.assert_not_called()
+
+
+def test_async_batch_lets_soft_delete_mce_of_bad_urn_through():
+    """Same exemption as for MCPs: SYNC and ASYNC split the MCE and accept it."""
+    from datahub.metadata.com.linkedin.pegasus2avro.mxe import MetadataChangeEvent
+    from datahub.utilities.partition_executor import BatchPartitionExecutor
+
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.ASYNC_BATCH
+    )
+    sink.report = MagicMock()
+    sink.executor = MagicMock(spec=BatchPartitionExecutor)
+    sink._gms_emit_mode = EmitMode.ASYNC
+
+    mce = MetadataChangeEvent(
+        proposedSnapshot=models.DashboardSnapshotClass(
+            urn="urn:li:dashboard:(looker,my_dashboard (copy))",
+            aspects=[models.StatusClass(removed=True)],
+        )
+    )
+    write_callback = MagicMock()
+    sink.write_record_async(RecordEnvelope(mce, metadata={}), write_callback)
+
+    sink.executor.submit.assert_called_once()
+    write_callback.on_failure.assert_not_called()

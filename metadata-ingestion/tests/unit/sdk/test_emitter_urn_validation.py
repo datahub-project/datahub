@@ -11,7 +11,11 @@ from unittest.mock import patch
 
 import pytest
 
-from datahub.emitter.kafka_emitter import DatahubKafkaEmitter, KafkaEmitterConfig
+from datahub.emitter.kafka_emitter import (
+    MCP_KEY,
+    DatahubKafkaEmitter,
+    KafkaEmitterConfig,
+)
 from datahub.emitter.mcp import (
     MetadataChangeProposalWrapper,
     validate_emitted_mcp,
@@ -164,3 +168,15 @@ class TestSoftDeleteOfAStoredBadUrnIsAllowed:
             ),
             lambda e, m: None,
         )
+
+
+def test_kafka_emitter_rejects_mixed_mce_before_producing(kafka_emitter):
+    mce = MetadataChangeEvent(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=UNPARSEABLE_DATASET_URN,
+            aspects=[StatusClass(removed=True), StatusClass(removed=False)],
+        )
+    )
+    with pytest.raises(InvalidUrnError):
+        kafka_emitter.emit_mce_async(mce, lambda e, m: None)
+    kafka_emitter.producers[MCP_KEY].produce.assert_not_called()

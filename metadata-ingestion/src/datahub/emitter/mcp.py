@@ -87,6 +87,18 @@ def validate_emitted_mcp(
         validate_emitted_urn(mcp.entityUrn)
 
 
+def validate_emitted_mce(mce: MetadataChangeEventClass) -> None:
+    """validate_emitted_mcp for a whole snapshot, run before any aspect is sent.
+
+    A snapshot of only soft deletes is let through. Otherwise the urn is checked
+    once, so a soft-delete aspect is never sent ahead of a sibling that fails.
+    """
+    aspects = mce.proposedSnapshot.aspects
+    if aspects and all(isinstance(a, StatusClass) and a.removed for a in aspects):
+        return
+    validate_emitted_urn(mce.proposedSnapshot.urn)
+
+
 def _make_generic_aspect(codegen_obj: DictWrapper) -> GenericAspectClass:
     obj = codegen_obj.to_obj()
     # Cut the to_obj() copy so the caller's aspect keeps its full text.

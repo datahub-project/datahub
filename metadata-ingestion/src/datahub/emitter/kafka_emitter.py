@@ -26,6 +26,7 @@ from datahub.emitter.generic_emitter import (
 from datahub.emitter.mcp import (
     MetadataChangeProposalWrapper,
     mcps_from_mce,
+    validate_emitted_mce,
     validate_emitted_mcp,
 )
 from datahub.errors import DataHubDeprecationWarning
@@ -315,6 +316,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
         ``callback`` never fires after the raise, but may already have fired with an earlier aspect's error.
         """
         warn_mce_deprecated()
+        validate_emitted_mce(mce)
         # The MCP topic is consumed by every GMS that consumes the MCE topic.
         mcps = list(mcps_from_mce(mce))
         if not mcps:
