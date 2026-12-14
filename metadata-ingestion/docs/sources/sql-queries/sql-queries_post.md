@@ -85,7 +85,8 @@ source:
         password: "${AUDIT_DB_PASSWORD}"
       # One row per query record, oldest first. Bound the time range here.
       query: >-
-        SELECT event_time, user_host, thread_id, argument
+        SELECT event_time, thread_id, argument,
+          SUBSTRING_INDEX(user_host, '[', 1) AS user_name
         FROM mysql.general_log
         WHERE command_type = 'Query'
           AND event_time >= NOW() - INTERVAL 1 DAY
@@ -93,7 +94,7 @@ source:
       field_mappings:
         query: argument
         timestamp: event_time
-        user: user_host
+        user: user_name
         session_id: thread_id
       email_domain: example.com
 ```
@@ -105,6 +106,7 @@ Notes:
 - The query is read through a server-side cursor that stays open while records are processed. On MySQL a long run can exceed `net_write_timeout`; raise it for the session, for example with `connection.options.connect_args.init_command: "SET SESSION net_write_timeout=600"`, or narrow the query's time range.
 - Every run executes the same `query`, so put the time range in its `WHERE` clause. `ORDER BY` the timestamp column so session temporary-table lineage resolves correctly.
 - Column names in `field_mappings` are matched exactly, then case-insensitively, since databases differ in how they case unquoted names. A mapped column the query doesn't return fails the run and lists the columns it did return.
+- `general_log.user_host` holds values like `app[app] @ host [10.0.0.1]`, so the example keeps only the account name; mapping `user_host` directly would make one user per host.
 - Binary columns (such as `BLOB` SQL text) are decoded as UTF-8. Timestamps without a time zone are read as UTC, so convert local-time columns to UTC in the `query`.
 
 #### Incremental Lineage
