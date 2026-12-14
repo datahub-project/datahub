@@ -1,12 +1,3 @@
-"""Probe listings for a data lake reached through the S3 API (S3, and GCS via
-its S3-compatible endpoint).
-
-Every listing goes through the same s3_boto_utils helpers ingestion uses and
-issues only ListBuckets / ListObjectsV2 -- never GetObject, so no object
-content and no schema inference. Listings are lazy paginators cut with the
-shared `take`, so a limit bounds the requests made, not just what is returned.
-"""
-
 import functools
 import re
 from contextlib import contextmanager
@@ -79,11 +70,13 @@ T = TypeVar("T")
 # A listing error while walking a path_spec (_process_templated_path,
 # _process_simple_path, _process_folders) skips only that bucket or folder.
 _INGESTION_SKIPS = (
-    "; ingestion reports this as a failure, skips it and carries on with the "
-    "rest of the path_spec"
+    "; ingestion warns, skips it, keeps its datasets from stale-metadata removal "
+    "and carries on with the rest of the path_spec"
 )
 
 
+# Issues only ListBuckets and ListObjectsV2, never GetObject, so a probe never reads
+# object content.
 class S3CompatibleMetadataProbe(ProbeProviderBase):
     display_scheme: ClassVar[str] = "s3://"
     bucket_name_pattern: ClassVar[Pattern[str]] = _BUCKET_NAME
@@ -331,28 +324,25 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 "resolving tables",
                 ingestion_note=_INGESTION_SKIPS,
             )
-        dirname, _ = listing_prefix(spec.include)
         roots = self._take(
             lambda: simple_listing_roots(spec.include, self._aws_config),
             MAX_RESOLVED_PREFIXES,
-            f"listing {self._display(dirname)}",
+            f"listing {self._display(listing_prefix(spec.include).prefix)}",
             ingestion_note=_INGESTION_SKIPS,
         )
         found: List[S3ObjectInfo] = []
-        # One listing per bucket, as ingestion lists them: a denied bucket is
-        # recorded and the next one is still listed.
-        for prefix, startswith in roots:
+        for root in roots:
             if len(found) >= limit:
                 break
             found += self._take(
                 functools.partial(
                     list_objects_recursive_path,
-                    prefix,
-                    startswith=startswith,
+                    root.prefix,
+                    startswith=root.startswith,
                     aws_config=self._aws_config,
                 ),
                 limit - len(found),
-                f"listing {self._display(prefix)}",
+                f"listing {self._display(root.prefix)}",
                 ingestion_note=_INGESTION_SKIPS,
             )
         return [

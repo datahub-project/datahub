@@ -1,16 +1,9 @@
-"""How a path_spec include is turned into the S3 listings that walk it.
-
-Shared by S3Source (and GCSSource, which runs it) and the object-store probe,
-so `probe run` lists exactly the prefixes ingestion lists. Kept apart from
-s3/source.py so the probe and the path_spec verdicts do not load the S3
-ingestion stack (smart_open, schema inference) to reach them.
-"""
-
 import logging
 import re
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import Callable, Iterable, List, Optional
 
 from botocore.exceptions import BotoCoreError, ClientError
+from pydantic import BaseModel
 
 from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
 from datahub.ingestion.source.aws.s3_boto_utils import list_buckets, list_folders_path
@@ -27,30 +20,34 @@ def get_prefix(relative_path: str) -> str:
         return relative_path
 
 
-def listing_prefix(include: str) -> Tuple[str, str]:
-    """(dirname, basename_startswith) a simple path_spec lists objects under."""
+class ListingPrefix(BaseModel):
+    prefix: str
+    startswith: str
+
+
+def listing_prefix(include: str) -> ListingPrefix:
     prefix = get_prefix(include)
     basename_startswith = prefix.split("/")[-1]
-    return prefix.removesuffix(basename_startswith), basename_startswith
+    return ListingPrefix(
+        prefix=prefix.removesuffix(basename_startswith),
+        startswith=basename_startswith,
+    )
 
 
 def simple_listing_roots(
     include: str, aws_config: Optional[AwsConnectionConfig]
-) -> Iterable[Tuple[str, str]]:
-    """(prefix, basename_startswith) pairs a simple path_spec lists objects under.
-    A wildcard bucket gives one pair per bucket, so each bucket's listing can fail
-    on its own."""
-    dirname, basename_startswith = listing_prefix(include)
-    if get_bucket_name(dirname):
-        yield dirname, basename_startswith
+) -> Iterable[ListingPrefix]:
+    # A wildcard bucket gives one root per bucket, so each bucket's listing can fail
+    # on its own.
+    root = listing_prefix(include)
+    if get_bucket_name(root.prefix):
+        yield root
         return
-    for bucket in list_buckets(basename_startswith, aws_config):
-        yield f"{dirname}{bucket}/", ""
+    for bucket in list_buckets(root.startswith, aws_config):
+        yield ListingPrefix(prefix=f"{root.prefix}{bucket}/", startswith="")
 
 
 def table_marker_prefix(include: str) -> str:
-    """The part of a templated include before `{table}`, with every placeholder
-    before it widened to `*` so resolve_templated_folders can list it."""
     table_marker = "{table}"
     # Replace template placeholders with stars (except {table}) to enable folder
     # resolution.
@@ -88,12 +85,9 @@ def resolve_templated_folders(
     on_listing: Optional[Callable[[str], None]] = None,
     on_listing_error: Optional[Callable[[str, Exception], None]] = None,
 ) -> Iterable[str]:
-    """Expand the `*`s in prefix into the folders that exist. `on_listing`, if
-    given, is called with each folder about to be listed, so a caller can bound
-    the walk: a dead end yields nothing but still costs a listing. It may raise
-    to stop the walk. `on_listing_error`, if given, is called when listing one
-    folder fails; that folder is skipped and its siblings are still walked.
-    Without it the error propagates."""
+    # on_listing sees each folder before it is listed, so a caller can bound the
+    # walk (a dead end still costs a listing). on_listing_error skips the folder
+    # whose listing failed and keeps walking its siblings.
     folder_split: List[str] = prefix.split("*", 1)
     # If the len of split is 1 it means we don't have * in the prefix
     if len(folder_split) == 1:

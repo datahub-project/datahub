@@ -327,12 +327,14 @@ def test_listing_error_in_one_bucket_skips_only_that_bucket(s3: Session) -> None
 
     # The bucket itself is listed from ListBuckets; only its folders are missing.
     assert set(containers) == {ACCOUNT_A, "bucket-a1", "bucket-a2", "curated"}
-    # The account was only partly read, so it counts as failed.
-    assert source.report.aws_accounts_failed == [ACCOUNT_A]
-    assert source.report.aws_accounts_ingested == 0
-    [failure] = source.report.failures
-    assert failure.title == "Failed to list S3 path"
-    assert failure.context[0].startswith(f"account={ACCOUNT_A}, path=s3://bucket-a1/ ")
+    # The skipped bucket keeps its datasets, so the account is not failed.
+    assert not source.report.aws_accounts_failed
+    assert source.report.aws_accounts_ingested == 1
+    assert not source.report.failures
+    [warning] = [
+        w for w in source.report.warnings if w.title == "Failed to list S3 path"
+    ]
+    assert warning.context[0].startswith(f"account={ACCOUNT_A}, path=s3://bucket-a1/ ")
 
 
 def test_account_that_matches_nothing_is_warned_about(s3: Session) -> None:

@@ -308,7 +308,7 @@ def test_a_denied_table_prefix_is_skipped_as_ingestion_does(
     assert listed == ["s3://my-bucket/data/", "s3://my-bucket/raw/"]
     assert all(d["name"].startswith("s3://my-bucket/raw/") for d in datasets)
     assert probe.failures and not probe.warnings
-    assert "skips it and carries on" in probe.failures[0]
+    assert "keeps its datasets from stale-metadata removal" in probe.failures[0]
 
 
 def test_a_missing_bucket_under_a_table_spec_is_a_warning(bucket: None) -> None:
@@ -372,4 +372,4 @@ def test_a_denied_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None
 
     assert names == ["s3://bkt-b/data/1.csv"]
     assert probe.failures and not probe.warnings
-    assert "skips it and carries on" in probe.failures[0]
+    assert "keeps its datasets from stale-metadata removal" in probe.failures[0]
