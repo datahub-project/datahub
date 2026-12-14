@@ -69,7 +69,10 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.metadata.urns import TagUrn
-from tests.test_helpers.sqlmesh_helpers import install_dialect_aware_column_dependencies
+from tests.test_helpers.sqlmesh_helpers import (
+    install_column_dependencies,
+    install_dialect_aware_column_dependencies,
+)
 
 WAREHOUSE_PLATFORM = "snowflake"
 
@@ -1281,13 +1284,8 @@ class TestColumnLineage:
 def _install_fake_column_dependencies(
     monkeypatch: pytest.MonkeyPatch, deps_by_column: dict
 ) -> None:
-    """Wire a fake ``sqlmesh.core.lineage.column_dependencies`` into sys.modules.
-
-    Without sqlmesh installed, ``_build_column_lineage``'s
-    ``from sqlmesh.core.lineage import column_dependencies`` would short-circuit to
-    []; with it installed, the real function can't resolve mock models. Patching in
-    a stand-in either way lets us regression-test the real (un-mocked) body.
-    """
+    """Fake ``sqlmesh.core.lineage.column_dependencies`` so tests run the real
+    (un-mocked) ``_build_column_lineage`` body."""
 
     def _column_dependencies(ctx: Any, model_name: str, col: str | exp.Column) -> dict:
         deps = deps_by_column.get(col.name if isinstance(col, exp.Column) else col, {})
@@ -1295,21 +1293,7 @@ def _install_fake_column_dependencies(
             raise deps
         return deps
 
-    try:
-        import sqlmesh.core.lineage as lineage_mod
-    except ImportError:
-        lineage_mod = types.ModuleType("sqlmesh.core.lineage")
-        for name, mod in [
-            ("sqlmesh", types.ModuleType("sqlmesh")),
-            ("sqlmesh.core", types.ModuleType("sqlmesh.core")),
-            ("sqlmesh.core.lineage", lineage_mod),
-        ]:
-            if name not in sys.modules:
-                monkeypatch.setitem(sys.modules, name, mod)
-    # Patch the function itself, so the fake is used whether or not sqlmesh is installed
-    monkeypatch.setattr(
-        lineage_mod, "column_dependencies", _column_dependencies, raising=False
-    )
+    install_column_dependencies(monkeypatch, _column_dependencies)
 
 
 class TestColumnLineageFilter:
@@ -1444,6 +1428,18 @@ class TestColumnLineageFailureReport:
         [context] = self._failure_contexts(source)
         assert "second line" not in context
         assert len(context) < 300
+
+    def test_reason_drops_lines_after_the_first(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source, _ = self._run(
+            monkeypatch,
+            {"a": RuntimeError("bad column\nSELECT secret_col FROM t")},
+        )
+
+        [context] = self._failure_contexts(source)
+        assert "bad column" in context
+        assert "secret_col" not in context
 
     def test_warning_caps_the_reasons_it_names(
         self, monkeypatch: pytest.MonkeyPatch

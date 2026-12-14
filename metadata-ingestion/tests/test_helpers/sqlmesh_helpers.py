@@ -1,11 +1,37 @@
 import sys
 import types
-from typing import Any, Dict, Set
+from typing import Any, Callable, Dict, Set
 
 import pytest
 import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
+
+
+def install_column_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+    column_dependencies: Callable[..., Dict[str, Set[str]]],
+) -> None:
+    """Patch ``sqlmesh.core.lineage.column_dependencies`` with a stand-in.
+
+    Without sqlmesh installed (CI keeps it out of ``all``), stub modules are wired
+    into sys.modules so the source's import resolves; with it installed, the real
+    function can't resolve mock models. Patching the function itself means the
+    stand-in is used either way."""
+    try:
+        import sqlmesh.core.lineage as lineage_mod
+    except ImportError:
+        lineage_mod = types.ModuleType("sqlmesh.core.lineage")
+        for name, mod in [
+            ("sqlmesh", types.ModuleType("sqlmesh")),
+            ("sqlmesh.core", types.ModuleType("sqlmesh.core")),
+            ("sqlmesh.core.lineage", lineage_mod),
+        ]:
+            if name not in sys.modules:
+                monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(
+        lineage_mod, "column_dependencies", column_dependencies, raising=False
+    )
 
 
 def install_dialect_aware_column_dependencies(
@@ -30,17 +56,4 @@ def install_dialect_aware_column_dependencies(
             raise sqlglot.errors.SqlglotError(f"Cannot find column '{name}' in query.")
         return deps_by_model.get(model_name, {}).get(name, {})
 
-    try:
-        import sqlmesh.core.lineage as lineage_mod
-    except ImportError:
-        lineage_mod = types.ModuleType("sqlmesh.core.lineage")
-        for name, mod in [
-            ("sqlmesh", types.ModuleType("sqlmesh")),
-            ("sqlmesh.core", types.ModuleType("sqlmesh.core")),
-            ("sqlmesh.core.lineage", lineage_mod),
-        ]:
-            if name not in sys.modules:
-                monkeypatch.setitem(sys.modules, name, mod)
-    monkeypatch.setattr(
-        lineage_mod, "column_dependencies", _column_dependencies, raising=False
-    )
+    install_column_dependencies(monkeypatch, _column_dependencies)
