@@ -1,7 +1,3 @@
-"""End-to-end workunit generation of S3Source over local files and moto-backed
-buckets: file grouping, content-type driven inference, tagging, profiling
-wiring and the failure modes a listing can hit."""
-
 import sys
 from pathlib import Path
 from typing import Any, Iterable, Optional, Type
@@ -17,6 +13,7 @@ from datahub.ingestion.source.aws.s3_boto_utils import (
     list_objects_recursive_path,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.s3.source import S3Source
 from datahub.ingestion.source.schema_inference import avro, csv_tsv, json, parquet
 from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
@@ -488,15 +485,24 @@ def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
 
 
 def _fail_listing_of(prefix: str) -> Any:
-    """list_folders_path that drops the connection for one prefix, like a bucket
-    whose endpoint stops responding."""
-
     def fake(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
         if path.startswith(prefix):
             raise ConnectionClosedError(endpoint_url=f"https://{prefix}")
         return list_folders_path(path, *args, **kwargs)
 
     return fake
+
+
+def _listing_warning(source: S3Source) -> Any:
+    # A skipped listing is a warning plus a kept scope, so the run does not fail and
+    # stale removal still runs for everything that was read.
+    assert not source.report.failures
+    [warning] = [
+        w for w in source.report.warnings if w.title == "Failed to list S3 path"
+    ]
+    [scope] = source.report.stale_removal_kept_scopes
+    assert warning.context[0].startswith(f"{scope} ")
+    return warning
 
 
 @pytest.mark.parametrize(
@@ -530,9 +536,8 @@ def test_listing_error_in_one_bucket_skips_only_that_bucket(
     assert len(urns) == 1
     assert "bkt-b" in urns[0]
     assert source.report.paths_skipped_on_listing_error == 1
-    [failure] = source.report.failures
-    assert failure.title == "Failed to list S3 path"
-    assert "s3://bkt-a/" in failure.context[0]
+    warning = _listing_warning(source)
+    assert "s3://bkt-a/" in warning.context[0]
 
 
 def test_listing_error_in_one_table_skips_only_that_table(s3_client: S3Client) -> None:
@@ -555,8 +560,7 @@ def test_listing_error_in_one_table_skips_only_that_table(s3_client: S3Client) -
 
     assert len(urns) == 1
     assert "data/orders" in urns[0]
-    [failure] = source.report.failures
-    assert "s3://bkt/data/events" in failure.context[0]
+    assert "s3://bkt/data/events" in _listing_warning(source).context[0]
 
 
 def test_rejected_credential_still_stops_the_path_spec(s3_client: S3Client) -> None:
@@ -604,5 +608,4 @@ def test_listing_error_in_one_bucket_of_a_simple_path_skips_only_that_bucket(
 
     assert len(urns) == 1
     assert "bkt-b" in urns[0]
-    [failure] = source.report.failures
-    assert "s3://bkt-a/" in failure.context[0]
+    assert "s3://bkt-a/" in _listing_warning(source).context[0]

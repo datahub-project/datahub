@@ -1,6 +1,6 @@
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Callable, Dict, Iterator, List, Optional, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -94,11 +94,25 @@ def _listed_tables(
     ):
         path_spec = source.source_config.path_specs[0]
         return {
-            name.split("/")[2] for _, name, _, _ in source.abs_browser(path_spec, 100)
+            listed.name.split("/")[2] for listed in source.abs_browser(path_spec, 100)
         }
 
 
 _TEMPLATED = "https://acct.blob.core.windows.net/media/data/*/{table}/*.csv"
+
+
+def _listing_warning(source: ABSSource) -> Any:
+    # A skipped listing is a warning plus a kept scope, so the run does not fail and
+    # stale removal still runs for everything that was read.
+    assert not source.report.failures
+    assert source.report.listings_skipped_on_error == 1
+    [warning] = [
+        w
+        for w in source.report.warnings
+        if w.title == "Failed to list Azure Blob Storage folder"
+    ]
+    assert len(source.report.stale_removal_kept_scopes) == 1
+    return warning
 
 
 def test_listing_error_in_one_folder_skips_only_that_folder() -> None:
@@ -109,10 +123,15 @@ def test_listing_error_in_one_folder_skips_only_that_folder() -> None:
     )
 
     assert tables == {"t3"}
-    assert source.report.listings_skipped_on_error == 1
-    failure = next(iter(source.report.failures))
-    assert failure.context[0].startswith(
+    warning = _listing_warning(source)
+    assert warning.context[0].startswith(
         "https://acct.blob.core.windows.net/media/data/a/ "
+    )
+    assert source.report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
+    )
+    assert not source.report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/b/t3,PROD)"
     )
 
 
@@ -126,7 +145,7 @@ def test_listing_error_in_one_table_skips_only_that_table() -> None:
     )
 
     assert tables == {"t2", "t3"}
-    assert source.report.listings_skipped_on_error == 1
+    _listing_warning(source)
 
 
 def test_listing_error_while_resolving_wildcards_skips_only_that_branch() -> None:
@@ -140,7 +159,7 @@ def test_listing_error_while_resolving_wildcards_skips_only_that_branch() -> Non
         folders = list(source.resolve_templated_folders("media", "data/*/*/"))
 
     assert folders == ["data/b/t3/"]
-    assert len(source.report.failures) == 1
+    _listing_warning(source)
 
 
 def _http_error(status: int, error_code: str) -> HttpResponseError:
@@ -166,9 +185,8 @@ def test_account_wide_error_still_ends_the_run(error: AzureError) -> None:
         _listed_tables(source, {"data/a/": error})
 
 
-def test_missing_container_is_a_failure() -> None:
-    # A failure keeps stale removal from soft-deleting a renamed or mistyped
-    # container's datasets.
+def test_missing_container_keeps_its_datasets() -> None:
+    # A renamed or mistyped container must not have its datasets soft-deleted.
     source = _source(_TEMPLATED)
     missing = ResourceNotFoundError("The specified container does not exist.")
     missing.error_code = "ContainerNotFound"  # type: ignore[attr-defined]
@@ -176,7 +194,10 @@ def test_missing_container_is_a_failure() -> None:
     tables = _listed_tables(source, {"data/": missing})
 
     assert tables == set()
-    assert len(source.report.failures) == 1
+    _listing_warning(source)
+    assert source.report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
+    )
 
 
 def _fake_tree(tree: Dict[str, List[str]]) -> Callable[..., Iterator[str]]:

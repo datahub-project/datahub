@@ -840,10 +840,9 @@ def test_gcs_enable_schema_inference_forwarded_to_s3_config():
     assert gcs_source.s3_source.source_config.enable_schema_inference is False
 
 
-def test_gcs_reports_failures_of_its_s3_source():
-    # A failure the inner S3Source records, such as a bucket skipped on a listing
-    # error, must reach GCSSource's own report: that is what keeps stale-entity
-    # removal from soft-deleting what was skipped.
+def test_gcs_reports_what_its_s3_source_skipped():
+    # Stale-entity removal reads GCSSource's report, so a bucket the inner S3Source
+    # skipped must be kept there too or it would be soft-deleted.
     gcs = GCSSource.create(
         {
             "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
@@ -853,10 +852,13 @@ def test_gcs_reports_failures_of_its_s3_source():
     )
 
     def skip_a_bucket():
-        gcs.s3_source.report.failure(
+        gcs.s3_source.report.warning(
             title="Failed to list S3 path",
             message="Listing this path failed",
             context="s3://bucket-a/data/",
+        )
+        gcs.s3_source.report.keep_from_stale_removal(
+            "s3://bucket-a/data/", lambda urn: "bucket-a/data" in urn
         )
         yield from ()
 
@@ -865,6 +867,10 @@ def test_gcs_reports_failures_of_its_s3_source():
     ):
         assert list(gcs.get_workunits_internal()) == []
 
-    [failure] = gcs.get_report().failures
-    assert failure.title == "Failed to list S3 path"
-    assert list(failure.context) == ["s3://bucket-a/data/"]
+    report = gcs.get_report()
+    [warning] = report.warnings
+    assert warning.title == "Failed to list S3 path"
+    assert list(warning.context) == ["s3://bucket-a/data/"]
+    assert report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)"
+    )

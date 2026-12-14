@@ -1,5 +1,5 @@
 import logging
-from typing import Iterable, List, Optional, Tuple
+from typing import Callable, Iterable, List, Optional, Tuple
 
 from datahub.emitter.mcp_builder import (
     BucketKey,
@@ -35,6 +35,8 @@ from datahub.metadata.schema_classes import (
     SchemaFieldDataTypeClass,
     StringTypeClass,
 )
+from datahub.metadata.urns import DatasetUrn
+from datahub.utilities.urns.urn import guess_entity_type
 
 # hide annoying debug errors from py4j
 logging.getLogger("py4j").setLevel(logging.ERROR)
@@ -281,3 +283,27 @@ class ContainerWUCreator:
 
         chain_wus, _ = self._emit_folder_chain(parent_key, base_full_path.split("/"))
         yield from chain_wus
+
+
+def skipped_path_matcher(
+    platform: str, platform_instance: Optional[str], dataset_name_prefix: str
+) -> Callable[[str], bool]:
+    instance_prefix = f"{platform_instance}." if platform_instance else ""
+    name_prefix = instance_prefix + dataset_name_prefix
+
+    def matches(urn: str) -> bool:
+        entity_type = guess_entity_type(urn)
+        if entity_type == "container":
+            # Container URNs hash their path, so they cannot be told apart by path;
+            # all are kept so the skipped datasets keep their browse path.
+            return True
+        if entity_type != "dataset":
+            return False
+        dataset = DatasetUrn.from_string(urn)
+        if dataset.get_data_platform_urn().platform_name != platform:
+            return False
+        if not dataset_name_prefix:
+            return dataset.name.startswith(instance_prefix)
+        return dataset.name == name_prefix or dataset.name.startswith(name_prefix + "/")
+
+    return matches

@@ -1,17 +1,9 @@
-"""How a path_spec include is turned into the folder listings that walk it.
-
-Shared by S3Source (and GCSSource, which runs it), ABSSource and the object-store
-probe, so `probe run` lists exactly the prefixes ingestion lists. Each store lists
-through a FolderLister: S3FolderLister in aws/s3_listing.py and ABSFolderLister in
-azure/abs_folder_utils.py. Kept apart from the sources so the probe and the
-path_spec verdicts do not load an ingestion stack (smart_open, schema inference)
-to reach them.
-"""
-
 import logging
 import re
 from abc import ABC, abstractmethod
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import Callable, Iterable, List, Optional
+
+from pydantic import BaseModel
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -24,16 +16,21 @@ def get_prefix(relative_path: str) -> str:
         return relative_path
 
 
-def listing_prefix(include: str) -> Tuple[str, str]:
-    """(dirname, basename_startswith) a simple path_spec lists objects under."""
+class ListingPrefix(BaseModel):
+    prefix: str
+    startswith: str
+
+
+def listing_prefix(include: str) -> ListingPrefix:
     prefix = get_prefix(include)
     basename_startswith = prefix.split("/")[-1]
-    return prefix.removesuffix(basename_startswith), basename_startswith
+    return ListingPrefix(
+        prefix=prefix.removesuffix(basename_startswith),
+        startswith=basename_startswith,
+    )
 
 
 def table_marker_prefix(include: str) -> str:
-    """The part of a templated include before `{table}`, with every placeholder
-    before it widened to `*` so resolve_templated_folders can list it."""
     table_marker = "{table}"
     # Replace template placeholders with stars (except {table}) to enable folder
     # resolution.
@@ -66,17 +63,14 @@ def table_marker_prefix(include: str) -> str:
 
 
 class FolderLister(ABC):
-    """One object store's folder listing, for resolve_templated_folders."""
-
+    # Returns folder paths without a trailing slash.
     @abstractmethod
-    def list_folders(self, dirname: str, startswith: str) -> Iterable[str]:
-        """Paths of the folders directly under dirname whose names start with
-        startswith, without a trailing slash."""
+    def list_folders(self, dirname: str, startswith: str) -> Iterable[str]: ...
 
+    # Only errors from the store's own listing call may be skipped; bugs and
+    # configuration errors must still raise.
     @abstractmethod
-    def is_listing_error(self, exc: Exception) -> bool:
-        """Whether exc is an error from the store's listing call, which a caller
-        may skip, rather than a bug or a configuration error."""
+    def is_listing_error(self, exc: Exception) -> bool: ...
 
 
 def resolve_templated_folders(
@@ -85,12 +79,9 @@ def resolve_templated_folders(
     on_listing: Optional[Callable[[str], None]] = None,
     on_listing_error: Optional[Callable[[str, Exception], None]] = None,
 ) -> Iterable[str]:
-    """Expand the `*`s in prefix into the folders that exist. `on_listing`, if
-    given, is called with each folder about to be listed, so a caller can bound
-    the walk: a dead end yields nothing but still costs a listing. It may raise
-    to stop the walk. `on_listing_error`, if given, is called when listing one
-    folder fails; that folder is skipped and its siblings are still walked.
-    Without it the error propagates."""
+    # on_listing sees each folder before it is listed, so a caller can bound the
+    # walk (a dead end still costs a listing). on_listing_error skips the folder
+    # whose listing failed and keeps walking its siblings.
     yield from _walk("", prefix, lister, on_listing, on_listing_error)
 
 

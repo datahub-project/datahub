@@ -1,7 +1,3 @@
-"""Metadata-only probe over S3, through the AwsConnectionConfig, listing helpers
-and path_specs S3Source ingests with. The listings themselves live in the
-shared S3-compatible base; this adds what only native S3 has."""
-
 import re
 from typing import Dict, List, Optional
 

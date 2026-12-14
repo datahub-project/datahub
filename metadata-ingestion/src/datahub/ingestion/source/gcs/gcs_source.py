@@ -491,17 +491,23 @@ class GCSSource(StatefulIngestionSourceBase):
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         yield from self.s3_source.get_workunits_internal()
-        # S3Source records failures on its own report, such as a bucket skipped on a
-        # listing error. They must reach this report too: a failure here is what
-        # keeps stale-entity removal from soft-deleting what was skipped.
-        for entry in self.s3_source.report.failures:
-            for context in entry.context or [None]:
-                self.report.failure(
-                    title=entry.title,
-                    message=entry.message,
-                    context=context,
-                    log=False,
-                )
+        # Stale-entity removal reads this report, not the inner S3Source's, so what
+        # S3Source skipped and kept must be copied here or it would be soft-deleted.
+        inner = self.s3_source.report
+        for entries, report in (
+            (inner.failures, self.report.failure),
+            (inner.warnings, self.report.warning),
+        ):
+            for entry in entries:
+                for context in entry.context or [None]:
+                    report(
+                        title=entry.title,
+                        message=entry.message,
+                        context=context,
+                        log=False,
+                    )
+        for keep in inner.stale_removal_keeps:
+            self.report.keep_from_stale_removal(keep.scope, keep.matches)
 
     def get_report(self) -> GCSSourceReport:
         return self.report

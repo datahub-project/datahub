@@ -862,8 +862,8 @@ _CREDENTIAL_LOAD_ERRORS = (
 
 
 def is_aws_credential_error(exc: BaseException) -> bool:
-    """True when the credential itself was missing or rejected, so every request
-    made with it fails the same way, as opposed to one request being denied."""
+    # A missing or rejected credential fails every request made with it, unlike a
+    # denial of one request.
     if isinstance(exc, _CREDENTIAL_LOAD_ERRORS):
         return True
     if not isinstance(exc, ClientError):

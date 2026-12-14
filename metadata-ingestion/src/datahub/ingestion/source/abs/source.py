@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import PurePath
-from typing import IO, Dict, Iterable, List, Optional, Tuple
+from typing import IO, Dict, Iterable, List, Optional
 
 import smart_open.compression as so_compression
 from azure.core.exceptions import (
@@ -37,6 +37,7 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.abs.config import DataLakeSourceConfig, PathSpec
+from datahub.ingestion.source.abs.models import ListedFile
 from datahub.ingestion.source.abs.report import DataLakeSourceReport
 from datahub.ingestion.source.azure.abs_folder_utils import (
     ABSFolderLister,
@@ -47,12 +48,14 @@ from datahub.ingestion.source.azure.abs_utils import (
     get_container_name,
     get_container_relative_path,
     get_key_prefix,
+    is_abs_uri,
     strip_abs_prefix,
 )
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
+    skipped_path_matcher,
 )
 from datahub.ingestion.source.data_lake_common.path_listing import (
     resolve_templated_folders,
@@ -544,7 +547,7 @@ class ABSSource(StatefulIngestionSourceBase):
 
     def abs_browser(
         self, path_spec: PathSpec, sample_size: int
-    ) -> Iterable[Tuple[str, str, datetime, int]]:
+    ) -> Iterable[ListedFile]:
         if self.source_config.azure_config is None:
             raise ValueError("azure_config not set. Cannot browse Azure Blob Storage")
         abs_blob_service_client = (
@@ -609,7 +612,12 @@ class ABSSource(StatefulIngestionSourceBase):
             ):
                 abs_path = self.create_abs_path(obj.name)
                 logger.debug(f"Path: {abs_path}")
-                yield abs_path, obj.name, obj.last_modified, obj.size
+                yield ListedFile(
+                    path=abs_path,
+                    name=obj.name,
+                    last_modified=obj.last_modified,
+                    size=obj.size,
+                )
 
     def _table_folder_files(
         self,
@@ -617,7 +625,7 @@ class ABSSource(StatefulIngestionSourceBase):
         container_name: str,
         folder: str,
         path_spec: PathSpec,
-    ) -> List[Tuple[str, str, datetime, int]]:
+    ) -> List[ListedFile]:
         # Listed in full before returning, so a listing that fails part-way skips the
         # table instead of ingesting it with only some of its files.
         logger.info(f"Processing folder: {folder}")
@@ -630,7 +638,12 @@ class ABSSource(StatefulIngestionSourceBase):
         logger.info(f"Getting files from folder: {dir_to_process}")
         dir_to_process = dir_to_process.rstrip("\\")
         return [
-            (self.create_abs_path(obj.name), obj.name, obj.last_modified, obj.size)
+            ListedFile(
+                path=self.create_abs_path(obj.name),
+                name=obj.name,
+                last_modified=obj.last_modified,
+                size=obj.size,
+            )
             for obj in container_client.list_blobs(
                 name_starts_with=f"{dir_to_process}",
                 results_per_page=PAGE_SIZE,
@@ -647,17 +660,24 @@ class ABSSource(StatefulIngestionSourceBase):
             or getattr(e, "error_code", None) in _ACCOUNT_WIDE_ERROR_CODES
         ):
             raise e
-        # A failure, not a warning: any reported failure keeps stale-entity removal
-        # from soft-deleting what this skipped folder would have produced. That
-        # includes a missing container, which is more often a renamed container or
-        # a typo than one deleted on purpose.
+        # A missing container lands here too: it is more often renamed or mistyped
+        # than deleted on purpose, so its datasets are kept like any skipped folder.
         self.report.listings_skipped_on_error += 1
-        self.report.failure(
+        uri = self.create_abs_path(prefix) or prefix
+        self.report.warning(
             title="Failed to list Azure Blob Storage folder",
-            message="Listing this folder failed, so it was skipped and ingestion "
-            "continued with the next one.",
-            context=self.create_abs_path(prefix) or prefix,
+            message="Listing this folder failed, so it was skipped and its datasets "
+            "from the previous run were kept from stale-metadata removal.",
+            context=uri,
             exc=e,
+        )
+        self.report.keep_from_stale_removal(
+            uri,
+            skipped_path_matcher(
+                self.source_config.platform,
+                self.source_config.platform_instance,
+                strip_abs_prefix(uri).strip("/") if is_abs_uri(uri) else prefix,
+            ),
         )
 
     def create_abs_path(self, key: str) -> str:
@@ -669,18 +689,16 @@ class ABSSource(StatefulIngestionSourceBase):
             )
         return ""
 
-    def local_browser(
-        self, path_spec: PathSpec
-    ) -> Iterable[Tuple[str, str, datetime, int]]:
+    def local_browser(self, path_spec: PathSpec) -> Iterable[ListedFile]:
         prefix = self.get_prefix(path_spec.include)
         if os.path.isfile(prefix):
             logger.debug(f"Scanning single local file: {prefix}")
             file_name = prefix
-            yield (
-                prefix,
-                file_name,
-                datetime.utcfromtimestamp(os.path.getmtime(prefix)),
-                os.path.getsize(prefix),
+            yield ListedFile(
+                path=prefix,
+                name=file_name,
+                last_modified=datetime.utcfromtimestamp(os.path.getmtime(prefix)),
+                size=os.path.getsize(prefix),
             )
         else:
             logger.debug(f"Scanning files under local folder: {prefix}")
@@ -692,11 +710,13 @@ class ABSSource(StatefulIngestionSourceBase):
                     full_path = PurePath(
                         os.path.normpath(os.path.join(root, file))
                     ).as_posix()
-                    yield (
-                        full_path,
-                        file,
-                        datetime.utcfromtimestamp(os.path.getmtime(full_path)),
-                        os.path.getsize(full_path),
+                    yield ListedFile(
+                        path=full_path,
+                        name=file,
+                        last_modified=datetime.utcfromtimestamp(
+                            os.path.getmtime(full_path)
+                        ),
+                        size=os.path.getsize(full_path),
                     )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
@@ -720,11 +740,15 @@ class ABSSource(StatefulIngestionSourceBase):
                     else self.local_browser(path_spec)
                 )
                 table_dict: Dict[str, TableData] = {}
-                for file, name, timestamp, size in file_browser:
-                    if not path_spec.allowed(file):
+                for listed in file_browser:
+                    if not path_spec.allowed(listed.path):
                         continue
                     table_data = self.extract_table_data(
-                        path_spec, file, name, timestamp, size
+                        path_spec,
+                        listed.path,
+                        listed.name,
+                        listed.last_modified,
+                        listed.size,
                     )
                     if table_data.table_path not in table_dict:
                         table_dict[table_data.table_path] = table_data

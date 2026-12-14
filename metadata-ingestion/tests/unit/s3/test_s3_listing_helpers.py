@@ -1,6 +1,7 @@
 import pytest
 
 from datahub.ingestion.source.data_lake_common.path_listing import (
+    ListingPrefix,
     listing_prefix,
     table_marker_prefix,
 )
@@ -24,7 +25,6 @@ def test_table_marker_prefix_is_what_gets_resolved_by_listing(
 
 
 def test_listing_prefix_splits_at_the_first_wildcard() -> None:
-    assert listing_prefix("s3://my-bucket/data/ev*/*.csv") == (
-        "s3://my-bucket/data/",
-        "ev",
+    assert listing_prefix("s3://my-bucket/data/ev*/*.csv") == ListingPrefix(
+        prefix="s3://my-bucket/data/", startswith="ev"
     )

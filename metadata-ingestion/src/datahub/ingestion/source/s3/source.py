@@ -71,6 +71,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
+    skipped_path_matcher,
 )
 from datahub.ingestion.source.data_lake_common.object_store import (
     create_object_store_adapter,
@@ -814,16 +815,26 @@ class S3Source(StatefulIngestionSourceBase):
                 "Missing bucket", f"No bucket found {bucket}", log=False
             )
             return
-        # A failure, not a warning: any reported failure keeps stale-entity removal
-        # from soft-deleting what this skipped prefix would have produced.
         self.report.paths_skipped_on_listing_error += 1
         account = self._listing_error_account
-        self.report.failure(
+        context = f"account={account}, path={uri}" if account else uri
+        self.report.warning(
             title="Failed to list S3 path",
-            message="Listing this path failed, so it was skipped and ingestion "
-            "continued with the next one.",
-            context=f"account={account}, path={uri}" if account else uri,
+            message="Listing this path failed, so it was skipped and its datasets "
+            "from the previous run were kept from stale-metadata removal.",
+            context=context,
             exc=e,
+        )
+        dataset_name_prefix = re.sub(URI_SCHEME_REGEX, "", uri).strip("/")
+        if self.source_config.convert_urns_to_lowercase:
+            dataset_name_prefix = dataset_name_prefix.lower()
+        self.report.keep_from_stale_removal(
+            context,
+            skipped_path_matcher(
+                self.source_config.platform,
+                self.source_config.platform_instance,
+                dataset_name_prefix,
+            ),
         )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
@@ -1071,14 +1082,10 @@ class S3Source(StatefulIngestionSourceBase):
         prefix_before_table = table_marker_prefix(path_spec.include)
         logger.info(f"Prefix before table: {prefix_before_table}")
 
-        # STEP 2: Resolve ALL wildcards in the path up to {table}
-        # This converts patterns like "s3://data/*/logs/" to actual paths like ["s3://data/2023/logs/", "s3://data/2024/logs/"]
         resolved_prefixes = list(self.resolve_templated_folders(prefix_before_table))
         logger.info(f"Resolved prefixes: {resolved_prefixes}")
 
-        # STEP 3: Process each resolved prefix to find table folders. A listing
-        # failure skips only that prefix, so one unreadable bucket does not stop
-        # the rest of the path spec.
+        # One unreadable bucket or prefix must not stop the rest of the path spec.
         for resolved_prefix in resolved_prefixes:
             try:
                 yield from self._templated_prefix_browse_paths(
@@ -1090,11 +1097,8 @@ class S3Source(StatefulIngestionSourceBase):
     def _templated_prefix_browse_paths(
         self, path_spec: PathSpec, resolved_prefix: str
     ) -> Iterable[BrowsePath]:
-        """Yield one BrowsePath per table folder under one resolved prefix."""
         logger.info(f"Processing resolved prefix: {resolved_prefix}")
 
-        # Get all folders that could be tables under this resolved prefix
-        # These are the actual table names (e.g., "users", "events", "logs")
         table_folders = list(
             list_folders_path(resolved_prefix, aws_config=self.source_config.aws_config)
         )
@@ -1102,8 +1106,6 @@ class S3Source(StatefulIngestionSourceBase):
             f"Found table folders under {resolved_prefix}: {[folder.name for folder in table_folders]}"
         )
 
-        # STEP 4: Process each table folder to create a table-level dataset. A listing
-        # failure skips only that table.
         for folder in table_folders:
             try:
                 browse_path = self._table_folder_browse_path(path_spec, folder)
@@ -1116,33 +1118,26 @@ class S3Source(StatefulIngestionSourceBase):
     def _table_folder_browse_path(
         self, path_spec: PathSpec, folder: DirEntry
     ) -> Optional[BrowsePath]:
-        """One BrowsePath for a table folder, aggregating its selected partitions."""
         logger.info(f"Processing table path: {folder.path}")
 
-        # Extract table name using the ORIGINAL path spec pattern matching (not the modified one)
-        # This uses the compiled regex pattern to extract the table name from the full path
+        # Matched against the original include, not the widened prefix that was listed.
         table_name, _ = self.extract_table_name_and_path(path_spec, folder.path)
 
-        # Apply table name filtering if configured
         if not path_spec.tables_filter_pattern.allowed(table_name):
             logger.debug(f"Table '{table_name}' not allowed and skipping")
             return None
 
-        # STEP 5: Handle partition traversal based on configuration
         dirs_to_process = []
 
         if path_spec.traversal_method == FolderTraversalMethod.ALL:
-            # Process ALL partitions (original behavior)
             dirs_to_process = [folder.path]
             logger.debug(f"Processing ALL partition folders under: {folder.path}")
 
         else:
-            # Use the original get_dir_to_process logic for MIN/MAX
             if (
                 path_spec.traversal_method == FolderTraversalMethod.MIN_MAX
                 or path_spec.traversal_method == FolderTraversalMethod.MAX
             ):
-                # Get MAX partition using original logic
                 dirs_to_process_max = self.get_dir_to_process(
                     uri=folder.path,
                     path_spec=path_spec,
@@ -1153,7 +1148,6 @@ class S3Source(StatefulIngestionSourceBase):
                     logger.debug(f"Added MAX partition: {dirs_to_process_max}")
 
             if path_spec.traversal_method == FolderTraversalMethod.MIN_MAX:
-                # Get MIN partition using original logic
                 dirs_to_process_min = self.get_dir_to_process(
                     uri=folder.path,
                     path_spec=path_spec,
@@ -1163,7 +1157,6 @@ class S3Source(StatefulIngestionSourceBase):
                     dirs_to_process.extend(dirs_to_process_min)
                     logger.debug(f"Added MIN partition: {dirs_to_process_min}")
 
-        # Process the selected partitions
         all_folders = []
         for partition_path in dirs_to_process:
             logger.info(f"Scanning files in partition: {partition_path}")
@@ -1171,23 +1164,19 @@ class S3Source(StatefulIngestionSourceBase):
             all_folders.extend(partition_files)
 
         if all_folders:
-            # Use the most recent file across all processed partitions
             latest_file = max(all_folders, key=lambda x: x.modification_time)
 
-            # Get partition information
             partitions = [f for f in all_folders if f.is_partition]
 
-            # Calculate total size of processed partitions
             total_size = sum(f.size for f in all_folders)
 
-            # Create ONE BrowsePath per table
-            # The key insight: we need to provide the sample file for schema inference
-            # but the table path should be extracted correctly by extract_table_name_and_path
+            # The file is only the schema-inference sample; the table path comes from
+            # extract_table_name_and_path.
             return BrowsePath(
-                file=latest_file.sample_file,  # Sample file for schema inference
-                timestamp=latest_file.modification_time,  # Latest timestamp
-                size=total_size,  # Size of processed partitions
-                partitions=partitions,  # Partition metadata
+                file=latest_file.sample_file,
+                timestamp=latest_file.modification_time,
+                size=total_size,
+                partitions=partitions,
             )
         logger.warning(f"No files found in processed partitions for table {table_name}")
         return None
@@ -1225,27 +1214,24 @@ class S3Source(StatefulIngestionSourceBase):
 
         path_spec.sample_files = False  # Disable sampling for simple paths
 
-        # The prefixes to list stop at the first wildcard; a wildcard bucket gives one
-        # per bucket. A listing failure skips only that bucket.
         try:
             roots = list(
                 simple_listing_roots(path_spec.include, self.source_config.aws_config)
             )
         except (BotoCoreError, ClientError) as e:
-            self._report_listing_error(listing_prefix(path_spec.include)[0], e)
+            self._report_listing_error(listing_prefix(path_spec.include).prefix, e)
             return
-        for prefix, basename_startswith in roots:
+        for root in roots:
             try:
                 yield from self._simple_prefix_browse_paths(
-                    prefix, basename_startswith, s3
+                    root.prefix, root.startswith, s3
                 )
             except (BotoCoreError, ClientError) as e:
-                self._report_listing_error(prefix, e)
+                self._report_listing_error(root.prefix, e)
 
     def _simple_prefix_browse_paths(
         self, prefix: str, basename_startswith: str, s3: "S3ServiceResource"
     ) -> Iterable[BrowsePath]:
-        """One BrowsePath per object under one prefix."""
         for obj in list_objects_recursive_path(
             prefix,
             startswith=basename_startswith,
@@ -1337,7 +1323,6 @@ class S3Source(StatefulIngestionSourceBase):
         context = f"account={account.account_id}, role={account.aws_role.RoleArn}"
         failed = False
         emitted = 0
-        skipped_before = self.report.paths_skipped_on_listing_error
         try:
             with self._account_scope(account):
                 for path_spec in self.source_config.path_specs:
@@ -1376,10 +1361,6 @@ class S3Source(StatefulIngestionSourceBase):
                 exc=e,
             )
 
-        # Paths skipped on a listing error were reported where they failed and the
-        # walk carried on, but the account was still only partly read.
-        if self.report.paths_skipped_on_listing_error > skipped_before:
-            failed = True
         if failed:
             self.report.aws_accounts_failed.append(account.account_id)
             stateful = self.source_config.stateful_ingestion

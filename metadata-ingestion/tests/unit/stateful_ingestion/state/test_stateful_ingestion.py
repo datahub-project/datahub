@@ -73,6 +73,10 @@ class DummySourceConfig(StatefulIngestionConfigBase, DatasetSourceConfigMixin):
         default=False,
         description="Should this dummy source report a failure.",
     )
+    keep_from_stale_removal: Optional[str] = Field(
+        default=None,
+        description="A dataset this dummy source skips and keeps from stale removal.",
+    )
     dpi_id_to_ingest: Optional[str] = Field(
         default=None,
         description="Data process instance id to ingest.",
@@ -145,6 +149,10 @@ class DummySource(StatefulIngestionSourceBase):
 
         if self.source_config.report_failure:
             self.reporter.failure("Dummy error", "Error")
+        kept = self.source_config.keep_from_stale_removal
+        if kept:
+            self.reporter.warning("Skipped a dataset", kept)
+            self.reporter.keep_from_stale_removal(kept, lambda urn: f",{kept}," in urn)
 
     def get_report(self) -> SourceReport:
         return self.reporter
@@ -455,6 +463,57 @@ def test_stateful_ingestion_failure(pytestconfig, tmp_path, mock_time):
         assert failure_summary["dataset"].current_checkpoint_count == 2
         # No actual deletions because source reported failure
         assert failure_summary["dataset"].soft_deleted_count == 0
+
+
+def test_kept_entities_survive_stale_removal_without_failing(tmp_path, mock_time):
+    def run(config_overrides: Dict[str, Any]) -> Pipeline:
+        config: Dict[str, Any] = {
+            "run_id": "dummy-test-kept-from-stale-removal",
+            "pipeline_name": "dummy_stateful_kept",
+            "source": {
+                "type": "tests.unit.stateful_ingestion.state.test_stateful_ingestion.DummySource",
+                "config": {
+                    "stateful_ingestion": {
+                        "enabled": True,
+                        "remove_stale_metadata": True,
+                        "fail_safe_threshold": 100.0,
+                        "state_provider": {
+                            "type": "file",
+                            "config": {"filename": f"{tmp_path}/state.json"},
+                        },
+                    },
+                    **config_overrides,
+                },
+            },
+            "sink": {"type": "file", "config": {"filename": f"{tmp_path}/out.json"}},
+        }
+        with mock.patch(
+            "datahub.ingestion.source.state.stale_entity_removal_handler.StaleEntityRemovalHandler._get_state_obj"
+        ) as mock_state:
+            mock_state.return_value = GenericCheckpointState(serde="utf-8")
+            pipeline = Pipeline.create(config)
+            pipeline.run()
+        return pipeline
+
+    run({})
+    # dummy_dataset2 was skipped and is kept; dummy_dataset3 is really gone.
+    pipeline2 = run(
+        {
+            "dataset_patterns": {"allow": ["dummy_dataset1"]},
+            "keep_from_stale_removal": "dummy_dataset2",
+        }
+    )
+
+    assert not pipeline2.has_failures()
+    report2 = pipeline2.source.get_report()
+    assert isinstance(report2, StaleEntityRemovalSourceReport)
+    assert report2.stale_removal_kept_entities == 1
+    deleted = list(report2.soft_deleted_stale_entities)
+    assert len(deleted) == 1 and ",dummy_dataset3," in deleted[0]
+    checkpoint2 = get_current_checkpoint_from_pipeline(pipeline2)
+    assert checkpoint2
+    kept_state = cast(GenericCheckpointState, checkpoint2.state)
+    assert any(",dummy_dataset2," in urn for urn in kept_state.urns)
 
 
 def test_build_checkpoint_comparison() -> None:

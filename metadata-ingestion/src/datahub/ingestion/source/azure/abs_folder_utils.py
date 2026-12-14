@@ -217,10 +217,8 @@ def list_folders(
             yield folder_name
 
 
+# Paths are relative to the container.
 class ABSFolderLister(FolderLister):
-    """Folder listing within one Azure Blob Storage container. Paths are relative
-    to the container."""
-
     def __init__(
         self, container_name: str, azure_config: Optional[AzureConnectionConfig]
     ) -> None:
