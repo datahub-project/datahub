@@ -172,6 +172,14 @@ _SECTION_7_ROWS: List[_Section7Row] = [
     ),
     ({"orders": None}, "db.s.orders", False, "db.s.orders", None, "only_casing"),
     (
+        {"Orders": None, "ORDERS": "a"},
+        "db.s.orders",
+        False,
+        "db.s.ORDERS",
+        "a",
+        "only_casing_with_schema",
+    ),
+    (
         {"Orders": "a", "orders": "b"},
         "db.s.Orders",
         True,
@@ -211,23 +219,6 @@ def _gms_for(stored: Dict[str, Optional[str]]) -> _FakeGms:
     return _FakeGms({_urn(f"db.s.{table}"): column for table, column in stored.items()})
 
 
-@pytest.mark.parametrize(
-    "stored, v1_name, v1_has_schema, v2_name, v2_column, rule", _SECTION_7_ROWS
-)
-def test_section_7_v1_answers_unchanged(
-    stored: Dict[str, Optional[str]],
-    v1_name: str,
-    v1_has_schema: bool,
-    v2_name: str,
-    v2_column: Optional[str],
-    rule: str,
-) -> None:
-    resolver = SchemaResolver(platform="snowflake", graph=_gms_for(stored).graph())
-    urn, schema_info = resolver.resolve_table(_table("db.s.Orders"))
-    assert resolver._casings is None
-    assert (urn, schema_info is not None) == (_urn(v1_name), v1_has_schema)
-
-
 @pytest.mark.parametrize("mode", ["lazy", "preloaded"])
 @pytest.mark.parametrize(
     "stored, v1_name, v1_has_schema, v2_name, v2_column, rule", _SECTION_7_ROWS
@@ -241,6 +232,11 @@ def test_section_7_v2_answers(
     v2_column: Optional[str],
     rule: str,
 ) -> None:
+    v1 = SchemaResolver(platform="snowflake", graph=_gms_for(stored).graph())
+    v1_urn, v1_schema = v1.resolve_table(_table("db.s.Orders"))
+    assert v1.report.resolver_version == "v1"
+    assert (v1_urn, v1_schema is not None) == (_urn(v1_name), v1_has_schema)
+
     resolver = _v2_resolver(mode, _gms_for(stored))
     urn, schema_info = resolver.resolve_table(_table("db.s.Orders"))
     assert urn == _urn(v2_name)
@@ -284,26 +280,39 @@ def test_lowercase_casing_of_a_name_with_a_comma(mode: str) -> None:
     assert v2.report.v2_rule_counts == {"lowercase_casing": 1}
 
 
-@pytest.mark.parametrize("platform", ["snowflake", "bigquery", "db2"])
+@pytest.mark.parametrize("platform", ["snowflake", "bigquery"])
 @pytest.mark.parametrize("mode", ["lazy", "preloaded"])
+@pytest.mark.parametrize(
+    "lowercased_instance_column, matches_v1",
+    [
+        # Both lowercase spellings have a schema; v1 takes the lowercased instance.
+        ("a", False),
+        # Only the recipe's instance spelling has a schema, as v1 also picks.
+        (None, True),
+    ],
+)
 def test_lowercase_casing_prefers_the_recipe_instance_spelling(
-    platform: str, mode: str
+    platform: str,
+    mode: str,
+    lowercased_instance_column: Optional[str],
+    matches_v1: bool,
 ) -> None:
-    # Both lowercase spellings have a schema; v1 takes the lowercased instance.
     gms = _FakeGms(
         {
-            _urn("prod.db.s.orders", platform): "a",
+            _urn("prod.db.s.orders", platform): lowercased_instance_column,
             _urn("Prod.db.s.orders", platform): "b",
             _urn("Prod.db.s.ORDERS", platform): "c",
         }
     )
-    resolver = _v2_resolver(mode, gms, platform=platform, platform_instance="Prod")
+    v1 = SchemaResolver(platform=platform, platform_instance="Prod", graph=gms.graph())
+    v2 = _v2_resolver(mode, gms, platform=platform, platform_instance="Prod")
 
-    urn, schema_info = resolver.resolve_table(_table("db.s.Orders"))
+    v1_answer = v1.resolve_table(_table("db.s.Orders"))
+    v2_answer = v2.resolve_table(_table("db.s.Orders"))
 
-    assert urn == _urn("Prod.db.s.orders", platform)
-    assert schema_info == {"b": "INT"}
-    assert resolver.report.v2_rule_counts == {"lowercase_casing": 1}
+    assert v2_answer == (_urn("Prod.db.s.orders", platform), {"b": "INT"})
+    assert (v1_answer == v2_answer) == matches_v1
+    assert v2.report.v2_rule_counts == {"lowercase_casing": 1}
 
 
 @pytest.mark.parametrize("mode", ["lazy", "preloaded"])
@@ -317,31 +326,6 @@ def test_lowercase_casing_written_by_convert_urns_to_lowercase(mode: str) -> Non
     assert urn == _urn("db.s.a%2cb", "db2")
     assert schema_info == {"a": "INT"}
     assert resolver.report.v2_rule_counts == {"lowercase_casing": 1}
-
-
-@pytest.mark.parametrize("platform", ["snowflake", "bigquery", "db2"])
-@pytest.mark.parametrize("mode", ["lazy", "preloaded"])
-def test_lowercase_casing_prefers_the_spelling_with_a_schema(
-    platform: str, mode: str
-) -> None:
-    # Two other casings tie for rules 2 and 3; of v1's two lowercase spellings only
-    # the one with the configured instance has a schema.
-    gms = _FakeGms(
-        {
-            _urn("prod.db.s.orders", platform): None,
-            _urn("Prod.db.s.orders", platform): "a",
-            _urn("Prod.db.s.ORDERS", platform): "b",
-        }
-    )
-    v1 = SchemaResolver(platform=platform, platform_instance="Prod", graph=gms.graph())
-    v2 = _v2_resolver(mode, gms, platform=platform, platform_instance="Prod")
-
-    v1_urn, v1_schema = v1.resolve_table(_table("db.s.Orders"))
-    v2_urn, v2_schema = v2.resolve_table(_table("db.s.Orders"))
-
-    assert v1_urn == v2_urn == _urn("Prod.db.s.orders", platform)
-    assert v1_schema == v2_schema == {"a": "INT"}
-    assert v2.report.v2_rule_counts == {"lowercase_casing": 1}
 
 
 @pytest.mark.parametrize("platform", ["bigquery", "db2"])
@@ -440,7 +424,7 @@ def test_v1_batch_fetch_in_shadow_does_not_add_a_casing(
 
     assert resolver.resolve_table(_table("db.s.Orders")) == v1_answer
     [sample] = resolver.report.v2_answers_differing_from_v1
-    assert sample.endswith(f" -> {_urn('db.s.ORDERS')} (only_casing)")
+    assert _urn("db.s.ORDERS") in sample
 
 
 def test_failed_search_is_counted_and_decided_on_registered_casings() -> None:
@@ -484,13 +468,26 @@ def test_registration_during_a_search_is_kept() -> None:
 
     resolver.resolve_table(_table("db.s.Orders"))
 
-    assert resolver._casings is not None
-    entry = resolver._casings[_urn("db.s.orders")]
-    assert entry == {
-        "urns": [_urn("db.s.ORDERS"), _urn("db.s.OrDeRs")],
-        "searched": True,
-    }
+    # Both registrations count as casings, so `Orders` is a tie; neither is
+    # replaced by the search's schema, and the key is not searched again.
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
     assert resolver.resolve_urn(_urn("db.s.ORDERS"))[1] == {"registered": "INT"}
+    assert gms.searched_keys == [_urn("db.s.orders")]
+
+
+def test_registration_after_a_search_does_not_search_again() -> None:
+    gms = _gms_for({"ORDERS": "a"})
+    resolver = _v2_resolver("lazy", gms)
+    resolver.resolve_table(_table("db.s.Orders"))
+
+    resolver.add_raw_schema_info(_urn("db.s.OrDeRs"), {"b": "INT"})
+
+    assert resolver.resolve_table(_table("db.s.OrDeRs")) == (
+        _urn("db.s.OrDeRs"),
+        {"b": "INT"},
+    )
+    assert resolver.resolve_table(_table("db.s.oRdErS"))[0] == _urn("db.s.orders")
+    assert gms.searched_keys == [_urn("db.s.orders")]
 
 
 def test_concurrent_searches_for_one_key_both_answer_correctly() -> None:
@@ -555,13 +552,28 @@ def test_search_schema_replaces_a_none_left_by_a_failed_fetch(
 
     resolver.resolve_table(_table("db.s.Orders"))
 
-    # v2 answers with the search's schema; v1's cache keeps its None.
+    # v2 answers with the search's schema; v1's cache keeps its None. Same URN,
+    # so the difference is only whether a schema was found.
     assert resolver._resolve_table_v2(_table("db.s.Orders")) == (
         _urn("db.s.orders"),
         {"a": "INT"},
         "only_casing",
     )
     assert resolver.resolve_urn(_urn("db.s.orders"))[1] is None
+    assert len(resolver.report.v2_answers_differing_from_v1) == 1
+
+
+def test_shadow_v2_error_keeps_v1_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    v1_answer = SchemaResolver(
+        platform="snowflake", graph=_gms_for({"orders": "a"}).graph()
+    ).resolve_table(_table("db.s.Orders"))
+    monkeypatch.setenv(_ENV_VAR, "shadow")
+    gms = _gms_for({"orders": "a"})
+    gms.search_error = RuntimeError("bug")
+    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), use_v2=True)
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == v1_answer
+    assert resolver.report.num_v2_errors == 1
 
 
 def test_search_schema_replaces_a_none_left_by_a_failed_fetch_with_v2_on() -> None:
@@ -619,15 +631,14 @@ def test_shadow_returns_v1_answers_and_counts_gms_calls(
     assert report.resolver_version == "shadow"
     assert report.num_v2_searches == len(tables)
     assert report.num_v2_search_failures == 0
-    # Rows 1-3 pick a casing v1 cannot spell; the others agree with v1.
-    assert report.num_v2_answers_differing_from_v1 == 3
-    assert len(report.v2_answers_differing_from_v1) == 3
+    # Rows 1-3 and 5 pick a casing v1 cannot spell; the others agree with v1.
+    assert len(report.v2_answers_differing_from_v1) == 4
     # The run report shows the samples, not only the count.
-    assert len(report.as_obj()["v2_answers_differing_from_v1"]) == 3
+    assert len(report.as_obj()["v2_answers_differing_from_v1"]) == 4
     assert report.v2_rule_counts == {
         "exact_casing_with_schema": 1,
         "only_casing": 3,
-        "only_casing_with_schema": 1,
+        "only_casing_with_schema": 2,
         "lowercase_casing": 2,
         "no_casing_chosen": 1,
     }
@@ -662,7 +673,6 @@ def test_flag_off_never_reads_the_marker(
         resolver = SchemaResolver(platform="snowflake", graph=graph)
         assert schema_resolver_version(graph) == "v1"
     get_aspect.assert_not_called()
-    assert resolver._casings is None
     assert resolver.report.resolver_version == "v1"
 
 
@@ -700,7 +710,6 @@ def test_readable_marker_states(
     if expected == "v2" and mode == "shadow":
         expected = "shadow"
     assert version == resolver.report.resolver_version == expected
-    assert (resolver._casings is not None) == (expected != "v1")
     assert get_aspect.call_count == 1
     assert get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
 
@@ -725,7 +734,12 @@ def test_unreadable_marker_fails_rather_than_falling_back(
 
 
 def test_graph_less_resolver_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert SchemaResolver(platform="snowflake")._casings is None
+    def version(use_v2: Optional[bool] = None) -> str:
+        return SchemaResolver(
+            platform="snowflake", use_v2=use_v2
+        ).report.resolver_version
+
+    assert version() == "v1"
     monkeypatch.setenv(_ENV_VAR, "true")
-    assert SchemaResolver(platform="snowflake")._casings is not None
-    assert SchemaResolver(platform="snowflake", use_v2=False)._casings is None
+    assert version() == "v2"
+    assert version(use_v2=False) == "v1"

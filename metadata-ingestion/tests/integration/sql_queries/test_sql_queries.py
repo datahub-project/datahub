@@ -99,43 +99,52 @@ def docker_datahub_service(docker_compose_runner, pytestconfig, request):
 )
 def test_sql_queries_ingestion(tmp_path, pytestconfig, recipe_file, golden_file):
     """Test SQL queries ingestion with different recipes and golden files."""
+    _run_recipe(pytestconfig, recipe_file, golden_file)
+
+
+def _run_recipe(
+    pytestconfig: pytest.Config, recipe_file: str, golden_file: Optional[str]
+) -> Pipeline:
     test_resources_dir: pathlib.Path = (
         pytestconfig.rootpath / "tests/integration/sql_queries"
     )
 
-    # Load recipe. Pipeline.create() (used below) doesn't expand ${VAR}
-    # placeholders the way the CLI's load_config_file() does, so resolve
-    # them here to pick up the ephemeral mock server port.
+    # Pipeline.create() doesn't expand ${VAR} placeholders the way the CLI's
+    # load_config_file() does, so resolve them here to pick up the ephemeral
+    # mock server port.
     with open(test_resources_dir / recipe_file) as f:
-        recipe = yaml.safe_load(f)
-    recipe = EnvResolver(environ=os.environ).resolve(recipe)
+        recipe = EnvResolver(environ=os.environ).resolve(yaml.safe_load(f))
 
     # Run with isolated filesystem so relative paths work
     with fs_helpers.isolated_filesystem(test_resources_dir):
         try:
-            # Create and run pipeline with recipe as-is
             pipeline = Pipeline.create(recipe)
             pipeline.run()
             pipeline.raise_from_status()
-
-            # Validate output against golden file (both files are now relative to test_resources_dir)
-            mce_helpers.check_golden_file(
-                pytestconfig,
-                output_path="./output.json",
-                golden_path=golden_file,
-                ignore_paths=IGNORE_PATHS,
-            )
+            if golden_file is not None:
+                mce_helpers.check_golden_file(
+                    pytestconfig,
+                    output_path="./output.json",
+                    golden_path=golden_file,
+                    ignore_paths=IGNORE_PATHS,
+                )
         finally:
-            # Clean up output file if it exists
             if os.path.exists("./output.json"):
                 os.remove("./output.json")
+    return pipeline
 
 
 # --- SchemaResolver v2 --------------------------------------------------------
 # Each test adds its own expectations to the running MockServer: what GMS stores
 # for the casing search, the batch get and the dataset aliases backfill marker.
 
-_V2_EXPECTATION_IDS = ("v2-batch-get", "v2-search-fallback", "v2-marker")
+_SEARCH_REQUEST = {
+    "method": "POST",
+    "path": "/api/graphql",
+    "body": {"type": "STRING", "string": "lowercasedUrn", "subString": True},
+}
+_BATCH_GET_REQUEST = {"method": "POST", "path": "/openapi/v3/entity/dataset/batchGet"}
+_MARKER_REQUEST = {"method": "GET", "path": "/aspects/.*dataset-aliases-v1.*"}
 
 
 def _v2_urn(name: str) -> str:
@@ -244,6 +253,7 @@ class _GmsCalls:
 class _MockGms:
     def __init__(self, port: str) -> None:
         self.base = f"http://localhost:{port}/mockserver"
+        self._ids: List[str] = []
 
     def _put(self, path: str, body: Any) -> requests.Response:
         response = requests.put(f"{self.base}/{path}", json=body, timeout=10)
@@ -272,57 +282,39 @@ class _MockGms:
             }
             for key in _V2_KEYS
         ]
-        self._put(
-            "expectation",
-            [
-                *key_searches,
-                {
-                    "id": "v2-search-fallback",
-                    "priority": 10,
-                    "httpRequest": {
-                        "method": "POST",
-                        "path": "/api/graphql",
-                        "body": {
-                            "type": "STRING",
-                            "string": "lowercasedUrn",
-                            "subString": True,
-                        },
-                    },
-                    "httpResponse": _v2_json(_v2_search_results([])),
-                },
-                {
-                    "id": "v2-batch-get",
-                    "priority": 10,
-                    "httpRequest": {
-                        "method": "POST",
-                        "path": "/openapi/v3/entity/dataset/batchGet",
-                    },
-                    "httpResponse": _v2_json(
-                        [
-                            _v2_batch_get_entity(name, columns)
-                            for name, columns in _V2_STORED.items()
-                            if columns is not None
-                        ]
-                    ),
-                },
-                {
-                    "id": "v2-marker",
-                    "priority": 10,
-                    "httpRequest": {
-                        "method": "GET",
-                        "path": "/aspects/.*dataset-aliases-v1.*",
-                    },
-                    "httpResponse": _v2_marker_response(marker),
-                },
-            ],
-        )
+        expectations: List[Dict[str, Any]] = [
+            *key_searches,
+            {
+                "id": "v2-search-fallback",
+                "priority": 10,
+                "httpRequest": _SEARCH_REQUEST,
+                "httpResponse": _v2_json(_v2_search_results([])),
+            },
+            {
+                "id": "v2-batch-get",
+                "priority": 10,
+                "httpRequest": _BATCH_GET_REQUEST,
+                "httpResponse": _v2_json(
+                    [
+                        _v2_batch_get_entity(name, columns)
+                        for name, columns in _V2_STORED.items()
+                        if columns is not None
+                    ]
+                ),
+            },
+            {
+                "id": "v2-marker",
+                "priority": 10,
+                "httpRequest": _MARKER_REQUEST,
+                "httpResponse": _v2_marker_response(marker),
+            },
+        ]
+        self._put("expectation", expectations)
+        self._ids = [expectation["id"] for expectation in expectations]
         self._put("clear?type=LOG", {})
 
     def clear(self) -> None:
-        for expectation_id in [
-            *_V2_EXPECTATION_IDS,
-            *(f"v2-search-{key}" for key in _V2_KEYS),
-        ]:
+        for expectation_id in self._ids:
             self._put("clear?type=EXPECTATIONS", {"id": expectation_id})
 
     def _count(self, request: Dict[str, Any]) -> int:
@@ -331,23 +323,9 @@ class _MockGms:
 
     def calls(self) -> _GmsCalls:
         return _GmsCalls(
-            batch_gets=self._count(
-                {"method": "POST", "path": "/openapi/v3/entity/dataset/batchGet"}
-            ),
-            searches=self._count(
-                {
-                    "method": "POST",
-                    "path": "/api/graphql",
-                    "body": {
-                        "type": "STRING",
-                        "string": "lowercasedUrn",
-                        "subString": True,
-                    },
-                }
-            ),
-            marker_reads=self._count(
-                {"method": "GET", "path": "/aspects/.*dataset-aliases-v1.*"}
-            ),
+            batch_gets=self._count(_BATCH_GET_REQUEST),
+            searches=self._count(_SEARCH_REQUEST),
+            marker_reads=self._count(_MARKER_REQUEST),
         )
 
 
@@ -365,25 +343,7 @@ def _run_v2_recipe(
     golden_file: Optional[str],
 ) -> Pipeline:
     monkeypatch.setenv("DATAHUB_SCHEMA_RESOLVER_V2", mode)
-    test_resources_dir = pytestconfig.rootpath / "tests/integration/sql_queries"
-    with open(test_resources_dir / "input/schema-resolver-v2.yml") as f:
-        recipe = EnvResolver(environ=os.environ).resolve(yaml.safe_load(f))
-    with fs_helpers.isolated_filesystem(test_resources_dir):
-        try:
-            pipeline = Pipeline.create(recipe)
-            pipeline.run()
-            pipeline.raise_from_status()
-            if golden_file is not None:
-                mce_helpers.check_golden_file(
-                    pytestconfig,
-                    output_path="./output.json",
-                    golden_path=golden_file,
-                    ignore_paths=IGNORE_PATHS,
-                )
-        finally:
-            if os.path.exists("./output.json"):
-                os.remove("./output.json")
-    return pipeline
+    return _run_recipe(pytestconfig, "input/schema-resolver-v2.yml", golden_file)
 
 
 _V1_GOLDEN = "golden/schema-resolver-v2-off.json"
@@ -394,9 +354,8 @@ _V2_GOLDEN = "golden/schema-resolver-v2-on.json"
     "mode, marker, golden_file",
     [
         ("off", "succeeded", _V1_GOLDEN),
-        ("off", "unreadable", _V1_GOLDEN),
         ("true", "succeeded", _V2_GOLDEN),
-        ("true", "in_progress", _V1_GOLDEN),
+        # A 404 marker reads as absent; the unit tests cover the other states.
         ("true", "absent", _V1_GOLDEN),
         ("shadow", "succeeded", _V1_GOLDEN),
     ],
@@ -453,4 +412,8 @@ def test_schema_resolver_v2_shadow_gms_calls(
     assert report is not None
     assert report.num_v2_searches == shadow.searches
     # ORDERS and Events: v2 finds the stored casing v1 misses.
-    assert report.num_v2_answers_differing_from_v1 > 0
+    v2_urns = {
+        sample.split(" -> ")[1].split(" (")[0]
+        for sample in report.v2_answers_differing_from_v1
+    }
+    assert v2_urns == {_v2_urn("ORDERS"), _v2_urn("Events")}
