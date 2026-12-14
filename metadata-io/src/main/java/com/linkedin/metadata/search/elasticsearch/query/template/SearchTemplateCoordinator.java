@@ -8,7 +8,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
-import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateRolloutConfiguration;
 import com.linkedin.metadata.config.search.VectorStoreConfiguration;
@@ -1059,24 +1058,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
 
   @Nullable
   private static SearchClientShim.SearchEngineType engineType(@Nonnull OperationContext opContext) {
-    try {
-      return opContext
-          .getSearchContext()
-          .requireSearchClusterAccess()
-          .engineTypeFor(SearchComponent.SEARCH_V3);
-    } catch (RuntimeException e) {
-      return null;
-    }
+    return SearchTemplateSeeds.engineType(opContext);
   }
 
   @Nonnull
   private static SearchTemplateConfiguration templates(
       @Nonnull ElasticSearchConfiguration configuration) {
-    if (configuration.getSearch() == null
-        || configuration.getSearch().getV3() == null
-        || configuration.getSearch().getV3().getTemplates() == null) {
-      return new SearchTemplateConfiguration();
-    }
-    return configuration.getSearch().getV3().getTemplates();
+    return SearchTemplateSeeds.templates(configuration);
   }
 }

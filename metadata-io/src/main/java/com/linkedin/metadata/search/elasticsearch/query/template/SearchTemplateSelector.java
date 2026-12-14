@@ -120,15 +120,21 @@ public class SearchTemplateSelector {
               : SearchTemplateMetrics.SLOT_CALLER);
       return resolved;
     }
-    String seed = fulltext ? "fulltext" : "structured";
+    String seed = fulltext ? SearchTemplateSeeds.FULLTEXT : SearchTemplateSeeds.STRUCTURED;
     String surface = opContext.getSearchContext().getSearchSurface();
     Map<String, Object> surfaceSlots = surfaceSlots(surface, seed);
     Map<String, Object> globalSlots = configuration.getDefaults().get(seed);
     List<Candidate> candidates = new ArrayList<>();
-    add(candidates, urnAt(surfaceSlots, engineKey), engineKey);
-    add(candidates, urnAt(surfaceSlots, "default"), "default");
-    add(candidates, urnAt(globalSlots, engineKey), engineKey);
-    add(candidates, urnAt(globalSlots, "default"), "default");
+    add(candidates, SearchTemplateSeeds.urnAt(surfaceSlots, engineKey), engineKey);
+    add(
+        candidates,
+        SearchTemplateSeeds.urnAt(surfaceSlots, SearchTemplateSeeds.DEFAULT_SLOT),
+        SearchTemplateSeeds.DEFAULT_SLOT);
+    add(candidates, SearchTemplateSeeds.urnAt(globalSlots, engineKey), engineKey);
+    add(
+        candidates,
+        SearchTemplateSeeds.urnAt(globalSlots, SearchTemplateSeeds.DEFAULT_SLOT),
+        SearchTemplateSeeds.DEFAULT_SLOT);
     for (Candidate candidate : candidates) {
       MergedSearchTemplate template = loader.find(opContext, candidate.urn());
       if (template != null
@@ -215,18 +221,6 @@ public class SearchTemplateSelector {
       return null;
     }
     return intents.get(seed);
-  }
-
-  @Nullable
-  private static String urnAt(@Nullable Map<String, Object> slots, @Nonnull String key) {
-    if (slots == null) {
-      return null;
-    }
-    Object value = slots.get(key);
-    if (value instanceof String urn && !urn.isBlank()) {
-      return urn;
-    }
-    return null;
   }
 
   private static void add(

@@ -2,17 +2,30 @@ package com.linkedin.metadata.search.elasticsearch.query;
 
 import static io.datahubproject.test.search.SearchTestUtils.TEST_OS_SEARCH_CONFIG;
 import static io.datahubproject.test.search.SearchTestUtils.TEST_SEARCH_SERVICE_CONFIG;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
+import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
+import com.linkedin.metadata.config.search.SearchV3Configuration;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
+import com.linkedin.metadata.search.elasticsearch.query.template.MergedSearchTemplate;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateException;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
 import com.linkedin.metadata.search.hybrid.HybridSearchResultReranker;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.HashMap;
+import java.util.Map;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -26,17 +39,7 @@ public class ESSearchDAOAutocompleteV3Test {
         TestOperationContexts.withFixedSearchClient(
             TestOperationContexts.systemContextNoSearchAuthorization(),
             mock(SearchClientShim.class));
-    dao =
-        new ESSearchDAO(
-            false,
-            TEST_OS_SEARCH_CONFIG,
-            null,
-            QueryFilterRewriteChain.EMPTY,
-            false,
-            TEST_SEARCH_SERVICE_CONFIG,
-            new Sha256UrnEntityDocumentIdHasher(),
-            mock(HybridSearchResultReranker.class),
-            null);
+    dao = dao(TEST_OS_SEARCH_CONFIG);
   }
 
   @Test
@@ -77,5 +80,87 @@ public class ESSearchDAOAutocompleteV3Test {
         .source()
         .query()
         .toString();
+  }
+
+  @Test
+  public void testTheConfiguredTemplateIsLoadedThroughTheCoordinator() {
+    String configured = "urn:li:searchTemplate:myAutocomplete";
+    SearchTemplateCoordinator coordinator = mock(SearchTemplateCoordinator.class);
+    MergedSearchTemplate template = mock(MergedSearchTemplate.class);
+    when(template.getQuery()).thenReturn("{ \"prefix\": { \"marker\": \"x\" } }");
+    when(coordinator.load(any(), eq(configured))).thenReturn(template);
+
+    String query =
+        dao(withAutocomplete(configured))
+            .buildV3AutocompleteRequest(
+                opContext.withSearchTemplateRuntime(coordinator),
+                Constants.DATASET_ENTITY_NAME,
+                "orders",
+                null,
+                null,
+                10)
+            .source()
+            .query()
+            .toString();
+
+    assertTrue(query.contains("marker"), query);
+  }
+
+  @Test
+  public void testTheShippedFallbackReadsTheConfiguredTemplate() {
+    String configured = "urn:li:searchTemplate:notShipped";
+
+    SearchTemplateException missing =
+        expectThrows(
+            SearchTemplateException.class,
+            () ->
+                dao(withAutocomplete(configured))
+                    .buildV3AutocompleteRequest(
+                        opContext, Constants.DATASET_ENTITY_NAME, "orders", null, null, 10));
+
+    assertTrue(missing.getMessage().contains(configured), missing.getMessage());
+  }
+
+  @Test
+  public void testAnUnsetTemplateNamesTheSetting() {
+    SearchTemplateException unset =
+        expectThrows(
+            SearchTemplateException.class,
+            () ->
+                dao(withAutocomplete(null))
+                    .buildV3AutocompleteRequest(
+                        opContext, Constants.DATASET_ENTITY_NAME, "orders", null, null, 10));
+
+    assertTrue(
+        unset.getMessage().contains("elasticsearch.search.v3.templates.defaults.autocomplete"),
+        unset.getMessage());
+  }
+
+  private static ESSearchDAO dao(ElasticSearchConfiguration config) {
+    return new ESSearchDAO(
+        false,
+        config,
+        null,
+        QueryFilterRewriteChain.EMPTY,
+        false,
+        TEST_SEARCH_SERVICE_CONFIG,
+        new Sha256UrnEntityDocumentIdHasher(),
+        mock(HybridSearchResultReranker.class),
+        null);
+  }
+
+  /** The test configuration with the autocomplete seed's default set to {@code urn}, or unset. */
+  private static ElasticSearchConfiguration withAutocomplete(String urn) {
+    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
+    Map<String, Object> slots = new HashMap<>();
+    if (urn != null) {
+      slots.put(SearchTemplateSeeds.DEFAULT_SLOT, urn);
+    }
+    templates.setDefaults(Map.of(SearchTemplateSeeds.AUTOCOMPLETE, slots));
+    SearchV3Configuration v3 = new SearchV3Configuration();
+    v3.setTemplates(templates);
+    return TEST_OS_SEARCH_CONFIG.toBuilder()
+        .search(TEST_OS_SEARCH_CONFIG.getSearch().toBuilder().v3(v3).build())
+        .build();
   }
 }

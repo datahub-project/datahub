@@ -74,6 +74,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateM
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateMustache;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateQueryShape;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRuntimes;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
 import com.linkedin.metadata.search.embedding.EmbeddingThrottledException;
 import com.linkedin.metadata.search.embedding.VectorStore;
 import com.linkedin.metadata.search.hybrid.HybridQueryEmbeddingService;
@@ -1728,9 +1729,10 @@ public class ESSearchDAO {
   }
 
   /**
-   * Renders {@code urn:li:searchTemplate:autocomplete} for one entity. The template owns the prefix
-   * clause. This request sets the field, the limit, the caller and authorization filters, and skips
-   * aggregations and the total-hit count. It does not follow the search-surface rollout.
+   * Renders the configured autocomplete template ({@code
+   * elasticsearch.search.v3.templates.defaults.autocomplete}) for one entity. The template owns the
+   * prefix clause. This request sets the field, the limit, the caller and authorization filters,
+   * and skips aggregations and the total-hit count. It does not follow the search-surface rollout.
    */
   @VisibleForTesting
   public SearchRequest buildV3AutocompleteRequest(
@@ -1790,19 +1792,30 @@ public class ESSearchDAO {
 
   @Nonnull
   private String autocompleteQuery(@Nonnull OperationContext opContext) {
+    String urn =
+        SearchTemplateSeeds.urn(
+            SearchTemplateSeeds.templates(searchConfiguration),
+            SearchTemplateSeeds.AUTOCOMPLETE,
+            SearchTemplateSeeds.engineType(opContext));
+    if (urn == null) {
+      throw new SearchTemplateException(
+          "No search template for seed "
+              + SearchTemplateSeeds.AUTOCOMPLETE
+              + ": set elasticsearch.search.v3.templates.defaults."
+              + SearchTemplateSeeds.AUTOCOMPLETE
+              + "."
+              + SearchTemplateSeeds.DEFAULT_SLOT);
+    }
     SearchTemplateCoordinator coordinator = SearchTemplateRuntimes.coordinator(opContext);
     if (coordinator != null) {
-      MergedSearchTemplate template =
-          coordinator.load(opContext, Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
+      MergedSearchTemplate template = coordinator.load(opContext, urn);
       if (template.getQuery() != null && !template.getQuery().isBlank()) {
         return template.getQuery();
       }
     }
-    SearchTemplateProperties shipped =
-        SearchTemplateBootstrap.get(Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
+    SearchTemplateProperties shipped = SearchTemplateBootstrap.get(urn);
     if (shipped == null || !shipped.hasQuery() || shipped.getQuery() == null) {
-      throw new SearchTemplateException(
-          "Search template not found: " + Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
+      throw new SearchTemplateException("Search template not found: " + urn);
     }
     return shipped.getQuery();
   }

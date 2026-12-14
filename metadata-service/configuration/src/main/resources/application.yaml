@@ -1556,6 +1556,10 @@ elasticsearch:
             # postgres: urn:li:searchTemplate:searchPostgres
           structured:
             default: urn:li:searchTemplate:structured
+          # The typeahead template autocomplete renders. It is read even when templates are off,
+          # so it must be set; startup fails on a blank default. Engine slots work as above.
+          autocomplete:
+            default: ${SEARCH_V3_TEMPLATES_DEFAULT_AUTOCOMPLETE:urn:li:searchTemplate:autocomplete}
         surfaces:
           # Entity search starts on searchLight, whose ordinary query is the light template.
           # Scroll and aggregate both pin the complete search router, so a later global-default
