@@ -5,9 +5,19 @@ from datahub_agent_context.mcp_tools.ask_datahub import (
     get_datahub_chat,
 )
 from datahub_agent_context.mcp_tools.assertions import get_dataset_assertions
+from datahub_agent_context.mcp_tools.data_products import (
+    add_assets_to_data_product,
+    create_data_product,
+    remove_assets_from_data_product,
+)
 from datahub_agent_context.mcp_tools.descriptions import update_description
 from datahub_agent_context.mcp_tools.documents import grep_documents, search_documents
-from datahub_agent_context.mcp_tools.domains import remove_domains, set_domains
+from datahub_agent_context.mcp_tools.domains import (
+    create_domain,
+    move_domain,
+    remove_domains,
+    set_domains,
+)
 from datahub_agent_context.mcp_tools.entities import get_entities, list_schema_fields
 from datahub_agent_context.mcp_tools.get_me import get_me
 from datahub_agent_context.mcp_tools.incidents import (
@@ -49,6 +59,11 @@ __all__ = [
     "update_description",
     "set_domains",
     "remove_domains",
+    "create_domain",
+    "move_domain",
+    "create_data_product",
+    "add_assets_to_data_product",
+    "remove_assets_from_data_product",
     "add_owners",
     "remove_owners",
     "add_glossary_terms",

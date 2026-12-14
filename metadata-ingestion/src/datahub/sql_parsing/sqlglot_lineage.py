@@ -112,7 +112,7 @@ logger = logging.getLogger(__name__)
 
 
 def _restore_mssql_temp_table_prefix(
-    table: sqlglot.exp.Table,
+    identifier: sqlglot.exp.Expression,
     dialect: Optional[sqlglot.Dialect],
 ) -> str:
     """Restore MSSQL temp table prefix (# or ##) stripped by SQLGlot.
@@ -132,40 +132,35 @@ def _restore_mssql_temp_table_prefix(
       - datahub.sql_parsing.sql_parsing_aggregator.SqlParsingAggregator.is_temp_table()
 
     Args:
-        table: The SQLGlot Table expression
-        dialect: The SQL dialect being used
+        identifier: The table's name expression: ``table.this``, or the rightmost
+            element of a ``Dot`` chain.
+        dialect: The SQL dialect being used.
 
     Returns:
-        The table name with # or ## prefix restored if needed (for MSSQL only)
+        ``identifier.name`` with ``#`` or ``##`` prepended for MSSQL temp tables,
+        unchanged otherwise.
     """
-    # Only apply to MSSQL dialect
+    name = identifier.name
     if dialect is None or not is_dialect_instance(dialect, ["mssql"]):
-        return table.name
-
-    identifier = table.this
-    if not hasattr(identifier, "args"):
-        return table.name
+        return name
 
     # TODO: MSSQL table-valued functions still resolve to the function name
     # here (ghost URNs). sqlglot's Table.name is "" when Table.this is a Func,
     # but this reads the name off the function node. Once sqlglot parses bare
     # hints like `dbo.t (NOLOCK)` as table hints
     # (https://github.com/tobymao/sqlglot/issues/8468), return "" for a Func
-    # here and in the Dot branch of _table_name_from_sqlglot_table.
-    table_name = identifier.name if hasattr(identifier, "name") else table.name
+    # here.
 
     # Note: sqlglot v28+ uses "global_" instead of "global"
     is_global_temp = identifier.args.get("global_", False) or identifier.args.get(
         "global", False
     )
     is_local_temp = identifier.args.get("temporary", False)
-
-    if is_global_temp and not table_name.startswith("##"):
-        return f"##{table_name}"
-    elif is_local_temp and not table_name.startswith("#"):
-        return f"#{table_name}"
-
-    return table_name
+    if is_global_temp and not name.startswith("##"):
+        return f"##{name}"
+    if is_local_temp and not name.startswith("#"):
+        return f"#{name}"
+    return name
 
 
 def _table_name_as_sqlglot_table(table: _TableName) -> sqlglot.exp.Table:
@@ -218,24 +213,22 @@ def _table_name_from_sqlglot_table(
         )
 
     # Handle Snowflake semantic views: SEMANTIC_VIEW(table_name ...)
-    # In this case, table.this is a SemanticView expression, and we need to
-    # extract the actual table from within it.
+    # sqlglot parses every SEMANTIC_VIEW variant (simple/qualified name,
+    # METRICS, DIMENSIONS) as SemanticView(this=Table), so unwrap and recurse.
     if isinstance(table.this, sqlglot.exp.SemanticView):
-        # The SemanticView.this contains the actual table reference
         inner_table = table.this.this
         if isinstance(inner_table, sqlglot.exp.Table):
-            # Recursively extract from the inner table
             return _table_name_from_sqlglot_table(
                 inner_table, dialect, default_db, default_schema
             )
-        elif isinstance(inner_table, sqlglot.exp.Identifier):
-            # Simple table name
-            return _TableName(
-                database=table.catalog or default_db,
-                db_schema=table.db or default_schema,
-                table=inner_table.name,
-                parts=None,
-            )
+        # sqlglot always wraps the reference in a Table today; fall back to
+        # the bare leaf if that ever changes, rather than crashing.
+        return _TableName(
+            database=table.catalog or default_db,
+            db_schema=table.db or default_schema,
+            table=_restore_mssql_temp_table_prefix(inner_table, dialect),
+            parts=None,
+        )
 
     # Handle Dot expressions (more than 3-part names).
     # Dot is left-associative (a.b.c = Dot(Dot(a,b),c)), so collect right-side
@@ -248,29 +241,16 @@ def _table_name_from_sqlglot_table(
             exp = exp.this
         all_parts_exp.append(exp)
         all_parts_exp.reverse()
-
-        # Only restore MSSQL temp prefix on the rightmost part (the actual table name).
-        final_exp = all_parts_exp[-1]
-        final_part = final_exp.name
-        if (
-            dialect is not None
-            and is_dialect_instance(dialect, ["mssql"])
-            and hasattr(final_exp, "args")
-        ):
-            # Note: sqlglot v28+ uses "global_" instead of "global"
-            is_global_temp = final_exp.args.get("global_", False) or final_exp.args.get(
-                "global", False
-            )
-            is_local_temp = final_exp.args.get("temporary", False)
-            if is_global_temp and not final_part.startswith("##"):
-                final_part = f"##{final_part}"
-            elif is_local_temp and not final_part.startswith("#"):
-                final_part = f"#{final_part}"
-
-        parts = [p.name for p in all_parts_exp[:-1]] + [final_part]
+        # Only the rightmost part (the actual table name) can be a temp table.
+        parts = [p.name for p in all_parts_exp[:-1]] + [
+            _restore_mssql_temp_table_prefix(all_parts_exp[-1], dialect)
+        ]
         table_name = ".".join(parts)
+    elif dialect is not None and is_dialect_instance(dialect, ["mssql"]):
+        table_name = _restore_mssql_temp_table_prefix(table.this, dialect)
     else:
-        table_name = _restore_mssql_temp_table_prefix(table, dialect)
+        # Table.name is "" for a table function, which callers skip.
+        table_name = table.name
 
     # Extract parts tuple for multi-part table names (for schema resolver compatibility)
     parts_tuple = tuple(p.name for p in table.parts) if table.parts else None

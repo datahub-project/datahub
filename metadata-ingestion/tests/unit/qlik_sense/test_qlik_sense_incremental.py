@@ -52,7 +52,7 @@ from tests.unit.qlik_sense.qlik_fakes import (
 )
 
 CONFIG = {
-    "on_prem": {**ON_PREM, "skip_unchanged_apps": True},
+    "on_prem": ON_PREM,
     "stateful_ingestion": {"enabled": True, "remove_stale_metadata": True},
 }
 APP_OBJECTS = [
@@ -221,13 +221,8 @@ def _run(
             QlikSourceConfig.model_validate(
                 {
                     **CONFIG,
-                    "on_prem": {
-                        **ON_PREM,
-                        "skip_unchanged_apps": overrides.pop(
-                            "skip_unchanged_apps", True
-                        ),
-                        **on_prem,
-                    },
+                    "on_prem": {**ON_PREM, **on_prem},
+                    "skip_unchanged_apps": overrides.pop("skip_unchanged_apps", True),
                     **overrides,
                 }
             ),
