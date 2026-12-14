@@ -1334,15 +1334,18 @@ the write succeeded and left a loop of Data Products with no root. Move the desc
 first, in the same request or an earlier one. Existing products are unaffected unless their parent is
 changed. The same setting as above turns this check off.
 
-### Glue `downstream` storage lineage no longer claims S3 datasets ([#21520](https://github.com/datahub-project/datahub/pull/21520))
+### Glue storage lineage: S3 and Iceberg datasets are no longer owned by the Glue recipe ([#21520](https://github.com/datahub-project/datahub/pull/21520))
 
 With `emit_storage_lineage: true` and `glue_storage_lineage_direction: downstream`, the Glue source writes
-the lineage edge on the S3 dataset. That workunit is no longer treated as owned by the Glue recipe, so
-Glue's stale-metadata removal stops recording S3 datasets and cannot soft-delete datasets that the S3
-recipe owns when a table's Location or a path spec changes. If your Glue recipe runs in that mode with
-`stateful_ingestion.remove_stale_metadata` enabled, the first run after upgrading soft-deletes the S3
-datasets it recorded on earlier runs; the next run of the S3 recipe restores them. Run the S3 recipe
-right after that first Glue run, or disable `remove_stale_metadata` for that one run.
+the lineage edge on the S3 or Iceberg dataset. Glue's stale-metadata removal no longer records those
+datasets, so a changed table Location or path spec cannot soft-delete a dataset that the S3 or Iceberg
+recipe owns. Nothing is soft-deleted on upgrade; datasets Glue recorded on earlier runs simply stop
+being tracked by it.
+
+Also in this change: an `env` under `target_platform_configs` or `catalog_to_platform_instance` is now
+upper-cased like every connector's `env`, and a value outside the known environments fails config
+load instead of producing a URN no connector emits. The new `datalake_lineage_config.path_specs`
+option only accepts `s3://` path specs.
 
 ### Breaking Changes
 

@@ -100,8 +100,6 @@ from datahub.ingestion.source.aws.platform_resource_repository import (
 from datahub.ingestion.source.aws.s3_util import (
     is_s3_uri,
     make_s3_urn,
-    make_s3_urn_for_lineage,
-    strip_s3_prefix,
 )
 from datahub.ingestion.source.aws.tag_entities import (
     LakeFormationTagPlatformResourceId,
@@ -120,7 +118,9 @@ from datahub.ingestion.source.common.subtypes import (
     SourceCapabilityModifier,
 )
 from datahub.ingestion.source.data_lake_common.config import (
+    DataLakeLineageProviderConfig,
     DataLakeLineageProviderConfigBase,
+    LineageUrnOutcome,
     PathMode,
 )
 from datahub.ingestion.source.glue_profiling_config import GlueProfilingConfig
@@ -192,6 +192,7 @@ VALID_PLATFORMS = [DEFAULT_PLATFORM, "athena"]
 ICEBERG_FIELD_CURRENT = "iceberg.field.current"
 
 GLUE_TABLE_TYPE_ICEBERG = "ICEBERG"
+PATH_SPECS_WITHOUT_STORAGE_LINEAGE_WARNING = "datalake_lineage_config.path_specs has no effect unless emit_storage_lineage is enabled."
 
 # Actor stamped on system-generated tag attribution (matches the DataHub
 # tag-propagation action's actor).
@@ -326,7 +327,8 @@ class TargetPlatformConfig(ConfigModel):
 
 @dataclass
 class ResolvedTarget:
-    """The platform_instance/env a table's URN is stamped with, after catalog resolution.
+    """The platform_instance/env a URN is stamped with, after resolving the owning catalog
+    (``catalog_to_platform_instance``) or the target platform (``target_platform_configs``).
 
     Distinct from the ``TargetPlatformConfig`` *input* type: ``env`` is always resolved here (never
     ``None``), so call sites don't need to re-apply the source-env fallback.
@@ -410,6 +412,22 @@ class GlueSourceConfig(
     _rename_glue_s3_lineage_direction = pydantic_renamed_field(
         "glue_s3_lineage_direction",
         "glue_storage_lineage_direction",
+    )
+    # Redeclared from DataLakeLineageProviderConfigBase only for the description: the
+    # shared text covers S3, GCS and ABS and points at a PathSpec section the Glue docs
+    # do not have. Same model, same defaults.
+    datalake_lineage_config: DataLakeLineageProviderConfig = Field(
+        default=DataLakeLineageProviderConfig(),
+        description=(
+            "Path specs used by storage lineage (`emit_storage_lineage`) to resolve a table's "
+            "S3 Location to the dataset the S3 source ingests. Copy `path_specs` from the S3 "
+            "recipe that covers the same buckets; see the S3 source's "
+            "[Path Specs](https://docs.datahub.com/docs/generated/ingestion/sources/s3#path-specs). "
+            "A partition or snapshot Location such as `s3://my-bucket/my_table/dt=2024-01-01` "
+            "then resolves to `my-bucket/my_table`. Only S3 path specs are accepted. "
+            "`ignore_non_path_spec_path` skips tables whose Location matches no spec; "
+            "`strip_urls` has no effect."
+        ),
     )
     domain: Dict[str, AllowDenyPattern] = Field(
         default=dict(),
@@ -730,22 +748,18 @@ class GlueSourceConfig(
         return self
 
     @model_validator(mode="after")
-    def warn_datalake_path_specs_usage(self) -> "GlueSourceConfig":
+    def validate_datalake_path_specs(self) -> "GlueSourceConfig":
         # datalake_lineage_config is the shared data-lake model (S3, GCS, ABS), but Glue
-        # only folds S3 table Locations with it, and only for storage lineage.
+        # only resolves S3 table Locations with it, and only for storage lineage.
         path_specs = self.datalake_lineage_config.path_specs
-        if path_specs and not self.emit_storage_lineage:
-            logger.warning(
-                "datalake_lineage_config.path_specs has no effect "
-                "unless emit_storage_lineage is enabled."
-            )
         for path_spec in path_specs:
             if not is_s3_uri(path_spec.include):
-                logger.warning(
-                    f"datalake_lineage_config path spec '{path_spec.include}' is not an S3 "
-                    "URI. Glue storage lineage only resolves S3 table locations, so this "
-                    "spec will never match."
+                raise ValueError(
+                    f"datalake_lineage_config path spec '{path_spec.include}' is not an "
+                    "S3 URI. Glue storage lineage only resolves S3 table locations."
                 )
+        if path_specs and not self.emit_storage_lineage:
+            logger.warning(PATH_SPECS_WITHOUT_STORAGE_LINEAGE_WARNING)
         return self
 
 
@@ -780,7 +794,12 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_resource_link_database_tables: int = 0
     num_resource_link_missing_target: int = 0
     num_resource_link_self_referential: int = 0
-    num_storage_lineage_skipped_by_path_spec: int = 0
+    # Storage lineage (emit_storage_lineage) outcomes per S3 table Location.
+    num_storage_lineage_folded: int = 0
+    num_storage_lineage_raw_location: int = 0
+    num_storage_lineage_excluded_by_path_spec: int = 0
+    num_storage_lineage_unmatched_by_path_spec: int = 0
+    num_storage_lineage_unresolved_location: int = 0
     num_storage_lineage_non_s3_location: int = 0
     num_resource_link_schema_from_datahub: int = 0
     num_resource_link_schema_from_glue: int = 0
@@ -929,6 +948,19 @@ class GlueSource(StatefulIngestionSourceBase):
         self._presto_view_decode_failures_reported: Set[str] = set()
         self._aws_account_id: Optional[str] = None
         self._aws_account_id_loaded: bool = False
+        # Downstream storage lineage, keyed by storage dataset URN -> Glue dataset URNs.
+        self._downstream_storage_edges: DefaultDict[str, Set[str]] = defaultdict(set)
+        if (
+            self.source_config.datalake_lineage_config.path_specs
+            and not self.source_config.emit_storage_lineage
+        ):
+            # The config validator logs this; repeat it in the structured report, which
+            # is what the UI and --test-source-connection show.
+            self.report.warning(
+                title="path_specs have no effect",
+                message=PATH_SPECS_WITHOUT_STORAGE_LINEAGE_WARNING,
+                log=False,
+            )
 
         self.platform_resource_repository: Optional[
             "GluePlatformResourceRepository"
@@ -943,8 +975,6 @@ class GlueSource(StatefulIngestionSourceBase):
         # Parses VIRTUAL_VIEW SQL definitions into view->upstream lineage. View
         # parsing is deferred to gen_metadata(), by which point every table and
         # view schema has been registered.
-        # Downstream storage lineage, keyed by S3 dataset URN -> Glue dataset URNs.
-        self._downstream_storage_edges: DefaultDict[str, Set[str]] = defaultdict(set)
         self.aggregator: Optional[SqlParsingAggregator] = None
         if self.source_config.include_view_lineage:
             self.aggregator = SqlParsingAggregator(
@@ -1584,46 +1614,27 @@ class GlueSource(StatefulIngestionSourceBase):
         )
 
     def _make_s3_storage_urn(self, location: str, dataset_urn: str) -> Optional[str]:
-        """The S3 dataset URN for a table's storage ``location``, or None when a path spec
-        excludes it (or nothing matches and ``ignore_non_path_spec_path`` is set).
+        """The S3 dataset URN for a table's storage ``location``, or None when it does
+        not resolve to one.
 
-        The Location is folded to the ``{table}`` boundary through the same path specs the
-        S3 source uses, then stamped with ``target_platform_configs.s3``, so the result is
-        the URN the S3 source emits for that folder.
+        The Location is folded to the ``{table}`` boundary through the same path specs
+        the S3 source uses, then stamped with ``target_platform_configs.s3``, so the
+        result is the URN the S3 source emits for that folder. Each outcome is counted
+        in the report so an intended exclude can be told from a spec that never matches.
         """
+        target = self._resolve_target_platform(S3_PLATFORM)
         try:
-            object_path = strip_s3_prefix(location).strip("/")
-            if not object_path:
-                self.report.warning(
-                    title="Storage location has no object path",
-                    message="The table's Location is a bare S3 scheme with no bucket, "
-                    "so no storage lineage was emitted for it.",
-                    context=f"{dataset_urn}: {location}",
+            resolution = (
+                self.source_config.datalake_lineage_config.resolve_urn_for_lineage(
+                    location,
+                    target.env,
+                    mode=PathMode.DIRECTORY,
+                    platform_instance=target.platform_instance,
                 )
-                return None
-            # Glue Locations may use Hadoop's s3a:// or s3n://; path specs (and the S3
-            # source) are written with s3://, and the URN drops the scheme either way.
-            path = self.source_config.datalake_lineage_config.get_path(
-                f"s3://{object_path}", mode=PathMode.DIRECTORY
-            )
-            if path is None:
-                self.report.num_storage_lineage_skipped_by_path_spec += 1
-                self.report.info(
-                    title="Storage lineage skipped by path spec",
-                    message="The table's Location was excluded by a path spec, or "
-                    "matched none with ignore_non_path_spec_path set, so no storage "
-                    "lineage was emitted.",
-                    context=f"{dataset_urn}: {location}",
-                    log=False,
-                )
-                return None
-            target = self._resolve_target_platform(S3_PLATFORM)
-            return make_s3_urn_for_lineage(
-                path, target.env, platform_instance=target.platform_instance
             )
         except Exception as e:
-            # One odd Location must not abort the table (the per-table loop only
-            # catches KeyError) or the rest of the run.
+            # One odd Location must not abort the table or the rest of the run.
+            self.report.num_storage_lineage_unresolved_location += 1
             self.report.warning(
                 title="Failed to resolve storage location",
                 message="Could not build the S3 dataset URN for the table's Location, "
@@ -1632,6 +1643,63 @@ class GlueSource(StatefulIngestionSourceBase):
                 exc=e,
             )
             return None
+
+        outcome = resolution.outcome
+        if outcome is LineageUrnOutcome.FOLDED:
+            self.report.num_storage_lineage_folded += 1
+        elif outcome is LineageUrnOutcome.RAW:
+            if self.source_config.datalake_lineage_config.path_specs:
+                self.report.num_storage_lineage_raw_location += 1
+        elif outcome is LineageUrnOutcome.DENIED:
+            self.report.num_storage_lineage_excluded_by_path_spec += 1
+            self.report.info(
+                title="Storage lineage skipped: Location excluded by path spec",
+                message="A path spec's exclude or tables_filter_pattern rejected the "
+                "table's Location, so no storage lineage was emitted.",
+                context=f"{dataset_urn}: {location}",
+                log=False,
+            )
+        elif outcome is LineageUrnOutcome.UNMATCHED:
+            self.report.num_storage_lineage_unmatched_by_path_spec += 1
+            self.report.info(
+                title="Storage lineage skipped: Location matched no path spec",
+                message="No path spec matched the table's Location and "
+                "ignore_non_path_spec_path is set, so no storage lineage was emitted.",
+                context=f"{dataset_urn}: {location}",
+                log=False,
+            )
+        else:
+            self.report.num_storage_lineage_unresolved_location += 1
+            self.report.warning(
+                title="Storage location did not resolve to an S3 dataset",
+                message="The table's Location has no bucket or key behind its scheme, "
+                "so no storage lineage was emitted for it.",
+                context=f"{dataset_urn}: {location}",
+                log=False,
+            )
+        return resolution.urn
+
+    def _warn_if_no_location_matched_path_specs(self) -> None:
+        """One warning per run when path specs are configured but folded nothing: the
+        likely cause is a typo in `include`, and the raw-Location fallback URNs will not
+        match the S3 source's datasets."""
+        report = self.report
+        if (
+            self.source_config.datalake_lineage_config.path_specs
+            and report.num_storage_lineage_folded == 0
+            and (
+                report.num_storage_lineage_raw_location
+                + report.num_storage_lineage_unmatched_by_path_spec
+            )
+            > 0
+        ):
+            report.warning(
+                title="No S3 table Location matched any path spec",
+                message="datalake_lineage_config.path_specs folded no table Location, so "
+                "storage lineage points at raw Locations (or was skipped). Check that the "
+                "specs are the ones the S3 recipe uses for these buckets.",
+                log=False,
+            )
 
     def _make_dataset_urn_for_platform(self, platform: str, dataset_name: str) -> str:
         """Build a dataset URN using target_platform_configs if available.
@@ -1885,9 +1953,7 @@ class GlueSource(StatefulIngestionSourceBase):
             platform=DYNAMODB_PLATFORM,
             name=dataset_name,
             platform_instance=platform_instance,
-            env=(
-                target_config.env if target_config and target_config.env else self.env
-            ),
+            env=self._resolve_target_platform(DYNAMODB_PLATFORM).env,
         )
 
     def process_dataflow_node(
@@ -2280,12 +2346,13 @@ class GlueSource(StatefulIngestionSourceBase):
         return all_databases, all_tables
 
     def _gen_downstream_storage_lineage(self) -> Iterable[MetadataWorkUnit]:
-        """Emit the UpstreamLineage aspect on each S3 dataset collected in the
-        ``downstream`` direction, one per S3 URN with every Glue table that folds to it.
+        """Emit the UpstreamLineage aspect on each S3 or Iceberg dataset collected in the
+        ``downstream`` direction, one per storage URN with every Glue table that maps to
+        it (several Glue tables can fold to one S3 folder).
 
-        The S3 dataset belongs to the S3 recipe, so the workunit is not a primary
-        source: Glue's stale-entity removal must never record (and later soft-delete)
-        it when a Location or path spec changes.
+        The storage dataset belongs to the S3 or Iceberg recipe, so the workunit is not
+        a primary source: Glue's stale-entity removal must never record (and later
+        soft-delete) it when a Location or path spec changes.
         """
         for storage_urn, glue_urns in sorted(self._downstream_storage_edges.items()):
             yield MetadataChangeProposalWrapper(
@@ -2320,12 +2387,10 @@ class GlueSource(StatefulIngestionSourceBase):
                 table_storage_urn = dataset_urn.replace(
                     "urn:li:dataPlatform:glue", "urn:li:dataPlatform:iceberg"
                 )
-            elif "Location" in dataset_properties.customProperties:
+            # Views and some external tables carry an empty Location: nothing to link.
+            elif dataset_properties.customProperties.get("Location"):
                 location = dataset_properties.customProperties["Location"]
-                if not location:
-                    # Views and some external tables carry an empty Location.
-                    pass
-                elif is_s3_uri(location):
+                if is_s3_uri(location):
                     table_storage_urn = self._make_s3_storage_urn(location, dataset_urn)
                 else:
                     self.report.num_storage_lineage_non_s3_location += 1
@@ -2357,10 +2422,10 @@ class GlueSource(StatefulIngestionSourceBase):
                         )
                     ]
                 else:
-                    # Downstream direction: the storage edge lives on the S3 dataset's own
-                    # URN. Several Glue tables can fold to one S3 folder, so the edges are
-                    # collected and emitted as one aspect per folder once all tables are
-                    # processed (see _gen_downstream_storage_lineage).
+                    # Downstream direction: the storage edge lives on the storage dataset's
+                    # own URN. Several Glue tables can fold to one S3 folder, so the edges
+                    # are collected and emitted as one aspect per storage URN once all
+                    # tables are processed (see _gen_downstream_storage_lineage).
                     self._downstream_storage_edges[table_storage_urn].add(dataset_urn)
 
         link_upstreams: List[UpstreamClass] = []
@@ -2738,12 +2803,15 @@ class GlueSource(StatefulIngestionSourceBase):
             table_name = table["Name"]
             try:
                 yield from self._gen_table_wu(table=table)
-            except KeyError as e:
+            except Exception as e:
+                # One malformed table must not abort the run; the rest of the catalog
+                # (and the downstream storage lineage collected so far) still emits.
                 self.report.failure(
                     message="Failed to extract workunit for table",
                     context=f"Table: {table_name}",
                     exc=e,
                 )
+        self._warn_if_no_location_matched_path_specs()
         yield from self._gen_downstream_storage_lineage()
 
         if jobs_verdict(self.source_config).included:

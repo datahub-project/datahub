@@ -7,13 +7,16 @@ and the same ``{table}`` folding of partition directories (via the S3 recipe's
 ``path_specs``).
 """
 
+import json
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
 import pydantic
 import pytest
+from botocore.stub import Stubber
 from moto import mock_aws
 
 import datahub.metadata.schema_classes as models
@@ -25,11 +28,17 @@ from datahub.ingestion.source.aws.s3_util import make_s3_urn_for_lineage
 from datahub.ingestion.source.data_lake_common.config import (
     DataLakeLineageProviderConfig,
 )
-from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.s3.source import S3Source, TableData
+from tests.test_helpers.state_helpers import (
+    get_current_checkpoint_from_pipeline,
+    run_and_get_pipeline,
+)
 
+GLUE_LOGGER = "datahub.ingestion.source.aws.glue"
 FLOW_URN = "urn:li:dataFlow:(urn:li:dataPlatform:glue,flow,PROD)"
 TABLE_SPEC = "s3://my-bucket/{table}/*/*.parquet"
+TABLE_URN = make_s3_urn_for_lineage("s3://my-bucket/my_table", "PROD")
+DATABASE = {"Name": "my_db", "CatalogId": "123456789012"}
 AWS_CONFIG: Dict[str, str] = {
     "aws_region": "us-east-1",
     "aws_access_key_id": "testing",
@@ -41,26 +50,65 @@ def _glue_source(**config: Any) -> GlueSource:
     return GlueSource(
         ctx=PipelineContext(run_id="glue-s3-coexistence"),
         config=GlueSourceConfig(
-            aws_region="us-east-1",
-            emit_storage_lineage=True,
-            use_s3_bucket_tags=False,
-            use_s3_object_tags=False,
-            extract_transforms=False,
-            **config,
+            **{
+                "aws_region": "us-east-1",
+                "emit_storage_lineage": True,
+                "use_s3_bucket_tags": False,
+                "use_s3_object_tags": False,
+                "extract_transforms": False,
+                **config,
+            }
         ),
     )
 
 
-def _glue_table(location: str) -> Dict[str, Any]:
-    return {
-        "Name": "my_table",
-        "DatabaseName": "my_db",
-        "CatalogId": "123456789012",
+def _glue_table(
+    location: str, name: str = "my_table", iceberg: bool = False
+) -> Dict[str, Any]:
+    table: Dict[str, Any] = {
+        "Name": name,
+        "DatabaseName": DATABASE["Name"],
+        "CatalogId": DATABASE["CatalogId"],
         "StorageDescriptor": {
             "Columns": [{"Name": "col_a", "Type": "string", "Comment": ""}],
             "Location": location,
         },
     }
+    if iceberg:
+        table["Parameters"] = {"table_type": "ICEBERG"}
+    return table
+
+
+def _glue_urn(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:glue,my_db.{name},PROD)"
+
+
+def _mcp(wu: MetadataWorkUnit) -> MetadataChangeProposalWrapper:
+    assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+    return wu.metadata
+
+
+def _upstream_lineage_wus(wus: List[MetadataWorkUnit]) -> List[MetadataWorkUnit]:
+    return [
+        wu
+        for wu in wus
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, models.UpstreamLineageClass)
+    ]
+
+
+def _upstream_lineage(wu: MetadataWorkUnit) -> models.UpstreamLineageClass:
+    aspect = _mcp(wu).aspect
+    assert isinstance(aspect, models.UpstreamLineageClass)
+    return aspect
+
+
+def _has_dataset_properties(wus: List[MetadataWorkUnit]) -> bool:
+    return any(
+        isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, models.DatasetPropertiesClass)
+        for wu in wus
+    )
 
 
 def _table_and_storage_wus(
@@ -72,38 +120,28 @@ def _table_and_storage_wus(
     return wus + list(source._gen_downstream_storage_lineage())
 
 
-def _upstream_lineage_wus(
-    wus: List[MetadataWorkUnit],
-) -> List[MetadataWorkUnit]:
-    return [
-        wu
-        for wu in wus
-        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        and isinstance(wu.metadata.aspect, models.UpstreamLineageClass)
-    ]
-
-
-def _upstream_lineage_mcps(
-    source: GlueSource, location: str
-) -> List[MetadataChangeProposalWrapper]:
-    return [
-        wu.metadata
-        for wu in _upstream_lineage_wus(
-            _table_and_storage_wus(source, _glue_table(location))
-        )
-        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
-    ]
-
-
 def _storage_upstream(source: GlueSource, location: str) -> Optional[str]:
     """The single storage upstream URN Glue emits for ``location``, or None."""
-    mcps = _upstream_lineage_mcps(source, location)
-    if not mcps:
+    wus = _upstream_lineage_wus(_table_and_storage_wus(source, _glue_table(location)))
+    if not wus:
         return None
-    assert len(mcps) == 1
-    upstreams = mcps[0].aspect.upstreams  # type: ignore[union-attr]
+    assert len(wus) == 1
+    upstreams = _upstream_lineage(wus[0]).upstreams
     assert len(upstreams) == 1
     return upstreams[0].dataset
+
+
+def _run_get_workunits(
+    source: GlueSource, tables: List[Dict[str, Any]]
+) -> List[MetadataWorkUnit]:
+    with Stubber(source.glue_client) as stubber:
+        stubber.add_response("get_databases", {"DatabaseList": [DATABASE]}, {})
+        stubber.add_response(
+            "get_tables", {"TableList": tables}, {"DatabaseName": DATABASE["Name"]}
+        )
+        wus = list(source.get_workunits())
+        stubber.assert_no_pending_responses()
+    return wus
 
 
 def _s3_source_dataset_urn(
@@ -136,7 +174,7 @@ def _s3_source_dataset_urn(
             number_of_files=1,
         )
         urns = {
-            wu.metadata.entityUrn
+            _mcp(wu).entityUrn
             for wu in s3_source.ingest_table(table_data, spec)
             if isinstance(wu.metadata, MetadataChangeProposalWrapper)
             and isinstance(wu.metadata.aspect, models.DatasetPropertiesClass)
@@ -153,9 +191,7 @@ def _s3_source_dataset_urn(
 def test_storage_lineage_without_s3_target_config_is_unchanged() -> None:
     source = _glue_source()
 
-    assert _storage_upstream(
-        source, "s3://my-bucket/my_table"
-    ) == make_s3_urn_for_lineage("s3://my-bucket/my_table", "PROD")
+    assert _storage_upstream(source, "s3://my-bucket/my_table") == TABLE_URN
 
 
 def test_storage_lineage_applies_s3_target_instance_and_env() -> None:
@@ -243,9 +279,10 @@ def test_partition_location_folds_to_table_with_matching_path_spec() -> None:
         datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
     )
 
-    assert _storage_upstream(
-        source, "s3://my-bucket/my_table/dt=2024-01-01"
-    ) == make_s3_urn_for_lineage("s3://my-bucket/my_table", "PROD")
+    assert _storage_upstream(source, "s3://my-bucket/my_table/dt=2024-01-01") == (
+        TABLE_URN
+    )
+    assert source.report.num_storage_lineage_folded == 1
 
 
 def test_partition_location_without_path_specs_keeps_raw_location() -> None:
@@ -254,6 +291,21 @@ def test_partition_location_without_path_specs_keeps_raw_location() -> None:
     assert _storage_upstream(
         source, "s3://my-bucket/my_table/dt=2024-01-01/"
     ) == make_s3_urn_for_lineage("s3://my-bucket/my_table/dt=2024-01-01", "PROD")
+    # Raw Locations are only worth counting once path specs are in play.
+    assert source.report.num_storage_lineage_raw_location == 0
+
+
+def test_unmatched_location_with_path_specs_keeps_raw_location_and_counts() -> None:
+    source = _glue_source(
+        datalake_lineage_config={
+            "path_specs": [{"include": "s3://other-bucket/{table}/*.parquet"}]
+        },
+    )
+
+    assert _storage_upstream(
+        source, "s3://my-bucket/my_table/dt=2024-01-01"
+    ) == make_s3_urn_for_lineage("s3://my-bucket/my_table/dt=2024-01-01", "PROD")
+    assert source.report.num_storage_lineage_raw_location == 1
 
 
 def test_excluded_location_emits_no_storage_lineage() -> None:
@@ -265,11 +317,8 @@ def test_excluded_location_emits_no_storage_lineage() -> None:
         },
     )
 
-    assert _upstream_lineage_mcps(source, "s3://my-bucket/my_table/dt=2024-01-01") == []
-    assert source.report.num_storage_lineage_skipped_by_path_spec == 1
-    assert "Storage lineage skipped by path spec" in [
-        i.title for i in source.report.infos
-    ]
+    assert _storage_upstream(source, "s3://my-bucket/my_table/dt=2024-01-01") is None
+    assert source.report.num_storage_lineage_excluded_by_path_spec == 1
 
 
 def test_unmatched_location_emits_no_storage_lineage_when_ignored() -> None:
@@ -280,47 +329,38 @@ def test_unmatched_location_emits_no_storage_lineage_when_ignored() -> None:
         },
     )
 
-    assert _upstream_lineage_mcps(source, "s3://my-bucket/my_table/dt=2024-01-01") == []
-    assert source.report.num_storage_lineage_skipped_by_path_spec == 1
+    assert _storage_upstream(source, "s3://my-bucket/my_table/dt=2024-01-01") is None
+    assert source.report.num_storage_lineage_unmatched_by_path_spec == 1
 
 
 def test_non_s3_location_is_counted_and_emits_no_storage_lineage() -> None:
     # Glue storage lineage is S3-only; any other URI is skipped, but visibly.
     source = _glue_source()
 
-    assert _upstream_lineage_mcps(source, "gs://my-bucket/my_table") == []
+    assert _storage_upstream(source, "gs://my-bucket/my_table") is None
     assert source.report.num_storage_lineage_non_s3_location == 1
-    assert "Storage lineage skipped for non-S3 location" in [
-        i.title for i in source.report.infos
-    ]
 
 
-def test_bare_s3_location_is_reported_and_does_not_abort_table() -> None:
+def test_bare_s3_location_is_counted_and_does_not_abort_table() -> None:
     source = _glue_source()
 
     wus = _table_and_storage_wus(source, _glue_table("s3://"))
 
     assert _upstream_lineage_wus(wus) == []
-    assert any(
-        isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        and isinstance(wu.metadata.aspect, models.DatasetPropertiesClass)
-        for wu in wus
-    )
-    assert "Storage location has no object path" in [
-        w.title for w in source.report.warnings
-    ]
+    assert _has_dataset_properties(wus)
+    assert source.report.num_storage_lineage_unresolved_location == 1
 
 
 def test_empty_location_is_not_counted_as_non_s3() -> None:
     # Views carry an empty Location in their StorageDescriptor; nothing to link.
     source = _glue_source()
 
-    assert _upstream_lineage_mcps(source, "") == []
+    assert _storage_upstream(source, "") is None
     assert source.report.num_storage_lineage_non_s3_location == 0
-    assert source.report.infos == []
+    assert source.report.num_storage_lineage_unresolved_location == 0
 
 
-def test_path_spec_failure_is_reported_and_does_not_abort_table() -> None:
+def test_path_spec_failure_is_counted_and_does_not_abort_table() -> None:
     # A path spec that blows up on one odd Location must not take the rest of the
     # table (or the run) down with it: the table's other aspects are still emitted.
     source = _glue_source(
@@ -328,23 +368,18 @@ def test_path_spec_failure_is_reported_and_does_not_abort_table() -> None:
     )
 
     with patch.object(
-        DataLakeLineageProviderConfig, "get_path", side_effect=RuntimeError("boom")
+        DataLakeLineageProviderConfig,
+        "resolve_urn_for_lineage",
+        side_effect=RuntimeError("boom"),
     ):
-        wus = list(source._gen_table_wu(_glue_table("s3://my-bucket/my_table")))
+        wus = _table_and_storage_wus(source, _glue_table("s3://my-bucket/my_table"))
 
-    assert not any(
-        isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        and isinstance(wu.metadata.aspect, models.UpstreamLineageClass)
-        for wu in wus
-    )
-    assert any(
-        isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        and isinstance(wu.metadata.aspect, models.DatasetPropertiesClass)
-        for wu in wus
-    )
-    assert "Failed to resolve storage location" in [
-        w.title for w in source.report.warnings
-    ]
+    assert _upstream_lineage_wus(wus) == []
+    assert _has_dataset_properties(wus)
+    assert source.report.num_storage_lineage_unresolved_location == 1
+
+
+# --- downstream direction ------------------------------------------------------------
 
 
 def test_downstream_direction_uses_folded_urn() -> None:
@@ -354,9 +389,13 @@ def test_downstream_direction_uses_folded_urn() -> None:
         target_platform_configs={"s3": {"platform_instance": "lake"}},
     )
 
-    mcps = _upstream_lineage_mcps(source, "s3://my-bucket/my_table/dt=2024-01-01")
+    wus = _upstream_lineage_wus(
+        _table_and_storage_wus(
+            source, _glue_table("s3://my-bucket/my_table/dt=2024-01-01")
+        )
+    )
 
-    assert [m.entityUrn for m in mcps] == [
+    assert [_mcp(wu).entityUrn for wu in wus] == [
         "urn:li:dataset:(urn:li:dataPlatform:s3,lake.my-bucket/my_table,PROD)"
     ]
 
@@ -374,6 +413,32 @@ def test_downstream_storage_workunit_is_not_a_primary_source() -> None:
     assert not wus[0].is_primary_source
 
 
+def test_downstream_iceberg_edge_stays_on_iceberg_urn_and_is_not_primary() -> None:
+    # Iceberg tables link to the iceberg platform URN, which path specs and the S3
+    # target config never touch. The ownership rule is the same as for S3.
+    source = _glue_source(
+        glue_storage_lineage_direction="downstream",
+        datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
+        target_platform_configs={"s3": {"platform_instance": "lake"}},
+    )
+
+    wus = _upstream_lineage_wus(
+        _table_and_storage_wus(
+            source,
+            _glue_table("s3://my-bucket/my_table/dt=2024-01-01", iceberg=True),
+        )
+    )
+
+    assert len(wus) == 1
+    assert _mcp(wus[0]).entityUrn == (
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_db.my_table,PROD)"
+    )
+    assert [u.dataset for u in _upstream_lineage(wus[0]).upstreams] == [
+        _glue_urn("my_table")
+    ]
+    assert not wus[0].is_primary_source
+
+
 def test_downstream_tables_sharing_a_folder_emit_one_aspect() -> None:
     # Two Glue tables folding to the same S3 folder must land in one UpstreamLineage
     # aspect on the S3 URN; separate full aspects would overwrite each other.
@@ -381,19 +446,166 @@ def test_downstream_tables_sharing_a_folder_emit_one_aspect() -> None:
         glue_storage_lineage_direction="downstream",
         datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
     )
-    table_a = {**_glue_table("s3://my-bucket/my_table/dt=2024-01-01"), "Name": "a"}
-    table_b = {**_glue_table("s3://my-bucket/my_table/dt=2024-01-02"), "Name": "b"}
 
-    wus = _upstream_lineage_wus(_table_and_storage_wus(source, table_a, table_b))
+    wus = _upstream_lineage_wus(
+        _table_and_storage_wus(
+            source,
+            _glue_table("s3://my-bucket/my_table/dt=2024-01-01", name="a"),
+            _glue_table("s3://my-bucket/my_table/dt=2024-01-02", name="b"),
+        )
+    )
 
     assert len(wus) == 1
-    assert wus[0].metadata.entityUrn == make_s3_urn_for_lineage(  # type: ignore[union-attr]
-        "s3://my-bucket/my_table", "PROD"
-    )
-    assert [u.dataset for u in wus[0].metadata.aspect.upstreams] == [  # type: ignore[union-attr]
-        "urn:li:dataset:(urn:li:dataPlatform:glue,my_db.a,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:glue,my_db.b,PROD)",
+    assert _mcp(wus[0]).entityUrn == TABLE_URN
+    assert [u.dataset for u in _upstream_lineage(wus[0]).upstreams] == [
+        _glue_urn("a"),
+        _glue_urn("b"),
     ]
+
+
+def test_get_workunits_flushes_downstream_lineage_once_per_storage_urn() -> None:
+    # Drives the public entry point, so moving or dropping the flush is caught.
+    source = _glue_source(
+        glue_storage_lineage_direction="downstream",
+        datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
+    )
+    tables = [
+        _glue_table("s3://my-bucket/my_table/dt=2024-01-01", name="a"),
+        _glue_table("s3://my-bucket/my_table/dt=2024-01-02", name="b"),
+        _glue_table("s3://my-bucket/other_table/dt=2024-01-01", name="c"),
+        _glue_table("s3://my-bucket/ice/dt=2024-01-01", name="ice", iceberg=True),
+    ]
+
+    wus = _upstream_lineage_wus(_run_get_workunits(source, tables))
+
+    assert {
+        _mcp(wu).entityUrn: [u.dataset for u in _upstream_lineage(wu).upstreams]
+        for wu in wus
+    } == {
+        TABLE_URN: [_glue_urn("a"), _glue_urn("b")],
+        make_s3_urn_for_lineage("s3://my-bucket/other_table", "PROD"): [_glue_urn("c")],
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_db.ice,PROD)": [
+            _glue_urn("ice")
+        ],
+    }
+    assert all(not wu.is_primary_source for wu in wus)
+
+
+def test_one_failing_table_does_not_abort_the_run() -> None:
+    source = _glue_source(glue_storage_lineage_direction="downstream")
+    tables = [
+        _glue_table("s3://my-bucket/bad", name="bad"),
+        _glue_table("s3://my-bucket/good", name="good"),
+    ]
+    real_gen_table_wu = GlueSource._gen_table_wu
+
+    def gen_table_wu(self: GlueSource, table: Dict[str, Any]) -> Any:
+        if table["Name"] == "bad":
+            raise RuntimeError("boom")
+        return real_gen_table_wu(self, table)
+
+    with patch.object(GlueSource, "_gen_table_wu", gen_table_wu):
+        wus = _upstream_lineage_wus(_run_get_workunits(source, tables))
+
+    assert [_mcp(wu).entityUrn for wu in wus] == [
+        make_s3_urn_for_lineage("s3://my-bucket/good", "PROD")
+    ]
+    assert len(list(source.report.failures)) == 1
+
+
+def test_warns_once_when_no_location_matched_any_path_spec() -> None:
+    source = _glue_source(
+        datalake_lineage_config={
+            "path_specs": [{"include": "s3://other-bucket/{table}/*.parquet"}]
+        },
+    )
+    tables = [
+        _glue_table("s3://my-bucket/my_table/dt=2024-01-01", name="a"),
+        _glue_table("s3://my-bucket/my_table/dt=2024-01-02", name="b"),
+    ]
+
+    _run_get_workunits(source, tables)
+
+    assert source.report.num_storage_lineage_raw_location == 2
+    assert source.report.num_storage_lineage_folded == 0
+    assert len(list(source.report.warnings)) == 1
+
+
+def test_stateful_downstream_run_does_not_record_or_soft_delete_storage_urns(
+    tmp_path: Path, mock_time: None, mock_datahub_graph: Any
+) -> None:
+    # The S3 and Iceberg datasets belong to their own recipes. Glue's checkpoint must
+    # not contain them, and a table that moves away from a folder must not soft-delete
+    # the dataset that folder still is for the S3 recipe.
+    output_path = tmp_path / "run2.json"
+    pipeline_config: Dict[str, Any] = {
+        "source": {
+            "type": "glue",
+            "config": {
+                "aws_region": "us-east-1",
+                "extract_transforms": False,
+                "use_s3_bucket_tags": False,
+                "use_s3_object_tags": False,
+                "emit_storage_lineage": True,
+                "glue_storage_lineage_direction": "downstream",
+                "datalake_lineage_config": {"path_specs": [{"include": TABLE_SPEC}]},
+                "stateful_ingestion": {
+                    "enabled": True,
+                    "remove_stale_metadata": True,
+                    "fail_safe_threshold": 100.0,
+                    "state_provider": {
+                        "type": "datahub",
+                        "config": {"datahub_api": {"server": "http://localhost:8080"}},
+                    },
+                },
+            },
+        },
+        "sink": {"type": "console"},
+        "pipeline_name": "glue-s3-coexistence-stateful",
+        "run_id": "glue-s3-coexistence-run",
+    }
+    run1_tables = [
+        _glue_table("s3://my-bucket/my_table/dt=2024-01-01", name="a"),
+        _glue_table("s3://my-bucket/ice/dt=2024-01-01", name="ice", iceberg=True),
+    ]
+    run2_tables = [
+        _glue_table("s3://my-bucket/other_table/dt=2024-01-02", name="a"),
+    ]
+
+    with (
+        patch(
+            "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+            mock_datahub_graph,
+        ) as mock_checkpoint,
+        patch(
+            "datahub.ingestion.source.aws.glue.GlueSource.get_all_databases_and_tables",
+            side_effect=[([DATABASE], run1_tables), ([DATABASE], run2_tables)],
+        ),
+    ):
+        mock_checkpoint.return_value = mock_datahub_graph
+        pipeline_run1 = run_and_get_pipeline(pipeline_config)
+        checkpoint1 = get_current_checkpoint_from_pipeline(pipeline_run1)
+
+        pipeline_config["sink"] = {
+            "type": "file",
+            "config": {"filename": str(output_path)},
+        }
+        run_and_get_pipeline(pipeline_config)
+
+    assert checkpoint1 is not None
+    recorded = set(checkpoint1.state.urns)
+    assert not any(
+        ":dataPlatform:s3," in urn or ":dataPlatform:iceberg," in urn
+        for urn in recorded
+    )
+    assert _glue_urn("ice") in recorded
+
+    soft_deleted = {
+        mcp["entityUrn"]
+        for mcp in json.loads(output_path.read_text())
+        if mcp.get("aspectName") == "status" and mcp["aspect"]["json"]["removed"]
+    }
+    assert soft_deleted == {_glue_urn("ice")}
 
 
 # --- Coexistence contract: Glue's upstream == the S3 source's dataset URN ----------
@@ -440,8 +652,19 @@ def test_glue_upstream_equals_s3_source_dataset_urn(
     assert _storage_upstream(glue, location) == s3_urn
 
 
-def test_non_s3_path_spec_warns(caplog: pytest.LogCaptureFixture) -> None:
-    with caplog.at_level(logging.WARNING, logger="datahub.ingestion.source.aws.glue"):
+# --- config validation -----------------------------------------------------------
+
+
+def _glue_warnings(caplog: pytest.LogCaptureFixture) -> List[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == GLUE_LOGGER and r.levelno >= logging.WARNING
+    ]
+
+
+def test_non_s3_path_spec_is_rejected() -> None:
+    with pytest.raises(pydantic.ValidationError):
         GlueSourceConfig(
             aws_region="us-east-1",
             emit_storage_lineage=True,
@@ -453,42 +676,28 @@ def test_non_s3_path_spec_warns(caplog: pytest.LogCaptureFixture) -> None:
             },
         )
 
-    assert any(
-        "gs://my-bucket/{table}/*.parquet" in r.message and "S3" in r.message
-        for r in caplog.records
-    )
-
 
 def test_path_specs_without_storage_lineage_warn(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with caplog.at_level(logging.WARNING, logger="datahub.ingestion.source.aws.glue"):
-        GlueSourceConfig(
-            aws_region="us-east-1",
+    with caplog.at_level(logging.WARNING, logger=GLUE_LOGGER):
+        source = _glue_source(
+            emit_storage_lineage=False,
             datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
         )
 
-    assert any("emit_storage_lineage" in r.message for r in caplog.records)
+    assert len(_glue_warnings(caplog)) == 1
+    # Also surfaced in the ingestion report, which is what the UI shows.
+    assert len(list(source.report.warnings)) == 1
 
 
 def test_s3_path_specs_with_storage_lineage_do_not_warn(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with caplog.at_level(logging.WARNING, logger="datahub.ingestion.source.aws.glue"):
-        GlueSourceConfig(
-            aws_region="us-east-1",
-            emit_storage_lineage=True,
+    with caplog.at_level(logging.WARNING, logger=GLUE_LOGGER):
+        source = _glue_source(
             datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
         )
 
-    assert caplog.records == []
-
-
-def test_path_spec_model_is_shared_with_s3_source() -> None:
-    # The recipe contract is "copy path_specs from the S3 recipe", which only holds if
-    # Glue parses them with the very same model.
-    config = GlueSourceConfig(
-        aws_region="us-east-1",
-        datalake_lineage_config={"path_specs": [{"include": TABLE_SPEC}]},
-    )
-    assert isinstance(config.datalake_lineage_config.path_specs[0], PathSpec)
+    assert _glue_warnings(caplog) == []
+    assert list(source.report.warnings) == []

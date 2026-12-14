@@ -56,10 +56,12 @@ def make_s3_urn(
 
     if platform_instance is not None:
         # Same builder the S3 source uses, so the URN matches a dataset it emitted with
-        # this platform_instance.
+        # this platform_instance (including DATASET_URN_TO_LOWER handling).
         return make_dataset_urn_with_platform_instance(
             platform="s3", name=s3_name, platform_instance=platform_instance, env=env
         )
+    # Kept byte-identical for existing callers (Athena, SageMaker, lineage without an
+    # instance): this branch never lowercases, even with DATASET_URN_TO_LOWER set.
     return f"urn:li:dataset:(urn:li:dataPlatform:s3,{UrnEncoder.encode_string(s3_name)},{env})"
 
 
