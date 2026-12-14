@@ -433,6 +433,28 @@ class XmlaClient:
                 + "; ".join(fault_strings or ["unknown fault"])
             )
 
+    @staticmethod
+    def _raise_on_inband_error(envelope: Element) -> None:
+        # A partial rowset followed by an in-band error (timeout, memory,
+        # cancellation) must not pass for complete data: stale-entity removal
+        # would soft-delete whatever the truncated result left out.
+        if not any(
+            _strip_ns(element.tag) == constants.ELEMENT_XMLA_EXCEPTION
+            for element in envelope.iter()
+        ):
+            return
+        descriptions = [
+            element.get(constants.ELEMENT_FAULT_DESCRIPTION) or ""
+            for element in envelope.iter()
+            if _strip_ns(element.tag) == constants.ELEMENT_XMLA_ERROR
+        ]
+        raise XmlaClientError(
+            "XMLA endpoint returned an error inside the response: "
+            + redact_credentials(
+                "; ".join(d for d in descriptions if d) or "unknown error"
+            )
+        )
+
     def _parse_rowset(
         self,
         response_text: str,
@@ -443,6 +465,7 @@ class XmlaClient:
         # the rowset walk.
         envelope = _parse_xml(response_text)
         self._raise_on_soap_fault(envelope)
+        self._raise_on_inband_error(envelope)
         root = self._find_root_element(envelope)
         if root is None:
             # A fault-free 200 that carries no rowset (gateway HTML, redirect,
@@ -468,6 +491,7 @@ class XmlaClient:
     def _extract_metadata_definition(self, response_text: str) -> Optional[str]:
         envelope = _parse_xml(response_text)
         self._raise_on_soap_fault(envelope)
+        self._raise_on_inband_error(envelope)
         root = self._find_root_element(envelope)
         if root is None:
             return None

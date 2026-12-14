@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Pattern, Tuple
 
 from datahub.ingestion.source.azure_analysis_services import constants
-from datahub.ingestion.source.common.m_query.odbc import normalize_dsn_key
+from datahub.ingestion.source.common.m_query.odbc import (
+    normalize_dsn_key,
+    normalize_platform_name,
+)
 
 # DataHub platform names a provider data source can resolve to.
 PLATFORM_DATABRICKS = "databricks"
@@ -72,7 +75,9 @@ def connection_pairs(connection_string: str) -> Dict[str, str]:
             if char == quote:
                 quote = None
             continue
-        if char in ("'", '"'):
+        # A quote only delimits a whole value (right after '='); one inside a
+        # value, as in Password=ab'c, is a literal character.
+        if char in ("'", '"') and "".join(current).rstrip().endswith("="):
             quote = char
             current.append(char)
             continue
@@ -111,6 +116,16 @@ def _store_connection_pair(pairs: Dict[str, str], item: str) -> None:
 def _detect_platform(
     pairs: Mapping[str, str], dsn_to_platform_name: Mapping[str, str]
 ) -> Optional[str]:
+    dsn = pairs.get(_KEY_DSN)
+    if dsn:
+        # The recipe's dsn_to_platform_name is an explicit statement about the
+        # source, so it beats any guess from driver or host names. Values are
+        # normalised like Power BI's ("SQL Server" -> mssql).
+        wanted = normalize_dsn_key(dsn)
+        for key, platform in dsn_to_platform_name.items():
+            if normalize_dsn_key(key) == wanted:
+                normalized, _ = normalize_platform_name(platform)
+                return normalized or platform.lower()
     server = next((pairs[key] for key in _SERVER_KEYS if key in pairs), "")
     haystack = " ".join(
         value.lower()
@@ -127,14 +142,6 @@ def _detect_platform(
     if _KEY_HTTP_PATH in pairs:
         # HTTPPath is the Databricks/Spark ODBC driver's warehouse route.
         return PLATFORM_DATABRICKS
-    dsn = pairs.get(_KEY_DSN)
-    if dsn:
-        # A DSN-only string carries no product signal; the recipe's
-        # dsn_to_platform_name names the platform behind it, as for Power BI.
-        wanted = normalize_dsn_key(dsn)
-        for key, platform in dsn_to_platform_name.items():
-            if normalize_dsn_key(key) == wanted:
-                return platform
     return None
 
 
@@ -189,6 +196,9 @@ _SECRET_CONNECTION_KEYS = (
     "sastoken",
     "apikey",
     "api key",
+    "api_key",
+    "api-key",
+    "authorization",
 )
 _CONNECTION_SECRET_KEY_RE: Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z0-9_]*?(?:"
@@ -199,8 +209,8 @@ _CONNECTION_SECRET_KEY_RE: Pattern[str] = re.compile(
 # JSON (TMSL) properties whose string value is a credential, e.g. a data
 # source credential's ``"Password"`` or ``"Key"``.
 _JSON_SECRET_PROPERTY_RE: Pattern[str] = re.compile(
-    r'("(?:key|pwd|sig|[A-Za-z0-9_]*(?:password|secret|token|accountkey|'
-    r'accesskey|apikey|signature))"\s*:\s*)"(?:[^"\\]|\\.)*"',
+    r'("(?:key|pwd|sig|[A-Za-z0-9_-]*(?:password|secret|token|accountkey|'
+    r'accesskey|apikey|api_key|api-key|authorization|signature))"\s*:\s*)"(?:[^"\\]|\\.)*"',
     re.IGNORECASE,
 )
 # ASSL elements that hold a credential, e.g. ImpersonationInfo/Password.

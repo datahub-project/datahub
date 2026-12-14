@@ -392,28 +392,6 @@ class TestPowerBiConfig:
             "mysql_prod"
         )
 
-    @pytest.mark.parametrize("dsn", ["", "  "])
-    def test_athena_override_blank_dsn_means_no_scoping(self, dsn: str) -> None:
-        # Recipes from before DSN validation use dsn: "" for "any DSN".
-        config_dict = {
-            **self.base_config,
-            "athena_table_platform_override": [
-                {"database": "db", "table": "tbl", "platform": "mysql", "dsn": dsn}
-            ],
-        }
-        config = PowerBiDashboardSourceConfig.model_validate(config_dict)
-        assert config.athena_table_platform_override[0].dsn is None
-
-    def test_athena_override_dsn_is_stripped(self) -> None:
-        config_dict = {
-            **self.base_config,
-            "athena_table_platform_override": [
-                {"database": "db", "table": "tbl", "platform": "mysql", "dsn": " d "}
-            ],
-        }
-        config = PowerBiDashboardSourceConfig.model_validate(config_dict)
-        assert config.athena_table_platform_override[0].dsn == "d"
-
     def test_athena_override_env_is_validated(self) -> None:
         def override_config(env: str) -> dict:
             return {

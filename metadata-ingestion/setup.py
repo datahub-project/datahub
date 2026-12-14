@@ -470,10 +470,6 @@ m_query_common = {"sqlparse>=0.6.1,<1.0.0", "mini-racer==0.14.1"} | sqlglot_lib
 
 powerbi_report_server = {"requests<3.0.0", "requests_ntlm<2.0.0"}
 
-# The shared M-Query lineage engine (common/m_query), used by powerbi and
-# azure-analysis-services.
-m_query_common = {"sqlparse>=0.6.1,<1.0.0", "mini-racer==0.14.1"} | sqlglot_lib
-
 slack = {
     "slack-sdk==3.18.1",
     "tenacity>=8.0.1,<9.0.0",

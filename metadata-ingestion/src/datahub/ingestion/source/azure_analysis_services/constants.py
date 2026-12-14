@@ -68,6 +68,10 @@ ELEMENT_ROW = "row"
 ELEMENT_FAULT = "Fault"
 ELEMENT_FAULT_STRING = "faultstring"
 ELEMENT_FAULT_DESCRIPTION = "Description"
+# XMLA reports an error inside a 200 response as an empty <Exception/> beside
+# <Messages><Error Description="..."/></Messages>, possibly after some rows.
+ELEMENT_XMLA_EXCEPTION = "Exception"
+ELEMENT_XMLA_ERROR = "Error"
 ELEMENT_METADATA = "METADATA"
 ELEMENT_METADATA_ALT = "Metadata"
 

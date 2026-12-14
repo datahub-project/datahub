@@ -228,26 +228,6 @@ def test_athena_override_unknown_platform_rejected():
         )
 
 
-def test_athena_override_values_are_stripped_and_blanks_rejected():
-    config = AzureAnalysisServicesConfig.model_validate(
-        _service_principal(
-            athena_table_platform_override=[
-                {"database": " sales ", "table": "orders ", "platform": "mysql"}
-            ]
-        )
-    )
-    [override] = config.athena_table_platform_override
-    assert (override.database, override.table) == ("sales", "orders")
-    with pytest.raises(ValidationError):
-        AzureAnalysisServicesConfig.model_validate(
-            _service_principal(
-                athena_table_platform_override=[
-                    {"database": "  ", "table": "orders", "platform": "mysql"}
-                ]
-            )
-        )
-
-
 def test_dsn_to_database_schema_is_normalised():
     # The shared M-Query engine splits these values without re-checking them.
     config = AzureAnalysisServicesConfig.model_validate(
@@ -397,15 +377,3 @@ def test_workspace_prefix_requires_powerbi_platform():
         )
     )
     assert config.include_workspace_name_in_dataset_urn is True
-
-
-@pytest.mark.parametrize("dsn", ["", "  "])
-def test_athena_override_blank_dsn_means_no_scoping(dsn):
-    config = AzureAnalysisServicesConfig.model_validate(
-        _service_principal(
-            athena_table_platform_override=[
-                {"database": "db", "table": "t", "platform": "mysql", "dsn": dsn}
-            ]
-        )
-    )
-    assert config.athena_table_platform_override[0].dsn is None

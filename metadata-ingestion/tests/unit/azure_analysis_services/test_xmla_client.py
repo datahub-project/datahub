@@ -96,6 +96,30 @@ def test_soap_fault_raises(client: XmlaClient) -> None:
         client._parse_rowset(_FAULT)
 
 
+_PARTIAL_WITH_ERROR = """<?xml version="1.0"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <ExecuteResponse xmlns="urn:schemas-microsoft-com:xml-analysis">
+      <return>
+        <root xmlns="urn:schemas-microsoft-com:xml-analysis:rowset">
+          <row><ID>1</ID><Name>Sales</Name></row>
+          <Exception xmlns="urn:schemas-microsoft-com:xml-analysis:exception" />
+          <Messages xmlns="urn:schemas-microsoft-com:xml-analysis:exception">
+            <Error ErrorCode="1" Description="The operation was cancelled." />
+          </Messages>
+        </root>
+      </return>
+    </ExecuteResponse>
+  </soap:Body>
+</soap:Envelope>"""
+
+
+def test_inband_error_after_rows_raises(client: XmlaClient) -> None:
+    # A truncated rowset must not pass for the whole model.
+    with pytest.raises(XmlaClientError, match="cancelled"):
+        client._parse_rowset(_PARTIAL_WITH_ERROR)
+
+
 def test_malformed_xml_raises(client: XmlaClient) -> None:
     # A truncated/invalid response is rejected as XmlaClientError (not a bare
     # parse error) so _fetch_rows can downgrade it to a warning and continue.

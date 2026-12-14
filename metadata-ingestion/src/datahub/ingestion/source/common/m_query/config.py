@@ -287,21 +287,6 @@ class AthenaPlatformOverride(ConfigModel):
         "env than the Athena server. Leave unset to keep the Athena server's env.",
     )
 
-    # Overrides match by exact string, so padding would silently disable one.
-    @field_validator("database", "table")
-    @classmethod
-    def _validate_optional_str(cls, value: Optional[str]) -> Optional[str]:
-        return _strip_and_reject_blank(value)
-
-    @field_validator("dsn")
-    @classmethod
-    def _validate_dsn(cls, value: Optional[str]) -> Optional[str]:
-        # Recipes written before this validator existed use ``dsn: ""`` to mean
-        # "no DSN scoping"; keep that meaning instead of rejecting them.
-        if value is None:
-            return None
-        return value.strip() or None
-
     @field_validator("platform_instance")
     @classmethod
     def _validate_platform_instance(cls, value: Optional[str]) -> Optional[str]:

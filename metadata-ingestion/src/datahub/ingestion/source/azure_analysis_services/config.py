@@ -128,7 +128,9 @@ class AzureAnalysisServicesConfig(
             "value is part of each dataset's URN identity. Changing it after "
             "ingestion re-keys every dataset; with stateful ingestion the "
             "old-cased URNs are soft-deleted. Pick one value before the first run "
-            "and leave it unchanged."
+            "and leave it unchanged. When true, every dataset URN the run emits is "
+            "lowercased, upstream lineage included, whatever "
+            "``convert_lineage_urns_to_lowercase`` says."
         ),
     )
     include_workspace_name_in_dataset_urn: bool = Field(
@@ -242,7 +244,7 @@ class AzureAnalysisServicesConfig(
     )
     convert_lineage_urns_to_lowercase: bool = Field(
         default=True,
-        description="Lowercase upstream dataset URNs to match connectors that lowercase names.",
+        description="Lowercase upstream dataset URNs to match connectors that lowercase names. Has no effect when ``convert_urns_to_lowercase`` is true, which lowercases every URN.",
     )
     m_query_parse_timeout: int = Field(
         default=30,

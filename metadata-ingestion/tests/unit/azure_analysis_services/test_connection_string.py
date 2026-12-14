@@ -145,3 +145,28 @@ def test_redact_credentials_keeps_non_secret_parts() -> None:
     assert redact_credentials(m_query) == (
         f'Source = Odbc.Query("dsn=x;pwd={constants.REDACTED}", "select 1")'
     )
+
+
+def test_dsn_mapping_beats_host_heuristics_and_is_normalised() -> None:
+    # "petrino" in the host would otherwise read as Trino; the recipe's
+    # Power BI-style "SQL Server" value names the platform as mssql.
+    target = resolve_connection_target(
+        "DSN=Warehouse;Server=petrino-sql.example.com;Database=sales",
+        {"warehouse": "SQL Server"},
+    )
+    assert target.platform == "mssql"
+
+
+def test_quote_inside_value_is_literal() -> None:
+    target = resolve_connection_target(
+        "Provider=MSOLEDBSQL;Password=ab'c;Data Source=srv;Initial Catalog=db", {}
+    )
+    assert (target.server, target.database) == ("srv", "db")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["x-api-key=abc123secret;Host=h", '{"Authorization": "Bearer abc123secret"}'],
+)
+def test_api_key_and_authorization_are_redacted(text: str) -> None:
+    assert "abc123secret" not in redact_credentials(text)
