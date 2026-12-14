@@ -50,7 +50,9 @@ REFUSED_BUDGET_SECONDS = 300.0
 # Qlik Cloud does with one left idle while the app's REST reads back off. App
 # reads change nothing, so the session is reopened, the objects it had open
 # opened again, and the request resent. The cap stops an Engine that keeps
-# dropping one app from holding a worker.
+# dropping one app from holding a worker. A resent request that loses its
+# session again raises at once, even under the cap, rather than loop on one
+# request: its caller reports that object, and the next request reconnects.
 MAX_RECONNECTS = 3
 _CONNECTION_LOST_ERRORS = (WebSocketConnectionClosedException, ConnectionError)
 
