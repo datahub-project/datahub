@@ -435,6 +435,73 @@ public class VersionPropertiesValidatorTest {
   @Test
   public void testClientCannotRelabelHead() {
     Assert.assertTrue(rejected(OperationFingerprint.EMPTY, labelled("HEAD"), labelled("x")));
+    // HEAD taking another reserved label breaks one rule, not two.
+    Assert.assertEquals(
+        VersionPropertiesValidator.validateReservedFields(
+                OperationFingerprint.EMPTY,
+                List.of(change(labelled("HEAD"), labelled("latest"))),
+                retrieverContext)
+            .count(),
+        1);
+  }
+
+  private long upsertErrors(
+      OperationFingerprint ctx, VersionProperties stored, VersionProperties proposed) {
+    return VersionPropertiesValidator.validatePropertiesUpserts(
+            ctx,
+            TestMCP.ofOneMCP(TEST_ENTITY_URN, stored, proposed, new TestEntityRegistry()),
+            retrieverContext)
+        .count();
+  }
+
+  private static VersionProperties versionIn(
+      Urn versionSet, VersioningScheme scheme, String label) {
+    return new VersionProperties()
+        .setVersionSet(versionSet)
+        .setVersioningScheme(scheme)
+        .setSortId("AAAAAAAA")
+        .setVersion(new VersionTag().setVersionTag(label));
+  }
+
+  @Test
+  public void testHeadCannotMoveToAnotherVersionSet() {
+    VersioningScheme scheme = VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB;
+    VersionProperties head = versionIn(SNAPSHOT_VERSION_SET_URN, scheme, "HEAD");
+    Urn setThatDoesNotExistYet = UrnUtils.getUrn("urn:li:versionSet:(new,dataset)");
+
+    Assert.assertEquals(
+        upsertErrors(
+            OperationFingerprint.EMPTY, head, versionIn(MANAGED_VERSION_SET_URN, scheme, "HEAD")),
+        1,
+        "HEAD moves to a set without a HEAD");
+    Assert.assertEquals(
+        upsertErrors(
+            OperationFingerprint.EMPTY, head, versionIn(MANAGED_VERSION_SET_URN, scheme, "1")),
+        1,
+        "HEAD moves and drops its label in the same write");
+    Assert.assertEquals(
+        upsertErrors(
+            OperationFingerprint.EMPTY, head, versionIn(setThatDoesNotExistYet, scheme, "1")),
+        1,
+        "HEAD moves to a set that does not exist yet");
+    Assert.assertEquals(
+        upsertErrors(snapshotService(), head, versionIn(MANAGED_VERSION_SET_URN, scheme, "1")),
+        0,
+        "the snapshot service is exempt");
+  }
+
+  @Test
+  public void testVersionLabelledHeadThatIsNotHeadMayMove() {
+    Assert.assertEquals(
+        upsertErrors(
+            OperationFingerprint.EMPTY,
+            versionIn(
+                MANAGED_VERSION_SET_URN,
+                VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB,
+                "HEAD"),
+            versionIn(
+                LEXICOGRAPHIC_VERSION_SET_URN, VersioningScheme.LEXICOGRAPHIC_STRING, "HEAD")),
+        0);
   }
 
   @Test

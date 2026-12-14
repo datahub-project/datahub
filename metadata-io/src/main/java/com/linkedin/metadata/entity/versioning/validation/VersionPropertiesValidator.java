@@ -296,7 +296,8 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       rejectEntityTypeMismatch(item, proposed, setAspects, retrieverContext, exceptions);
       if (guardsSnapshotSet) {
         rejectOutsiderJoiningSnapshotSet(item, proposed, set, exceptions);
-        rejectCallerChangeToHead(item, proposed, set, exceptions);
+        rejectCallerChangeToHead(
+            operationFingerprint, item, proposed, set, retrieverContext, exceptions);
       }
       rejectVersioningSchemeMismatch(item, proposed, set, exceptions);
       // Snapshot writers pick labels and sort ids themselves under their own checks; the search
@@ -385,14 +386,19 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
 
   /**
    * Rejects a caller's change to HEAD's versionProperties; only the snapshot service changes them.
-   * An identical re-write passes.
+   * An identical re-write passes. HEAD is HEAD of the set the write names or, when the write moves
+   * it, of the set it is stored in: otherwise HEAD could leave its set, which would still name it.
    */
   private static void rejectCallerChangeToHead(
+      @Nullable OperationFingerprint operationFingerprint,
       @Nonnull BatchItem item,
       @Nonnull VersionProperties proposed,
       @Nullable VersionSetProperties set,
+      @Nonnull RetrieverContext retrieverContext,
       @Nonnull ValidationExceptionCollection exceptions) {
-    final boolean isHead = VersionSnapshotMarker.isHead(item.getUrn(), set);
+    final boolean isHead =
+        VersionSnapshotMarker.isHead(item.getUrn(), set)
+            || movesHeadOutOfItsSet(operationFingerprint, item, proposed, retrieverContext);
     if (isHead && !isIdenticalRewrite(item, proposed)) {
       exceptions.addException(
           item,
@@ -401,6 +407,22 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
                   + " server.",
               item.getUrn()));
     }
+  }
+
+  private static boolean movesHeadOutOfItsSet(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull BatchItem item,
+      @Nonnull VersionProperties proposed,
+      @Nonnull RetrieverContext retrieverContext) {
+    final VersionProperties stored =
+        item instanceof ChangeMCP
+            ? ((ChangeMCP) item).getPreviousAspect(VersionProperties.class)
+            : null;
+    final boolean movesToAnotherSet =
+        stored != null && !stored.getVersionSet().equals(proposed.getVersionSet());
+    // Checked before isStoredHead, which may read the stored set.
+    return movesToAnotherSet
+        && isStoredHead(operationFingerprint, item.getUrn(), stored, retrieverContext);
   }
 
   private static boolean isIdenticalRewrite(
