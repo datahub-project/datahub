@@ -1,8 +1,10 @@
 # OpenLineage consumer compatibility corpus
 
 74 events vendored from [OpenLineage/compatibility-tests](https://github.com/OpenLineage/compatibility-tests)
-(`consumer/scenarios`), Apache-2.0. Directory names and event filenames match upstream so a refresh
-is a straight copy.
+(`consumer/scenarios`), Apache-2.0, at commit
+[`e4035fa`](https://github.com/OpenLineage/compatibility-tests/tree/e4035fa97bbedacc4c5b66d53107d74cbed74cbb/consumer/scenarios).
+Directory names and event filenames match upstream so a refresh is a straight copy; update the
+commit above when you refresh, so a golden diff can be told apart from upstream event changes.
 
 These are payloads real producers emitted — Airflow, Spark on Dataproc, BigQuery — not events built
 with the OpenLineage Java builders. That is the whole reason to keep them. The rest of this module's
