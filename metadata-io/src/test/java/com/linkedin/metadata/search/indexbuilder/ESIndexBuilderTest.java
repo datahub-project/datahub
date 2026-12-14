@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
 
@@ -22,7 +23,9 @@ import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.config.search.IndexConfiguration;
 import com.linkedin.metadata.config.search.RefreshIntervals;
+import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
+import com.linkedin.metadata.search.elasticsearch.indexbuilder.IndexMigrationStamp;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexResult;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.V3DocumentIdScheme;
@@ -50,6 +53,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.apache.http.HttpEntity;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -60,6 +64,7 @@ import org.opensearch.action.admin.cluster.health.ClusterHealthRequest;
 import org.opensearch.action.admin.cluster.health.ClusterHealthResponse;
 import org.opensearch.action.admin.cluster.node.tasks.list.ListTasksRequest;
 import org.opensearch.action.admin.cluster.node.tasks.list.ListTasksResponse;
+import org.opensearch.action.admin.indices.alias.Alias;
 import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest;
 import org.opensearch.action.admin.indices.alias.get.GetAliasesRequest;
 import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
@@ -132,6 +137,12 @@ public class ESIndexBuilderTest {
               any(OperationFingerprint.class),
               argThat(req -> req != null && req.getEndpoint().contains("_nodes/stats"))))
           .thenReturn(jvmResponse);
+
+      // A reindex from a V2 base index reads the source mappings to see whether it holds
+      // semantic-only fields; tests that care stub their own.
+      GetMappingsResponse emptyMappings = mappingResponse(TEST_INDEX_NAME, Map.of());
+      when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+          .thenReturn(emptyMappings);
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
@@ -165,7 +176,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            searchClient);
   }
 
   @Test
@@ -200,7 +212,12 @@ public class ESIndexBuilderTest {
 
     ESIndexBuilder builderWithTimeout =
         new ESIndexBuilder(
-            searchClient, configWithTimeout, TEST_ES_STRUCT_PROPS_DISABLED, Map.of(), gitVersion);
+            searchClient,
+            configWithTimeout,
+            TEST_ES_STRUCT_PROPS_DISABLED,
+            Map.of(),
+            gitVersion,
+            searchClient);
 
     // Verify the configuration contains the expected max reindex hours
     assertEquals(configWithTimeout.getIndex().getMaxReindexHours(), maxReindexHours);
@@ -343,6 +360,202 @@ public class ESIndexBuilderTest {
   }
 
   @Test
+  void testBuildIndex_NewV3IndexWithRetiredV2IsMarkedIncomplete() throws IOException {
+    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
+    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
+    String v2 = convention.getEntityIndexName(opContext, "dataset");
+    stubCreate(v3);
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetIndexRequest) invocation.getArgument(1)).indices()[0];
+              return name.equals(v2) || name.equals(v3);
+            });
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetMappingsRequest) invocation.getArgument(1)).indices()[0];
+              Map<String, Object> source =
+                  name.equals(v2) ? Map.of("_meta", Map.of("v3Cutover", "retired")) : Map.of();
+              return mappingResponse(name, source);
+            });
+
+    assertEquals(indexBuilder.buildIndex(opContext, newIndex(v3)), ReindexResult.CREATED_NEW);
+
+    ArgumentCaptor<CreateIndexRequest> captor = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient).createIndex(any(), captor.capture(), any());
+    assertEquals(createdMigrationStamp(captor.getValue()), "incomplete");
+    verify(searchClient, never()).putIndexMapping(any(), any(PutMappingRequest.class), any());
+  }
+
+  @Test
+  void testBuildIndex_NewV3IndexWithRetiredV2RetryCreatesStampedIndex() throws IOException {
+    when(buildIndicesConfig.isCreateIndexRetryEnabled()).thenReturn(true);
+    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
+    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
+    String v2 = convention.getEntityIndexName(opContext, "dataset");
+    stubCreate(v3);
+    CreateIndexResponse createResponse = mock(CreateIndexResponse.class);
+    when(searchClient.createIndex(any(), any(CreateIndexRequest.class), any()))
+        .thenThrow(new IOException("create timed out"))
+        .thenReturn(createResponse);
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any()))
+        .thenAnswer(
+            invocation -> ((GetIndexRequest) invocation.getArgument(1)).indices()[0].equals(v2));
+    GetMappingsResponse retired =
+        mappingResponse(v2, Map.of("_meta", Map.of("v3Cutover", "retired")));
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenReturn(retired);
+
+    assertEquals(indexBuilder.buildIndex(opContext, newIndex(v3)), ReindexResult.CREATED_NEW);
+
+    ArgumentCaptor<CreateIndexRequest> captor = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient, times(2)).createIndex(any(), captor.capture(), any());
+    for (CreateIndexRequest attempt : captor.getAllValues()) {
+      assertEquals(createdMigrationStamp(attempt), "incomplete");
+    }
+    verify(searchClient, never()).putIndexMapping(any(), any(PutMappingRequest.class), any());
+  }
+
+  @Test
+  void testBuildIndex_NewV3IndexWithoutRetiredV2IsLeftUnmarked() throws IOException {
+    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
+    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
+    String v2 = convention.getEntityIndexName(opContext, "dataset");
+    stubCreate(v3);
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any()))
+        .thenAnswer(
+            invocation -> ((GetIndexRequest) invocation.getArgument(1)).indices()[0].equals(v2));
+    GetMappingsResponse v2Mappings = mappingResponse(v2, Map.of());
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenReturn(v2Mappings);
+
+    ArgumentCaptor<CreateIndexRequest> captor = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    assertEquals(indexBuilder.buildIndex(opContext, newIndex(v3)), ReindexResult.CREATED_NEW);
+
+    verify(searchClient).createIndex(any(), captor.capture(), any());
+    assertNull(createdMigrationStamp(captor.getValue()));
+    verify(searchClient, never()).putIndexMapping(any(), any(PutMappingRequest.class), any());
+  }
+
+  @Test
+  void testBuildIndex_NewV3IndexWithRetiredV2OnAnotherClientIsMarkedIncomplete()
+      throws IOException {
+    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
+    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
+    String v2 = convention.getEntityIndexName(opContext, "dataset");
+    stubCreate(v3);
+    SearchClientShim<?> v2Client = mock(SearchClientShim.class);
+    when(v2Client.indexExists(any(), any(GetIndexRequest.class), any()))
+        .thenAnswer(
+            invocation -> ((GetIndexRequest) invocation.getArgument(1)).indices()[0].equals(v2));
+    GetMappingsResponse retired =
+        mappingResponse(v2, Map.of("_meta", Map.of("v3Cutover", "retired")));
+    when(v2Client.getIndexMapping(any(), any(GetMappingsRequest.class), any())).thenReturn(retired);
+    ESIndexBuilder splitBuilder =
+        new ESIndexBuilder(
+            searchClient,
+            elasticSearchConfiguration,
+            TEST_ES_STRUCT_PROPS_DISABLED,
+            Map.of(),
+            gitVersion,
+            v2Client);
+
+    assertEquals(splitBuilder.buildIndex(opContext, newIndex(v3)), ReindexResult.CREATED_NEW);
+
+    ArgumentCaptor<CreateIndexRequest> captor = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient).createIndex(any(), captor.capture(), any());
+    assertEquals(createdMigrationStamp(captor.getValue()), "incomplete");
+    verify(searchClient, never()).putIndexMapping(any(), any(PutMappingRequest.class), any());
+    verify(v2Client, never()).putIndexMapping(any(), any(PutMappingRequest.class), any());
+  }
+
+  @Test
+  void testBuildIndex_NewV3IndexIsMarkedIncompleteWhenV2CannotBeListed() throws IOException {
+    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
+    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
+    String v2 = convention.getEntityIndexName(opContext, "dataset");
+    stubCreate(v3);
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetIndexRequest) invocation.getArgument(1)).indices()[0];
+              if (name.equals(v2)) {
+                throw new IOException("cannot list");
+              }
+              return false;
+            });
+
+    assertEquals(indexBuilder.buildIndex(opContext, newIndex(v3)), ReindexResult.CREATED_NEW);
+
+    ArgumentCaptor<CreateIndexRequest> captor = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient).createIndex(any(), captor.capture(), any());
+    assertEquals(createdMigrationStamp(captor.getValue()), "incomplete");
+    verify(searchClient, never()).putIndexMapping(any(), any(PutMappingRequest.class), any());
+  }
+
+  @Test
+  void testCreateAliasedIndex_StampsIncompleteAndAttachesTheAlias() throws IOException {
+    String physical = TEST_INDEX_NAME + "_0_0_0-0_1";
+    String alias = TEST_INDEX_NAME;
+    stubCreate(physical);
+    ReindexConfig state = newIndex(alias);
+    Map<String, Object> mappings =
+        IndexMigrationStamp.stamped(createTestMappings(), IndexMigrationStamp.INCOMPLETE);
+
+    indexBuilder.createAliasedIndex(opContext, alias, physical, state, mappings);
+
+    ArgumentCaptor<CreateIndexRequest> captor = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient).createIndex(any(), captor.capture(), any());
+    assertEquals(captor.getValue().index(), physical);
+    assertEquals(createdMigrationStamp(captor.getValue()), "incomplete");
+    assertEquals(
+        captor.getValue().aliases().stream().map(Alias::name).collect(Collectors.toSet()),
+        Set.of(alias));
+    verify(searchClient, never()).updateIndexAliases(any(), any(), any());
+    verify(searchClient, never()).putIndexMapping(any(), any(PutMappingRequest.class), any());
+  }
+
+  /** The {@code _meta.migration} value in the mappings a create request carries, or null. */
+  private static String createdMigrationStamp(CreateIndexRequest request) throws IOException {
+    Map<String, Object> mappings =
+        ReindexConfig.OBJECT_MAPPER.readValue(request.mappings().utf8ToString(), Map.class);
+    if (!(mappings.get("_meta") instanceof Map<?, ?> meta)) {
+      return null;
+    }
+    Object migration = meta.get("migration");
+    return migration == null ? null : migration.toString();
+  }
+
+  private void stubCreate(String indexName) throws IOException {
+    CreateIndexResponse createResponse = mock(CreateIndexResponse.class);
+    when(createResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.createIndex(any(), any(CreateIndexRequest.class), any()))
+        .thenReturn(createResponse);
+    AcknowledgedResponse putMappingResponse = mock(AcknowledgedResponse.class);
+    when(putMappingResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.putIndexMapping(any(), any(PutMappingRequest.class), any()))
+        .thenReturn(putMappingResponse);
+  }
+
+  private ReindexConfig newIndex(String indexName) {
+    ReindexConfig indexState = mock(ReindexConfig.class);
+    when(indexState.exists()).thenReturn(false);
+    when(indexState.name()).thenReturn(indexName);
+    when(indexState.targetMappings()).thenReturn(createTestMappings());
+    when(indexState.targetSettings()).thenReturn(createTestTargetSettings());
+    return indexState;
+  }
+
+  private static GetMappingsResponse mappingResponse(String indexName, Map<String, Object> source) {
+    GetMappingsResponse response = mock(GetMappingsResponse.class);
+    MappingMetadata metadata = mock(MappingMetadata.class);
+    when(metadata.getSourceAsMap()).thenReturn(source);
+    when(response.mappings()).thenReturn(Map.of(indexName, metadata));
+    return response;
+  }
+
+  @Test
   void testBuildIndex_NoChangesNeeded() throws IOException {
     ReindexConfig indexState = mock(ReindexConfig.class);
     when(indexState.exists()).thenReturn(true);
@@ -410,10 +623,6 @@ public class ESIndexBuilderTest {
             EntityIndexConfiguration.builder()
                 .v2(on)
                 .v3(on.toBuilder().keywordReadEnabled(true).build())
-                .build(),
-            EntityIndexConfiguration.builder()
-                .v2(on)
-                .v3(on.toBuilder().semanticReadEnabled(true).build())
                 .build(),
             EntityIndexConfiguration.builder().v2(off).v3(on).build())) {
       when(elasticSearchConfiguration.getEntityIndex()).thenReturn(v3Reads);
@@ -670,7 +879,12 @@ public class ESIndexBuilderTest {
 
     ESIndexBuilder builderWith6Shards =
         new ESIndexBuilder(
-            searchClient, configWith6Shards, TEST_ES_STRUCT_PROPS_DISABLED, Map.of(), gitVersion);
+            searchClient,
+            configWith6Shards,
+            TEST_ES_STRUCT_PROPS_DISABLED,
+            Map.of(),
+            gitVersion,
+            searchClient);
 
     ReindexConfig result =
         builderWith6Shards.buildReindexState(
@@ -881,6 +1095,221 @@ public class ESIndexBuilderTest {
             any(CreateIndexRequest.class),
             any(RequestOptions.class));
     verify(searchClient).submitReindexTask(any(OperationContext.class), any(), any());
+  }
+
+  @Test
+  void testReindexInPlaceAsync_DropsProfilesMissingFromEverySource() throws Exception {
+    stubInPlaceReindex("datasetindex_v3");
+    String kept = "model_a";
+    String firstOnly = "model_b";
+    String secondOnly = "model_c";
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetMappingsRequest) invocation.getArgument(1)).indices()[0];
+              if (name.endsWith("_111")) {
+                return mappingResponse(name, embeddingMappings(kept, firstOnly));
+              }
+              if (name.endsWith("_222")) {
+                return mappingResponse(name, embeddingMappings(kept, secondOnly));
+              }
+              return mappingResponse(name, embeddingMappings(kept));
+            });
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v3",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertEquals(
+        captor.getValue().getScript().getParams().get("retired"), List.of(firstOnly, secondOnly));
+  }
+
+  @Test
+  void testReindexInPlaceAsync_SkipsRemovalWhenDestinationMappingsAreMissing() throws Exception {
+    stubInPlaceReindex("datasetindex_v3");
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetMappingsRequest) invocation.getArgument(1)).indices()[0];
+              if (name.endsWith("_111") || name.endsWith("_222")) {
+                return mappingResponse(name, embeddingMappings("model_a"));
+              }
+              return mappingResponse(name, Map.of());
+            });
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v3",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertNull(captor.getValue().getScript());
+  }
+
+  @Test
+  void testReindexInPlaceAsync_KeepsProfilesWhenSemanticSearchIsDisabled() throws Exception {
+    stubInPlaceReindex("datasetindex_v3");
+    stubSemanticSearch(false);
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetMappingsRequest) invocation.getArgument(1)).indices()[0];
+              if (name.endsWith("_111") || name.endsWith("_222")) {
+                return mappingResponse(name, embeddingMappings("model_a"));
+              }
+              return mappingResponse(name, propertiesWithoutEmbeddings());
+            });
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v3",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertNull(captor.getValue().getScript());
+  }
+
+  @Test
+  void testReindexInPlaceAsync_DropsEveryProfileWhenSemanticSearchStaysOnWithoutEmbeddings()
+      throws Exception {
+    stubInPlaceReindex("datasetindex_v3");
+    stubSemanticSearch(true);
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetMappingsRequest) invocation.getArgument(1)).indices()[0];
+              if (name.endsWith("_111") || name.endsWith("_222")) {
+                return mappingResponse(name, embeddingMappings("model_a", "model_b"));
+              }
+              return mappingResponse(name, propertiesWithoutEmbeddings());
+            });
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v3",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertEquals(
+        captor.getValue().getScript().getParams().get("retired"), List.of("model_a", "model_b"));
+  }
+
+  @Test
+  void testReindexInPlaceAsync_V2BaseSourceDropsSemanticOnlyFields() throws Exception {
+    stubInPlaceReindex("datasetindex_v2");
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              String name = ((GetMappingsRequest) invocation.getArgument(1)).indices()[0];
+              if (name.endsWith("_111")) {
+                return mappingResponse(name, embeddingMappings("model_a"));
+              }
+              return mappingResponse(name, propertiesWithoutEmbeddings());
+            });
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v2",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertEquals(
+        captor.getValue().getScript().getParams().get("fields"),
+        List.of("embeddings", "skipReason", "skippedAt"));
+  }
+
+  @Test
+  void testReindexInPlaceAsync_V2BaseSourceWithoutSemanticFieldsCopiesDocumentsUnchanged()
+      throws Exception {
+    stubInPlaceReindex("datasetindex_v2");
+    when(searchClient.getIndexMapping(any(), any(GetMappingsRequest.class), any()))
+        .thenAnswer(
+            invocation ->
+                mappingResponse(
+                    ((GetMappingsRequest) invocation.getArgument(1)).indices()[0],
+                    propertiesWithoutEmbeddings()));
+
+    indexBuilder.reindexInPlaceAsync(
+        opContext,
+        "datasetindex_v2",
+        null,
+        new com.linkedin.metadata.timeseries.BatchWriteOperationsOptions(1000, 300),
+        inPlaceReindexConfig());
+
+    ArgumentCaptor<ReindexRequest> captor = ArgumentCaptor.forClass(ReindexRequest.class);
+    verify(searchClient).submitReindexTask(any(), captor.capture(), any());
+    assertNull(captor.getValue().getScript());
+  }
+
+  private void stubSemanticSearch(boolean enabled) {
+    SemanticSearchConfiguration semanticSearch = new SemanticSearchConfiguration();
+    semanticSearch.setEnabled(enabled);
+    when(elasticSearchConfiguration.getEntityIndex())
+        .thenReturn(EntityIndexConfiguration.builder().semanticSearch(semanticSearch).build());
+  }
+
+  private void stubInPlaceReindex(String alias) throws IOException {
+    GetAliasesResponse aliasesResponse = mock(GetAliasesResponse.class);
+    when(aliasesResponse.getAliases())
+        .thenReturn(Map.of(alias + "_111", new HashSet<>(), alias + "_222", new HashSet<>()));
+    when(searchClient.getIndexAliases(any(), any(GetAliasesRequest.class), any()))
+        .thenReturn(aliasesResponse);
+    CreateIndexResponse createResponse = mock(CreateIndexResponse.class);
+    when(createResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.createIndex(any(), any(CreateIndexRequest.class), any()))
+        .thenReturn(createResponse);
+    AcknowledgedResponse aliasResponse = mock(AcknowledgedResponse.class);
+    when(aliasResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.updateIndexAliases(any(), any(IndicesAliasesRequest.class), any()))
+        .thenReturn(aliasResponse);
+    when(searchClient.refreshIndex(any(), any(RefreshRequest.class), any()))
+        .thenReturn(mock(org.opensearch.action.admin.indices.refresh.RefreshResponse.class));
+    GetSettingsResponse getSettingsResponse = mock(GetSettingsResponse.class);
+    when(getSettingsResponse.getSetting(anyString(), eq("index.translog.flush_threshold_size")))
+        .thenReturn("512mb");
+    when(searchClient.getIndexSettings(any(), any(GetSettingsRequest.class), any()))
+        .thenReturn(getSettingsResponse);
+    AcknowledgedResponse settingsUpdateResponse = mock(AcknowledgedResponse.class);
+    when(settingsUpdateResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.updateIndexSettings(any(), any(UpdateSettingsRequest.class), any()))
+        .thenReturn(settingsUpdateResponse);
+    when(searchClient.submitReindexTask(any(), any(), any())).thenReturn("task123");
+  }
+
+  private ReindexConfig inPlaceReindexConfig() {
+    ReindexConfig config = mock(ReindexConfig.class);
+    when(config.targetSettings()).thenReturn(new HashMap<>(Map.of("number_of_shards", 6)));
+    when(config.targetMappings()).thenReturn(createTestMappings());
+    return config;
+  }
+
+  private static Map<String, Object> propertiesWithoutEmbeddings() {
+    return Map.of("properties", Map.of("urn", Map.of("type", "keyword")));
+  }
+
+  private static Map<String, Object> embeddingMappings(String... profileKeys) {
+    Map<String, Object> profiles = new java.util.TreeMap<>();
+    for (String key : profileKeys) {
+      profiles.put(key, Map.of("properties", Map.of()));
+    }
+    return Map.of("properties", Map.of("embeddings", Map.of("properties", profiles)));
   }
 
   @Test
@@ -2055,7 +2484,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             indexOverrides,
-            gitVersion);
+            gitVersion,
+            searchClient);
 
     when(searchClient.indexExists(
             any(OperationFingerprint.class), any(GetIndexRequest.class), any(RequestOptions.class)))
@@ -2156,7 +2586,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             indexOverrides,
-            gitVersion);
+            gitVersion,
+            searchClient);
     when(searchClient.indexExists(
             any(OperationFingerprint.class), any(GetIndexRequest.class), any(RequestOptions.class)))
         .thenReturn(false);
@@ -2240,7 +2671,8 @@ public class ESIndexBuilderTest {
         elasticSearchConfiguration,
         TEST_ES_STRUCT_PROPS_DISABLED,
         overrides,
-        gitVersion);
+        gitVersion,
+        searchClient);
   }
 
   /** Stored settings as the engine returns them after the override was applied once. */
@@ -2348,7 +2780,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            searchClient);
 
     // Setup index state that requires reindexing
     ReindexConfig indexState = mock(ReindexConfig.class);
@@ -2472,7 +2905,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            searchClient);
 
     ReindexConfig indexState = mock(ReindexConfig.class);
     when(indexState.exists()).thenReturn(true);
@@ -3119,7 +3553,8 @@ public class ESIndexBuilderTest {
         elasticSearchConfiguration,
         TEST_ES_STRUCT_PROPS_DISABLED,
         Map.of(),
-        gitVersion);
+        gitVersion,
+        searchClient);
   }
 
   private void stubReindexTaskCompleted(boolean completed) throws IOException {
@@ -3214,7 +3649,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion) {
+            gitVersion,
+            searchClient) {
           @Override
           protected Pair<Long, Long> getDocumentCounts(
               OperationContext ctx, Callable<Long> expectedCountSupplier, String destinationIndex) {
@@ -3269,7 +3705,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion) {
+            gitVersion,
+            searchClient) {
           @Override
           protected Pair<Long, Long> getDocumentCounts(
               OperationContext ctx, Callable<Long> expectedCountSupplier, String destinationIndex) {
@@ -3371,7 +3808,8 @@ public class ESIndexBuilderTest {
         elasticSearchConfiguration,
         TEST_ES_STRUCT_PROPS_DISABLED,
         Map.of(),
-        gitVersion);
+        gitVersion,
+        searchClient);
   }
 
   private void mockDestCount(long destCount) throws IOException {
@@ -3478,7 +3916,8 @@ public class ESIndexBuilderTest {
             elasticSearchConfiguration,
             TEST_ES_STRUCT_PROPS_DISABLED,
             Map.of(),
-            gitVersion);
+            gitVersion,
+            searchClient);
     mockDestCount(13_923_058L);
     stubReindexTaskCompleted(true);
 
@@ -3725,7 +4164,8 @@ public class ESIndexBuilderTest {
                 elasticSearchConfiguration,
                 TEST_ES_STRUCT_PROPS_DISABLED,
                 Map.of(),
-                gitVersion));
+                gitVersion,
+                searchClient));
     ArgumentCaptor<String> taskId = ArgumentCaptor.forClass(String.class);
     doReturn(pollResult)
         .when(builder)

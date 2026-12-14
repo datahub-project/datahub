@@ -130,19 +130,28 @@ class OraclePlatformDetail(PlatformDetail):
         description=(
             "Owner/schema applied to unqualified table references inside "
             '``Oracle.Database(…, Query="…")`` inline native SQL, so they resolve '
-            "to your ingested Oracle datasets. Not used by hierarchical navigation."
+            "to your ingested Oracle datasets. Also used for ODBC SQL queries "
+            "(``Odbc.Query``) when dsn_to_database_schema gives the DSN no schema. "
+            "Not used by hierarchical navigation."
         ),
     )
     default_database: Optional[str] = pydantic.Field(
         default=None,
         description=(
-            "Database segment prepended to the table name when the "
-            "``Oracle.Database`` connection is a bare TNS alias or descriptor "
-            "(which carries no database). Set this to match the database segment "
-            "your Oracle ingestion uses, only when that ingestion emits 3-part "
-            "``database.schema.table`` URNs (``add_database_name_to_urn: true``); "
-            "leave unset for the default 2-part URNs and for EZ-Connect "
-            "``host:port/service`` connections."
+            "Database segment prepended to the table name to opt into 3-part "
+            "``database.schema.table`` Oracle URNs. Used on three paths: (1) native "
+            "``Oracle.Database`` SQL when the connection is a bare TNS alias or "
+            "descriptor (which carries no database), (2) ODBC hierarchical "
+            "navigation when the navigation does not itself supply a database node, "
+            "and (3) ODBC SQL queries (``Odbc.Query``). On the ODBC paths a "
+            "navigation database wins, then the database segment of a "
+            "dsn_to_database_schema value (including a one-part value), and only "
+            "then default_database; without default_database, ODBC URNs carry no "
+            "database. Set this to match the "
+            "database segment your Oracle ingestion uses, only when that ingestion "
+            "emits 3-part ``database.schema.table`` URNs "
+            "(``add_database_name_to_urn: true``); leave unset for the default "
+            "2-part URNs and for EZ-Connect ``host:port/service`` connections."
         ),
     )
 

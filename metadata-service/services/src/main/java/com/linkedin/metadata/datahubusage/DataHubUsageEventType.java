@@ -162,6 +162,7 @@ public enum DataHubUsageEventType {
   WELCOME_TO_DATAHUB_MODAL_CLICK_VIEW_DOCUMENTATION_EVENT(
       "WelcomeToDataHubModalClickViewDocumentationEvent"),
   PRODUCT_TOUR_BUTTON_CLICK_EVENT("ProductTourButtonClickEvent"),
+  GITHUB_STAR_CLICK_EVENT("GithubStarClickEvent"),
   CREATE_DOCUMENT_EVENT("CreateDocumentEvent"),
   MOVE_DOCUMENT_EVENT("MoveDocumentEvent"),
   EDIT_DOCUMENT_EVENT("EditDocumentEvent"),
@@ -179,7 +180,9 @@ public enum DataHubUsageEventType {
   GO_TO_PHYSICAL_CHILD_COLUMN_EVENT("GoToPhysicalChildColumnEvent"),
   LANGUAGE_CHANGE_EVENT("LanguageChangeEvent"),
   MFE_PAGE_VIEW_EVENT("MfePageViewEvent"),
-  MFE_LOAD_EVENT("MfeLoadEvent");
+  MFE_LOAD_EVENT("MfeLoadEvent"),
+  // A tool call served by an agent surface (e.g. surface "mcp" for DataHub's MCP server).
+  TOOL_INVOCATION_EVENT("ToolInvocation");
 
   private final String type;
 

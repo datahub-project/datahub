@@ -29,8 +29,9 @@ python3 metadata-service/gms-lite/bin/_opensearch_manager.py start
 Select the engine with `--opensearch 2|3` on either Python entry point,
 `EMBEDDED_OPENSEARCH_VERSION=2|3`, or `-PopensearchVersion=2|3` when building
 with Gradle (the Gradle property takes precedence over the environment).
-The single default is `embeddedOpenSearchDefault=2` in the root
-`gradle.properties`, matching Docker's OpenSearch 2.19 default. The embedded
+The single default is `embeddedOpenSearchDefault=3` in the root
+`gradle.properties`, matching the Docker compose and `head` quickstart default
+(OpenSearch 3.7). The no-version quickstart still pins v1.9.0, which runs 2.19. The embedded
 runner is 2.19.1.0 for major 2 and 3.7.0.0 for major 3. Both include their matching
 custom-codecs plugin; `-Pknn` or `OPENSEARCH_KNN_ENABLED=true` adds the matching k-NN
 plugin at build time. Plugin extraction uses `Sync` in per-major directories.
@@ -119,14 +120,13 @@ Stopping the shared node interrupts search for every stack using it. Stop stacks
 first. The manager sends SIGTERM, waits for shutdown, and uses SIGKILL only if
 necessary. `start` can also prewarm the node without starting GMS.
 
-An optional `--env-file /path/to/overrides.env` accepts literal `KEY=VALUE` lines,
-optional `export ` prefixes, quoted values, and whole-line comments. There is no
-default env file. The launcher inherits the shell environment, applies this file,
-and then pins its local connection settings. Search URI, credentials, TLS,
-proxy, routing, and per-cluster prefix overrides are neutralised for both GMS
-and upgrades so the embedded node and instance prefix always win. The full
-variable-to-YAML mapping appears in the environment contract below. The generated `gms-N/env.sh` records settings
-that differ from the inherited environment, using shell-safe quoting. It is an
+Service values live in [layered env files](../../env/README.md). `env/common` is
+followed by `env/docker-free`, extension layers, and the optional `--job` folder.
+`--mode local|ci` selects variant files. Repeatable `--env-file [scope:]PATH` applies
+ad-hoc overrides last. The launcher then protects isolated storage, search and auth
+connections. `--print-env` boots nothing and prints redacted values with their source;
+every start writes the same report to `<data-dir>/resolved-env.json`.
+The generated `gms-N/env.sh` records settings that differ from the inherited environment, using shell-safe quoting. It is an
 output file and is never read back automatically.
 
 ## Discovery and authentication

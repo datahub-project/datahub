@@ -54,10 +54,16 @@ public class DocumentV3EmbeddingMappingContributorTest {
   }
 
   @Test
-  public void testDatasetIndexGetsNoEmbeddingsByDefault() {
+  public void testEveryIndexGetsEmbeddingsWhenAnyEntityIsEnabled() {
     DocumentV3EmbeddingMappingContributor contributor =
         new DocumentV3EmbeddingMappingContributor(semanticConfig("document"), osShim());
-    assertTrue(contributor.extraRootProperties("dataset").isEmpty());
+    // The mapping document is shared. primary holds documents; default holds entities with no
+    // search group. Both carry the vector field even though only document is embedded.
+    for (String indexKey : new String[] {"document", "dataset", "primary", "default"}) {
+      Map<String, Object> extras = contributor.extraRootProperties(indexKey);
+      assertTrue(extras.containsKey("embeddings"), indexKey);
+      assertTrue(extras.containsKey("resolvedTextSha256"), indexKey);
+    }
   }
 
   @Test
@@ -74,7 +80,30 @@ public class DocumentV3EmbeddingMappingContributorTest {
     DocumentV3EmbeddingMappingContributor contributor =
         new DocumentV3EmbeddingMappingContributor(semanticConfig("dataset"), osShim());
     assertTrue(contributor.extraRootProperties("dataset").containsKey("embeddings"));
-    assertTrue(contributor.extraRootProperties("document").isEmpty());
+    assertTrue(contributor.extraRootProperties("primary").containsKey("embeddings"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testEmbeddingsAreMappedExplicitly() {
+    Map<String, Object> embeddings =
+        (Map<String, Object>)
+            new DocumentV3EmbeddingMappingContributor(semanticConfig("document"), osShim())
+                .extraRootProperties("document")
+                .get("embeddings");
+    Map<String, Object> model =
+        (Map<String, Object>)
+            ((Map<String, Object>) embeddings.get("properties")).get("cohere_embed_v3");
+    Map<String, Object> modelFields = (Map<String, Object>) model.get("properties");
+    Map<String, Object> chunks = (Map<String, Object>) modelFields.get("chunks");
+
+    assertEquals(embeddings.get("dynamic"), false);
+    assertEquals(model.get("dynamic"), false);
+    assertEquals(chunks.get("dynamic"), false);
+    assertEquals(((Map<String, Object>) modelFields.get("modelVersion")).get("type"), "keyword");
+    assertEquals(((Map<String, Object>) modelFields.get("totalChunks")).get("type"), "integer");
+    assertEquals(((Map<String, Object>) modelFields.get("generatedAt")).get("type"), "date");
+    assertEquals(((Map<String, Object>) modelFields.get("textVersion")).get("type"), "keyword");
   }
 
   private static SemanticSearchConfiguration semanticConfig(String entity) {

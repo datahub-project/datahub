@@ -2,12 +2,14 @@ import logging
 from dataclasses import dataclass, field as dataclass_field
 from typing import (
     Annotated,
+    Callable,
     Dict,
     List,
     Literal,
     Optional,
     Sequence,
     Set,
+    Tuple,
     Union,
 )
 
@@ -39,6 +41,12 @@ from datahub.ingestion.source.common.m_query.config import (
     # live in the shared engine but historically were imported from here.
     PowerBIPlatformDetail as PowerBIPlatformDetail,
     SupportedDataPlatform,
+    _strip_and_reject_blank,
+)
+from datahub.ingestion.source.common.m_query.odbc import (
+    ODBC_ONLY_MODELED_PLATFORMS,
+    normalize_dsn_key,
+    normalize_platform_name,
 )
 from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 from datahub.ingestion.source.common.subtypes import (
@@ -270,6 +278,19 @@ POWERBI_TYPE_TO_DATA_PLATFORM_PAIR: Dict[str, DataPlatformPair] = {
     item.value.powerbi_data_platform_name: item.value for item in SupportedDataPlatform
 }
 
+# Lookup of DataHub platform -> its PowerBI datasourceTypes (dataset_type_mapping
+# keys). Databricks has two, so this maps to a list.
+DATAHUB_PLATFORM_TO_POWERBI_TYPES: Dict[str, List[str]] = {
+    datahub_name: [
+        item.value.powerbi_data_platform_name
+        for item in SupportedDataPlatform
+        if item.value.datahub_data_platform_name == datahub_name
+    ]
+    for datahub_name in {
+        item.value.datahub_data_platform_name for item in SupportedDataPlatform
+    }
+}
+
 
 def default_for_dataset_type_mapping() -> Dict[str, str]:
     return {
@@ -321,8 +342,10 @@ class AthenaPlatformOverride(ConfigModel):
     """
     Configuration for overriding the platform of Athena federated tables.
 
-    Use this when Athena queries data from federated sources (e.g., MySQL, PostgreSQL)
-    and you want the lineage to point to the actual source platform instead of Athena.
+    Use this when Athena queries data from federated sources (e.g., MySQL) and you
+    want the lineage to point to the actual source platform instead of Athena. The
+    rewritten URN keeps Athena's database.table name, so it only matches targets whose
+    own source plugin emits two-part names.
     """
 
     database: str = pydantic.Field(
@@ -335,13 +358,47 @@ class AthenaPlatformOverride(ConfigModel):
     )
     platform: str = pydantic.Field(
         min_length=1,
-        description="The target DataHub platform name (e.g., 'mysql', 'postgres').",
+        description="The target DataHub platform name (e.g., 'mysql'). The URN keeps "
+        "Athena's database.table name, so only targets whose source plugin emits "
+        "two-part names match; a three-tier target such as 'postgres' (which emits "
+        "database.schema.table) never joins.",
     )
     dsn: Optional[str] = pydantic.Field(
         default=None,
         description="Optional DSN to scope this override to a specific data source. "
         "If specified, this override only applies when the query comes from this DSN.",
     )
+    platform_instance: Optional[str] = pydantic.Field(
+        default=None,
+        description="Optional platform_instance of the target platform. Set this when "
+        "the federated source (e.g. the MySQL server) is ingested under a "
+        "platform_instance, so the overridden lineage URN matches that connector's "
+        "entities. The Athena platform_instance is never carried over — it names an "
+        "Athena deployment, not the source. Leave unset to target instance-less "
+        "entities.",
+    )
+    env: Optional[str] = pydantic.Field(
+        default=None,
+        description="Optional environment of the target platform's entities (e.g. "
+        "'PROD'). Set this when the federated source is ingested under a different "
+        "env than the Athena server. Leave unset to keep the Athena server's env.",
+    )
+
+    @field_validator("platform_instance")
+    @classmethod
+    def _validate_platform_instance(cls, value: Optional[str]) -> Optional[str]:
+        return _strip_and_reject_blank(value)
+
+    @field_validator("env")
+    @classmethod
+    def _validate_env(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if value.upper() not in builder.ALL_ENV_TYPES:
+            raise ValueError(
+                f"env must be one of {builder.ALL_ENV_TYPES}, found {value}"
+            )
+        return value.upper()
 
 
 # Workspace ``type`` values returned by the PowerBI admin API for personal
@@ -471,20 +528,37 @@ class PowerBiDashboardSourceConfig(
         description="A mapping of ODBC DSN to database names with optional schema names "
         "(some database platforms such a MySQL use the table name pattern 'database.table', "
         "while others use the pattern 'database.schema.table'). "
-        "This mapping is used in conjunction with ODBC SQL query parsing. "
-        "If SQL queries used with ODBC do not reference fully qualified tables names, "
-        "then you should configure mappings for your DSNs. "
+        "This mapping is used both for ODBC SQL query parsing and for ODBC "
+        "hierarchical navigation. If ODBC SQL queries do not reference fully "
+        "qualified table names, or if the hierarchical navigation steps do not "
+        "expose every level of the qualified name (e.g. a driver that reports no "
+        "catalog, so navigation starts at the schema), then you should "
+        "configure mappings for your DSNs to supply the missing high-order levels. "
         "For example with an ODBC connection string 'DSN=database' where the database "
         "is 'prod' you would configure the mapping as 'database: prod'. "
-        "If the database is 'prod' and the schema is 'data' then mapping would be 'database: prod.data'.",
+        "If the database is 'prod' and the schema is 'data' then mapping would be 'database: prod.data'. "
+        "For Oracle, on both hierarchical navigation and ODBC SQL queries, use "
+        "'database.schema': a one-part value is not used as the schema, and the "
+        "database segment only appears in the URN when default_database is set for "
+        "the server in server_to_platform_instance. When it does, this mapping's "
+        "database (one-part value included) wins over default_database, so a one-part "
+        "schema name here would become the database. Oracle ODBC SQL queries fall back "
+        "to default_schema when this mapping gives no schema. For MySQL, Teradata and "
+        "Hive ODBC SQL queries, the part navigation uses (the database for MySQL and "
+        "Teradata, the schema or a one-part value for Hive) fills only unqualified "
+        "table names. The other per-platform rules apply to hierarchical "
+        "navigation only: for other ODBC SQL queries the value is passed to the SQL "
+        "parser as the default database and schema unchanged.",
     )
     # Athena federated table platform override
     athena_table_platform_override: List[AthenaPlatformOverride] = pydantic.Field(
         default=[],
         description="List of platform overrides for Athena federated queries. "
         "Use this to override the platform when Athena queries data from federated sources "
-        "(e.g., MySQL, PostgreSQL) via ODBC. The lineage will point to the actual source "
-        "platform instead of Athena. "
+        "(e.g., MySQL) via ODBC. The lineage will point to the actual source "
+        "platform instead of Athena. The rewritten URN keeps the database.table name, "
+        "so only targets whose source plugin emits two-part names (not three-tier "
+        "platforms such as Postgres) match. "
         "This override is applied AFTER catalog stripping, so use 2-part names "
         "(database.table), not 3-part names (catalog.database.table). "
         "Overrides with a DSN specified take precedence over those without.",
@@ -800,7 +874,7 @@ class PowerBiDashboardSourceConfig(
                 ("extract_endorsements_to_tags", self.extract_endorsements_to_tags),
                 (
                     "filter_dataset_endorsements",
-                    self.filter_dataset_endorsements != AllowDenyPattern.allow_all(),
+                    not self.filter_dataset_endorsements.is_allow_all(),
                 ),
             )
             if enabled
@@ -920,17 +994,19 @@ class PowerBiDashboardSourceConfig(
         # contained both ``EDWPSFN`` and ``edwpsfn``, that fallback would pick
         # one silently by dict insertion order — a wrong-platform-instance
         # outcome. Reject the ambiguity at config-load time.
+        # The resolver's fallback also drops surrounding braces (ODBC DSN keys),
+        # so "{My DSN}" and "my dsn" collide the same way.
         seen: Dict[str, str] = {}
         for key in value:
-            lower = key.lower()
-            if lower in seen:
+            folded = normalize_dsn_key(key)
+            if folded in seen:
                 raise ValueError(
                     "server_to_platform_instance has case-insensitive duplicate keys: "
-                    f"{seen[lower]!r} and {key!r}. Recipe keys must differ in more "
-                    "than just case (the resolver falls back to a case-insensitive "
-                    "match for Oracle TNS aliases)."
+                    f"{seen[folded]!r} and {key!r}. Recipe keys must differ in more "
+                    "than case or surrounding braces (the resolver falls back to a "
+                    "case-insensitive match for Oracle TNS aliases and ODBC DSNs)."
                 )
-            seen[lower] = key
+            seen[folded] = key
         return value
 
     @field_validator("dataset_type_mapping", mode="after")
@@ -947,10 +1023,7 @@ class PowerBiDashboardSourceConfig(
 
     @model_validator(mode="after")
     def workspace_id_backward_compatibility(self) -> "PowerBiDashboardSourceConfig":
-        if (
-            self.workspace_id_pattern == AllowDenyPattern.allow_all()
-            and self.workspace_id
-        ):
+        if self.workspace_id_pattern.is_allow_all() and self.workspace_id:
             logger.warning(
                 "workspace_id_pattern is not set but workspace_id is set, setting workspace_id as "
                 "workspace_id_pattern. workspace_id will be deprecated, please use workspace_id_pattern instead."
@@ -958,10 +1031,7 @@ class PowerBiDashboardSourceConfig(
             self.workspace_id_pattern = AllowDenyPattern(
                 allow=[f"^{self.workspace_id}$"]
             )
-        elif (
-            self.workspace_id_pattern != AllowDenyPattern.allow_all()
-            and self.workspace_id
-        ):
+        elif not self.workspace_id_pattern.is_allow_all() and self.workspace_id:
             logger.warning(
                 "workspace_id will be ignored in favour of workspace_id_pattern. workspace_id will be deprecated, "
                 "please use workspace_id_pattern only."
@@ -1005,9 +1075,62 @@ class PowerBiDashboardSourceConfig(
                 parts = value.split(".")
                 if len(parts) != 1 and len(parts) != 2:
                     raise ValueError(
-                        f"dsn_to_database_schema invalid mapping value: {value}"
+                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
+                        "expected 'database' or 'database.schema'"
                     )
+                # Reject blank segments (e.g. "project.", ".dataset", "."); an empty
+                # segment would otherwise backfill an empty database/schema level and
+                # produce malformed qualified names like "project..table".
+                if any(not part.strip() for part in parts):
+                    raise ValueError(
+                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
+                        "segments must not be blank or whitespace-only"
+                    )
+                # Normalise so downstream lookups need not re-strip; also collapses
+                # e.g. "prod . data" to "prod.data".
+                dsn_mapping[_key] = ".".join(part.strip() for part in parts)
 
+        return self
+
+    # Defined after validate_dsn_to_database_schema so shape errors win and the
+    # values compared here are already normalised.
+    @model_validator(mode="after")
+    def _reject_case_insensitive_duplicate_dsn_keys(
+        self,
+    ) -> "PowerBiDashboardSourceConfig":
+        # Windows ODBC DSNs are case-insensitive, so DSN lookups fall back to a
+        # case- and brace-insensitive key match. Keys differing only in case or
+        # braces are allowed when they map to the same value (recipes written
+        # before that fallback had to list every spelling), but conflicting values
+        # would be picked by dict order. Values are compared the way they are consumed: platform names by
+        # exactly what normalize_platform_name resolves them to (e.g. "Amazon
+        # Redshift" and "AmazonRedshift" are both redshift; unrecognised names all
+        # resolve to None and are skipped identically), database/schema values
+        # ignoring case when lineage URNs are lowercased.
+        def platform(mapped: str) -> Optional[str]:
+            return normalize_platform_name(mapped)[0]
+
+        def database_schema(mapped: str) -> str:
+            return mapped.lower() if self.convert_lineage_urns_to_lowercase else mapped
+
+        checks: List[Tuple[str, Dict[str, str], Callable[[str], Optional[str]]]] = [
+            ("dsn_to_platform_name", self.dsn_to_platform_name, platform),
+            ("dsn_to_database_schema", self.dsn_to_database_schema, database_schema),
+        ]
+        for field_name, mapping, comparable in checks:
+            seen: Dict[str, str] = {}
+            for key, mapped in mapping.items():
+                folded = normalize_dsn_key(key)
+                if folded in seen and comparable(mapping[seen[folded]]) != comparable(
+                    mapped
+                ):
+                    raise ValueError(
+                        f"{field_name} maps keys that name the same DSN to "
+                        f"different values: {seen[folded]!r} and {key!r}. DSN names "
+                        "are case-insensitive and may be written with or without "
+                        "braces, so give each DSN a single value."
+                    )
+                seen.setdefault(folded, key)
         return self
 
     def get_from_dataset_type_mapping(
@@ -1049,6 +1172,46 @@ class PowerBiDashboardSourceConfig(
         """
         return self.get_from_dataset_type_mapping(platform_name) is not None
 
+    def get_upstream_from_dataset_type_mapping(
+        self, platform_pair: DataPlatformPair
+    ) -> Optional[Union[str, PlatformDetail]]:
+        platform_name = platform_pair.powerbi_data_platform_name
+        value = self.get_from_dataset_type_mapping(platform_name)
+        if value is not None:
+            return value
+        is_known_platform = (
+            platform_name in POWERBI_TYPE_TO_DATA_PLATFORM_PAIR
+            or platform_name.replace(" ", "") in POWERBI_TYPE_TO_DATA_PLATFORM_PAIR
+        )
+        if is_known_platform:
+            return None
+        # ODBC upstreams carry the driver's platform name (e.g. "SQL Server",
+        # "IBM DB2", "Teradata"), which is not a dataset_type_mapping key. A
+        # platform with a SupportedDataPlatform member follows that member's key
+        # ("Sql" for SQL Server); one without has no default key, so if
+        # OdbcLineage models its URN shape it follows the Odbc entry, for both the
+        # lineage filter and the platform instance. Any other platform is emitted
+        # only when the recipe maps its PowerBI name explicitly (caught above).
+        native_keys = DATAHUB_PLATFORM_TO_POWERBI_TYPES.get(
+            platform_pair.datahub_data_platform_name
+        )
+        if native_keys:
+            for key in native_keys:
+                value = self.get_from_dataset_type_mapping(key)
+                if value is not None:
+                    return value
+            return None
+        if platform_pair.datahub_data_platform_name not in ODBC_ONLY_MODELED_PLATFORMS:
+            return None
+        return self.get_from_dataset_type_mapping(
+            SupportedDataPlatform.ODBC.value.powerbi_data_platform_name
+        )
+
+    def is_upstream_platform_in_dataset_type_mapping(
+        self, platform_pair: DataPlatformPair
+    ) -> bool:
+        return self.get_upstream_from_dataset_type_mapping(platform_pair) is not None
+
     @model_validator(mode="after")
     def validate_athena_table_platform_override(
         self,
@@ -1068,5 +1231,27 @@ class PowerBiDashboardSourceConfig(
                     f"for {override.database}.{override.table} is not a recognized DataHub platform. "
                     f"Known platforms: {sorted(known_platforms)}."
                 )
+
+        # Matching ignores case, so entries for the same dsn/database/table
+        # (including ones that differ only in case) must not point at different
+        # targets, or the first one listed would win silently.
+        seen: Dict[
+            Tuple[Optional[str], str, str], Tuple[str, Optional[str], Optional[str]]
+        ] = {}
+        for override in self.athena_table_platform_override:
+            key = (
+                normalize_dsn_key(override.dsn) if override.dsn is not None else None,
+                override.database.casefold(),
+                override.table.casefold(),
+            )
+            target = (override.platform, override.platform_instance, override.env)
+            if key in seen and seen[key] != target:
+                raise ValueError(
+                    "athena_table_platform_override: entries for "
+                    f"{override.database}.{override.table} (dsn={override.dsn}) "
+                    "map to different targets. Matching ignores case, so keep "
+                    "one entry per table."
+                )
+            seen.setdefault(key, target)
 
         return self

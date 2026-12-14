@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { ThemeProvider } from 'styled-components';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,11 @@ vi.mock('@components/components/Editor/Editor', async () => vi.importActual('@co
 
 vi.mock('../EditorImpl', () => ({
     Editor: () => React.createElement('div', { 'data-testid': 'editor-impl' }),
+}));
+
+const { mermaidParse, mermaidRender } = vi.hoisted(() => ({ mermaidParse: vi.fn(), mermaidRender: vi.fn() }));
+vi.mock('mermaid', () => ({
+    default: { initialize: vi.fn(), parse: mermaidParse, render: mermaidRender },
 }));
 
 const MARKDOWN = [
@@ -114,6 +119,38 @@ describe('read-only editor', () => {
         const srcset = doc.querySelector('source')?.getAttribute('srcset') ?? '';
         expect(srcset).not.toContain('evil.example');
         expect(srcset).toContain('/ok.png');
+    });
+
+    it('keeps a raster data uri on an image and drops it everywhere else', () => {
+        const png = 'data:image/png;base64,iVBORw0KGgo=';
+        const doc = documentFor(
+            [
+                `<img src="${png}" alt="shot">`,
+                `<a href="${png}">not a link target</a>`,
+                '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="svg">',
+                '<img src="data:text/html;base64,PGh0bWw+" alt="html">',
+            ].join(''),
+        );
+        expect(doc.querySelector('img[alt="shot"]')?.getAttribute('src')).toBe(png);
+        expect(doc.querySelector('a')?.hasAttribute('href')).toBe(false);
+        expect(doc.querySelector('img[alt="svg"]')?.hasAttribute('src')).toBe(false);
+        expect(doc.querySelector('img[alt="html"]')?.hasAttribute('src')).toBe(false);
+    });
+
+    it('renders a markdown data image', () => {
+        const png = 'data:image/png;base64,iVBORw0KGgo=';
+        render(
+            <ThemeProvider theme={themeV2}>
+                <Editor content={`![shot](${png})`} readOnly />
+            </ThemeProvider>,
+        );
+        expect(screen.getByRole('img', { name: 'shot' })).toHaveAttribute('src', png);
+    });
+
+    it('drops a data image larger than the cap', () => {
+        const png = `data:image/png;base64,${'A'.repeat(2_000_000)}`;
+        const doc = documentFor(`<img src="${png}" alt="huge">`);
+        expect(doc.querySelector('img')?.hasAttribute('src')).toBe(false);
     });
 
     it('does not fetch a backslash url from a table background or an svg image', () => {
@@ -295,6 +332,19 @@ describe('read-only editor', () => {
         expect(html.toLowerCase()).not.toContain('<script');
     });
 
+    it('applies read-only content styles to the inner content node', () => {
+        renderEditor({ content: 'A sentence long enough to wrap in a narrow column.' });
+
+        expect(document.querySelector('.datahub-editor-content')).not.toBeNull();
+        const css = Array.from(document.querySelectorAll('style'))
+            .map((node) => node.textContent ?? '')
+            .join('\n');
+        // A bare ":where" is concatenated onto the root class and matches nothing.
+        expect(css).toContain(' :where(.datahub-editor-content)');
+        expect(css).not.toMatch(/[^\s]:where\(\.datahub-editor-content\)/);
+        expect(css).toMatch(/white-space:\s*normal/);
+    });
+
     it('shows the placeholder without calling the editor when content is empty', () => {
         renderEditor({ content: '', placeholder: 'Add documentation' });
         expect(screen.getByText('Add documentation')).toBeInTheDocument();
@@ -342,5 +392,46 @@ describe('read-only task lists', () => {
             </ThemeProvider>,
         );
         expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+    });
+});
+
+describe('read-only mermaid diagrams', () => {
+    const DIAGRAM = ['Flow:', '', '```mermaid', 'graph TD; Orders-->Revenue', '```'].join('\n');
+
+    function renderReadOnly(markdown: string) {
+        return render(
+            <ThemeProvider theme={themeV2}>
+                <Editor content={markdown} readOnly />
+            </ThemeProvider>,
+        );
+    }
+
+    it('renders a mermaid fence as a diagram', async () => {
+        mermaidParse.mockResolvedValue(true);
+        mermaidRender.mockResolvedValue({ svg: '<svg data-testid="diagram"><text>Orders</text></svg>' });
+
+        renderReadOnly(DIAGRAM);
+
+        expect(await screen.findByTestId('diagram')).toBeInTheDocument();
+        expect(mermaidRender).toHaveBeenCalledWith(expect.any(String), 'graph TD; Orders-->Revenue\n');
+        expect(screen.queryByText(/graph TD/, { selector: 'code' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the code block when the diagram does not parse', async () => {
+        mermaidParse.mockRejectedValue(new Error('invalid'));
+
+        renderReadOnly(DIAGRAM);
+
+        await waitFor(() => expect(mermaidParse).toHaveBeenCalled());
+        expect(screen.getByText(/graph TD; Orders-->Revenue/, { selector: 'code' })).toBeInTheDocument();
+    });
+
+    it('leaves other code blocks as code', () => {
+        mermaidParse.mockClear();
+
+        renderReadOnly('```sql\nselect 1\n```');
+
+        expect(screen.getByText(/select 1/, { selector: 'code' })).toBeInTheDocument();
+        expect(mermaidParse).not.toHaveBeenCalled();
     });
 });

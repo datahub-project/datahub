@@ -8,8 +8,10 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.Form;
 import com.linkedin.datahub.graphql.generated.UpdateFormInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.util.FormUtils;
 import com.linkedin.datahub.graphql.types.form.FormMapper;
 import com.linkedin.entity.EntityResponse;
@@ -17,8 +19,10 @@ import com.linkedin.entity.client.EntityClient;
 import com.linkedin.form.FormType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.patch.builder.FormInfoPatchBuilder;
+import com.linkedin.metadata.entity.WrittenEntity;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nonnull;
@@ -95,13 +99,31 @@ public class UpdateFormResolver implements DataFetcher<CompletableFuture<Form>> 
                 input.getActors().getGroupsToRemove().forEach(patchBuilder::removeAssignedGroup);
               }
             }
-            _entityClient.ingestProposal(
-                context.getOperationContext(), patchBuilder.build(), false);
+            final WrittenEntity written =
+                WrittenEntity.of(
+                    formUrn,
+                    _entityClient.batchIngestProposalsReturningWritten(
+                        context.getOperationContext(), List.of(patchBuilder.build())));
 
-            EntityResponse response =
-                _entityClient.getV2(
-                    context.getOperationContext(), Constants.FORM_ENTITY_NAME, formUrn, null);
+            // Only the form info is patched, so the other aspects are read from the primary store.
+            final EntityResponse response =
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    written,
+                    FormMapper.REQUIRED_ASPECTS,
+                    FormMapper.MAPPED_ASPECTS,
+                    (opContext, urn) -> {
+                      try {
+                        return _entityClient.getV2(
+                            opContext, Constants.FORM_ENTITY_NAME, urn, null);
+                      } catch (Exception e) {
+                        throw new RuntimeException(
+                            String.format("Failed to retrieve form %s", urn), e);
+                      }
+                    });
             return FormMapper.map(context, response);
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to perform update against input %s", input), e);

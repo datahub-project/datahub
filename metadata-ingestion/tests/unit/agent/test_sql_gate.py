@@ -207,6 +207,35 @@ def test_rejects_snowflakes_query_history_table_function():
             check_query_scope(query, platform="snowflake")
 
 
+# A table literal, or a name resolved at run time, reads whatever object its
+# string names, and sqlglot parses neither as a table the scope rules see. Beside
+# a real catalog table the query would still pass the must-read-a-relation rule.
+TABLE_CALLS_OUTSIDE_THE_SCOPE = [
+    "SELECT * FROM TABLE('my_db.my_schema.events') JOIN information_schema.tables ON true",
+    "SELECT * FROM TABLE(IDENTIFIER('my_db.my_schema.events')) "
+    "JOIN information_schema.tables ON true",
+    "SELECT * FROM information_schema.tables JOIN TABLE('my_db.my_schema.events') ON true",
+    "SELECT * FROM information_schema.tables, TABLE('my_db.my_schema.events')",
+    "SELECT IDENTIFIER('my_db.my_schema.events.col_a') FROM information_schema.tables",
+]
+
+
+@pytest.mark.parametrize("query", TABLE_CALLS_OUTSIDE_THE_SCOPE)
+@pytest.mark.parametrize("with_probe_scope", [False, True])
+def test_rejects_a_table_named_by_a_string(query, with_probe_scope):
+    scope = None
+    if with_probe_scope:
+        # Here, not at module level: the Snowflake probe needs the snowflake
+        # extra, and the rest of this module does not.
+        from datahub.ingestion.source.snowflake.snowflake_probe import (
+            SnowflakeMetadataProbe,
+        )
+
+        scope = SnowflakeMetadataProbe.catalog_scope
+    with pytest.raises(SqlScopeError):
+        check_query_scope(query, platform="snowflake", scope=scope)
+
+
 def _postgres_scope():
 
     return PostgresConfig.probe_catalog_scope()

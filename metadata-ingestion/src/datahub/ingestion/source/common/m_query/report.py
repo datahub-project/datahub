@@ -1,6 +1,9 @@
 from dataclasses import dataclass, field
+from typing import Iterable, List, Sequence, Set, TypeVar
 
 from datahub.utilities.perf_timer import PerfTimer
+
+_OverrideT = TypeVar("_OverrideT")
 
 
 @dataclass
@@ -26,3 +29,20 @@ class MQueryLineageReport:
     m_query_external_query_connections_resolved: int = 0
     m_query_external_query_connections_unmapped: int = 0
     m_query_external_query_failures: int = 0
+    # Indexes into athena_table_platform_override of overrides that matched at
+    # least one upstream (whether or not a higher-priority entry won); used to warn
+    # once per run about overrides that never matched.
+    # The leading underscore keeps these meaningless indexes out of the report.
+    _athena_table_platform_overrides_matched: Set[int] = field(default_factory=set)
+
+    def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None:
+        self._athena_table_platform_overrides_matched.update(indexes)
+
+    def unmatched_athena_overrides(
+        self, overrides: Sequence[_OverrideT]
+    ) -> List[_OverrideT]:
+        return [
+            override
+            for index, override in enumerate(overrides)
+            if index not in self._athena_table_platform_overrides_matched
+        ]
