@@ -398,11 +398,12 @@ public class AspectResource extends CollectionResourceTaskTemplate<String, Versi
   }
 
   // Clients read this value: RestliEntityClient matches the "success" prefix of a batch
-  // written without some of its proposals. Keep the format.
+  // written without some of its proposals, and the Python emitter parses the JSON list after
+  // the colon. Keep the format.
   private static String skippedOrSuccess(@Nonnull AspectsBatchImpl batch) {
     if (!batch.getRejectedProposals().isEmpty()) {
       return String.format("%s; skipped %d invalid proposal(s): %s", RESTLI_SUCCESS,
-          batch.getRejectedProposals().size(), batch.describeRejectedProposals());
+          batch.getRejectedProposals().size(), batch.rejectedProposalsJson());
     }
     return RESTLI_SUCCESS;
   }

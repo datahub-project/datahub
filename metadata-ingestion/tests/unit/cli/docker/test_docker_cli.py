@@ -781,18 +781,25 @@ def _completed(returncode: int) -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    "pull_rc, inspect_rc, expected_rc, expected_calls",
+    "tag, pull_rc, inspect_rc, expected_rc, expected_calls",
     [
-        # Published tag: pull succeeds, no local lookup needed.
-        (0, None, 0, 1),
-        # Locally built tag (PR CI): pull fails, local image is used.
-        (1, 0, 0, 2),
-        # Tag neither published nor local: surface the pull failure.
-        (1, 1, 1, 2),
+        # Pull succeeds: no local lookup, whatever the tag.
+        ("quickstart", 0, None, 0, 1),
+        # Source-built tag (PR CI): pull fails, local image is used.
+        ("sha-abc1234", 1, 0, 0, 2),
+        # Source-built tag that is not local either: surface the pull failure.
+        ("sha-abc1234", 1, 1, 1, 2),
+        # Floating and release tags never fall back to a possibly stale local copy.
+        ("quickstart", 1, None, 1, 1),
+        ("v1.9.0", 1, None, 1, 1),
     ],
 )
 def test_ensure_upgrade_image(
-    pull_rc: int, inspect_rc: Optional[int], expected_rc: int, expected_calls: int
+    tag: str,
+    pull_rc: int,
+    inspect_rc: Optional[int],
+    expected_rc: int,
+    expected_calls: int,
 ) -> None:
     results = [_completed(pull_rc)]
     if inspect_rc is not None:
@@ -800,8 +807,6 @@ def test_ensure_upgrade_image(
     with patch(
         "datahub.cli.docker_cli.subprocess.run", side_effect=results
     ) as mock_run:
-        rc = _ensure_upgrade_image(
-            "sha-abc1234", "docker pull acryldata/datahub-upgrade:sha-abc1234"
-        )
+        rc = _ensure_upgrade_image(tag, f"docker pull acryldata/datahub-upgrade:{tag}")
     assert rc == expected_rc
     assert mock_run.call_count == expected_calls

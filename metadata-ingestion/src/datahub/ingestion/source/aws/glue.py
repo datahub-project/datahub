@@ -181,6 +181,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PLATFORM = "glue"
 VALID_PLATFORMS = [DEFAULT_PLATFORM, "athena"]
+ICEBERG_FIELD_CURRENT = "iceberg.field.current"
 
 GLUE_TABLE_TYPE_ICEBERG = "ICEBERG"
 
@@ -440,6 +441,11 @@ class GlueSourceConfig(
     extract_delta_schema_from_parameters: Optional[bool] = Field(
         default=False,
         description="If enabled, delta schemas can be alternatively fetched from table parameters.",
+    )
+
+    include_non_current_iceberg_columns: bool = Field(
+        default=False,
+        description="Whether to include dropped Iceberg columns that Glue marks with `iceberg.field.current` set to `false`.",
     )
 
     include_column_lineage: bool = Field(
@@ -739,6 +745,7 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_view_schema_from_view_definition: int = 0
     num_view_placeholder_schema_unresolved: int = 0
     num_view_columns_type_unresolved: int = 0
+    num_non_current_iceberg_columns_skipped: int = 0
     # Counts skipped column edges, not columns: a table with both storage and
     # resource-link lineage skips (and warns about) the same column once per upstream.
     num_column_lineage_empty_field_path: int = 0
@@ -2329,6 +2336,8 @@ class GlueSource(StatefulIngestionSourceBase):
         # inject column level stats
         dataset_profile.fieldProfiles = []
         for profile in column_stats:
+            if self._should_skip_iceberg_column(profile):
+                continue
             column_name = profile["Name"]
 
             # some columns may not be profiled
@@ -3107,6 +3116,9 @@ class GlueSource(StatefulIngestionSourceBase):
 
         # Process regular columns
         for field in schema:
+            if self._should_skip_iceberg_column(field):
+                self.report.num_non_current_iceberg_columns_skipped += 1
+                continue
             schema_fields = get_schema_fields_for_hive_column(
                 hive_column_name=field["Name"],
                 hive_column_type=field["Type"],
@@ -3340,10 +3352,20 @@ class GlueSource(StatefulIngestionSourceBase):
         )
         return f"urn:li:structuredProperty:{qualified_name}"
 
+    def _should_skip_iceberg_column(self, column: Mapping[str, Any]) -> bool:
+        if self.source_config.include_non_current_iceberg_columns:
+            return False
+        current = (column.get("Parameters") or {}).get(ICEBERG_FIELD_CURRENT)
+        return isinstance(current, str) and current.lower() == "false"
+
     def _get_column_param_workunits(
         self, table: Dict, dataset_urn: str
     ) -> Iterable[MetadataWorkUnit]:
-        columns = table.get("StorageDescriptor", {}).get("Columns", [])
+        columns = [
+            column
+            for column in table.get("StorageDescriptor", {}).get("Columns", [])
+            if not self._should_skip_iceberg_column(column)
+        ]
         columns = columns + table.get("PartitionKeys", [])
         for column in columns:
             try:
