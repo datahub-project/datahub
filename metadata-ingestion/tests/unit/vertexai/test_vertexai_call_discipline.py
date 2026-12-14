@@ -5,6 +5,7 @@ from typing import Any, Callable, Dict, Generator, Iterator, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from google.api_core.exceptions import (
     BadGateway,
     DeadlineExceeded,
@@ -18,6 +19,7 @@ from google.api_core.exceptions import (
     TooManyRequests,
     Unknown,
 )
+from google.auth.exceptions import TransportError
 from google.cloud import aiplatform
 from google.cloud.aiplatform import initializer as vertex_initializer
 from google.cloud.aiplatform.metadata import constants as metadata_constants
@@ -225,6 +227,16 @@ def test_default_retry_covers_5xx_and_deadline_not_429() -> None:
         assert retry._predicate(exc)
     assert not retry._predicate(ResourceExhausted("429"))
     assert retry._timeout == 120.0
+
+
+def test_default_retry_covers_dropped_connections_and_token_refresh_errors() -> None:
+    # None of these is a GoogleAPICallError; the retry before this change covered them.
+    for exc in (
+        requests.exceptions.ConnectionError("reset"),
+        requests.exceptions.ChunkedEncodingError("cut"),
+        TransportError("token refresh failed"),
+    ):
+        assert DEFAULT_VERTEX_RETRY._predicate(exc)
 
 
 def test_http_429_gets_the_quota_minute_retry_too(waits: List[float]) -> None:
