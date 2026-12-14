@@ -1,13 +1,15 @@
 import contextlib
 import json
+import logging
 import threading
 from concurrent.futures import Future
 from datetime import datetime, timezone
-from typing import List
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
 import requests
+import requests_mock as requests_mock_module
 import time_machine
 
 import datahub.metadata.schema_classes as models
@@ -16,11 +18,21 @@ from datahub.configuration.common import (
     TraceTimeoutError,
     TraceValidationError,
 )
+from datahub.emitter import rest_emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode
+from datahub.emitter.response_helper import RejectedProposal
+from datahub.emitter.rest_emitter import (
+    REFUSED_REQUEST_REASON,
+    DatahubRestEmitter,
+    EmitMode,
+    RestliBatchResult,
+)
 from datahub.errors import DataHubDeprecationWarning
-from datahub.ingestion.api.common import RecordEnvelope
+from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
+from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.config import DatahubClientConfig
+from datahub.ingestion.run.sink_callback import LoggingCallback
 from datahub.ingestion.sink.datahub_rest import (
     DatahubRestSink,
     DatahubRestSinkConfig,
@@ -382,7 +394,9 @@ def test_emit_batch_wrapper_uses_resolved_emit_mode():
     )
 
     mock_emitter = MagicMock()
-    mock_emitter.emit_mcps.return_value = [MagicMock()]
+    mock_emitter._emit_mcps_with_rejections.return_value = RestliBatchResult(
+        [MagicMock()], []
+    )
 
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink._emitter_thread_local = threading.local()
@@ -392,8 +406,8 @@ def test_emit_batch_wrapper_uses_resolved_emit_mode():
 
     sink._emit_batch_wrapper([(mcp,)])
 
-    mock_emitter.emit_mcps.assert_called_once()
-    call_kwargs = mock_emitter.emit_mcps.call_args
+    mock_emitter._emit_mcps_with_rejections.assert_called_once()
+    call_kwargs = mock_emitter._emit_mcps_with_rejections.call_args
     actual_mode = call_kwargs[1]["emit_mode"]
     assert actual_mode == EmitMode.ASYNC, (
         f"Expected self._gms_emit_mode (ASYNC) but got {actual_mode}. "
@@ -425,6 +439,7 @@ def test_failed_batch_reports_each_record_under_its_own_urn(as_warnings: bool) -
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink.report = DataHubRestSinkReport()
     sink.treat_errors_as_warnings = as_warnings
+    sink._fail_on_rejected_proposals = False
     sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
     stack_trace = "line 1\nline 2\nline 3\nline 4"
     error = OperationalError(
@@ -452,6 +467,7 @@ def test_failed_record_without_stack_trace_still_names_its_urn() -> None:
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink.report = DataHubRestSinkReport()
     sink.treat_errors_as_warnings = False
+    sink._fail_on_rejected_proposals = False
     sink.config = MagicMock(mode=RestSinkMode.ASYNC_BATCH)
     error = OperationalError("rejected", {"status": 500})
     urns = ["urn:li:tag:a", "urn:li:tag:b"]
@@ -488,6 +504,7 @@ def test_trace_error_in_batch_is_marked_as_batch_error(
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink.report = DataHubRestSinkReport()
     sink.treat_errors_as_warnings = False
+    sink._fail_on_rejected_proposals = False
     sink.config = MagicMock(mode=mode)
 
     _fail_records(sink, error, ["urn:li:tag:a", "urn:li:tag:b"])
@@ -513,10 +530,13 @@ class TestDataHubRestSinkBatchEmission:
 
         # Create mock emitter that returns multiple TraceData objects
         mock_emitter = MagicMock()
-        mock_emitter.emit_mcps.return_value = [
-            TraceData(trace_id="trace-1", data={"urn:li:dataset:1": ["status"]}),
-            TraceData(trace_id="trace-2", data={"urn:li:dataset:2": ["status"]}),
-        ]
+        mock_emitter._emit_mcps_with_rejections.return_value = RestliBatchResult(
+            [
+                TraceData(trace_id="trace-1", data={"urn:li:dataset:1": ["status"]}),
+                TraceData(trace_id="trace-2", data={"urn:li:dataset:2": ["status"]}),
+            ],
+            [],
+        )
 
         # Create sink with mocked emitter property
         with (
@@ -587,6 +607,591 @@ def test_rest_sink_config_accepts_client_config_dump():
     assert cfg.server == "http://localhost:8080"
 
 
+class TestRestSinkRejectedProposals:
+    """A Rest.li batch that GMS writes without some of its proposals answers
+    "success; skipped N invalid proposal(s): <json list>". The sink must report those
+    records against their workunits instead of counting them as written."""
+
+    GOOD_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.good,PROD)"
+    BAD_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.bad,NOT_A_FABRIC)"
+    REASON = "Invalid urn: NOT_A_FABRIC is not an enum symbol"
+
+    def _send(
+        self,
+        requests_mock: requests_mock_module.Mocker,
+        monkeypatch: pytest.MonkeyPatch,
+        urns: List[str],
+        response: Callable[[List[str]], str],
+        # None leaves the environment variable as the test set it.
+        fail_on_rejected: Optional[bool] = False,
+        max_per_batch: int = 2,
+        mode: str = "ASYNC_BATCH",
+        make_record: Optional[Callable[[str], Any]] = None,
+        sink_config: Optional[Dict[str, Any]] = None,
+        status_code: int = 200,
+        treat_errors_as_warnings: bool = False,
+    ) -> Tuple[DataHubRestSinkReport, MagicMock]:
+        """Sends one record per urn (a status MCP unless make_record is given).
+        GMS answers each request with response(urns of that request): the value of
+        a 200, or the message of an error with status_code."""
+        if fail_on_rejected:
+            monkeypatch.setenv(
+                "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "true"
+            )
+        elif fail_on_rejected is False:
+            monkeypatch.delenv(
+                "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
+            )
+        requests_mock.get(
+            f"{MOCK_GMS_ENDPOINT}/config",
+            json={
+                "noCode": "true",
+                "versions": {"acryldata/datahub": {"version": "v1.3.0"}},
+            },
+        )
+
+        def answer(request: Any, context: Any) -> dict:
+            body = request.json()
+            sent = [p.get("entityUrn") for p in body.get("proposals", [])] or [
+                body["proposal"].get("entityUrn")
+            ]
+            if status_code != 200:
+                context.status_code = status_code
+                return {"status": status_code, "message": response(sent)}
+            return {"value": response(sent)}
+
+        for action in ("ingestProposalBatch", "ingestProposal"):
+            requests_mock.post(
+                f"{MOCK_GMS_ENDPOINT}/aspects?action={action}", json=answer
+            )
+
+        sink = DatahubRestSink.create(
+            {
+                "server": MOCK_GMS_ENDPOINT,
+                "mode": mode,
+                "max_per_batch": max_per_batch,
+                "max_threads": 1,
+                **(sink_config or {}),
+            },
+            PipelineContext(run_id="rejected-proposals-test"),
+        )
+        sink.handle_work_unit_start(
+            MetadataWorkUnit(
+                id="wu",
+                mcp=MetadataChangeProposalWrapper(
+                    entityUrn=self.GOOD_URN, aspect=models.StatusClass(removed=False)
+                ),
+                treat_errors_as_warnings=treat_errors_as_warnings,
+            )
+        )
+        # Wraps the pipeline's callback so its logging runs too.
+        callback = MagicMock(wraps=LoggingCallback())
+        for urn in urns:
+            sink.write_record_async(
+                RecordEnvelope(
+                    make_record(urn)
+                    if make_record
+                    else MetadataChangeProposalWrapper(
+                        entityUrn=urn, aspect=models.StatusClass(removed=False)
+                    ),
+                    metadata={"workunit_id": f"wu-{urn}"},
+                ),
+                callback,
+            )
+        sink.close()
+        return sink.report, callback
+
+    @classmethod
+    def _skipped(cls, rejected_urns: List[str], aspect: str = "status") -> str:
+        if not rejected_urns:
+            return "success"
+        listed = [
+            {"urn": urn, "aspectName": aspect, "reason": cls.REASON}
+            for urn in rejected_urns
+        ]
+        return (
+            f"success; skipped {len(rejected_urns)} invalid proposal(s): "
+            f"{json.dumps(listed)}"
+        )
+
+    @staticmethod
+    def _all_rejected(sent: List[str]) -> str:
+        return f"Every proposal was rejected: {sent[0]} status: bad"
+
+    @staticmethod
+    def _posts(requests_mock: requests_mock_module.Mocker) -> int:
+        return sum(1 for r in requests_mock.request_history if r.method == "POST")
+
+    @staticmethod
+    def _only_entry(entries: list) -> dict:
+        assert len(entries) == 1
+        return entries[0]
+
+    @staticmethod
+    def _split_entries(entries: list) -> Tuple[list, list]:
+        """Report entries of records (they carry a workunit), and the others."""
+        own = [e for e in entries if "workunit_id" in e["info"]]
+        return own, [e for e in entries if "workunit_id" not in e["info"]]
+
+    def _run_batch(
+        self,
+        requests_mock: requests_mock_module.Mocker,
+        monkeypatch: pytest.MonkeyPatch,
+        fail_on_rejected: bool,
+    ) -> DataHubRestSinkReport:
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: self._skipped([self.BAD_URN]),
+            fail_on_rejected=fail_on_rejected,
+        )
+
+        # Both records went out in one request.
+        assert self._posts(requests_mock) == 1
+        assert report.total_records_written == 1
+        callback.on_success.assert_called_once()
+        callback.on_failure.assert_called_once()
+        assert callback.on_failure.call_args[0][0].record.entityUrn == self.BAD_URN
+        return report
+
+    def test_rejected_record_is_a_warning_by_default(self, requests_mock, monkeypatch):
+        report = self._run_batch(requests_mock, monkeypatch, fail_on_rejected=False)
+        assert len(report.failures) == 0
+        info = self._only_entry(report.warnings)["info"]
+        assert info["urn"] == self.BAD_URN
+        assert info["workunit_id"] == f"wu-{self.BAD_URN}"
+        assert self.REASON in str(info["rejected"])
+
+    def test_rejected_record_is_a_failure_when_switched_on(
+        self, requests_mock, monkeypatch
+    ):
+        report = self._run_batch(requests_mock, monkeypatch, fail_on_rejected=True)
+        assert len(report.warnings) == 0
+        info = self._only_entry(report.failures)["info"]
+        assert info["urn"] == self.BAD_URN
+        assert info["workunit_id"] == f"wu-{self.BAD_URN}"
+
+    def test_every_named_rejection_is_matched_to_its_record(
+        self, requests_mock, monkeypatch
+    ):
+        good = [
+            f"urn:li:dataset:(urn:li:dataPlatform:hive,db.good{i},PROD)"
+            for i in range(60)
+        ]
+        bad = [
+            f"urn:li:dataset:(urn:li:dataPlatform:hive,db.bad{i},NOT_A_FABRIC)"
+            for i in range(40)
+        ]
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            good + bad,
+            lambda sent: self._skipped([u for u in sent if "NOT_A_FABRIC" in u]),
+            max_per_batch=100,
+        )
+
+        assert report.total_records_written == 60
+        assert callback.on_success.call_count == 60
+        assert {
+            c.args[0].record.entityUrn for c in callback.on_failure.call_args_list
+        } == set(bad)
+
+    def test_same_urn_and_aspect_twice_are_both_reported(
+        self, requests_mock, monkeypatch
+    ):
+        # GMS names the urn and aspect, not which of the two it rejected, so the
+        # sink reports both: the conservative outcome.
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.BAD_URN, self.BAD_URN],
+            lambda sent: self._skipped([self.BAD_URN]),
+        )
+
+        assert report.total_records_written == 0
+        assert callback.on_failure.call_count == 2
+        assert len(report.warnings) == 2
+
+    @pytest.mark.parametrize("fail_on_rejected", [False, True])
+    def test_unmatched_rejection_leaves_the_batch_unconfirmed(
+        self, requests_mock, monkeypatch, caplog, fail_on_rejected
+    ):
+        # The server writes the urn differently from the client, so the sink can't
+        # tell which record it rejected.
+        written_differently = self.BAD_URN.replace("db.bad", "DB.BAD")
+        with caplog.at_level(logging.WARNING):
+            report, callback = self._send(
+                requests_mock,
+                monkeypatch,
+                [self.GOOD_URN, self.BAD_URN],
+                lambda sent: self._skipped([written_differently]),
+                fail_on_rejected=fail_on_rejected,
+            )
+
+        assert report.total_records_written == 0
+        callback.on_success.assert_not_called()
+        assert callback.on_failure.call_count == 2
+        entries = report.failures if fail_on_rejected else report.warnings
+        assert written_differently in str(self._only_entry(entries)["info"]["rejected"])
+        # A warning is not logged as an error for each record.
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == (2 if fail_on_rejected else 0)
+
+    def test_unreadable_response_leaves_a_record_without_urn_unconfirmed(
+        self, requests_mock, monkeypatch
+    ):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN],
+            lambda sent: "success; skipped 1 invalid proposal(s): something unreadable",
+            make_record=lambda urn: models.MetadataChangeProposalClass(
+                entityType="dataset",
+                changeType="UPSERT",
+                entityKeyAspect=models.GenericAspectClass(
+                    contentType="application/json", value=b"{}"
+                ),
+            ),
+        )
+
+        assert report.total_records_written == 0
+        callback.on_failure.assert_called_once()
+        assert len(report.warnings) == 1
+
+    @pytest.mark.parametrize(
+        "env, recipe, fails",
+        [(None, True, True), ("true", False, False), ("true", None, True)],
+    )
+    def test_recipe_option_wins_over_the_environment(
+        self, requests_mock, monkeypatch, env, recipe, fails
+    ):
+        if env:
+            monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", env)
+        else:
+            monkeypatch.delenv(
+                "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
+            )
+        report, _ = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: self._skipped([self.BAD_URN]),
+            fail_on_rejected=None,
+            sink_config={"fail_on_rejected_proposals": recipe},
+        )
+        assert len(report.failures if fails else report.warnings) == 1
+        assert len(report.warnings if fails else report.failures) == 0
+
+    @pytest.mark.parametrize("mode", ["ASYNC_BATCH", "ASYNC", "SYNC"])
+    @pytest.mark.parametrize("fail_on_rejected", [False, True])
+    def test_request_refused_as_a_whole_fails_the_run(
+        self, requests_mock, monkeypatch, mode, fail_on_rejected
+    ):
+        # Nothing of it was written, and it has always failed the run: the
+        # warn-first default covers only proposals left out of a written request.
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.BAD_URN],
+            self._all_rejected,
+            fail_on_rejected=fail_on_rejected,
+            mode=mode,
+            status_code=400,
+        )
+
+        assert report.total_records_written == 0
+        callback.on_success.assert_not_called()
+        callback.on_failure.assert_called_once()
+        assert len(report.warnings) == 0
+        records, _ = self._split_entries(report.failures)
+        assert self._only_entry(records)["info"]["urn"] == self.BAD_URN
+
+    def test_refused_request_gives_each_record_a_short_reason(
+        self, requests_mock, monkeypatch
+    ):
+        other_errors = "; ".join(
+            f"urn:li:tag:t{i} status: {'x' * 500}" for i in range(9)
+        )
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: f"Every proposal was rejected: {other_errors}",
+            status_code=400,
+        )
+
+        assert report.total_records_written == 0
+        records, requests = self._split_entries(report.failures)
+        assert [f["info"]["urn"] for f in records] == [self.GOOD_URN, self.BAD_URN]
+        for failure in records:
+            assert failure["info"]["rejected"] == [
+                f"{failure['info']['urn']} status: {REFUSED_REQUEST_REASON}"
+            ]
+        # The server's message, naming the errors, is reported once for the request.
+        server_message = self._only_entry(requests)["info"]["server_message"]
+        assert server_message.startswith("Every proposal was rejected: urn:li:tag:t0")
+
+    @staticmethod
+    def _key_only(urn: str) -> models.MetadataChangeProposalClass:
+        # Sent without a urn: GMS derives it from the key aspect.
+        return models.MetadataChangeProposalClass(
+            entityType="dataset",
+            changeType="UPSERT",
+            entityKeyAspect=models.GenericAspectClass(
+                contentType="application/json", value=b"{}"
+            ),
+        )
+
+    def test_refused_request_fails_a_record_without_urn(
+        self, requests_mock, monkeypatch
+    ):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN],
+            lambda sent: "Every proposal was rejected: bad key",
+            make_record=self._key_only,
+            status_code=400,
+        )
+
+        assert report.total_records_written == 0
+        callback.on_failure.assert_called_once()
+        records, requests = self._split_entries(report.failures)
+        assert len(records) == 1
+        assert len(requests) == 1
+        assert len(report.warnings) == 0
+
+    @pytest.mark.parametrize("without_urn", [False, True])
+    def test_unconfirmed_record_does_not_spill_to_another_request(
+        self, requests_mock, monkeypatch, without_urn
+    ):
+        # Two records with the same urn (or both without one) go out in separate
+        # requests; only the second request has a rejection naming nothing.
+        monkeypatch.setattr(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 1)
+        answers = iter(["success", "success; skipped 1 invalid proposal(s): ???"])
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.GOOD_URN],
+            lambda sent: next(answers),
+            make_record=self._key_only if without_urn else None,
+        )
+
+        assert self._posts(requests_mock) == 2
+        assert report.total_records_written == 1
+        callback.on_success.assert_called_once()
+        callback.on_failure.assert_called_once()
+
+    def test_unmatched_rejection_leaves_only_its_request_unconfirmed(
+        self, requests_mock, monkeypatch
+    ):
+        written_differently = self.BAD_URN.replace("db.bad", "DB.BAD")
+        # One proposal per request, so the batch goes out as two requests.
+        monkeypatch.setattr(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 1)
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: (
+                self._skipped([written_differently])
+                if self.BAD_URN in sent
+                else "success"
+            ),
+        )
+
+        assert self._posts(requests_mock) == 2
+        assert report.total_records_written == 1
+        assert callback.on_success.call_args[0][0].record.entityUrn == self.GOOD_URN
+        assert callback.on_failure.call_args[0][0].record.entityUrn == self.BAD_URN
+
+    @pytest.mark.parametrize("mode", ["ASYNC_BATCH", "ASYNC", "SYNC"])
+    def test_server_error_is_a_failure(self, requests_mock, monkeypatch, mode):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN],
+            lambda sent: "Internal error",
+            mode=mode,
+            status_code=500,
+        )
+
+        assert report.total_records_written == 0
+        callback.on_failure.assert_called_once()
+        assert len(report.warnings) == 0
+        assert self._only_entry(report.failures)["info"]["urn"] == self.GOOD_URN
+
+    @pytest.mark.parametrize("all_rejected", [False, True])
+    def test_errors_treated_as_warnings_win_over_the_switch(
+        self, requests_mock, monkeypatch, caplog, all_rejected
+    ):
+        written_differently = self.BAD_URN.replace("db.bad", "DB.BAD")
+        with caplog.at_level(logging.WARNING):
+            report, callback = self._send(
+                requests_mock,
+                monkeypatch,
+                [self.BAD_URN],
+                self._all_rejected
+                if all_rejected
+                else lambda sent: self._skipped([written_differently]),
+                fail_on_rejected=True,
+                status_code=400 if all_rejected else 200,
+                treat_errors_as_warnings=True,
+            )
+
+        assert len(report.failures) == 0
+        # Refused: the record's entry and the request's; unmatched: the request's.
+        assert len(report.warnings) == (2 if all_rejected else 1)
+        callback.on_failure.assert_called_once()
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_warning_log_names_the_record(self, requests_mock, monkeypatch, caplog):
+        with caplog.at_level(logging.WARNING):
+            self._run_batch(requests_mock, monkeypatch, fail_on_rejected=False)
+        logged = "\n".join(
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "datahub.ingestion.run.sink_callback"
+        )
+        assert self.BAD_URN in logged
+        assert self.REASON in logged
+
+    @staticmethod
+    def _mce(urn: str) -> models.MetadataChangeEventClass:
+        return models.MetadataChangeEventClass(
+            proposedSnapshot=models.DatasetSnapshotClass(
+                urn=urn,
+                aspects=[
+                    models.StatusClass(removed=False),
+                    models.DatasetPropertiesClass(description="d"),
+                ],
+            )
+        )
+
+    @pytest.mark.parametrize("mode", ["ASYNC", "SYNC"])
+    @pytest.mark.parametrize("fail_on_rejected", [False, True])
+    def test_rejected_mce_follows_the_policy_in_unbatched_modes(
+        self, requests_mock, monkeypatch, mode, fail_on_rejected
+    ):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN],
+            lambda sent: self._skipped([self.GOOD_URN], aspect="datasetProperties"),
+            fail_on_rejected=fail_on_rejected,
+            mode=mode,
+            make_record=self._mce,
+        )
+
+        callback.on_success.assert_not_called()
+        callback.on_failure.assert_called_once()
+        entries = report.failures if fail_on_rejected else report.warnings
+        assert len(report.warnings if fail_on_rejected else report.failures) == 0
+        entry = self._only_entry(entries)
+        assert entry["info"]["urn"] == self.GOOD_URN
+        assert entry["info"]["workunit_id"] == f"wu-{self.GOOD_URN}"
+        assert self.REASON in str(entry["info"]["rejected"])
+
+    @pytest.mark.parametrize("mode", ["ASYNC_BATCH", "ASYNC", "SYNC"])
+    def test_accepted_records_are_written(self, requests_mock, monkeypatch, mode):
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: "success",
+            mode=mode,
+        )
+
+        assert report.total_records_written == 2
+        assert callback.on_success.call_count == 2
+        callback.on_failure.assert_not_called()
+        assert len(report.warnings) == 0
+
+    def test_record_matching(self):
+        from datahub.ingestion.sink.datahub_rest import _names_record
+
+        properties = RejectedProposal(
+            urn=self.GOOD_URN, aspect_name="datasetProperties", reason="bad"
+        )
+        unnamed = RejectedProposal(urn=None, aspect_name=None, reason="bad")
+        key_only = models.MetadataChangeProposalClass(
+            entityType="dataset", changeType="UPSERT", entityUrn=self.GOOD_URN
+        )
+        no_urn = models.MetadataChangeProposalClass(
+            entityType="dataset", changeType="UPSERT"
+        )
+
+        # An MCE matches a rejection of any of its aspects.
+        assert _names_record(properties, self._mce(self.GOOD_URN))
+        # An MCP matches only its own aspect, even without one.
+        assert not _names_record(properties, key_only)
+        # A rejection that names nothing matches no record, even one without a urn.
+        assert not _names_record(unnamed, no_urn)
+
+
+class TestRejectedProposalsSetting:
+    """The setting reaches every client the sink or a graph makes."""
+
+    BAD_URN = TestRestSinkRejectedProposals.BAD_URN
+    BATCH_URL = f"{MOCK_GMS_ENDPOINT}/aspects?action=ingestProposalBatch"
+
+    @pytest.fixture(autouse=True)
+    def _gms(self, requests_mock):
+        requests_mock.get(
+            f"{MOCK_GMS_ENDPOINT}/config",
+            json={
+                "noCode": "true",
+                "versions": {"acryldata/datahub": {"version": "v1.3.0"}},
+            },
+        )
+        requests_mock.post(
+            self.BATCH_URL,
+            json={"value": TestRestSinkRejectedProposals._skipped([self.BAD_URN])},
+        )
+
+    def _mcp(self) -> MetadataChangeProposalWrapper:
+        return MetadataChangeProposalWrapper(
+            entityUrn=self.BAD_URN, aspect=models.StatusClass(removed=False)
+        )
+
+    @pytest.mark.parametrize(
+        "env, recipe, raises",
+        [("false", None, False), ("true", None, True), ("true", False, False)],
+    )
+    def test_sink_graph_follows_the_setting(self, monkeypatch, env, recipe, raises):
+        # The pipeline uses sink.to_graph() as ctx.graph when the recipe has no
+        # datahub_api, so sources writing through it get the user's setting.
+        monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", env)
+        config: Dict[str, Any] = {"server": MOCK_GMS_ENDPOINT}
+        if recipe is not None:
+            config["fail_on_rejected_proposals"] = recipe
+        with DatahubRestSink.create(config, PipelineContext(run_id="t")) as sink:
+            graph = sink.to_graph()
+            assert graph is not None
+            with (
+                pytest.raises(OperationalError) if raises else contextlib.nullcontext()
+            ):
+                graph.emit_mcps([self._mcp()], emit_mode=EmitMode.SYNC_PRIMARY)
+
+    def test_make_rest_sink_keeps_the_callers_setting(self, monkeypatch):
+        monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "true")
+        graph = DataHubGraph(DatahubClientConfig(server=MOCK_GMS_ENDPOINT))
+        with graph.make_rest_sink(
+            extra_sink_config={"fail_on_rejected_proposals": False}
+        ) as sink:
+            sink.emit_async(self._mcp())
+        assert len(sink.report.failures) == 0
+        assert len(sink.report.warnings) == 1
+
+    def test_emit_all_logs_rejected_writes(self, monkeypatch, caplog):
+        monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "false")
+        graph = DataHubGraph(DatahubClientConfig(server=MOCK_GMS_ENDPOINT))
+        with caplog.at_level(logging.WARNING):
+            graph.emit_all([self._mcp()])
+        assert "1 warning(s) while emitting records" in caplog.text
+        assert self.BAD_URN in caplog.text
+
+
 def test_emit_wrapper_sends_mce_as_one_mcp_batch():
     status = models.StatusClass(removed=False)
     properties = models.DatasetPropertiesClass(description="d")
@@ -597,18 +1202,21 @@ def test_emit_wrapper_sends_mce_as_one_mcp_batch():
         )
     )
     mock_emitter = MagicMock()
+    mock_emitter._emit_mcps_with_rejections.return_value = RestliBatchResult([], [])
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink._emitter_thread_local = threading.local()
     sink._emitter_thread_local.emitter = mock_emitter
+    sink.report = DataHubRestSinkReport()
 
     sink._emit_wrapper(mce, emit_mode=EmitMode.SYNC_PRIMARY)
 
     mock_emitter.emit.assert_not_called()
-    mock_emitter.emit_mcps.assert_called_once()
-    emitted = mock_emitter.emit_mcps.call_args.args[0]
+    send = mock_emitter._emit_mcps_with_rejections
+    send.assert_called_once()
+    emitted = send.call_args.args[0]
     assert all(isinstance(m, MetadataChangeProposalWrapper) for m in emitted)
     assert [m.aspect for m in emitted] == [status, properties]
-    assert mock_emitter.emit_mcps.call_args.kwargs["emit_mode"] == EmitMode.SYNC_PRIMARY
+    assert send.call_args.kwargs["emit_mode"] == EmitMode.SYNC_PRIMARY
 
 
 def test_emit_batch_wrapper_expands_mces_in_order():
@@ -625,6 +1233,7 @@ def test_emit_batch_wrapper_expands_mces_in_order():
         aspect=models.StatusClass(removed=True),
     )
     mock_emitter = MagicMock()
+    mock_emitter._emit_mcps_with_rejections.return_value = RestliBatchResult([], [])
     sink = DatahubRestSink.__new__(DatahubRestSink)
     sink._emitter_thread_local = threading.local()
     sink._emitter_thread_local.emitter = mock_emitter
@@ -633,7 +1242,7 @@ def test_emit_batch_wrapper_expands_mces_in_order():
 
     sink._emit_batch_wrapper([(mce,), (mcp,)])
 
-    emitted = mock_emitter.emit_mcps.call_args.args[0]
+    emitted = mock_emitter._emit_mcps_with_rejections.call_args.args[0]
     assert [m.aspect for m in emitted] == [status, properties, mcp.aspect]
     assert all(isinstance(m, MetadataChangeProposalWrapper) for m in emitted)
 
