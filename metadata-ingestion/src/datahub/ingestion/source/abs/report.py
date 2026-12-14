@@ -12,7 +12,6 @@ class DataLakeSourceReport(StaleEntityRemovalSourceReport):
     files_scanned = 0
     filtered: LossyList[str] = dataclass_field(default_factory=LossyList)
     folders_scanned: int = 0
-    # Listings skipped because they failed; each is also reported as a failure.
     listings_skipped_on_error: int = 0
 
     def report_file_scanned(self) -> None:
