@@ -129,12 +129,23 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         stored == null
             ? null
             : RecordUtils.toRecordTemplate(VersionProperties.class, stored.data());
-    // The label pre-filters, so deleting an ordinary version's properties reads no set.
-    if (!VersionSnapshotMarker.hasHeadLabel(properties)) {
+    return isStoredHead(operationFingerprint, urn, properties, retrieverContext);
+  }
+
+  /**
+   * True when {@code urn} is the HEAD of the set its stored versionProperties name. This relies on
+   * every HEAD carrying the HEAD label, so a version without it reads no set.
+   */
+  private static boolean isStoredHead(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn urn,
+      @Nullable VersionProperties stored,
+      @Nonnull RetrieverContext retrieverContext) {
+    if (!VersionSnapshotMarker.hasHeadLabel(stored)) {
       return false;
     }
     return VersionSnapshotMarker.isHead(
-        urn, storedSet(operationFingerprint, properties.getVersionSet(), retrieverContext));
+        urn, storedSet(operationFingerprint, stored.getVersionSet(), retrieverContext));
   }
 
   @Override
@@ -153,17 +164,15 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * Guards the fields that make a version HEAD or a snapshot, on the merged value so patches are
-   * covered too. Outside the snapshot service and system-update, no write may take HEAD's label
-   * away or change isSnapshot, and in a set with a HEAD no write may give a version the label HEAD
-   * or latest. Sets without a HEAD keep free-text labels, including those two. A write that keeps
-   * the stored label and flag is always allowed, so side effects that rewrite a version's other
-   * fields pass. The set is read only when a label changes to or from a reserved one.
+   * Guards the fields that make a version HEAD or a snapshot. Outside the snapshot service and
+   * system-update, HEAD keeps its label, isSnapshot never changes, and in a set with a HEAD no
+   * other version may take the label HEAD or latest. Sets without a HEAD keep free-text labels,
+   * including those two. Checked on the merged value, so patches are covered.
    *
    * @param operationFingerprint the write's context; the snapshot service marks it exempt
    * @param changeMCPs versionProperties writes, with their stored value
    * @param retrieverContext reads the version set when a reserved label is involved
-   * @return one exception per rejected write
+   * @return one exception per broken rule
    */
   @VisibleForTesting
   public static Stream<AspectValidationException> validateReservedFields(
@@ -176,40 +185,72 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
     }
     for (ChangeMCP item : changeMCPs) {
       final VersionProperties proposed = item.getAspect(VersionProperties.class);
-      if (proposed == null || VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
-        continue;
-      }
-      final VersionProperties stored = item.getPreviousAspect(VersionProperties.class);
-      final String proposedLabel =
-          proposed.hasVersion() ? proposed.getVersion().getVersionTag() : null;
-      final String storedLabel =
-          stored != null && stored.hasVersion() ? stored.getVersion().getVersionTag() : null;
-      final boolean labelChanged = !Objects.equals(proposedLabel, storedLabel);
-      final boolean leavesHeadLabel = VersionSnapshotMarker.hasHeadLabel(stored);
-      final boolean takesReservedLabel = VersionSnapshotMarker.isReservedLabel(proposedLabel);
-      if (labelChanged && (leavesHeadLabel || takesReservedLabel)) {
-        final VersionSetProperties set =
-            storedSet(operationFingerprint, proposed.getVersionSet(), retrieverContext);
-        final boolean setHasHead = set != null && set.hasHead();
-        if (leavesHeadLabel && VersionSnapshotMarker.isHead(item.getUrn(), set)) {
-          exceptions.addException(
-              item, "HEAD's label is managed by the snapshot service and cannot be changed.");
-        } else if (takesReservedLabel && setHasHead) {
-          exceptions.addException(
-              item,
-              "Version label "
-                  + proposedLabel
-                  + " is reserved in a version set with snapshots; HEAD and latest are set by the"
-                  + " snapshot service.");
-        }
-      }
-      if (Boolean.TRUE.equals(proposed.isIsSnapshot())
-          != (stored != null && Boolean.TRUE.equals(stored.isIsSnapshot()))) {
-        exceptions.addException(
-            item, "IsSnapshot is set by the snapshot service and cannot be changed.");
+      final boolean isGuardedWrite =
+          proposed != null && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
+      if (isGuardedWrite) {
+        final VersionProperties stored = item.getPreviousAspect(VersionProperties.class);
+        rejectHeadRelabelOrReservedLabel(
+            operationFingerprint, item, stored, proposed, retrieverContext, exceptions);
+        rejectIsSnapshotChange(item, stored, proposed, exceptions);
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * Rejects taking HEAD's label away, and giving any other version the label HEAD or latest in a
+   * set that has a HEAD.
+   */
+  private static void rejectHeadRelabelOrReservedLabel(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull ChangeMCP item,
+      @Nullable VersionProperties stored,
+      @Nonnull VersionProperties proposed,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final String proposedLabel = labelOf(proposed);
+    final boolean changesLabel = !Objects.equals(proposedLabel, labelOf(stored));
+    final boolean leavesHeadLabel = VersionSnapshotMarker.hasHeadLabel(stored);
+    final boolean takesReservedLabel = VersionSnapshotMarker.isReservedLabel(proposedLabel);
+    final boolean involvesReservedLabel = leavesHeadLabel || takesReservedLabel;
+    // Decided on the labels first, so a write that involves no reserved label reads no set.
+    if (!changesLabel || !involvesReservedLabel) {
+      return;
+    }
+    final VersionSetProperties set =
+        storedSet(operationFingerprint, proposed.getVersionSet(), retrieverContext);
+    if (leavesHeadLabel && VersionSnapshotMarker.isHead(item.getUrn(), set)) {
+      exceptions.addException(
+          item, "HEAD's label is managed by the snapshot service and cannot be changed.");
+    } else if (takesReservedLabel && set != null && set.hasHead()) {
+      exceptions.addException(
+          item,
+          "Version label "
+              + proposedLabel
+              + " is reserved in a version set with snapshots; HEAD and latest are set by the"
+              + " snapshot service.");
+    }
+  }
+
+  /** Rejects setting or clearing isSnapshot. */
+  private static void rejectIsSnapshotChange(
+      @Nonnull ChangeMCP item,
+      @Nullable VersionProperties stored,
+      @Nonnull VersionProperties proposed,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final boolean wasSnapshot = stored != null && Boolean.TRUE.equals(stored.isIsSnapshot());
+    final boolean isSnapshot = Boolean.TRUE.equals(proposed.isIsSnapshot());
+    if (wasSnapshot != isSnapshot) {
+      exceptions.addException(
+          item, "IsSnapshot is set by the snapshot service and cannot be changed.");
+    }
+  }
+
+  @Nullable
+  private static String labelOf(@Nullable VersionProperties properties) {
+    return properties != null && properties.hasVersion()
+        ? properties.getVersion().getVersionTag()
+        : null;
   }
 
   @Nullable
@@ -227,175 +268,228 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         : RecordUtils.toRecordTemplate(VersionSetProperties.class, aspect.data());
   }
 
+  /**
+   * Checks each version against its version set: the entity type and versioning scheme match, the
+   * sort id fits the scheme, the label and sort id are unique in the set, and a set with a HEAD
+   * takes no outside members and no caller changes to HEAD.
+   *
+   * @param operationFingerprint the write's context; the snapshot service marks it exempt
+   * @param mcpItems versionProperties writes
+   * @param retrieverContext reads the version set and searches the set's versions
+   * @return one exception per broken rule
+   */
   @VisibleForTesting
   public static Stream<AspectValidationException> validatePropertiesUpserts(
       OperationFingerprint operationFingerprint,
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
-    ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    for (BatchItem mcpItem : mcpItems) {
-      VersionProperties versionProperties = mcpItem.getAspect(VersionProperties.class);
-      // Validate Version Set entity type
-      Urn versionSetUrn = versionProperties.getVersionSet();
-      Map<String, Aspect> aspects =
-          retrieverContext
-              .getAspectRetriever()
-              .getLatestAspectObjects(
-                  operationFingerprint,
-                  Collections.singleton(versionSetUrn),
-                  ImmutableSet.of(VERSION_SET_KEY_ASPECT_NAME, VERSION_SET_PROPERTIES_ASPECT_NAME))
-              .get(versionSetUrn);
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    final boolean isSnapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
+    for (BatchItem item : mcpItems) {
+      final VersionProperties proposed = item.getAspect(VersionProperties.class);
+      final Map<String, Aspect> setAspects =
+          storedSetAspects(operationFingerprint, proposed.getVersionSet(), retrieverContext);
+      final VersionSetProperties set = setPropertiesOf(setAspects);
+      final boolean guardsSnapshotSet =
+          !isSnapshotWriter && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
 
-      final AspectSpec keyAspectSpec =
-          retrieverContext
-              .getAspectRetriever()
-              .getEntityRegistry()
-              .getEntitySpec(VERSION_SET_ENTITY_NAME)
-              .getKeyAspectSpec();
-      VersionSetKey versionSetKey =
-          Optional.ofNullable(aspects)
-              .map(a -> aspects.get(VERSION_SET_KEY_ASPECT_NAME))
-              .map(a -> RecordUtils.toRecordTemplate(VersionSetKey.class, a.data()))
-              .orElse(
-                  (VersionSetKey)
-                      EntityKeyUtils.convertUrnToEntityKey(versionSetUrn, keyAspectSpec));
-      if (!mcpItem.getEntitySpec().getName().equals(versionSetKey.getEntityType())) {
-        exceptions.addException(
-            mcpItem,
-            "Version Set specified entity type does not match, expected type: "
-                + versionSetKey.getEntityType());
+      rejectEntityTypeMismatch(item, proposed, setAspects, retrieverContext, exceptions);
+      if (guardsSnapshotSet) {
+        rejectOutsiderJoiningSnapshotSet(item, proposed, set, exceptions);
+        rejectCallerChangeToHead(item, proposed, set, exceptions);
       }
-
-      if (aspects != null
-          && !VersionSnapshotWriters.isExempt(operationFingerprint)
-          && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, mcpItem)) {
-        checkSnapshotSetIntegrity(mcpItem, versionProperties, aspects, exceptions);
-      }
-
-      if (aspects != null && !aspects.isEmpty()) {
-        // Validate sort ID scheme
-        String sortId = versionProperties.getSortId();
-        Optional<Aspect> versionSetPropertiesAspect =
-            Optional.ofNullable(aspects.get(VERSION_SET_PROPERTIES_ASPECT_NAME));
-        // Validate sort id matches scheme if version set properties exist
-        if (versionSetPropertiesAspect.isPresent()) {
-          VersionSetProperties versionSetProperties =
-              RecordUtils.toRecordTemplate(
-                  VersionSetProperties.class, versionSetPropertiesAspect.get().data());
-          VersioningScheme versioningScheme = versionSetProperties.getVersioningScheme();
-          if (!versioningScheme.equals(versionProperties.getVersioningScheme())) {
-            exceptions.addException(
-                mcpItem,
-                "Versioning Scheme does not match Version Set properties. Expected Scheme: "
-                    + versioningScheme
-                    + " Provided Scheme: "
-                    + versionProperties.getVersioningScheme());
-          }
-
-          switch (versioningScheme) {
-            case LEXICOGRAPHIC_STRING: // No validation
-              break;
-            case ALPHANUMERIC_GENERATED_BY_DATAHUB:
-              validateDataHubGeneratedScheme(sortId, exceptions, mcpItem);
-              break;
-            default:
-              exceptions.addException(mcpItem, "Unsupported scheme type: " + versioningScheme);
-          }
-        }
-      }
-
-      // Named snapshot writers pick labels and sort ids themselves under their own checks; a
-      // search-based check would only trip over index lag (e.g. right after a delete).
-      if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
-        continue;
-      }
-
-      // Best effort validate on uniqueness for sort ID and version label, search has potential
-      // timing gap
-      SearchRetriever searchRetriever = retrieverContext.getSearchRetriever();
-      Filter versionSetAndSortIdOrVersionLabelMatch =
-          QueryUtils.newDisjunctiveFilter(
-              CriterionUtils.buildConjunctiveCriterion(
-                  CriterionUtils.buildCriterion(
-                      VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn.toString()),
-                  CriterionUtils.buildCriterion(
-                      VERSION_SORT_ID_FIELD_NAME, Condition.EQUAL, versionProperties.getSortId())),
-              CriterionUtils.buildConjunctiveCriterion(
-                  CriterionUtils.buildCriterion(
-                      VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn.toString()),
-                  CriterionUtils.buildCriterion(
-                      VERSION_LABEL_FIELD_NAME,
-                      Condition.EQUAL,
-                      versionProperties.getVersion().getVersionTag())));
-      ScrollResult scrollResult =
-          searchRetriever.scroll(
-              ImmutableList.of(mcpItem.getEntitySpec().getName()),
-              versionSetAndSortIdOrVersionLabelMatch,
-              null,
-              1,
-              ImmutableList.of(
-                  new SortCriterion()
-                      .setField(VERSION_SORT_ID_FIELD_NAME)
-                      .setOrder(SortOrder.DESCENDING)),
-              SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS);
-      List<SearchEntity> matchedEntities =
-          scrollResult.getEntities().stream()
-              .filter(entity -> !mcpItem.getUrn().equals(entity.getEntity()))
-              .collect(Collectors.toList());
-      if (!matchedEntities.isEmpty()) {
-        exceptions.addException(
-            mcpItem,
-            "Sort Id and Version label must be unique: sort ID: "
-                + versionProperties.getSortId()
-                + " version label: "
-                + versionProperties.getVersion().getVersionTag());
+      rejectVersioningSchemeMismatch(item, proposed, set, exceptions);
+      // Snapshot writers pick labels and sort ids themselves under their own checks; the search
+      // below would only trip over index lag (e.g. right after a delete).
+      if (!isSnapshotWriter) {
+        rejectDuplicateLabelOrSortId(item, proposed, retrieverContext, exceptions);
       }
     }
     return exceptions.streamAllExceptions();
   }
 
+  @Nullable
+  private static Map<String, Aspect> storedSetAspects(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn versionSetUrn,
+      @Nonnull RetrieverContext retrieverContext) {
+    return retrieverContext
+        .getAspectRetriever()
+        .getLatestAspectObjects(
+            operationFingerprint,
+            Collections.singleton(versionSetUrn),
+            ImmutableSet.of(VERSION_SET_KEY_ASPECT_NAME, VERSION_SET_PROPERTIES_ASPECT_NAME))
+        .get(versionSetUrn);
+  }
+
+  @Nullable
+  private static VersionSetProperties setPropertiesOf(@Nullable Map<String, Aspect> setAspects) {
+    final Aspect aspect =
+        setAspects == null ? null : setAspects.get(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    return aspect == null
+        ? null
+        : RecordUtils.toRecordTemplate(VersionSetProperties.class, aspect.data());
+  }
+
   /**
-   * In a set that has a HEAD (a snapshot set) only HEAD and snapshots belong, and HEAD's own
-   * versionProperties is changed by the snapshot service only (an identical re-write passes). Sets
-   * without a HEAD are untouched. Snapshot rows never reach this check: plugins skip them and the
-   * snapshot write validator guards them, so any other URN here is an outsider joining the set.
-   *
-   * @param item the versionProperties write
-   * @param proposed its value
-   * @param setAspects the stored aspects of its version set
-   * @param exceptions collects the rejection
+   * Rejects a version whose entity type differs from its set's. A set that doesn't exist yet takes
+   * the type from its URN.
    */
-  private static void checkSnapshotSetIntegrity(
+  private static void rejectEntityTypeMismatch(
       @Nonnull BatchItem item,
       @Nonnull VersionProperties proposed,
-      @Nonnull Map<String, Aspect> setAspects,
+      @Nullable Map<String, Aspect> setAspects,
+      @Nonnull RetrieverContext retrieverContext,
       @Nonnull ValidationExceptionCollection exceptions) {
-    final Aspect setAspect = setAspects.get(VERSION_SET_PROPERTIES_ASPECT_NAME);
-    if (setAspect == null) {
-      return;
+    final AspectSpec keyAspectSpec =
+        retrieverContext
+            .getAspectRetriever()
+            .getEntityRegistry()
+            .getEntitySpec(VERSION_SET_ENTITY_NAME)
+            .getKeyAspectSpec();
+    final VersionSetKey versionSetKey =
+        Optional.ofNullable(setAspects)
+            .map(aspects -> aspects.get(VERSION_SET_KEY_ASPECT_NAME))
+            .map(aspect -> RecordUtils.toRecordTemplate(VersionSetKey.class, aspect.data()))
+            .orElse(
+                (VersionSetKey)
+                    EntityKeyUtils.convertUrnToEntityKey(proposed.getVersionSet(), keyAspectSpec));
+    if (!item.getEntitySpec().getName().equals(versionSetKey.getEntityType())) {
+      exceptions.addException(
+          item,
+          "Version Set specified entity type does not match, expected type: "
+              + versionSetKey.getEntityType());
     }
-    final VersionSetProperties set =
-        RecordUtils.toRecordTemplate(VersionSetProperties.class, setAspect.data());
-    if (!set.hasHead()) {
-      return;
-    }
-    if (!item.getUrn().equals(set.getHead())) {
+  }
+
+  /**
+   * Rejects any entity but HEAD joining a set that has a HEAD (a snapshot set). Snapshot rows never
+   * reach this check: plugins skip them and the snapshot write validator guards them, so any other
+   * URN here is an outsider.
+   */
+  private static void rejectOutsiderJoiningSnapshotSet(
+      @Nonnull BatchItem item,
+      @Nonnull VersionProperties proposed,
+      @Nullable VersionSetProperties set,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final boolean isSnapshotSet = set != null && set.hasHead();
+    final boolean isOutsider = isSnapshotSet && !item.getUrn().equals(set.getHead());
+    if (isOutsider) {
       exceptions.addException(
           item,
           String.format(
               "%s is a snapshot version set: only its HEAD %s and its snapshots can be members.",
               proposed.getVersionSet(), set.getHead()));
-      return;
     }
-    final RecordTemplate previous =
-        item instanceof ChangeMCP ? ((ChangeMCP) item).getPreviousRecordTemplate() : null;
-    if (previous == null || !previous.data().equals(proposed.data())) {
+  }
+
+  /**
+   * Rejects a caller's change to HEAD's versionProperties; only the snapshot service changes them.
+   * An identical re-write passes.
+   */
+  private static void rejectCallerChangeToHead(
+      @Nonnull BatchItem item,
+      @Nonnull VersionProperties proposed,
+      @Nullable VersionSetProperties set,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final boolean isHead = VersionSnapshotMarker.isHead(item.getUrn(), set);
+    if (isHead && !isIdenticalRewrite(item, proposed)) {
       exceptions.addException(
           item,
           String.format(
               "versionProperties of %s is the HEAD of a snapshot version set and is managed by the"
                   + " server.",
               item.getUrn()));
+    }
+  }
+
+  private static boolean isIdenticalRewrite(
+      @Nonnull BatchItem item, @Nonnull VersionProperties proposed) {
+    final RecordTemplate previous =
+        item instanceof ChangeMCP ? ((ChangeMCP) item).getPreviousRecordTemplate() : null;
+    return previous != null && previous.data().equals(proposed.data());
+  }
+
+  /**
+   * Rejects a version whose versioning scheme differs from its set's, or whose sort id does not fit
+   * that scheme. Sets without properties are not checked.
+   */
+  private static void rejectVersioningSchemeMismatch(
+      @Nonnull BatchItem item,
+      @Nonnull VersionProperties proposed,
+      @Nullable VersionSetProperties set,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    if (set == null) {
+      return;
+    }
+    final VersioningScheme versioningScheme = set.getVersioningScheme();
+    if (!versioningScheme.equals(proposed.getVersioningScheme())) {
+      exceptions.addException(
+          item,
+          "Versioning Scheme does not match Version Set properties. Expected Scheme: "
+              + versioningScheme
+              + " Provided Scheme: "
+              + proposed.getVersioningScheme());
+    }
+    switch (versioningScheme) {
+      case LEXICOGRAPHIC_STRING: // No validation
+        break;
+      case ALPHANUMERIC_GENERATED_BY_DATAHUB:
+        validateDataHubGeneratedScheme(proposed.getSortId(), exceptions, item);
+        break;
+      default:
+        exceptions.addException(item, "Unsupported scheme type: " + versioningScheme);
+    }
+  }
+
+  /**
+   * Rejects a version whose label or sort id another version of the set already has. Best effort:
+   * the search can lag behind recent writes.
+   */
+  private static void rejectDuplicateLabelOrSortId(
+      @Nonnull BatchItem item,
+      @Nonnull VersionProperties proposed,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final String versionSetUrn = proposed.getVersionSet().toString();
+    final Filter sameSortIdOrLabelInSet =
+        QueryUtils.newDisjunctiveFilter(
+            CriterionUtils.buildConjunctiveCriterion(
+                CriterionUtils.buildCriterion(
+                    VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn),
+                CriterionUtils.buildCriterion(
+                    VERSION_SORT_ID_FIELD_NAME, Condition.EQUAL, proposed.getSortId())),
+            CriterionUtils.buildConjunctiveCriterion(
+                CriterionUtils.buildCriterion(
+                    VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn),
+                CriterionUtils.buildCriterion(
+                    VERSION_LABEL_FIELD_NAME,
+                    Condition.EQUAL,
+                    proposed.getVersion().getVersionTag())));
+    final ScrollResult scrollResult =
+        retrieverContext
+            .getSearchRetriever()
+            .scroll(
+                ImmutableList.of(item.getEntitySpec().getName()),
+                sameSortIdOrLabelInSet,
+                null,
+                1,
+                ImmutableList.of(
+                    new SortCriterion()
+                        .setField(VERSION_SORT_ID_FIELD_NAME)
+                        .setOrder(SortOrder.DESCENDING)),
+                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS);
+    final boolean anotherVersionMatches =
+        scrollResult.getEntities().stream()
+            .map(SearchEntity::getEntity)
+            .anyMatch(urn -> !item.getUrn().equals(urn));
+    if (anotherVersionMatches) {
+      exceptions.addException(
+          item,
+          "Sort Id and Version label must be unique: sort ID: "
+              + proposed.getSortId()
+              + " version label: "
+              + proposed.getVersion().getVersionTag());
     }
   }
 

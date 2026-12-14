@@ -90,24 +90,28 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
     final boolean isSetDelete =
         VERSION_SET_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())
             && ChangeType.DELETE.equals(item.getChangeType());
-    if (!isSetDelete) {
+    final boolean mayUnlink =
+        VersionSnapshotWriters.mayUnlinkSnapshotSet(operationFingerprint, item);
+    // Decided on the cheap facts first, so only a guarded delete reads the stored set.
+    if (!isSetDelete || mayUnlink) {
       return false;
     }
-    return !VersionSnapshotWriters.mayUnlinkSnapshotSet(operationFingerprint, item)
-        && storedSetHasHead(operationFingerprint, item.getUrn(), retrieverContext);
+    final VersionSetProperties stored =
+        storedSet(operationFingerprint, item.getUrn(), retrieverContext.getAspectRetriever());
+    return stored != null && stored.hasHead();
   }
 
-  private static boolean storedSetHasHead(
+  @Nullable
+  private static VersionSetProperties storedSet(
       @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Urn versionSetUrn,
-      @Nonnull RetrieverContext retrieverContext) {
+      @Nonnull AspectRetriever aspectRetriever) {
     final Aspect stored =
-        retrieverContext
-            .getAspectRetriever()
-            .getLatestAspectObject(
-                operationFingerprint, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
-    return stored != null
-        && RecordUtils.toRecordTemplate(VersionSetProperties.class, stored.data()).hasHead();
+        aspectRetriever.getLatestAspectObject(
+            operationFingerprint, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
+    return stored == null
+        ? null
+        : RecordUtils.toRecordTemplate(VersionSetProperties.class, stored.data());
   }
 
   /**
@@ -205,6 +209,10 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
     }
   }
 
+  /**
+   * Why a write's change of {@code latest} is refused, or empty when it is allowed: on a set with a
+   * HEAD any change is refused, elsewhere the new latest must be a version of this set.
+   */
   @Nonnull
   private static Optional<String> latestProblem(
       @Nullable OperationFingerprint operationFingerprint,
@@ -212,13 +220,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
       @Nonnull RetrieverContext retrieverContext) {
     final AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
-    final Aspect storedAspect =
-        aspectRetriever.getLatestAspectObject(
-            operationFingerprint, item.getUrn(), VERSION_SET_PROPERTIES_ASPECT_NAME);
     final VersionSetProperties stored =
-        storedAspect == null
-            ? null
-            : RecordUtils.toRecordTemplate(VersionSetProperties.class, storedAspect.data());
+        storedSet(operationFingerprint, item.getUrn(), aspectRetriever);
     final boolean setHasHead = stored != null && stored.hasHead();
     final VersionSetProperties proposed;
     try {
@@ -232,10 +235,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
           ? Optional.of("The version set patch could not be applied: " + e.getMessage())
           : Optional.empty();
     }
-    final Urn storedLatest = stored != null && stored.hasLatest() ? stored.getLatest() : null;
-    final Urn proposedLatest =
-        proposed != null && proposed.hasLatest() ? proposed.getLatest() : null;
-    final boolean latestMoved = proposed != null && !Objects.equals(storedLatest, proposedLatest);
+    final boolean latestMoved =
+        proposed != null && !Objects.equals(latestOf(stored), latestOf(proposed));
     if (!latestMoved) {
       return Optional.empty();
     }
@@ -244,6 +245,7 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
           "latest of a version set with a HEAD is managed by the snapshot service and cannot be"
               + " changed; send the stored value.");
     }
+    final Urn proposedLatest = latestOf(proposed);
     final boolean isMember =
         proposedLatest != null
             && isMemberOf(
@@ -258,6 +260,11 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
             String.format(
                 "latest must be a version of %s, but %s is not linked to it.",
                 item.getUrn(), proposedLatest));
+  }
+
+  @Nullable
+  private static Urn latestOf(@Nullable VersionSetProperties set) {
+    return set != null && set.hasLatest() ? set.getLatest() : null;
   }
 
   private static boolean isMemberOf(
@@ -303,35 +310,38 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Collection<ChangeMCP> changeMCPs) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
+    final boolean isSnapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
     for (ChangeMCP item : changeMCPs) {
       final VersionSetProperties proposed = item.getAspect(VersionSetProperties.class);
-      if (proposed == null) {
-        continue;
-      }
-      final VersionSetProperties stored = item.getPreviousAspect(VersionSetProperties.class);
-      // A system-update rewrite (upgrade or restore) puts the stored server fields back as they
-      // were.
-      if (!snapshotWriter && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
-        serverFieldChange(stored, proposed)
-            .ifPresent(
-                field ->
-                    exceptions.addException(
-                        item,
-                        field
-                            + " is managed by the snapshot service and cannot be set or changed;"
-                            + " send the stored value or leave the set unchanged."));
-      }
-      if (stored != null && !stored.getVersioningScheme().equals(proposed.getVersioningScheme())) {
-        exceptions.addException(
-            item,
-            "Versioning Scheme cannot change. Expected Scheme: "
-                + stored.getVersioningScheme()
-                + " Provided Scheme: "
-                + proposed.getVersioningScheme());
+      if (proposed != null) {
+        final VersionSetProperties stored = item.getPreviousAspect(VersionSetProperties.class);
+        // A system-update rewrite (upgrade or restore) puts the stored server fields back as they
+        // were.
+        final boolean guardsServerFields =
+            !isSnapshotWriter && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
+        if (guardsServerFields) {
+          rejectServerFieldChange(item, stored, proposed, exceptions);
+        }
+        rejectVersioningSchemeChange(item, stored, proposed, exceptions);
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /** Rejects a write that sets, clears or changes a server-managed field. */
+  private static void rejectServerFieldChange(
+      @Nonnull ChangeMCP item,
+      @Nullable VersionSetProperties stored,
+      @Nonnull VersionSetProperties proposed,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    serverFieldChange(stored, proposed)
+        .ifPresent(
+            field ->
+                exceptions.addException(
+                    item,
+                    field
+                        + " is managed by the snapshot service and cannot be set or changed;"
+                        + " send the stored value or leave the set unchanged."));
   }
 
   /**
@@ -358,5 +368,23 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       return Optional.of("lastServerLabel");
     }
     return Optional.empty();
+  }
+
+  /** Rejects changing the versioning scheme of an existing set. */
+  private static void rejectVersioningSchemeChange(
+      @Nonnull ChangeMCP item,
+      @Nullable VersionSetProperties stored,
+      @Nonnull VersionSetProperties proposed,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final boolean schemeChanged =
+        stored != null && !stored.getVersioningScheme().equals(proposed.getVersioningScheme());
+    if (schemeChanged) {
+      exceptions.addException(
+          item,
+          "Versioning Scheme cannot change. Expected Scheme: "
+              + stored.getVersioningScheme()
+              + " Provided Scheme: "
+              + proposed.getVersioningScheme());
+    }
   }
 }
