@@ -63,18 +63,17 @@ table URNs mirror the Power BI connector's table naming (`<dataset>.<table>`). A
 semantic model then enriches the tables the Power BI connector creates instead of appearing as a
 separate platform.
 
-In this mode the table datasets belong to the Power BI connector, so this connector only enriches
-them:
+In this mode the table datasets belong to the Power BI connector, and the two connectors complement
+each other instead of overwriting each other:
 
-- It writes table custom properties and upstream lineage as patches, plus the semantic model
-  membership and dimension aspects when `emit_semantic_model.enabled` is set. It does not write the
-  table's name, description, schema, subtypes, view definition, container or status. Run the Power
-  BI connector to create the tables with their names and schemas.
+- The Power BI connector writes each table's name, description, schema, subtypes, view definition,
+  custom properties, container, status and upstream lineage as whole aspects on every run, so this
+  connector writes none of them. Power BI derives the same M-Query lineage from the same model.
+  Run the Power BI connector to create the tables.
+- This connector adds only what the Power BI connector never writes: the semantic model membership
+  and dimension aspects, when `emit_semantic_model.enabled` is set.
 - These work units are not primary, so stale-entity removal in this connector never soft-deletes a
   Power BI table.
-- The Power BI connector writes `upstreamLineage` as a whole aspect. After a Power BI run, a table
-  shows only Power BI's lineage until this connector runs again and patches its edges back in.
-  Schedule this connector after the Power BI connector.
 
 The server and model containers, the cube dataset and the semantic model are still emitted in full,
 under the `powerbi` platform.
@@ -88,8 +87,8 @@ under the `powerbi` platform.
 - `username_password` cannot complete MFA or conditional-access prompts.
 - `device_code` and `interactive` need a person to finish the sign-in, so they work only for local
   CLI runs, not on a managed executor.
-- With `platform: powerbi`, table names, descriptions and schemas come from the Power BI connector,
-  and a Power BI run replaces the lineage this connector patched in until this connector runs again.
+- With `platform: powerbi`, table names, descriptions, schemas, custom properties and lineage come
+  from the Power BI connector.
 
 ### Troubleshooting
 

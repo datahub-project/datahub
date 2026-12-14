@@ -2,8 +2,7 @@ source:
   type: "azure-analysis-services"
   config:
     # Azure Analysis Services endpoint (or a Power BI Premium XMLA endpoint).
-    # Sovereign clouds use their own suffix, e.g. asazure.usgovcloudapi.net or
-    # asazure.chinacloudapi.cn. A Power BI guest user puts the home tenant in
+    # Power BI GCC uses api.powerbigov.us. A Power BI guest user puts the home tenant in
     # place of myorg: powerbi://api.powerbi.com/v1.0/<tenant>/<workspace>.
     server: "asazure://westeurope.asazure.windows.net/myserver"
 
@@ -55,9 +54,9 @@ source:
     #   my_dsn: databricks
 
     # Set platform to "powerbi" when the models are also ingested by the Power BI
-    # connector. Tables then only get custom properties, lineage and semantic
-    # model aspects as patches; the Power BI connector supplies names and
-    # schemas, and its runs replace lineage until this connector runs again.
+    # connector. Its tables then keep everything the Power BI connector writes
+    # (names, schemas, custom properties, lineage); this connector only adds
+    # the semantic model aspects Power BI does not emit.
     # This needs a Power BI Premium endpoint: server: "powerbi://api.powerbi.com/v1.0/myorg/<workspace>".
     # platform: "powerbi"
 

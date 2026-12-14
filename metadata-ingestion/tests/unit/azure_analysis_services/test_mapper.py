@@ -30,12 +30,10 @@ from datahub.ingestion.source.azure_analysis_services.report import (
 )
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.metadata.schema_classes import (
-    ChangeTypeClass,
     ContainerPropertiesClass,
     DateTypeClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
-    MetadataChangeProposalClass,
     MetricInfoClass,
     MetricUpstreamsClass,
     NullTypeClass,
@@ -828,7 +826,7 @@ def _aspects(mapper: AasMapper, model: AasTabularModel) -> List[MetadataWorkUnit
     return list(mapper.map_model(model))
 
 
-def test_powerbi_mode_only_patches_powerbi_owned_datasets() -> None:
+def test_powerbi_mode_writes_only_aspects_powerbi_never_emits() -> None:
     mapper = _mapper(
         platform="powerbi",
         server=_POWERBI_SERVER,
@@ -855,21 +853,16 @@ def test_powerbi_mode_only_patches_powerbi_owned_datasets() -> None:
     table_urn = mapper._table_dataset_urn("SalesModel", "Sales")
     table_wus = [wu for wu in _aspects(mapper, model) if wu.get_urn() == table_urn]
     assert table_wus
-    # Whole aspects the Power BI connector writes are never written here; only
-    # the AAS-only semantic-model membership is upserted.
-    upserted = {
-        wu.metadata.aspectName
+    # Power BI rewrites its own aspects whole on every run, so neither an
+    # upsert nor a patch of them would survive; only aspects Power BI never
+    # emits are written, and nothing is patched.
+    upserts = [
+        wu.metadata
         for wu in table_wus
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
-    }
-    assert upserted == {"semanticModelProperties"}
-    patched = {
-        wu.metadata.aspectName
-        for wu in table_wus
-        if isinstance(wu.metadata, MetadataChangeProposalClass)
-        and wu.metadata.changeType == ChangeTypeClass.PATCH
-    }
-    assert patched == {"datasetProperties", "upstreamLineage"}
+    ]
+    assert len(upserts) == len(table_wus)
+    assert {mcp.aspectName for mcp in upserts} == {"semanticModelProperties"}
     # Not primary: stale removal here never deletes a Power BI dataset.
     assert all(wu.is_primary_source is False for wu in table_wus)
 
@@ -994,15 +987,11 @@ def test_semantic_relationship_cardinality(
     assert [r.cardinality for r in relationships] == [expected]
 
 
-def test_urn_safe_is_injective_and_keeps_plain_names() -> None:
-    assert AasMapper._urn_safe("Total Sales") == "Total Sales"
-    names = ["A,B", "A(B", "A)B", "A_B", "A%B", "A%2CB"]
-    assert len({AasMapper._urn_safe(name) for name in names}) == len(names)
-    assert "%" not in AasMapper._urn_safe("Margin %").replace("%25", "")
-
-
 def test_semantic_model_urn_encodes_server_and_catalog() -> None:
     mapper = _mapper(emit_semantic_model={"enabled": True})
     mapper.server_name = "srv (eu)"
-    path, model_id = mapper._semantic_model_path_and_id("Sales, 100%")
-    assert (path, model_id) == ("srv %28eu%29", "Sales%2C 100%25")
+    # SemanticModelUrn encodes `,` `(` `)`; only `%` is escaped here.
+    assert mapper._semantic_model_urn("Sales, 100%") == (
+        "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,"
+        "srv %28eu%29,Sales%2C 100%25)"
+    )

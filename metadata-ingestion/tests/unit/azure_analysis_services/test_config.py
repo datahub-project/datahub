@@ -291,21 +291,30 @@ def test_server_pointing_outside_azure_rejected(server):
 @pytest.mark.parametrize(
     "server",
     [
-        "asazure://chinanorth.asazure.chinacloudapi.cn/myserver",
-        "asazure://usgovvirginia.asazure.usgovcloudapi.net/myserver",
-        "powerbi://api.powerbi.cn/v1.0/myorg/salesws",
         "powerbi://api.powerbigov.us/v1.0/myorg/salesws",
-        "powerbi://api.high.powerbigov.us/v1.0/myorg/salesws",
-        "powerbi://api.mil.powerbigov.us/v1.0/myorg/salesws",
         "powerbi://api.powerbi.com/v1.0/contoso.onmicrosoft.com/salesws",
         "powerbi://api.powerbi.com/v1.0/11111111-1111-1111-1111-111111111111/salesws",
     ],
 )
-def test_sovereign_and_tenant_qualified_servers_accepted(server):
+def test_gcc_and_tenant_qualified_servers_accepted(server):
     config = AzureAnalysisServicesConfig.model_validate(
         _service_principal(server=server)
     )
     assert config.server == server
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        "asazure://chinanorth.asazure.chinacloudapi.cn/myserver",
+        "powerbi://api.powerbi.cn/v1.0/myorg/salesws",
+    ],
+)
+def test_unsupported_cloud_rejected(server):
+    # Only the clouds the Power BI connector supports are accepted; a host
+    # outside them must never receive the bearer token.
+    with pytest.raises(ValidationError):
+        AzureAnalysisServicesConfig.model_validate(_service_principal(server=server))
 
 
 def test_server_is_normalised():

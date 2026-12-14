@@ -1,7 +1,6 @@
 import logging
 import re
 from typing import Dict, Iterable, List, Optional, Set, Tuple
-from urllib.parse import quote
 
 from datahub.emitter import mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -67,8 +66,6 @@ from datahub.metadata.urns import (
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.metric import Metric
-from datahub.specific.dataset import DatasetPatchBuilder
-from datahub.utilities.urn_encoder import RESERVED_CHARS_EXTENDED
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +153,16 @@ class AasModelContainerKey(AasServerContainerKey):
     model: str
 
 
+def _escape_percent(name: str) -> str:
+    # MetricUrn and SemanticModelUrn already percent-encode the reserved
+    # `,` `(` `)` (UrnEncoder), as for every connector. They leave `%` alone,
+    # yet a bare `%` (common in measure names such as "Margin %") is not a
+    # valid escape once the UI decodes the URN from the page URL, so the page
+    # fails to open. Escaping only `%` keeps the framework encoding for the
+    # rest and keeps distinct names distinct.
+    return name.replace("%", "%25")
+
+
 class AasMapper:
     def __init__(
         self,
@@ -232,8 +239,8 @@ class AasMapper:
         # instance is embedded in the path the same way Snowflake does. The
         # displayed name stays the catalog; only the URN id and server segment
         # follow convert_urns_to_lowercase.
-        server = self._urn_safe(self.server_name)
-        model_id = self._urn_safe(catalog)
+        server = _escape_percent(self.server_name)
+        model_id = _escape_percent(catalog)
         if self.config.convert_urns_to_lowercase:
             server = server.lower()
             model_id = model_id.lower()
@@ -474,9 +481,7 @@ class AasMapper:
                 physical_upstreams.append(lineage_edge.dataset)
 
         if self._align_powerbi:
-            yield from self._powerbi_table_enrichment(
-                model, table, dataset_urn, upstreams, fine_grained
-            )
+            yield from self._powerbi_table_enrichment(model, table, dataset_urn)
             return
 
         dataset = self._new_dataset(
@@ -532,35 +537,19 @@ class AasMapper:
         ).as_workunit(is_primary_source=False)
 
     def _powerbi_table_enrichment(
-        self,
-        model: AasTabularModel,
-        table: AasTable,
-        dataset_urn: str,
-        upstreams: List[UpstreamClass],
-        fine_grained: List[FineGrainedLineageClass],
+        self, model: AasTabularModel, table: AasTable, dataset_urn: str
     ) -> Iterable[MetadataWorkUnit]:
         # In platform=powerbi mode the table URN is the Power BI connector's
-        # own dataset. That connector writes datasetProperties, schemaMetadata,
-        # subTypes, viewProperties, container, dataPlatformInstance, status and
-        # upstreamLineage as whole aspects; writing them here too would make
-        # each run overwrite the other's values. So this connector only adds
-        # what Power BI does not know: its custom properties and lineage as
-        # patches that merge into Power BI's aspects, plus the AAS-only
-        # semantic-model aspects. The work units are not primary, so stale
-        # removal here never soft-deletes a dataset Power BI owns.
-        patch = DatasetPatchBuilder(dataset_urn)
-        for key, value in self._table_custom_properties(table).items():
-            patch.add_custom_property(key, value)
-        for upstream in upstreams:
-            patch.add_upstream_lineage(upstream)
-        for edge in fine_grained:
-            patch.add_fine_grained_lineage(edge)
-        for mcp in patch.build():
-            yield MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(mcp),
-                mcp_raw=mcp,
-                is_primary_source=False,
-            )
+        # own dataset. That connector writes datasetProperties (custom
+        # properties included), schemaMetadata, subTypes, viewProperties,
+        # container, dataPlatformInstance, status and upstreamLineage as whole
+        # aspects on every run, so even a patch to any of them is replaced on
+        # its next run and the two connectors would keep flipping the values.
+        # Power BI also derives the same M-Query lineage from the same model.
+        # This connector therefore writes only aspects Power BI never emits:
+        # the semantic-model membership and dimension annotations. The work
+        # units are not primary, so stale removal here never soft-deletes a
+        # dataset Power BI owns.
         if self.config.emit_semantic_model.enabled:
             yield from self._semantic_model_membership(model, table, dataset_urn)
 
@@ -898,19 +887,6 @@ class AasMapper:
             ).as_workunit(is_primary_source=is_primary_source)
             self.report.dimensions_emitted += 1
 
-    @staticmethod
-    def _urn_safe(value: str) -> str:
-        # Measure, model and server names are free text. Tuple URN keys cannot
-        # carry `,` `(` `)`, and a raw `%` is not a valid URL escape, so a name
-        # like "Margin %" fails to open on the metrics page. Percent-encoding
-        # those characters (`%` included) keeps distinct names distinct, which
-        # replacing them with `_` did not ("A,B" and "A(B" collided), and
-        # leaves names without them unchanged. The display name is unchanged.
-        return "".join(
-            quote(char, safe="") if char in RESERVED_CHARS_EXTENDED else char
-            for char in value
-        )
-
     def _measure_upstream_datasets(
         self,
         model: AasTabularModel,
@@ -947,7 +923,7 @@ class AasMapper:
                 hidden = not self._is_exposed(table, measure.is_hidden)
                 if hidden and not hidden_metrics.enabled:
                     continue
-                metric_id = self._urn_safe(measure.name)
+                metric_id = _escape_percent(measure.name)
                 if self.config.convert_urns_to_lowercase:
                     metric_id = metric_id.lower()
                 # DAX measure names are unique within a model, but two names

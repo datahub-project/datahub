@@ -586,22 +586,17 @@ def test_post_soap_refuses_url_outside_endpoint_domain(client: XmlaClient) -> No
     post.assert_not_called()
 
 
-def test_sovereign_cloud_uses_its_scope_and_authority() -> None:
+def test_powerbi_gcc_uses_its_scope() -> None:
     config = AzureAnalysisServicesConfig.model_validate(
         {
-            "server": "asazure://chinanorth.asazure.chinacloudapi.cn/myserver",
+            "server": "powerbi://api.powerbigov.us/v1.0/myorg/salesws",
             "tenant_id": "t",
             "client_id": "c",
             "client_secret": "s",
         }
     )
-    sovereign = XmlaClient(config, AzureAnalysisServicesReport())
-    assert sovereign._scope == "https://chinanorth.asazure.chinacloudapi.cn/.default"
-    with mock.patch(
-        "datahub.ingestion.source.azure_analysis_services.xmla_client.ClientSecretCredential"
-    ) as credential_cls:
-        sovereign._build_credential()
-    assert credential_cls.call_args.kwargs["authority"] == constants.AUTHORITY_CHINA
+    gcc = XmlaClient(config, AzureAnalysisServicesReport())
+    assert gcc._scope == "https://analysis.usgovcloudapi.net/powerbi/api/.default"
 
 
 def test_session_retries_transient_errors_only(client: XmlaClient) -> None:

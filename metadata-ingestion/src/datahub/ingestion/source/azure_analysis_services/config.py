@@ -112,11 +112,8 @@ class AzureAnalysisServicesConfig(
             "Analysis Services connection string. Either an Azure AS endpoint "
             "``asazure://<region>.asazure.windows.net/<server>`` or a Power BI "
             "Premium XMLA endpoint ``powerbi://api.powerbi.com/v1.0/myorg/<workspace>``. "
-            "Sovereign clouds are accepted (``asazure.chinacloudapi.cn``, "
-            "``asazure.usgovcloudapi.net``, ``api.powerbi.cn``, "
-            "``api.powerbigov.us``, ``api.high.powerbigov.us``, "
-            "``api.mil.powerbigov.us``), as is a tenant domain or id in place of "
-            "``myorg`` for guest access."
+            "Power BI GCC (``api.powerbigov.us``) is accepted, as is a tenant "
+            "domain or id in place of ``myorg`` for guest access."
         ),
     )
     platform: HiddenFromDocs[Literal["azure-analysis-services", "powerbi"]] = Field(

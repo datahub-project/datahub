@@ -89,18 +89,14 @@ ASAZURE_SERVER_NAME_KEY = "serverName"
 ASAZURE_CLUSTER_FQDN_KEY = "clusterFQDN"
 POWERBI_XMLA_URL = "https://{host}/v1.0/{tenant}/{workspace}"
 
-# Azure AD authority hosts (the values of azure.identity.AzureAuthorityHosts).
-# Sovereign clouds issue tokens from their own authority, so a token request
-# against the public authority fails there.
+# Azure AD authority host (azure.identity.AzureAuthorityHosts.AZURE_PUBLIC_CLOUD).
 AUTHORITY_PUBLIC = "login.microsoftonline.com"
-AUTHORITY_CHINA = "login.chinacloudapi.cn"
-AUTHORITY_US_GOVERNMENT = "login.microsoftonline.us"
 
-# Azure Analysis Services host suffix -> authority host, per cloud.
+# Azure Analysis Services host suffix -> authority host. Only the public cloud
+# is listed: other clouds cannot be tested here, and the Power BI connector
+# likewise supports only commercial and GCC.
 ASAZURE_CLOUDS: Dict[str, str] = {
     "asazure.windows.net": AUTHORITY_PUBLIC,
-    "asazure.chinacloudapi.cn": AUTHORITY_CHINA,
-    "asazure.usgovcloudapi.net": AUTHORITY_US_GOVERNMENT,
 }
 
 
@@ -110,9 +106,9 @@ class PowerBiCloud:
     authority: str
 
 
-# Power BI XMLA host -> token scope and authority, per cloud. GCC
-# (powerbigov.us) signs in through the public authority; GCC High and DoD
-# use the US Government one.
+# Power BI XMLA host -> token scope and authority. Mirrors the environments
+# the Power BI connector supports (powerbi/rest_api_wrapper/data_resolver.py):
+# commercial and GCC, which signs in through the public authority.
 POWERBI_CLOUDS: Dict[str, PowerBiCloud] = {
     "api.powerbi.com": PowerBiCloud(
         scope="https://analysis.windows.net/powerbi/api/.default",
@@ -122,25 +118,12 @@ POWERBI_CLOUDS: Dict[str, PowerBiCloud] = {
         scope="https://analysis.usgovcloudapi.net/powerbi/api/.default",
         authority=AUTHORITY_PUBLIC,
     ),
-    "api.high.powerbigov.us": PowerBiCloud(
-        scope="https://high.analysis.usgovcloudapi.net/powerbi/api/.default",
-        authority=AUTHORITY_US_GOVERNMENT,
-    ),
-    "api.mil.powerbigov.us": PowerBiCloud(
-        scope="https://mil.analysis.usgovcloudapi.net/powerbi/api/.default",
-        authority=AUTHORITY_US_GOVERNMENT,
-    ),
-    "api.powerbi.cn": PowerBiCloud(
-        scope="https://analysis.chinacloudapi.cn/powerbi/api/.default",
-        authority=AUTHORITY_CHINA,
-    ),
 }
 
 SERVER_FORMAT_HINT = (
-    "server must be an 'asazure://<region>.asazure.windows.net/<server>' "
-    "(or a sovereign-cloud asazure host) or "
+    "server must be an 'asazure://<region>.asazure.windows.net/<server>' or "
     "'powerbi://api.powerbi.com/v1.0/<myorg|tenant>/<workspace>' "
-    "(or a sovereign-cloud Power BI host) endpoint"
+    "(api.powerbigov.us for Power BI GCC) endpoint"
 )
 
 # XMLA calls are read-only queries, so retrying them is safe. Throttling and

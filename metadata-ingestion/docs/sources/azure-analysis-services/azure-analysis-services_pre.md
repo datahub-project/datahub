@@ -12,14 +12,12 @@ The connector talks to the server's XMLA endpoint over HTTPS using an Azure AD b
 .NET runtime or ADOMD client is required.
 
 1. Identify the server endpoint:
-   - Azure Analysis Services: `asazure://<region>.asazure.windows.net/<server>`. Sovereign clouds
-     use their own host suffix: `asazure.chinacloudapi.cn` (Azure China) and
-     `asazure.usgovcloudapi.net` (Azure US Government). The connector picks the matching token
-     scope and sign-in authority from the suffix.
-   - Power BI Premium: `powerbi://api.powerbi.com/v1.0/myorg/<workspace>`. Sovereign clouds use
-     `api.powerbigov.us` (GCC), `api.high.powerbigov.us` (GCC High), `api.mil.powerbigov.us` (DoD)
-     or `api.powerbi.cn` (China). A guest user replaces `myorg` with the home tenant, as a domain or
-     tenant id: `powerbi://api.powerbi.com/v1.0/contoso.onmicrosoft.com/<workspace>`.
+   - Azure Analysis Services: `asazure://<region>.asazure.windows.net/<server>`. Only the public
+     Azure cloud is supported.
+   - Power BI Premium: `powerbi://api.powerbi.com/v1.0/myorg/<workspace>`, or
+     `api.powerbigov.us` for Power BI GCC, the same clouds the Power BI connector supports. A guest
+     user replaces `myorg` with the home tenant, as a domain or tenant id:
+     `powerbi://api.powerbi.com/v1.0/contoso.onmicrosoft.com/<workspace>`.
 2. Provision an identity and make it an administrator of each model to ingest: add it to a model
    role with the Administrator permission, or make it a server administrator. The connector reads
    metadata through the `$SYSTEM.TMSCHEMA_*` Dynamic Management Views and `DISCOVER_CALC_DEPENDENCY`,
