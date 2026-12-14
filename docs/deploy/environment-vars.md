@@ -179,8 +179,11 @@ Set each property to the same value on every component that loads these beans: G
 | -------------------------------- | --------------- | ----------------------------------------------------------------- |
 | `TIMESERIES_ASPECT_SERVICE_IMPL` | `elasticsearch` | `timeseriesAspectService`, `elasticSearchTimeseriesAspectService` |
 | `SYSTEM_METADATA_SERVICE_IMPL`   | `elasticsearch` | `systemMetadataService`                                           |
+| `DATAHUB_USAGE_EVENTS_IMPL`      | `elasticsearch` | DataHub usage event beans, listed below                           |
 
 The `elasticSearchSystemMetadataService` bean stays registered whatever the value, because Elasticsearch task status uses it directly. Entity consistency checks (the `/openapi/operations/consistency` endpoints and the system-update entity consistency job) find entities through `systemMetadataService`, so an alternate system metadata implementation must implement its `scrollRecords` and `countRecords` methods for them.
+
+The usage event beans are `dataHubUsageEventIndexer` and `elasticsearchConnector` (MAE consumer), `dataHubUsageService`, `analyticsService`, and the `recentlyViewedCandidateSource`, `recentlyEditedCandidateSource`, `mostPopularCandidateSource` and `recentlySearchedCandidateSource` recommendation sources. An alternate must register all four recommendation sources. `analyticsService` is a class: an alternate registers a subclass, which also serves the analytics charts that read the entity search index (entity counts and the platform and domain breakdowns). Without an `analyticsService` bean, the analytics charts are not served and the daily telemetry report omits usage and metadata analytics. The raw usage event endpoint (`/openapi/v2/analytics/datahub_usage_events/_search`) answers 501 with another implementation.
 
 ## Search Service Configuration
 

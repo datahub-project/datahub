@@ -1150,6 +1150,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "metadataChangeProposal.validation.urlValidation.extraDenyHosts",
           "metadataTests.enabled",
           "platformAnalytics.enabled",
+          "platformAnalytics.usageEvents.impl",
           "platformAnalytics.usageExport.aspectTypes",
           "platformAnalytics.usageExport.enabled",
           "platformAnalytics.usageExport.usageEventTypes",

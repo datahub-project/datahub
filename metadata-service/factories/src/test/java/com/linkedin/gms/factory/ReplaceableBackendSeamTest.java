@@ -10,6 +10,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.gms.factory.common.SystemMetadataServiceFactory;
 import com.linkedin.gms.factory.consistency.ConsistencyServiceFactory;
+import com.linkedin.gms.factory.datahubusage.DataHubUsageServiceFactory;
 import com.linkedin.gms.factory.timeseries.TimeseriesAspectServiceFactory;
 import com.linkedin.metadata.aspect.consistency.ConsistencyCheckRegistry;
 import com.linkedin.metadata.aspect.consistency.ConsistencyFixRegistry;
@@ -19,6 +20,7 @@ import com.linkedin.metadata.aspect.consistency.check.CheckBatchRequest;
 import com.linkedin.metadata.aspect.consistency.check.CheckContext;
 import com.linkedin.metadata.aspect.consistency.check.ConsistencyCheck;
 import com.linkedin.metadata.config.DataHubAppConfiguration;
+import com.linkedin.metadata.datahubusage.DataHubUsageService;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.systemmetadata.SystemMetadataService;
@@ -50,6 +52,7 @@ public class ReplaceableBackendSeamTest {
 
   private static final TimeseriesAspectService TIMESERIES = mock(TimeseriesAspectService.class);
   private static final SystemMetadataService SYSTEM_METADATA = mock(SystemMetadataService.class);
+  private static final DataHubUsageService USAGE = mock(DataHubUsageService.class);
 
   @Test
   public void testAlternateBeansReachConsumers() {
@@ -69,10 +72,12 @@ public class ReplaceableBackendSeamTest {
                     }))
         .withPropertyValues(
             "timeseriesAspectService.impl=custom",
-            "systemMetadataService.impl=custom")
+            "systemMetadataService.impl=custom",
+            "platformAnalytics.usageEvents.impl=custom")
         .withUserConfiguration(
             TimeseriesAspectServiceFactory.class,
             SystemMetadataServiceFactory.class,
+            DataHubUsageServiceFactory.class,
             ConsistencyServiceFactory.class,
             AlternateBackends.class,
             ConsistencyRegistries.class,
@@ -83,6 +88,7 @@ public class ReplaceableBackendSeamTest {
               assertSame(byType.timeseries(), TIMESERIES);
               // elasticSearchSystemMetadataService is still registered; @Primary decides.
               assertSame(byType.systemMetadata(), SYSTEM_METADATA);
+              assertSame(byType.usage(), USAGE);
 
               Consumers.ByName byName = context.getBean(Consumers.ByName.class);
               assertSame(byName.timeseries(), TIMESERIES);
@@ -165,17 +171,28 @@ public class ReplaceableBackendSeamTest {
     SystemMetadataService systemMetadataService() {
       return SYSTEM_METADATA;
     }
+
+    @Bean(name = "dataHubUsageService")
+    DataHubUsageService dataHubUsageService() {
+      return USAGE;
+    }
   }
 
   @Configuration
   static class Consumers {
-    record ByType(TimeseriesAspectService timeseries, SystemMetadataService systemMetadata) {}
+    record ByType(
+        TimeseriesAspectService timeseries,
+        SystemMetadataService systemMetadata,
+        DataHubUsageService usage) {}
 
     record ByName(TimeseriesAspectService timeseries, SystemMetadataService systemMetadata) {}
 
     @Bean
-    ByType byType(TimeseriesAspectService timeseries, SystemMetadataService systemMetadata) {
-      return new ByType(timeseries, systemMetadata);
+    ByType byType(
+        TimeseriesAspectService timeseries,
+        SystemMetadataService systemMetadata,
+        DataHubUsageService usage) {
+      return new ByType(timeseries, systemMetadata, usage);
     }
 
     @Bean

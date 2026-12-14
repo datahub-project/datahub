@@ -4,6 +4,12 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.gms.factory.common.SystemMetadataServiceFactory;
+import com.linkedin.gms.factory.datahubusage.DataHubUsageServiceFactory;
+import com.linkedin.gms.factory.graphql.AnalyticsServiceFactory;
+import com.linkedin.gms.factory.recommendation.candidatesource.MostPopularCandidateSourceFactory;
+import com.linkedin.gms.factory.recommendation.candidatesource.RecentlyEditedCandidateSourceFactory;
+import com.linkedin.gms.factory.recommendation.candidatesource.RecentlySearchedCandidateSourceFactory;
+import com.linkedin.gms.factory.recommendation.candidatesource.RecentlyViewedCandidateSourceFactory;
 import com.linkedin.gms.factory.timeseries.TimeseriesAspectServiceFactory;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ApplicationContext;
@@ -34,6 +40,26 @@ public class ReplaceableBackendBeansTest {
         new String[] {"systemMetadataService"},
         // Injected by name for Elasticsearch task status.
         new String[] {"elasticSearchSystemMetadataService", "esSystemMetadataDAO"}
+      },
+      {
+        "platformAnalytics.usageEvents.impl",
+        new Class<?>[] {
+          DataHubUsageServiceFactory.class,
+          AnalyticsServiceFactory.class,
+          RecentlyViewedCandidateSourceFactory.class,
+          RecentlyEditedCandidateSourceFactory.class,
+          MostPopularCandidateSourceFactory.class,
+          RecentlySearchedCandidateSourceFactory.class
+        },
+        new String[] {
+          "dataHubUsageService",
+          "analyticsService",
+          "recentlyViewedCandidateSource",
+          "recentlyEditedCandidateSource",
+          "mostPopularCandidateSource",
+          "recentlySearchedCandidateSource"
+        },
+        new String[] {}
       },
     };
   }
