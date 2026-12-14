@@ -12,7 +12,10 @@ import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import io.ebean.Database;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.springframework.core.env.Environment;
 
@@ -38,7 +41,8 @@ public class SqlSetup implements Upgrade {
               null,
               null,
               JdbcConnectionCustomizers.load(null),
-              SqlSetupIamUserHandlers.load(null));
+              SqlSetupIamUserHandlers.load(null),
+              List.of());
     } else {
       _steps = List.of();
     }
@@ -50,25 +54,43 @@ public class SqlSetup implements Upgrade {
       @Nullable final String jdbcUrl,
       @Nullable final Environment environment,
       final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers,
-      final List<SqlSetupIamUserHandler> iamUserHandlers) {
+      final List<SqlSetupIamUserHandler> iamUserHandlers,
+      @Nonnull final List<SqlSetupStepContributor> stepContributors) {
     if (server != null && setupArgs != null) {
       _steps =
           buildSteps(
-              server, setupArgs, jdbcUrl, environment, jdbcConnectionCustomizers, iamUserHandlers);
+              server,
+              setupArgs,
+              jdbcUrl,
+              environment,
+              jdbcConnectionCustomizers,
+              iamUserHandlers,
+              stepContributors);
     } else {
       _steps = List.of();
     }
   }
 
+  /**
+   * @param stepContributors contributors of extra steps, in discovery order; see {@link
+   *     SqlSetupStepContributor} for where their steps run
+   */
   public static SqlSetup create(
       @Nullable final Database server,
       @Nullable final SqlSetupArgs setupArgs,
       @Nullable final String jdbcUrl,
       @Nullable final Environment environment,
       final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers,
-      final List<SqlSetupIamUserHandler> iamUserHandlers) {
+      final List<SqlSetupIamUserHandler> iamUserHandlers,
+      @Nonnull final List<SqlSetupStepContributor> stepContributors) {
     return new SqlSetup(
-        server, setupArgs, jdbcUrl, environment, jdbcConnectionCustomizers, iamUserHandlers);
+        server,
+        setupArgs,
+        jdbcUrl,
+        environment,
+        jdbcConnectionCustomizers,
+        iamUserHandlers,
+        stepContributors);
   }
 
   /**
@@ -97,7 +119,8 @@ public class SqlSetup implements Upgrade {
       @Nullable final String jdbcUrl,
       @Nullable final Environment environment,
       final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers,
-      final List<SqlSetupIamUserHandler> iamUserHandlers) {
+      final List<SqlSetupIamUserHandler> iamUserHandlers,
+      @Nonnull final List<SqlSetupStepContributor> stepContributors) {
     final List<UpgradeStep> steps = new ArrayList<>();
 
     steps.add(new CreateTablesStep(server, setupArgs));
@@ -110,6 +133,16 @@ public class SqlSetup implements Upgrade {
           PgQueueSchemaStep.create(
               server, postgresProperties, environment, jdbcConnectionCustomizers));
     }
+
+    // Stream.sorted is stable, so contributors with equal order() keep their discovery order.
+    stepContributors.stream()
+        .sorted(Comparator.comparingInt(SqlSetupStepContributor::order))
+        .forEach(
+            contributor ->
+                steps.addAll(
+                    Objects.requireNonNull(
+                        contributor.steps(server, setupArgs),
+                        () -> contributor.getClass().getName() + ".steps() returned null")));
 
     if (setupArgs.isCreateUser()) {
       steps.add(CreateUsersStep.create(server, setupArgs, jdbcUrl, environment, iamUserHandlers));

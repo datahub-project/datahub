@@ -2,6 +2,7 @@ package com.linkedin.datahub.upgrade.cleanup;
 
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.config.OpenTelemetryConfig;
+import com.linkedin.datahub.upgrade.extension.CleanupExtensions;
 import com.linkedin.datahub.upgrade.shared.NoOpKafkaEventProducerConfig;
 import com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgs;
 import com.linkedin.datahub.upgrade.sqlsetup.config.SqlSetupConfig;
@@ -33,9 +34,13 @@ import org.springframework.context.annotation.Import;
 /**
  * Spring configuration for the Cleanup upgrade. Loads the minimal set of beans needed to tear down
  * Elasticsearch indices, Kafka topics, and the SQL database.
+ *
+ * <p>This context has no auto-configuration; extension configuration is loaded through {@link
+ * CleanupExtensions}.
  */
 @Slf4j
 @Configuration
+@CleanupExtensions
 @Import({
   MetricsAutoConfiguration.class,
   OpenTelemetryConfig.class,

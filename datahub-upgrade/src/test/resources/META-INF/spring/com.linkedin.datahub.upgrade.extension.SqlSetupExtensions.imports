@@ -1,0 +1,2 @@
+# Gated by test.upgrade-extension.enabled; only the extension context tests set it.
+com.linkedin.datahub.upgrade.extension.TestSqlSetupExtensionConfiguration
