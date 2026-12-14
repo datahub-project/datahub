@@ -12,6 +12,7 @@ import com.linkedin.common.InstitutionalMemoryMetadataArray;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.ByteString;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpGroupEditableInfo;
@@ -21,11 +22,17 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import com.linkedin.test.metadata.aspect.batch.TestPatchMCP;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -824,6 +831,66 @@ public class UrlValidatorTest {
         preCommitCount(patchedInstitutionalMemory(stored, stored)),
         0,
         "a stored link the patch left alone must not block it");
+  }
+
+  /**
+   * Through the real patch pipeline: a PATCH whose link URL is only a map key passes the
+   * proposal-time check, and applying it with the institutional memory template produces a link
+   * that the pre-commit check on the patched result rejects.
+   */
+  @Test
+  public void testUrlFromAPatchKeyIsRejectedAfterTheRealPatchIsApplied() {
+    EntityRegistry registry = TestOperationContexts.defaultEntityRegistry();
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getEntityRegistry()).thenReturn(registry);
+    RetrieverContext context = mock(RetrieverContext.class);
+    when(context.getAspectRetriever()).thenReturn(retriever);
+
+    PatchItemImpl bad = keyOnlyLinkPatch("javascript:alert(1)", registry);
+    assertEquals(
+        validator.validateProposed(OperationFingerprint.EMPTY, Set.of(bad), context, null).count(),
+        0,
+        "the proposal-time check cannot see a URL that is only a map key");
+    ChangeItemImpl applied = bad.applyPatch(null, retriever);
+    assertEquals(
+        new InstitutionalMemory(applied.getRecordTemplate().data())
+            .getElements()
+            .get(0)
+            .getUrl()
+            .toString(),
+        "javascript:alert(1)");
+    assertEquals(
+        validator
+            .validatePreCommit(OperationFingerprint.EMPTY, List.<ChangeMCP>of(applied), context)
+            .count(),
+        1);
+
+    ChangeItemImpl good =
+        keyOnlyLinkPatch("https:~1~1example.com~1docs", registry).applyPatch(null, retriever);
+    assertEquals(
+        validator
+            .validatePreCommit(OperationFingerprint.EMPTY, List.<ChangeMCP>of(good), context)
+            .count(),
+        0);
+  }
+
+  private static PatchItemImpl keyOnlyLinkPatch(String urlKey, EntityRegistry registry) {
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/elements/"
+            + urlKey
+            + "/docs\",\"value\":{\"createStamp\":{\"time\":0,"
+            + "\"actor\":\"urn:li:corpuser:datahub\"}}}]";
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityUrn(TEST_DATASET_URN)
+            .setEntityType(TEST_DATASET_URN.getEntityType())
+            .setAspectName(INSTITUTIONAL_MEMORY_ASPECT_NAME)
+            .setChangeType(ChangeType.PATCH)
+            .setAspect(
+                new GenericAspect()
+                    .setContentType("application/json")
+                    .setValue(ByteString.copyString(ops, StandardCharsets.UTF_8)));
+    return PatchItemImpl.builder().build(mcp, AuditStampUtils.createDefaultAuditStamp(), registry);
   }
 
   private long preCommitCount(TestMCP item) {
