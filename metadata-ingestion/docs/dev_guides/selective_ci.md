@@ -78,7 +78,7 @@ extra_source_paths:
   - src/datahub/ingestion/source/common/m_query/
 ```
 
-An extra source path may sit inside another source directory, as `common/m_query/` sits inside the shared `common/`. A changed file belongs to the connector with the longest matching path, so a change under `common/m_query/` runs the Power BI tests only, not the tests of every connector that imports `common/`.
+An extra source path may sit inside another source directory, as `common/m_query/` sits inside the shared `common/`. A changed file belongs to the connector with the longest matching path, so a change under `common/m_query/` runs the Power BI tests and the tests of connectors that import `common/m_query/`, not the tests of every connector that imports `common/`. A connector whose extra source path changed is never narrowed by entry point, so a PR that also changes a Power BI entry-point module still reaches those importers.
 
 ### Extra test paths
 

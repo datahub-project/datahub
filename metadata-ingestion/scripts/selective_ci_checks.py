@@ -533,6 +533,22 @@ def _narrow_ep_tests(
     return narrowed
 
 
+def _dirs_with_changed_extra_paths(
+    source_files: list[str], registry: list[ConnectorEntry]
+) -> set[str]:
+    """Return the source dirs of connectors with a changed file under one of
+    their extra_source_paths."""
+    dirs: set[str] = set()
+    for connector in registry:
+        for extra_path in connector.extra_source_paths:
+            full_path = f"{MI_PREFIX}{extra_path.rstrip('/')}"
+            if any(
+                f == full_path or f.startswith(full_path + "/") for f in source_files
+            ):
+                dirs.add(connector.source_dir)
+    return dirs
+
+
 def _match_source_files(
     source_files: list[str], registry: list[ConnectorEntry]
 ) -> tuple[set[str], list[str]]:
@@ -633,7 +649,12 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
     affected_modules: set[str] = set()
     # Any source dir containing entry-point modules is a candidate for narrowing.
     # This includes dirs like source/aws/ where all EPs lack integration tests.
-    narrowable = ep_mapping.ep_source_dirs
+    # A dir whose extra_source_paths also changed is never narrowed: narrowing
+    # only looks at files inside the dir, so it would drop the dir and with it
+    # the import-graph reach of the shared code (powerbi's common/m_query/).
+    narrowable = ep_mapping.ep_source_dirs - _dirs_with_changed_extra_paths(
+        source_files, registry
+    )
     for source_dir in list(changed_source_dirs & narrowable):
         narrowed = _narrow_ep_tests(source_dir, source_files, ep_mapping.ep_modules)
         if narrowed is not None:
