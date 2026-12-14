@@ -1,5 +1,6 @@
 package com.linkedin.metadata.aspect.consistency.fix;
 
+import static io.datahubproject.test.systemmetadata.SystemMetadataServiceTestUtils.elasticSearchService;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -63,7 +64,9 @@ public class FixImplementationsTest {
     hardDeleteFix = new HardDeleteEntityFix(mockEntityService, mockTimeseriesAspectService);
     deleteIndexDocumentsFix =
         new DeleteIndexDocumentsFix(
-            mockEsSystemMetadataDAO, mockEntitySearchService, mockGraphService);
+            elasticSearchService(mockEsSystemMetadataDAO),
+            mockEntitySearchService,
+            mockGraphService);
 
     when(mockOpContext.getEntityRegistry()).thenReturn(mockEntityRegistry);
 

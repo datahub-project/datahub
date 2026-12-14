@@ -484,4 +484,39 @@ public class ElasticSearchSystemMetadataService
       @Nonnull OperationContext opContext, @Nonnull List<String> keyAspectNames) {
     return _esDAO.countByKeyAspects(opContext, keyAspectNames);
   }
+
+  /** search_after keep-alive of a record scan, as entity consistency checks used before. */
+  static final String SCROLL_RECORDS_KEEP_ALIVE = "5m";
+
+  @Nonnull
+  @Override
+  public SystemMetadataScrollResult scrollRecords(
+      @Nonnull OperationContext opContext, @Nonnull SystemMetadataScrollRequest request) {
+    final SearchResponse response =
+        _esDAO.scroll(
+            opContext,
+            SystemMetadataScrollQueries.toQuery(request),
+            request.includeSoftDeleted(),
+            request.scrollId(),
+            null,
+            SCROLL_RECORDS_KEEP_ALIVE,
+            request.batchSize());
+    // scroll logs a failed search and returns null. Read as an empty page, it would end the scan.
+    if (response == null) {
+      throw new IllegalStateException("System metadata scroll returned no response");
+    }
+    if (response.getHits() == null || response.getHits().getHits() == null) {
+      throw new IllegalStateException(
+          "System metadata scroll for " + request.entityType() + " returned no hits");
+    }
+    return SystemMetadataScrollQueries.toResult(response);
+  }
+
+  @Nonnull
+  @Override
+  public Optional<Long> countRecords(
+      @Nonnull OperationContext opContext, @Nonnull SystemMetadataScrollRequest request) {
+    return _esDAO.count(
+        opContext, SystemMetadataScrollQueries.toQuery(request), request.includeSoftDeleted());
+  }
 }

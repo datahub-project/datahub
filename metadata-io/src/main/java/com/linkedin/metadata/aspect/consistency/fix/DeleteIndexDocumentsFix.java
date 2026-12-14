@@ -8,7 +8,7 @@ import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntityDocumentIdHasher;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
-import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.systemmetadata.SystemMetadataService;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,7 +34,7 @@ import org.springframework.stereotype.Component;
  * <ol>
  *   <li>Entity Search Index - via EntitySearchService.deleteDocument()
  *   <li>Graph Index - via GraphService.removeNode()
- *   <li>System Metadata Index - via ESSystemMetadataDAO.deleteByUrn() (LAST)
+ *   <li>System Metadata - via SystemMetadataService.deleteUrn() (LAST)
  * </ol>
  *
  * <p>Uses the following fields from Issue:
@@ -49,16 +49,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class DeleteIndexDocumentsFix implements ConsistencyFix {
 
-  private final ESSystemMetadataDAO esSystemMetadataDAO;
+  private final SystemMetadataService systemMetadataService;
   private final EntitySearchService entitySearchService;
   private final GraphService graphService;
   private final EntityDocumentIdHasher entityDocumentIdHasher;
 
   public DeleteIndexDocumentsFix(
-      @Qualifier("esSystemMetadataDAO") ESSystemMetadataDAO esSystemMetadataDAO,
+      @Qualifier("systemMetadataService") SystemMetadataService systemMetadataService,
       @Qualifier("entitySearchService") EntitySearchService entitySearchService,
       @Qualifier("graphService") GraphService graphService) {
-    this.esSystemMetadataDAO = esSystemMetadataDAO;
+    this.systemMetadataService = systemMetadataService;
     this.entitySearchService = entitySearchService;
     this.graphService = graphService;
     this.entityDocumentIdHasher = new Sha256UrnEntityDocumentIdHasher();
@@ -66,11 +66,11 @@ public class DeleteIndexDocumentsFix implements ConsistencyFix {
 
   @Autowired
   public DeleteIndexDocumentsFix(
-      @Qualifier("esSystemMetadataDAO") ESSystemMetadataDAO esSystemMetadataDAO,
+      @Qualifier("systemMetadataService") SystemMetadataService systemMetadataService,
       @Qualifier("entitySearchService") EntitySearchService entitySearchService,
       @Qualifier("graphService") GraphService graphService,
       ObjectProvider<EntityDocumentIdHasher> hasherProvider) {
-    this.esSystemMetadataDAO = esSystemMetadataDAO;
+    this.systemMetadataService = systemMetadataService;
     this.entitySearchService = entitySearchService;
     this.graphService = graphService;
     this.entityDocumentIdHasher =
@@ -196,7 +196,7 @@ public class DeleteIndexDocumentsFix implements ConsistencyFix {
     // This is intentionally last because system metadata is how orphans are detected.
     // If we delete it first and other deletions fail, we can't detect and retry.
     try {
-      esSystemMetadataDAO.deleteByUrn(opContext, urnStr);
+      systemMetadataService.deleteUrn(opContext, urnStr);
       log.debug("Deleted from system metadata index: {}", urnStr);
       successCount++;
     } catch (Exception e) {

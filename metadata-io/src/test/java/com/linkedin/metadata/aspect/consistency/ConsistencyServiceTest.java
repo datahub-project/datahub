@@ -1,6 +1,7 @@
 package com.linkedin.metadata.aspect.consistency;
 
 import static com.linkedin.metadata.Constants.*;
+import static io.datahubproject.test.systemmetadata.SystemMetadataServiceTestUtils.elasticSearchService;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
@@ -24,6 +25,7 @@ import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.systemmetadata.SystemMetadataScrollQueries;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
@@ -250,7 +252,11 @@ public class ConsistencyServiceTest {
 
     consistencyService =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, checkRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            checkRegistry,
+            fixRegistry);
 
     // A null scroll is a failed search. These tests reach checkBatch without Elasticsearch, so
     // the default page is an empty success rather than Mockito's null.
@@ -352,7 +358,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry discoverRegistry = new ConsistencyCheckRegistry(List.of(issueCheck));
     ConsistencyService serviceWithDiscoverCheck =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, discoverRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            discoverRegistry,
+            fixRegistry);
 
     Optional<ConsistencyIssue> result =
         serviceWithDiscoverCheck.discoverIssue(mockOpContext, testUrn, "test-discover-check");
@@ -429,7 +439,11 @@ public class ConsistencyServiceTest {
         new ConsistencyCheckRegistry(List.of(new TestRequiresAllAspectsCheck()));
     ConsistencyService serviceWithAllAspects =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, allAspectsRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            allAspectsRegistry,
+            fixRegistry);
 
     Optional<ConsistencyIssue> result =
         serviceWithAllAspects.discoverIssue(mockOpContext, testUrn, "test-requires-all-aspects");
@@ -574,7 +588,11 @@ public class ConsistencyServiceTest {
         new ConsistencyCheckRegistry(List.of(wildcardCheck));
     ConsistencyService serviceWithWildcard =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, wildcardRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            wildcardRegistry,
+            fixRegistry);
 
     try {
       serviceWithWildcard.checkBatch(
@@ -706,7 +724,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry emptyRegistry = new ConsistencyCheckRegistry(List.of());
     ConsistencyService serviceWithEmptyRegistry =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, emptyRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            emptyRegistry,
+            fixRegistry);
 
     CheckResult result =
         serviceWithEmptyRegistry.checkBatch(
@@ -740,7 +762,7 @@ public class ConsistencyServiceTest {
     ConsistencyService serviceWithConfigs =
         new ConsistencyService(
             mockEntityService,
-            mockEsSystemMetadataDAO,
+            elasticSearchService(mockEsSystemMetadataDAO),
             null,
             checkRegistry,
             fixRegistry,
@@ -966,7 +988,7 @@ public class ConsistencyServiceTest {
     ConsistencyService serviceWithGraph =
         new ConsistencyService(
             mockEntityService,
-            mockEsSystemMetadataDAO,
+            elasticSearchService(mockEsSystemMetadataDAO),
             mockGraphClient,
             checkRegistry,
             fixRegistry,
@@ -1004,12 +1026,26 @@ public class ConsistencyServiceTest {
   // buildSystemMetadataQuery Tests
   // ============================================================================
 
+  /** The Elasticsearch query for the scan a batch with this filter and these URNs requests. */
+  private BoolQueryBuilder systemMetadataQuery(
+      OperationContext opContext,
+      String entityType,
+      List<ConsistencyCheck> checks,
+      SystemMetadataFilter filter,
+      Set<Urn> urns) {
+    return SystemMetadataScrollQueries.toQuery(
+        consistencyService.buildScrollRequest(
+            opContext,
+            entityType,
+            checks,
+            CheckBatchRequest.builder().entityType(entityType).filter(filter).urns(urns).build()));
+  }
+
   @Test
   public void testBuildSystemMetadataQueryEntityTypeFilter() {
     List<ConsistencyCheck> checks = List.of(new TestAssertionCheck());
 
-    BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(mockOpContext, "assertion", checks, null, null);
+    BoolQueryBuilder query = systemMetadataQuery(mockOpContext, "assertion", checks, null, null);
 
     assertNotNull(query);
     String queryString = query.toString();
@@ -1068,8 +1104,7 @@ public class ConsistencyServiceTest {
         };
 
     BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(
-            mockOpContext, "assertion", List.of(checkWithTargetAspect), null, null);
+        systemMetadataQuery(mockOpContext, "assertion", List.of(checkWithTargetAspect), null, null);
 
     assertNotNull(query);
     String queryString = query.toString();
@@ -1087,7 +1122,7 @@ public class ConsistencyServiceTest {
             .build();
 
     BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(
+        systemMetadataQuery(
             mockOpContext, "assertion", List.of(new TestAssertionCheck()), filter, null);
 
     assertNotNull(query);
@@ -1101,7 +1136,7 @@ public class ConsistencyServiceTest {
     SystemMetadataFilter filter = SystemMetadataFilter.builder().gePitEpochMs(1000000L).build();
 
     BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(
+        systemMetadataQuery(
             mockOpContext, "assertion", List.of(new TestAssertionCheck()), filter, null);
 
     assertNotNull(query);
@@ -1120,7 +1155,7 @@ public class ConsistencyServiceTest {
     SystemMetadataFilter filter = SystemMetadataFilter.builder().lePitEpochMs(2000000L).build();
 
     BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(
+        systemMetadataQuery(
             mockOpContext, "assertion", List.of(new TestAssertionCheck()), filter, null);
 
     assertNotNull(query);
@@ -1137,7 +1172,7 @@ public class ConsistencyServiceTest {
         SystemMetadataFilter.builder().gePitEpochMs(1000000L).lePitEpochMs(2000000L).build();
 
     BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(
+        systemMetadataQuery(
             mockOpContext, "assertion", List.of(new TestAssertionCheck()), filter, null);
 
     assertNotNull(query);
@@ -1152,7 +1187,7 @@ public class ConsistencyServiceTest {
   @Test
   public void testBuildSystemMetadataQueryNoFilter() {
     BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(
+        systemMetadataQuery(
             mockOpContext, "assertion", List.of(new TestAssertionCheck()), null, null);
 
     assertNotNull(query);
@@ -1170,8 +1205,7 @@ public class ConsistencyServiceTest {
         Set.of(
             UrnUtils.getUrn("urn:li:assertion:test-1"), UrnUtils.getUrn("urn:li:assertion:test-2"));
 
-    BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(mockOpContext, "assertion", checks, null, urns);
+    BoolQueryBuilder query = systemMetadataQuery(mockOpContext, "assertion", checks, null, urns);
 
     assertNotNull(query);
     String queryString = query.toString();
@@ -1196,7 +1230,7 @@ public class ConsistencyServiceTest {
             .build();
 
     BoolQueryBuilder query =
-        consistencyService.buildSystemMetadataQuery(
+        systemMetadataQuery(
             mockOpContext, "assertion", List.of(new TestAssertionCheck()), filter, null);
 
     assertNotNull(query);
@@ -1220,92 +1254,6 @@ public class ConsistencyServiceTest {
             SystemMetadataFilter.builder().keyAspectOnly(true).build());
 
     assertEquals(aspects, Set.of("datasetKey"));
-  }
-
-  // ============================================================================
-  // extractNextScrollId Tests
-  // ============================================================================
-
-  @Test
-  public void testExtractNextScrollIdWithSortValues() {
-    SearchResponse mockResponse = mock(SearchResponse.class);
-    SearchHits mockHits = mock(SearchHits.class);
-    SearchHit mockHit = mock(SearchHit.class);
-
-    when(mockResponse.getHits()).thenReturn(mockHits);
-    when(mockHits.getHits()).thenReturn(new SearchHit[] {mockHit});
-    when(mockHit.getSortValues()).thenReturn(new Object[] {"value1", 12345L});
-
-    String scrollId = consistencyService.extractNextScrollId(mockResponse);
-
-    assertNotNull(scrollId);
-    // Scroll ID should be non-empty encoded value
-    assertFalse(scrollId.isEmpty());
-  }
-
-  @Test
-  public void testExtractNextScrollIdNoHits() {
-    SearchResponse mockResponse = mock(SearchResponse.class);
-    SearchHits mockHits = mock(SearchHits.class);
-
-    when(mockResponse.getHits()).thenReturn(mockHits);
-    when(mockHits.getHits()).thenReturn(new SearchHit[0]);
-
-    String scrollId = consistencyService.extractNextScrollId(mockResponse);
-
-    assertNull(scrollId);
-  }
-
-  @Test
-  public void testExtractNextScrollIdNoSortValues() {
-    SearchResponse mockResponse = mock(SearchResponse.class);
-    SearchHits mockHits = mock(SearchHits.class);
-    SearchHit mockHit = mock(SearchHit.class);
-
-    when(mockResponse.getHits()).thenReturn(mockHits);
-    when(mockHits.getHits()).thenReturn(new SearchHit[] {mockHit});
-    when(mockHit.getSortValues()).thenReturn(null);
-
-    String scrollId = consistencyService.extractNextScrollId(mockResponse);
-
-    assertNull(scrollId);
-  }
-
-  @Test
-  public void testExtractNextScrollIdEmptySortValues() {
-    SearchResponse mockResponse = mock(SearchResponse.class);
-    SearchHits mockHits = mock(SearchHits.class);
-    SearchHit mockHit = mock(SearchHit.class);
-
-    when(mockResponse.getHits()).thenReturn(mockHits);
-    when(mockHits.getHits()).thenReturn(new SearchHit[] {mockHit});
-    when(mockHit.getSortValues()).thenReturn(new Object[0]);
-
-    String scrollId = consistencyService.extractNextScrollId(mockResponse);
-
-    assertNull(scrollId);
-  }
-
-  @Test
-  public void testExtractNextScrollIdUsesLastHit() {
-    SearchResponse mockResponse = mock(SearchResponse.class);
-    SearchHits mockHits = mock(SearchHits.class);
-    SearchHit mockHit1 = mock(SearchHit.class);
-    SearchHit mockHit2 = mock(SearchHit.class);
-    SearchHit mockHit3 = mock(SearchHit.class);
-
-    when(mockResponse.getHits()).thenReturn(mockHits);
-    when(mockHits.getHits()).thenReturn(new SearchHit[] {mockHit1, mockHit2, mockHit3});
-    // Only the last hit's sort values should be used
-    when(mockHit3.getSortValues()).thenReturn(new Object[] {"lastValue", 99999L});
-
-    String scrollId = consistencyService.extractNextScrollId(mockResponse);
-
-    assertNotNull(scrollId);
-    // Verify only last hit was accessed for sort values
-    verify(mockHit3).getSortValues();
-    verify(mockHit1, never()).getSortValues();
-    verify(mockHit2, never()).getSortValues();
   }
 
   // ============================================================================
@@ -1397,7 +1345,7 @@ public class ConsistencyServiceTest {
     ConsistencyService serviceWithOrphanCheck =
         new ConsistencyService(
             mockEntityService,
-            mockEsSystemMetadataDAO,
+            elasticSearchService(mockEsSystemMetadataDAO),
             null,
             new ConsistencyCheckRegistry(
                 List.of(
@@ -1423,7 +1371,7 @@ public class ConsistencyServiceTest {
     ConsistencyService serviceWithOrphanCheck =
         new ConsistencyService(
             mockEntityService,
-            mockEsSystemMetadataDAO,
+            elasticSearchService(mockEsSystemMetadataDAO),
             null,
             new ConsistencyCheckRegistry(
                 List.of(
@@ -1660,7 +1608,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry issueRegistry = new ConsistencyCheckRegistry(checks);
     ConsistencyService serviceWithIssueCheck =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, issueRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            issueRegistry,
+            fixRegistry);
 
     // Create test entities
     Urn urn1 = UrnUtils.getUrn("urn:li:assertion:test-1");
@@ -1684,7 +1636,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry mixedRegistry = new ConsistencyCheckRegistry(checks);
     ConsistencyService serviceWithMixedChecks =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, mixedRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            mixedRegistry,
+            fixRegistry);
 
     Urn urn = UrnUtils.getUrn("urn:li:assertion:test-1");
     Map<Urn, EntityResponse> entities = Map.of(urn, new EntityResponse());
@@ -1704,7 +1660,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry fatalRegistry = new ConsistencyCheckRegistry(checks);
     ConsistencyService serviceWithFatalCheck =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, fatalRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            fatalRegistry,
+            fixRegistry);
 
     Urn urn = UrnUtils.getUrn("urn:li:assertion:test-1");
     serviceWithFatalCheck.checkBatchInternal(
@@ -1717,7 +1677,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry emptyRegistry = new ConsistencyCheckRegistry(List.of());
     ConsistencyService serviceWithNoChecks =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, emptyRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            emptyRegistry,
+            fixRegistry);
 
     Urn urn = UrnUtils.getUrn("urn:li:assertion:test-1");
     Map<Urn, EntityResponse> entities = Map.of(urn, new EntityResponse());
@@ -1842,7 +1806,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry multiRegistry = new ConsistencyCheckRegistry(List.of(check1, check2));
     ConsistencyService serviceWithMultiChecks =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, multiRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            multiRegistry,
+            fixRegistry);
 
     Urn urn = UrnUtils.getUrn("urn:li:assertion:test-1");
     Map<Urn, EntityResponse> entities = Map.of(urn, new EntityResponse());
@@ -1935,7 +1903,11 @@ public class ConsistencyServiceTest {
             List.of(new TestAssertionCheck(), new OrphanIndexDocumentCheck()));
     ConsistencyService serviceWithOrphan =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, orphanRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            orphanRegistry,
+            fixRegistry);
 
     CheckResult result =
         serviceWithOrphan.processBatchResults(
@@ -2013,7 +1985,11 @@ public class ConsistencyServiceTest {
     ConsistencyCheckRegistry issueRegistry = new ConsistencyCheckRegistry(checks);
     ConsistencyService serviceWithIssueCheck =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, issueRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            issueRegistry,
+            fixRegistry);
 
     Urn urn1 = UrnUtils.getUrn("urn:li:assertion:test-1");
     Urn urn2 = UrnUtils.getUrn("urn:li:assertion:test-2");
@@ -2078,7 +2054,11 @@ public class ConsistencyServiceTest {
             List.of(new com.linkedin.metadata.aspect.consistency.check.OrphanIndexDocumentCheck()));
     ConsistencyService serviceWithOrphanCheck =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, orphanRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            orphanRegistry,
+            fixRegistry);
 
     Optional<ConsistencyIssue> result =
         serviceWithOrphanCheck.discoverIssue(mockOpContext, orphanUrn, "orphan-index-document");
@@ -2103,7 +2083,11 @@ public class ConsistencyServiceTest {
             List.of(new com.linkedin.metadata.aspect.consistency.check.OrphanIndexDocumentCheck()));
     ConsistencyService serviceWithOrphanCheck =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, orphanRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            orphanRegistry,
+            fixRegistry);
 
     Optional<ConsistencyIssue> result =
         serviceWithOrphanCheck.discoverIssue(mockOpContext, existingUrn, "orphan-index-document");
@@ -2128,7 +2112,11 @@ public class ConsistencyServiceTest {
             List.of(new com.linkedin.metadata.aspect.consistency.check.OrphanIndexDocumentCheck()));
     ConsistencyService serviceWithOrphanCheck =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, orphanRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            orphanRegistry,
+            fixRegistry);
 
     Optional<ConsistencyIssue> result =
         serviceWithOrphanCheck.discoverIssue(mockOpContext, orphanUrn, "orphan-index-document");
@@ -2324,7 +2312,11 @@ public class ConsistencyServiceTest {
         new ConsistencyCheckRegistry(List.of(errorCheck, successCheck));
     ConsistencyService mixedService =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, mixedRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            mixedRegistry,
+            fixRegistry);
 
     Urn urn = UrnUtils.getUrn("urn:li:assertion:test");
     Map<Urn, EntityResponse> entities = Map.of(urn, new EntityResponse());
@@ -2731,7 +2723,7 @@ public class ConsistencyServiceTest {
     ConsistencyService localService =
         new ConsistencyService(
             mockEntityService,
-            mockEsSystemMetadataDAO,
+            elasticSearchService(mockEsSystemMetadataDAO),
             mockGraphClient,
             checkRegistry,
             localFixRegistry);
