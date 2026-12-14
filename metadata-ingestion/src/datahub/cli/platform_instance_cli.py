@@ -1,5 +1,6 @@
 """Inspect the platform instance registry: the connections connectors claimed, and the
-instance a consumer (Spark, Tableau, LookML, ...) resolves for an address."""
+instance a consumer (Spark, Tableau, LookML, ...) resolves for an address. Also removes
+a pipeline from a claim when its recipe is gone."""
 
 import json
 from dataclasses import asdict, dataclass, field
@@ -7,7 +8,11 @@ from typing import Dict, List, Optional
 
 import click
 
-from datahub.ingestion.connection_registry.claims import is_conflicted
+from datahub.configuration.common import OperationalError
+from datahub.ingestion.connection_registry.claims import (
+    is_conflicted,
+    release_pipeline_claim,
+)
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -347,3 +352,95 @@ def _echo_resolution(resolution: Resolution) -> None:
 def _normalizer_mismatch(snapshot: Optional[PlatformInstanceSnapshot]) -> Optional[int]:
     version = snapshot.get("normalizerVersion") if snapshot else None
     return version if version is not None and version != NORMALIZER_VERSION else None
+
+
+class ReleaseError(Exception):
+    """A release that cannot be made; the message says why."""
+
+
+def release_pipeline(
+    graph: DataHubGraph, address: str, pipeline: str, platform: Optional[str]
+) -> str:
+    """Removes PIPELINE from the claim at ADDRESS. Returns what changed."""
+    key = make_connection_key(address, platform)
+    if key is None:
+        # The address is not echoed: a JDBC URL may carry credentials.
+        raise ReleaseError(
+            "No connection key can be built from this address. Pass --platform for a "
+            "bare host."
+        )
+    existing = graph.get_aspect(key.urn, DataPlatformConnectionInfoClass)
+    if existing is None:
+        raise ReleaseError(f"{key.namespace} has no claim.")
+    before = _claim_row(key.urn, existing, deleted=False)
+    if pipeline not in before.claimed_by and pipeline not in before.conflicts:
+        listed = before.claimed_by + sorted(before.conflicts)
+        raise ReleaseError(
+            f"{pipeline} is not on the claim of {key.namespace}. Pipelines on it: "
+            f"{', '.join(listed) or 'none'}."
+        )
+    try:
+        released = release_pipeline_claim(graph, key.urn, pipeline)
+    except OperationalError as e:
+        raise ReleaseError(f"DataHub refused the release: {e}") from e
+    if released is None:
+        raise ReleaseError(f"{pipeline} left the claim of {key.namespace} meanwhile.")
+    return _describe_release(
+        pipeline, before, _claim_row(key.urn, released, deleted=False)
+    )
+
+
+def _describe_release(pipeline: str, before: ClaimRow, after: ClaimRow) -> str:
+    role = "a conflict on" if pipeline in before.conflicts else "a claimant of"
+    lines = [f"Removed {pipeline}, {role} {after.namespace}."]
+    if after.state != before.state:
+        lines.append(
+            "No pipeline presents the claim any more, so it is retired; the next "
+            "recipe that reaches the server claims it."
+        )
+    if after.conflicted:
+        others = ", ".join(
+            f"{p} uses {i or 'no instance'}" for p, i in sorted(after.conflicts.items())
+        )
+        lines.append(f"Recipes still disagree on the platform instance: {others}.")
+    elif before.conflicted:
+        lines.append(
+            "Recipes no longer disagree on the platform instance, so consumers resolve "
+            "the server again."
+        )
+    lines.append(
+        f"If {pipeline} still runs and reaches this server, its next run adds it back."
+    )
+    return "\n".join(lines)
+
+
+@platform_instance.command("release")
+@click.argument("address")
+@click.option(
+    "--pipeline",
+    required=True,
+    help="Pipeline name to remove from the claim, as `list` shows it.",
+)
+@click.option(
+    "--platform",
+    help="DataHub platform of the address, e.g. postgres. Needed for a bare host.",
+)
+@upgrade.check_upgrade
+def release_command(address: str, pipeline: str, platform: Optional[str]) -> None:
+    """Remove a pipeline from the claim at ADDRESS.
+
+    A recipe's own run does this when it stops ingesting a server. Use it for a recipe
+    that was deleted without a last run: otherwise it stays on the claim, and if it
+    disagreed on the platform instance, the server never resolves again.
+    """
+    graph = get_default_graph(ClientMode.CLI)
+    try:
+        message = release_pipeline(graph, address, pipeline, platform)
+    except ReleaseError as e:
+        click.secho(str(e), fg="red")
+        raise SystemExit(1) from e
+    click.echo(message)
+    click.echo(
+        "Consumers see the change once GMS refreshes its claim cache; check with "
+        "`datahub platform-instance resolve`."
+    )
