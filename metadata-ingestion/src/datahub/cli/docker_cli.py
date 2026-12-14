@@ -508,10 +508,12 @@ def _backup(backup_file: str) -> int:
 
 
 def _ensure_upgrade_image(upgrade_tag: str, pull_cmd: str) -> int:
-    """Pull the upgrade image, falling back to a local copy when the pull fails.
+    """Pull the upgrade image; for source-built sha-* tags, fall back to a local copy.
 
-    Images built from source (e.g. PR CI) carry tags that are never published, so the
-    pull fails even though the image is ready to run locally.
+    sha-* images are built from source (e.g. in PR CI) and never published, so their
+    pull always fails. Every other tag must pull: a local copy of a floating tag such as
+    `quickstart` may be stale and not match the running GMS, which can break
+    RestoreIndices.
     """
     logger.info("Pulling upgrade image: %s", pull_cmd)
     # Stream stdout/stderr so CI/local runs show pull + RestoreIndices progress
@@ -521,22 +523,24 @@ def _ensure_upgrade_image(upgrade_tag: str, pull_cmd: str) -> int:
         return 0
 
     image = f"acryldata/datahub-upgrade:{upgrade_tag}"
-    inspect_result = subprocess.run(
-        args=["docker", "image", "inspect", image],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if inspect_result.returncode == 0:
-        logger.warning(
-            "Failed to pull upgrade image %s (exit %s); using the local copy",
-            image,
-            pull_result.returncode,
+    if upgrade_tag.startswith("sha-"):
+        inspect_result = subprocess.run(
+            args=["docker", "image", "inspect", image],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-        return 0
+        if inspect_result.returncode == 0:
+            logger.warning(
+                "Failed to pull upgrade image %s (exit %s); using the local copy "
+                "built from source",
+                image,
+                pull_result.returncode,
+            )
+            return 0
 
     logger.error(
         "Failed to pull upgrade image %s (exit %s)",
-        upgrade_tag,
+        image,
         pull_result.returncode,
     )
     return pull_result.returncode

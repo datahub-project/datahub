@@ -215,4 +215,42 @@ public class UpgradeCliApplicationTest extends AbstractTestNGSpringContextTests 
         com.linkedin.datahub.upgrade.conditions.SqlSetupCondition.SQL_SETUP_ENABLED_ENV,
         "DATAHUB_SQL_SETUP_ENABLED");
   }
+
+  @Test
+  public void testRunUpgradeApplicationExitsOnStartupException() {
+    java.util.concurrent.atomic.AtomicInteger exitCode =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+
+    UpgradeCliApplication.runUpgradeApplication(
+        () -> {
+          throw new RuntimeException("Simulated Spring startup failure");
+        },
+        exitCode::set);
+
+    assertEquals(exitCode.get(), 1);
+  }
+
+  @Test
+  public void testRunUpgradeApplicationExitsOnStartupError() {
+    java.util.concurrent.atomic.AtomicInteger exitCode =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+
+    UpgradeCliApplication.runUpgradeApplication(
+        () -> {
+          throw new ExceptionInInitializerError("Simulated startup error");
+        },
+        exitCode::set);
+
+    assertEquals(exitCode.get(), 1);
+  }
+
+  @Test
+  public void testRunUpgradeApplicationDoesNotExitOnNormalReturn() {
+    java.util.concurrent.atomic.AtomicInteger exitCode =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+
+    UpgradeCliApplication.runUpgradeApplication(() -> {}, exitCode::set);
+
+    assertEquals(exitCode.get(), -1);
+  }
 }

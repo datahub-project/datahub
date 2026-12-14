@@ -34,7 +34,7 @@ if [[ $# -lt 1 ]]; then
 fi
 
 MODE="$1"
-BASE_BRANCH="${2:-main}"
+BASE_BRANCH="${2:-master}"
 
 # Get list of changed files
 if [[ "$MODE" == "local" ]]; then

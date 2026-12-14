@@ -69,6 +69,14 @@ export class BaseSettingsPage extends BasePage {
     });
   }
 
+  /** Like skipOnboarding, but for every page load from here on, so it also works before the first navigation. */
+  async skipOnboardingOnLoad(): Promise<void> {
+    await this.page.addInitScript(() => {
+      localStorage.setItem('skipOnboardingTour', 'true');
+      localStorage.setItem('skipWelcomeModal', 'true');
+    });
+  }
+
   async registerViaInviteLink(inviteLink: string, email: string, name: string, password: string): Promise<void> {
     await this.page.goto(inviteLink);
     await this.skipIntroducePage();

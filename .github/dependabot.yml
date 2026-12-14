@@ -11,3 +11,11 @@ updates:
       - "/.github/actions/*"
     schedule:
       interval: "weekly"
+    # Wait 7 days after a release before proposing it (supply-chain mitigation).
+    cooldown:
+      default-days: 7
+    # Custom labels replace Dependabot's defaults, so keep those and add gha-upgrade.
+    labels:
+      - "dependencies"
+      - "github_actions"
+      - "gha-upgrade"
