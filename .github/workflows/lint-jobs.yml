@@ -44,7 +44,7 @@ jobs:
       default-gh-runner: ${{ steps.runners.outputs.default-gh-runner }}
     steps:
       - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
-      - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: .github/path-filters/lint-jobs-filters.yml
@@ -478,13 +478,13 @@ jobs:
       # GITHUB_TOKEN is read-only. always() so it still runs when the check fails (fail mode).
       - name: Comment i18n parity summary on PR
         if: always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('i18n-parity-summary.md') != ''
-        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3.0.2
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           header: i18n-parity
           path: i18n-parity-summary.md
       - name: Clear i18n parity comment when in sync
         if: always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('i18n-parity-summary.md') == ''
-        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3.0.2
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           header: i18n-parity
           delete: true

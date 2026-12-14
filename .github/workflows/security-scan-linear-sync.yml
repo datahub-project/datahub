@@ -478,7 +478,7 @@ jobs:
       - *ecr_login
 
       - name: Install Trivy
-        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: ${{ vars.TRIVY_CLI_VERSION || 'v0.70.0' }}
           cache: true
@@ -659,7 +659,7 @@ jobs:
 
       - name: Upload Trivy SARIF to GitHub Security tab
         if: success() && env.RESOLVED_UPLOAD_TRIVY_TO_GITHUB == 'true'
-        uses: github/codeql-action/upload-sarif@0e9f55954318745b37b7933c693bc093f7336125 # v4.35.1
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: scan-reports/trivy-merged.sarif
           category: trivy-${{ matrix.label }}
@@ -684,7 +684,7 @@ jobs:
 
       - name: Install Grype
         id: grype-install
-        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           grype-version: ${{ vars.GRYPE_CLI_VERSION || 'v0.111.1' }}
 
