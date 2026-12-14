@@ -353,9 +353,13 @@ whether or not a physical table resolves.
 - No threshold (the v3.0 `validValues` form) and `mustBe: 0` both mean no failing rows.
 - An integral `mustBeLessOrEqualTo` becomes a fail threshold in rows (`unit: rows`) or percent
   (`unit: percent`).
+- A rule may combine thresholds, and all must hold. `mustBeGreaterOrEqualTo` with
+  `mustBeLessOrEqualTo` becomes `BETWEEN`, which includes both ends. A rule is never reduced to
+  one of its thresholds.
 - Everything else becomes a `CustomAssertionInfo` carrying the metric, arguments, thresholds
   and unit, listed in `report.rules_routed_to_custom`: strict less-than tolerances,
-  non-integral percents, `mustNotBeBetween`, duplicate-count tolerances, percent row counts,
+  non-integral percents, `mustNotBeBetween`, other combinations of thresholds (such as
+  `mustBeGreaterThan` with `mustBeLessThan`), duplicate-count tolerances, percent row counts,
   multi-column `duplicateValues` (`arguments.properties`) and `missingValues`.
 
 :::
