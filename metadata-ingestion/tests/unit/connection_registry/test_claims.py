@@ -14,6 +14,7 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaimReport,
     _is_authorization_error,
     claim_connections,
+    is_conflicted,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.graph.client import (
@@ -60,7 +61,10 @@ class _FakeGraph:
         urns = [
             urn
             for urn, (aspect, _) in self.store.items()
-            if pipeline_name in aspect.claimedBy
+            if (
+                pipeline_name in aspect.claimedBy
+                or any(c.pipeline == pipeline_name for c in aspect.conflicts)
+            )
             and (
                 platforms is None
                 or aspect.platform.removeprefix("urn:li:dataPlatform:") in platforms
@@ -216,16 +220,34 @@ def test_recipe_that_drops_its_instance_withdraws_its_claim() -> None:
     )
 
 
-def test_recipe_without_an_instance_leaves_a_shared_claim() -> None:
+def test_recipe_without_an_instance_conflicts_with_a_shared_claim() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"), pipeline="sf-prod")
     _run(graph, _claim("prod_a"), pipeline="sf-prod-usage")
 
-    _run(graph, _claim(None), pipeline="sf-prod")
+    report = _run(graph, _claim(None), pipeline="sf-prod")
 
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_a)")
     assert stored.claimedBy == ["sf-prod-usage"]
+    assert [(c.pipeline, c.instance) for c in stored.conflicts] == [("sf-prod", None)]
+    assert is_conflicted(stored)
+    assert len(report.claims_conflicted) == 1
+
+
+def test_recipe_without_an_instance_conflicts_with_a_claim_it_never_held() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+
+    report = _run(graph, _claim(None), pipeline="sf-adhoc")
+    again = _run(graph, _claim(None), pipeline="sf-adhoc")
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.claimedBy == ["sf-prod"]
+    assert is_conflicted(stored)
+    assert len(report.claims_conflicted) == 1
+    assert len(again.claims_conflicted) == 1
+    assert len(graph.writes) == 2
 
 
 def test_only_claimant_can_change_the_env() -> None:
@@ -238,14 +260,24 @@ def test_only_claimant_can_change_the_env() -> None:
     assert list(report.claims_env_conflicts) == []
 
 
-def test_conflicting_claim_of_equal_precedence_is_rejected() -> None:
+def test_recipes_with_different_instances_conflict_and_neither_wins() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"))
 
     report = _run(graph, _claim("prod_b"), pipeline="other")
+    first = _run(graph, _claim("prod_a"))
 
-    assert len(report.claims_rejected) == 1
-    assert len(graph.writes) == 1
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_a)")
+    assert stored.claimedBy == ["sf-prod"]
+    assert [c.pipeline for c in stored.conflicts] == ["other"]
+    assert is_conflicted(stored)
+    assert list(report.claims_rejected) == []
+    assert list(report.claims_written) == []
+    # Both recipes are told, not only the one that ran second.
+    assert len(report.claims_conflicted) == 1
+    assert len(first.claims_conflicted) == 1
+    assert first.claims_unchanged == 1
 
 
 def test_recipe_can_move_its_own_claim_to_another_instance() -> None:
@@ -293,12 +325,12 @@ def test_claim_shared_with_another_pipeline_cannot_be_moved() -> None:
 
     report = _run(graph, _claim("prod_b"), pipeline="sf-prod")
 
-    assert len(report.claims_rejected) == 1
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_a)")
     # It no longer presents prod_a, so it stops holding the claim there.
     assert stored.claimedBy == ["sf-prod-usage"]
-    assert list(report.claims_released) == ["snowflake://acme-prod"]
+    assert [c.pipeline for c in stored.conflicts] == ["sf-prod"]
+    assert len(report.claims_conflicted) == 1
 
 
 def test_recipes_sharing_a_claim_can_move_it_together() -> None:
@@ -317,16 +349,102 @@ def test_recipes_sharing_a_claim_can_move_it_together() -> None:
     assert stored.claimedBy == ["sf-prod", "sf-prod-usage"]
 
 
-def test_recipe_that_disagrees_with_a_claim_it_never_held_changes_nothing() -> None:
+def test_a_conflict_is_recorded_once() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"), pipeline="sf-prod")
 
     _run(graph, _claim("prod_b"), pipeline="other")
     report = _run(graph, _claim("prod_b"), pipeline="other")
 
-    assert len(report.claims_rejected) == 1
-    assert list(report.claims_released) == []
+    assert report.claims_unchanged == 1
+    assert len(graph.writes) == 2
     assert graph.store[_claim("prod_a").key.urn][0].claimedBy == ["sf-prod"]
+
+
+def test_conflict_heals_when_the_other_recipe_agrees() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b"), pipeline="other")
+
+    report = _run(graph, _claim("prod_a"), pipeline="other")
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.claimedBy == ["other", "sf-prod"]
+    assert stored.conflicts == []
+    assert list(report.claims_conflicted) == []
+
+
+def test_conflict_heals_when_the_claimant_moves_to_the_other_instance() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b"), pipeline="other")
+
+    _run(graph, _claim("prod_b"), pipeline="sf-prod")
+
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_b)")
+    assert stored.claimedBy == ["other", "sf-prod"]
+    assert stored.conflicts == []
+
+
+def test_conflict_heals_when_the_other_recipe_stops_ingesting_the_server() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b"), pipeline="other")
+
+    report = ConnectionClaimReport()
+    claim_connections(graph, [], report, pipeline_name="other")
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.conflicts == []
+    assert stored.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    assert not is_conflicted(stored)
+    assert list(report.claims_released) == ["snowflake://acme-prod"]
+
+
+def test_conflict_stays_when_the_claimant_stops_until_the_other_takes_over() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b"), pipeline="other")
+
+    claim_connections(graph, [], ConnectionClaimReport(), pipeline_name="sf-prod")
+    retired = graph.store[_claim("prod_a").key.urn][0]
+    taken = _run(graph, _claim("prod_b"), pipeline="other")
+
+    # Retired, but other still disagrees: it must not resolve to prod_a meanwhile.
+    assert retired.state == DataPlatformConnectionClaimStateClass.RETIRED
+    assert is_conflicted(retired)
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_b)")
+    assert (stored.claimedBy, stored.conflicts) == (["other"], [])
+    assert len(taken.claims_written) == 1
+
+
+def test_recipe_that_drops_its_instance_on_a_claim_it_conflicts_with_agrees() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b"), pipeline="other")
+    _run(graph, _claim(None), pipeline="sf-prod")
+
+    report = _run(graph, _claim(None), pipeline="other")
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.instance is None
+    assert stored.conflicts == []
+    assert list(report.claims_retired) == []
+    assert list(report.claims_conflicted) == []
+
+
+def test_a_manual_claim_resolves_despite_disagreeing_recipes() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b"), pipeline="other")
+
+    _manual_claim(graph, _claim("prod_a"))
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
+    assert not is_conflicted(stored)
 
 
 def test_version_conflict_is_retried() -> None:

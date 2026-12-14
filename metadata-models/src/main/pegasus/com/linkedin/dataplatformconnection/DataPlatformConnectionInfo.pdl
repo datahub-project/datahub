@@ -46,6 +46,15 @@ record DataPlatformConnectionInfo {
   claimedBy: array[string] = []
 
   /**
+   * Pipelines that reach this connection with a different platform instance, or with none. One
+   * server should have one platform instance (see the platform instances guide), so while any
+   * pipeline is listed here a connector claim does not resolve: consumers build URNs exactly as
+   * they would without a claim. A manual claim still resolves. A pipeline leaves this list when it
+   * agrees with the claim again or stops presenting the connection.
+   */
+  conflicts: array[DataPlatformConnectionConflict] = []
+
+  /**
    * Who made the claim. Decides which claim wins when two disagree.
    */
   origin: DataPlatformConnectionClaimOrigin

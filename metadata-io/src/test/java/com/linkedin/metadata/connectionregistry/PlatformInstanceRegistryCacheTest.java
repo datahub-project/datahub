@@ -11,8 +11,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
@@ -23,6 +25,8 @@ import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionConflict;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionConflictArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
@@ -126,6 +130,47 @@ public class PlatformInstanceRegistryCacheTest {
     assertEquals(claim.getEnv(), "PROD");
     assertEquals(claim.getClaimedBy(), List.of("snowflake-prod"));
     assertEquals(claim.getNormalizerVersion(), Integer.valueOf(1));
+  }
+
+  @Test
+  public void testClaimThatPipelinesDisagreeOnIsConflicted() {
+    Urn prodA =
+        UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)");
+    Urn prodB =
+        UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_b)");
+    DataPlatformConnectionConflictArray disagreeing =
+        new DataPlatformConnectionConflictArray(
+            new DataPlatformConnectionConflict().setPipeline("other").setInstance(prodB));
+    DataPlatformConnectionInfo otherInstance =
+        info()
+            .setInstance(prodA)
+            .setClaimedBy(new StringArray(List.of("sf-prod")))
+            .setConflicts(disagreeing);
+    DataPlatformConnectionInfo noInstance =
+        info()
+            .setInstance(prodA)
+            .setConflicts(
+                new DataPlatformConnectionConflictArray(
+                    new DataPlatformConnectionConflict().setPipeline("adhoc")));
+
+    Claim claim = PlatformInstanceRegistryCache.toClaim(LIVE, otherInstance);
+
+    assertTrue(claim.isConflicted());
+    assertEquals(claim.getConflictingPipelines(), List.of("other"));
+    assertTrue(claim.isListing("other"));
+    assertTrue(claim.isListing("sf-prod"));
+    assertTrue(PlatformInstanceRegistryCache.toClaim(LIVE, noInstance).isConflicted());
+    // A manual claim pins the server whatever the recipes say.
+    assertFalse(
+        PlatformInstanceRegistryCache.toClaim(
+                LIVE,
+                info()
+                    .setInstance(prodA)
+                    .setConflicts(disagreeing)
+                    .setOrigin(DataPlatformConnectionClaimOrigin.MANUAL))
+            .isConflicted());
+    assertFalse(
+        PlatformInstanceRegistryCache.toClaim(LIVE, info().setInstance(prodA)).isConflicted());
   }
 
   @Test

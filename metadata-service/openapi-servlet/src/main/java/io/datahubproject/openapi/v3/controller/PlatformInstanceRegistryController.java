@@ -133,7 +133,7 @@ public class PlatformInstanceRegistryController {
       return claims;
     }
     return claims.stream()
-        .filter(c -> pipeline == null || c.getClaimedBy().contains(pipeline))
+        .filter(c -> pipeline == null || c.isListing(pipeline))
         .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
         .toList();
   }
@@ -286,6 +286,8 @@ public class PlatformInstanceRegistryController {
   static List<Entry> toEntries(@Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
     return claims.stream()
         .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
+        // Pipelines disagree on its instance: a consumer must build URNs as with no claim.
+        .filter(c -> !c.isConflicted())
         .map(
             c ->
                 Entry.builder()
@@ -307,7 +309,7 @@ public class PlatformInstanceRegistryController {
       boolean complete) {
     return new ClaimedConnections(
         claims.stream()
-            .filter(c -> c.getClaimedBy().contains(pipeline))
+            .filter(c -> c.isListing(pipeline))
             .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
             .map(c -> new ClaimedConnection(c.getUrn().toString(), c.getPlatform(), c.getState()))
             .sorted(Comparator.comparing(ClaimedConnection::getUrn))

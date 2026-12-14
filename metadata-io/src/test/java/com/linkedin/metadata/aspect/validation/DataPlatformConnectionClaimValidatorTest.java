@@ -17,6 +17,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionConflict;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionConflictArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
@@ -156,6 +158,37 @@ public class DataPlatformConnectionClaimValidatorTest {
                 claim(null, DataPlatformConnectionClaimOrigin.CONNECTOR))
             .size(),
         1);
+  }
+
+  @Test
+  public void testListingAConflictKeepsTheInstanceAndIsAllowed() {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod", "other"));
+    DataPlatformConnectionInfo proposed =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"))
+            .setConflicts(
+                new DataPlatformConnectionConflictArray(
+                    new DataPlatformConnectionConflict().setPipeline("other").setInstance(PROD_B),
+                    new DataPlatformConnectionConflict().setPipeline("no-instance")));
+
+    assertTrue(validate(proposed, previous).isEmpty());
+  }
+
+  @Test
+  public void testConflictInstanceOnAnotherPlatformRejected() {
+    DataPlatformConnectionInfo proposed =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setConflicts(
+                new DataPlatformConnectionConflictArray(
+                    new DataPlatformConnectionConflict()
+                        .setPipeline("other")
+                        .setInstance(
+                            UrnUtils.getUrn(
+                                "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,pg)"))));
+
+    assertEquals(validate(proposed, null).size(), 1);
   }
 
   @Test

@@ -440,6 +440,27 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testConflictedClaimIsLeftOutOfTheSnapshotButListedForItsPipelines() {
+    Claim conflicted =
+        claim("postgres", 'c', List.of("pg-core")).toBuilder()
+            .conflictingPipelines(List.of("pg-adhoc"))
+            .conflicted(true)
+            .build();
+    List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), conflicted);
+
+    List<Entry> entries = PlatformInstanceRegistryController.toEntries(claims, null);
+    List<ClaimedConnection> adhoc =
+        PlatformInstanceRegistryController.claimedBy(claims, "pg-adhoc", null, true)
+            .getConnections();
+
+    assertEquals(entries.stream().map(Entry::getKey).toList(), List.of("b".repeat(64)));
+    // The disagreeing pipeline still finds it, so it can leave the conflict when it stops.
+    assertEquals(
+        adhoc.stream().map(ClaimedConnection::getUrn).toList(),
+        List.of("urn:li:dataPlatformConnection:" + "c".repeat(64)));
+  }
+
+  @Test
   public void testClaimedByListsOnlyThatPipelinesConnections() {
     List<Claim> claims =
         List.of(
