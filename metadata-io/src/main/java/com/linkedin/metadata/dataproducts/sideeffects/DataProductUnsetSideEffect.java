@@ -229,7 +229,9 @@ public class DataProductUnsetSideEffect extends MCPSideEffect {
         if (!currentDataProductUrn.equals(UrnUtils.getUrn(entity.getSourceUrn()))) {
           GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
           patchOp.setOp(PatchOperationType.REMOVE.getValue());
-          patchOp.setPath(String.format("/assets/%s", entity.getDestinationUrn()));
+          patchOp.setPath(
+              String.format(
+                  "/assets/%s", GenericJsonPatch.escapePointerSegment(entity.getDestinationUrn())));
           patchOpMap.computeIfAbsent(entity.getSourceUrn(), urn -> new ArrayList<>()).add(patchOp);
         }
       }
