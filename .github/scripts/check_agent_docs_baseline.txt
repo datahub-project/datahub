@@ -13,4 +13,4 @@ datahub-web-react/AGENTS.md	ref	parent/NewComponent/NewComponent.tsx
 datahub-web-react/AGENTS.md	ref	parent/SourceFile.components.tsx
 docs-website/AGENTS.md	ref	img/datahub-logo-color-mark.svg
 metadata-integration/java/acryl-spark-lineage/AGENTS.md	ref	yyyy/MM/dd
-metadata-integration/java/acryl-spark-lineage/AGENTS.md	stack	36599
+metadata-integration/java/acryl-spark-lineage/AGENTS.md	stack	36476
