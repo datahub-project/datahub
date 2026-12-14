@@ -1,0 +1,172 @@
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Callable, Dict, Iterator, List, Optional, Set
+from unittest.mock import MagicMock, patch
+
+import pytest
+from azure.core.exceptions import (
+    AzureError,
+    ClientAuthenticationError,
+    HttpResponseError,
+    ResourceNotFoundError,
+    ServiceResponseError,
+)
+
+from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.abs.source import ABSSource
+
+_TREE: Dict[str, List[str]] = {
+    "data/": ["data/a", "data/b"],
+    "data/a/": ["data/a/t1", "data/a/t2"],
+    "data/b/": ["data/b/t3"],
+}
+
+
+def _source(include: str, emit_folders_only: bool = False) -> ABSSource:
+    return ABSSource.create(
+        {
+            "path_specs": [
+                {"include": include, "emit_folders_only": emit_folders_only}
+            ],
+            "azure_config": {
+                "account_name": "acct",
+                "container_name": "media",
+                "sas_token": "dummy",
+            },
+        },
+        PipelineContext(run_id="abs-listing-errors-test"),
+    )
+
+
+def _list_folders(
+    failing: Dict[str, Exception],
+) -> Callable[[str, str, object], Iterator[str]]:
+    def fake(
+        container_name: str, prefix: str, azure_config: object = None
+    ) -> Iterator[str]:
+        if prefix in failing:
+            raise failing[prefix]
+        return iter(_TREE.get(prefix, []))
+
+    return fake
+
+
+def _blob_client(failing_prefixes: Optional[Dict[str, Exception]] = None) -> MagicMock:
+    failing = failing_prefixes or {}
+
+    def list_blobs(name_starts_with: str, results_per_page: int) -> Iterator:
+        for part in range(2):
+            # A failing listing returns its first page before it fails.
+            if part == 1 and name_starts_with in failing:
+                raise failing[name_starts_with]
+            yield SimpleNamespace(
+                name=f"{name_starts_with}part-{part}.csv",
+                last_modified=datetime(2026, 1, 1),
+                size=10,
+            )
+
+    service = MagicMock()
+    service.get_container_client.return_value.list_blobs.side_effect = list_blobs
+    return service
+
+
+def _listed_tables(
+    source: ABSSource,
+    folder_failures: Dict[str, Exception],
+    blob_failures: Optional[Dict[str, Exception]] = None,
+) -> Set[str]:
+    with (
+        patch(
+            "datahub.ingestion.source.abs.source.list_folders",
+            side_effect=_list_folders(folder_failures),
+        ),
+        patch(
+            "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
+            return_value=_blob_client(blob_failures),
+        ),
+    ):
+        path_spec = source.source_config.path_specs[0]
+        return {
+            name.split("/")[2] for _, name, _, _ in source.abs_browser(path_spec, 100)
+        }
+
+
+_TEMPLATED = "https://acct.blob.core.windows.net/media/data/*/{table}/*.csv"
+
+
+def test_listing_error_in_one_folder_skips_only_that_folder() -> None:
+    source = _source(_TEMPLATED)
+
+    tables = _listed_tables(
+        source, {"data/a/": ServiceResponseError("Connection closed")}
+    )
+
+    assert tables == {"t3"}
+    assert source.report.listings_skipped_on_error == 1
+    failure = next(iter(source.report.failures))
+    assert failure.context[0].startswith(
+        "https://acct.blob.core.windows.net/media/data/a/ "
+    )
+
+
+def test_listing_error_in_one_table_skips_only_that_table() -> None:
+    source = _source(_TEMPLATED)
+
+    tables = _listed_tables(
+        source,
+        {},
+        blob_failures={"data/a/t1/": ServiceResponseError("Connection closed")},
+    )
+
+    assert tables == {"t2", "t3"}
+    assert source.report.listings_skipped_on_error == 1
+
+
+def test_listing_error_while_resolving_wildcards_skips_only_that_branch() -> None:
+    source = _source(
+        "https://acct.blob.core.windows.net/media/data/*/*/", emit_folders_only=True
+    )
+    with patch(
+        "datahub.ingestion.source.abs.source.list_folders",
+        side_effect=_list_folders({"data/a/": ServiceResponseError("reset")}),
+    ):
+        folders = list(source.resolve_templated_folders("media", "data/*/*/"))
+
+    assert folders == ["data/b/t3/"]
+    assert len(source.report.failures) == 1
+
+
+def _http_error(status: int, error_code: str) -> HttpResponseError:
+    error = HttpResponseError(message=error_code)
+    error.status_code = status
+    error.error_code = error_code  # type: ignore[attr-defined]
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ClientAuthenticationError("Server failed to authenticate the request."),
+        _http_error(401, "InvalidAuthenticationInfo"),
+        _http_error(403, "AuthorizationFailure"),
+    ],
+    ids=["client_authentication", "http_401", "firewall_or_sas"],
+)
+def test_account_wide_error_still_ends_the_run(error: AzureError) -> None:
+    source = _source(_TEMPLATED)
+
+    with pytest.raises(type(error)):
+        _listed_tables(source, {"data/a/": error})
+
+
+def test_missing_container_is_a_failure() -> None:
+    # A failure keeps stale removal from soft-deleting a renamed or mistyped
+    # container's datasets.
+    source = _source(_TEMPLATED)
+    missing = ResourceNotFoundError("The specified container does not exist.")
+    missing.error_code = "ContainerNotFound"  # type: ignore[attr-defined]
+
+    tables = _listed_tables(source, {"data/": missing})
+
+    assert tables == set()
+    assert len(source.report.failures) == 1

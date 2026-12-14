@@ -240,3 +240,5 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 ### Troubleshooting
 
 If ingestion fails, validate credentials, permissions, connectivity, and scope filters first. Then review ingestion logs for source-specific errors and adjust configuration accordingly.
+
+When a path spec has a `{table}` placeholder and listing one folder fails, for example because the connection drops, only that folder (or table) is skipped. The run reports a failure, which also turns off stale-metadata removal for that run. A rejected credential, or a firewall or SAS token that blocks the account, still ends the run.

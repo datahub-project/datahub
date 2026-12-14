@@ -11,7 +11,12 @@ from pathlib import PurePath
 from typing import IO, Dict, Iterable, List, Optional, Tuple
 
 import smart_open.compression as so_compression
-from azure.storage.blob import BlobServiceClient
+from azure.core.exceptions import (
+    AzureError,
+    ClientAuthenticationError,
+    HttpResponseError,
+)
+from azure.storage.blob import BlobServiceClient, ContainerClient
 from more_itertools import peekable
 from smart_open import open as smart_open
 
@@ -77,6 +82,11 @@ logging.getLogger("py4j").setLevel(logging.ERROR)
 logger: logging.Logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 1000
+
+# 403 codes that Azure returns for the whole account, not for one folder.
+_ACCOUNT_WIDE_ERROR_CODES = frozenset(
+    {"AuthorizationFailure", "AuthenticationFailed", "InvalidAuthenticationInfo"}
+)
 
 # Hack to support the .gzip extension with smart_open.
 so_compression.register_compressor(".gzip", so_compression._COMPRESSOR_REGISTRY[".gz"])
@@ -481,9 +491,15 @@ class ABSSource(StatefulIngestionSourceBase):
             yield prefix
             return
 
-        folders: Iterable[str] = list_folders(
-            container_name, folder_split[0], self.source_config.azure_config
-        )
+        try:
+            folders = list(
+                list_folders(
+                    container_name, folder_split[0], self.source_config.azure_config
+                )
+            )
+        except AzureError as e:
+            self._report_listing_error(folder_split[0], e)
+            return
         for folder in folders:
             yield from self.resolve_templated_folders(
                 container_name, f"{folder}{folder_split[1]}"
@@ -577,59 +593,86 @@ class ABSSource(StatefulIngestionSourceBase):
                 get_container_relative_path(include[:table_index]),
             ):
                 try:
-                    for f in list_folders(
-                        container_name, f"{folder}", self.source_config.azure_config
-                    ):
-                        logger.info(f"Processing folder: {f}")
-                        protocol = ContainerWUCreator.get_protocol(path_spec.include)
-                        dir_to_process = self.get_dir_to_process(
-                            container_name=container_name,
-                            folder=f + "/",
-                            path_spec=path_spec,
-                            protocol=protocol,
+                    table_folders = list(
+                        list_folders(
+                            container_name, folder, self.source_config.azure_config
                         )
-                        logger.info(f"Getting files from folder: {dir_to_process}")
-                        dir_to_process = dir_to_process.rstrip("\\")
-                        for obj in container_client.list_blobs(
-                            name_starts_with=f"{dir_to_process}",
-                            results_per_page=PAGE_SIZE,
-                        ):
-                            abs_path = self.create_abs_path(obj.name)
-                            logger.debug(f"Sampling file: {abs_path}")
-                            yield (
-                                abs_path,
-                                obj.name,
-                                obj.last_modified,
-                                obj.size,
-                            )
-                except Exception as e:
-                    # This odd check if being done because boto does not have a proper exception to catch
-                    # The exception that appears in stacktrace cannot actually be caught without a lot more work
-                    # https://github.com/boto/boto3/issues/1195
-                    if "NoSuchBucket" in repr(e):
-                        logger.debug(
-                            f"Got NoSuchBucket exception for {container_name}", e
+                    )
+                except AzureError as e:
+                    self._report_listing_error(folder, e)
+                    continue
+                for f in table_folders:
+                    try:
+                        files = self._table_folder_files(
+                            container_client, container_name, f, path_spec
                         )
-                        self.get_report().warning(
-                            "Missing bucket",
-                            f"No bucket found {container_name}",
-                            log=False,
-                        )
-                    else:
-                        raise e
+                    except AzureError as e:
+                        self._report_listing_error(f, e)
+                        continue
+                    yield from files
         else:
             logger.debug(
                 "No template in the pathspec can't do sampling, fallbacking to do full scan"
             )
             path_spec.sample_files = False
+            # Not skipped on a listing error: blobs are yielded as they are listed,
+            # so a listing that failed part-way would ingest tables with only some
+            # of their files.
             for obj in container_client.list_blobs(
                 name_starts_with=f"{prefix}", results_per_page=PAGE_SIZE
             ):
                 abs_path = self.create_abs_path(obj.name)
                 logger.debug(f"Path: {abs_path}")
-                # the following line if using the file_system_client
-                # yield abs_path, obj.last_modified, obj.content_length,
                 yield abs_path, obj.name, obj.last_modified, obj.size
+
+    def _table_folder_files(
+        self,
+        container_client: ContainerClient,
+        container_name: str,
+        folder: str,
+        path_spec: PathSpec,
+    ) -> List[Tuple[str, str, datetime, int]]:
+        # Listed in full before returning, so a listing that fails part-way skips the
+        # table instead of ingesting it with only some of its files.
+        logger.info(f"Processing folder: {folder}")
+        dir_to_process = self.get_dir_to_process(
+            container_name=container_name,
+            folder=folder + "/",
+            path_spec=path_spec,
+            protocol=ContainerWUCreator.get_protocol(path_spec.include),
+        )
+        logger.info(f"Getting files from folder: {dir_to_process}")
+        dir_to_process = dir_to_process.rstrip("\\")
+        return [
+            (self.create_abs_path(obj.name), obj.name, obj.last_modified, obj.size)
+            for obj in container_client.list_blobs(
+                name_starts_with=f"{dir_to_process}",
+                results_per_page=PAGE_SIZE,
+            )
+        ]
+
+    def _report_listing_error(self, prefix: str, e: AzureError) -> None:
+        # A rejected credential, or a firewall or SAS that blocks the account, fails
+        # every folder the same way, so it ends the run instead of being reported
+        # once per folder.
+        if (
+            isinstance(e, ClientAuthenticationError)
+            or (isinstance(e, HttpResponseError) and e.status_code == 401)
+            or getattr(e, "error_code", None) in _ACCOUNT_WIDE_ERROR_CODES
+        ):
+            raise e
+        # A failure, not a warning: any reported failure keeps stale-entity removal
+        # from soft-deleting what this skipped folder would have produced. That
+        # includes a missing container, which is more often a renamed container or
+        # a typo than one deleted on purpose.
+        self.report.listings_skipped_on_error += 1
+        self.report.failure(
+            title="Failed to list Azure Blob Storage folder",
+            message="Listing this folder failed, so it was skipped and ingestion "
+            "continued with the next one.",
+            context=self.create_abs_path(prefix) or prefix,
+            exc=e,
+        )
 
     def create_abs_path(self, key: str) -> str:
         if self.source_config.azure_config:
