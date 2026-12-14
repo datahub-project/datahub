@@ -51,7 +51,9 @@ fi
 # JVM-wide Java deserialization filter (JEP 290). Every ObjectInputStream that has no filter of its own
 # checks it, so it adds a baseline to the per-library filters (Hazelcast, pac4j) for any other path.
 # Stage 1: size limits plus a blocklist of shaded Guava copies and known gadget-chain packages; classes
-# that match no pattern stay allowed. A -Djdk.serialFilter=... system property overrides this value.
+# that match no pattern stay allowed. To override at run time, set JDK_JAVA_OPTIONS=-Djdk.serialFilter=<value>
+# (an empty value clears the filter); the java launcher reads it in every image. JAVA_OPTS does not work for
+# this: datahub-frontend's start.sh replaces it.
 JAVA_SERIAL_FILTER='maxdepth=100;maxrefs=1000000;maxarray=67108864'
 JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!com.google.common.**;!graphql.com.google.common.**"
 JAVA_SERIAL_FILTER="${JAVA_SERIAL_FILTER};!org.apache.iceberg.relocated.com.google.common.**"
