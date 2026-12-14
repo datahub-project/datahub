@@ -2053,7 +2053,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             self._customsql_passthrough_mappings[chart_urn] = passthrough
 
     def _parse_customsql_upstream_dataset_urns(
-        self, customsql_entry: CustomSqlEntry
+        self, customsql_entry: CustomSqlEntry, target: _CustomSqlTarget
     ) -> List[str]:
         """Synchronously parse customSQL definition to extract upstream dataset URNs.
 
@@ -2069,30 +2069,14 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         in the UI immediately.  In practice both parses use identical inputs and
         produce identical URN lists.
         """
-        definition = (customsql_entry.definition or "").strip()
-        connection_id = customsql_entry.connectionId
-        if not definition or not connection_id:
-            return []
-        record = self.connection_registry.get(connection_id)
-        if record is None or not record.is_mappable:
-            return []
-        override = self.config.connection_to_platform_map.get(connection_id)
-        default_db = (
-            override.default_database if override else None
-        ) or record.default_database
-        default_schema = (
-            override.default_schema if override else None
-        ) or record.default_schema
-        target_env = override.env if override else self.config.env
-        target_platform_instance = override.platform_instance if override else None
         try:
             result = create_lineage_sql_parsed_result(
-                query=definition,
-                default_db=default_db,
-                default_schema=default_schema,
-                platform=record.datahub_platform,
-                env=target_env,
-                platform_instance=target_platform_instance,
+                query=target.definition,
+                default_db=target.default_db,
+                default_schema=target.default_schema,
+                platform=target.platform,
+                env=target.env,
+                platform_instance=target.platform_instance,
                 generate_column_lineage=False,
             )
             return result.in_tables or []
@@ -2157,8 +2141,8 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         self,
         chart_urn: str,
         customsql_entry: CustomSqlEntry,
-    ) -> None:
-        """Register one workbook customSQL chart with the per-platform aggregator."""
+    ) -> Optional[_CustomSqlTarget]:
+        """Register one workbook customSQL chart with the per-platform aggregator; returns its target."""
         if chart_urn in self._workbook_customsql_registered_urns:
             self.reporter.workbook_customsql_skipped += 1
             self.reporter.warning(
@@ -2166,7 +2150,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 message="Only the first customSQL source is used for warehouse lineage; subsequent sources are skipped.",
                 context=f"urn={chart_urn!r}, customsql_name={customsql_entry.name!r}",
             )
-            return
+            return None
         target = self._resolve_customsql_target(
             customsql_entry,
             urn=chart_urn,
@@ -2174,7 +2158,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             counter_prefix="workbook_customsql",
         )
         if target is None:
-            return
+            return None
         aggregator = self._get_sql_aggregator(
             platform=target.platform,
             env=target.env,
@@ -2197,11 +2181,17 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 context=f"urn={chart_urn!r}, customsql_name={customsql_entry.name!r}, connection_id={customsql_entry.connectionId!r}, platform={target.platform}",
                 exc=e,
             )
+        return target
 
     def _get_customsql_schema_resolver(
         self, target: _CustomSqlTarget
     ) -> SchemaResolver:
         key = (target.platform, target.env, target.platform_instance)
+        if self.ctx.graph is None and not self._customsql_schema_resolvers:
+            self.reporter.warning(
+                title="Sigma DM customSQL column lineage needs a DataHub connection",
+                message="No DataHub graph is available (no datahub_api in the recipe and no datahub-rest sink), so warehouse table schemas cannot be looked up. Column lineage of multi-table or SELECT * custom SQL elements will be missing.",
+            )
         if key not in self._customsql_schema_resolvers:
             self._customsql_schema_resolvers[key] = SchemaResolver(
                 platform=target.platform,
@@ -2326,8 +2316,12 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         elif unknown_sources:
             missing_reason = (
                 f"its source columns cannot be determined while the columns of "
-                f"{unknown_sources} are unknown; the table schemas were not found in "
-                f"DataHub or the lookup failed"
+                f"{unknown_sources} are unknown; "
+                + (
+                    "no DataHub connection is available to look up table schemas"
+                    if self.ctx.graph is None
+                    else "the table schemas were not found in DataHub or the lookup failed"
+                )
             )
         else:
             missing_reason = "the SQL has no output column of that name"
@@ -6163,12 +6157,16 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 element = element_by_id.get(element_id)
                 if element is not None:
                     self._build_workbook_customsql_col_mapping(element, chart_urn)
-                self._process_workbook_customsql_element(chart_urn, customsql_entry)
+                target = self._process_workbook_customsql_element(
+                    chart_urn, customsql_entry
+                )
+                if target is None:
+                    continue
                 # The upstream_urns here come from a synchronous pre-drain parse;
                 # the aggregator produces the same list at drain time from the same SQL.
                 # See _parse_customsql_upstream_dataset_urns for details.
                 upstream_urns = self._parse_customsql_upstream_dataset_urns(
-                    customsql_entry
+                    customsql_entry, target
                 )
                 if upstream_urns:
                     customsql_extra_inputs[element_id] = upstream_urns

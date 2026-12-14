@@ -414,10 +414,17 @@ def test_without_upstream_schemas_select_star_emits_table_lineage_and_reports_co
     assert not lineage.fineGrainedLineages
     assert source.reporter.dm_customsql_column_lineage_emitted == 0
     assert source.reporter.dm_customsql_columns_unresolved == 2
-    assert any(
-        "Sigma custom SQL column lineage" in (w.title or "")
-        for w in source.reporter.warnings
+    titles = [w.title for w in source.reporter.warnings]
+    assert (
+        titles.count("Sigma DM customSQL column lineage needs a DataHub connection")
+        == 1
     )
+    unresolved = next(
+        w
+        for w in source.reporter.warnings
+        if w.title == "Sigma custom SQL column lineage not emitted"
+    )
+    assert any("no DataHub connection" in c for c in unresolved.context)
 
 
 def test_custom_sql_refs_are_not_resolved_against_a_sibling_element_of_that_name() -> (

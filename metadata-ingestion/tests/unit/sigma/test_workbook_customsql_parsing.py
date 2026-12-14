@@ -390,6 +390,26 @@ class TestProcessWorkbookCustomsqlElement:
         assert source.reporter.workbook_customsql_aggregator_invocations == 1
         assert source.reporter.workbook_customsql_skipped == 1
 
+    def test_chart_inputs_come_from_the_same_customsql_source_as_its_lineage(
+        self,
+    ) -> None:
+        source = _make_source()
+        entries = {
+            name: _entry(
+                name=name,
+                connectionId=_SNOWFLAKE_CONN.connection_id,
+                definition=f"SELECT ORDER_ID FROM TEST_DB.TEST_SCHEMA.{table}",
+            )
+            for name, table in (("q1", "ORDERS"), ("q2", "OTHER"))
+        }
+        with patch.object(
+            source,
+            "_build_workbook_customsql_registry",
+            return_value=(entries, {"q1": ["el-1"], "q2": ["el-1"]}),
+        ):
+            inputs = source._process_workbook_customsql_lineage(MagicMock(pages=[]))
+        assert inputs == {"el-1": [_SNOWFLAKE_TABLE]}
+
     def test_drain_survives_gen_metadata_failure_and_closes_aggregator(self) -> None:
         source = _make_source()
         source._process_workbook_customsql_element(
@@ -417,14 +437,16 @@ class TestProcessWorkbookCustomsqlElement:
 
     def test_chart_inputs_do_not_take_the_sigma_platform_instance(self) -> None:
         source = _make_source(platform_instance="sigma_prod")
-        urns = source._parse_customsql_upstream_dataset_urns(
-            _entry(
-                name="q1",
-                connectionId=_SNOWFLAKE_CONN.connection_id,
-                definition="SELECT ORDER_ID FROM TEST_DB.TEST_SCHEMA.ORDERS",
-            )
+        entry = _entry(
+            name="q1",
+            connectionId=_SNOWFLAKE_CONN.connection_id,
+            definition="SELECT ORDER_ID FROM TEST_DB.TEST_SCHEMA.ORDERS",
         )
-        assert urns == [_SNOWFLAKE_TABLE]
+        target = source._process_workbook_customsql_element(_CHART_URN, entry)
+        assert target is not None
+        assert source._parse_customsql_upstream_dataset_urns(entry, target) == [
+            _SNOWFLAKE_TABLE
+        ]
 
 
 # ---------------------------------------------------------------------------
