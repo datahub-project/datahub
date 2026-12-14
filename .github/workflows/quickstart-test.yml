@@ -44,8 +44,6 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          # buildImagesquickstartCLI includes the frontend image (:datahub-web-react:yarnBuild).
-          # Install Node explicitly instead of relying on the version the runner image ships.
           node: true
 
       - name: Compute image tag

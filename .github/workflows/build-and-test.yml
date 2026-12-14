@@ -718,9 +718,6 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          # No node: true. Only jacocoMergedReport runs here, and it never reaches
-          # :datahub-web-react. If a change pulls Node in again, verifySystemNode fails the merge
-          # step; that step is continue-on-error, so the sign is a missing backend Codecov upload.
           # Shards read the seed's cache; only the seed writes. Avoids matrix write races.
           gradle-cache-read-only: true
       - name: Configure fast APT mirror
