@@ -1007,7 +1007,10 @@ def _column_ref(entity: str, prop: str) -> Dict[str, Any]:
     }
 
 
-def test_report_and_page_filters_are_applied_and_bad_filters_only_warn() -> None:
+@pytest.mark.parametrize("extract_report_filters", [True, False])
+def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
+    extract_report_filters: bool,
+) -> None:
     report_part = json.dumps(
         {
             "filterConfig": {
@@ -1081,7 +1084,10 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn() -> None
     )
     api = _api(
         definitions={"r1": definition},
-        config=_config(extract_report_field_usage=True),
+        config=_config(
+            extract_report_field_usage=True,
+            extract_report_filters=extract_report_filters,
+        ),
     )
     page = Page(id="r1.p1", displayName="Overview", name="p1", order=0)
     # A REST page the definition does not describe.
@@ -1102,12 +1108,18 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn() -> None
 
     api._fill_report_field_usage(_workspace(), report)
 
-    assert [(f.scope, f.name, f.condition) for f in report.filters] == [
-        ("report", "f_status", 'In ["Open"]')
-    ]
-    assert [(f.scope, f.name, f.condition) for f in page.filters] == [
-        ("page", "f_state", None)
-    ]
+    if extract_report_filters:
+        assert [(f.scope, f.name, f.condition) for f in report.filters] == [
+            ("report", "f_status", 'In ["Open"]')
+        ]
+        assert [(f.scope, f.name, f.condition) for f in page.filters] == [
+            ("page", "f_state", None)
+        ]
+    else:
+        # Conditions carry literal values, so the filters are opt-in; the
+        # fields they read are still lineage.
+        assert report.filters == []
+        assert page.filters == []
     # Visual fields, then page-filter targets, then report-filter targets.
     assert page.field_references == [
         PageFieldReference("Policies", "WrittenPremium", "column"),

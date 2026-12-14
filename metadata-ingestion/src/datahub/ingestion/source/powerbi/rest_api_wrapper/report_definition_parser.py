@@ -457,7 +457,7 @@ def parse_filters(
     filters: JsonNode, scope: FilterScope, label: str, failed: List[str]
 ) -> List[ReportFilter]:
     """Filters from a decoded filter list (PBIR ``filterConfig.filters`` of a
-    report, page or visual, or a legacy ``filters`` list).
+    report or page, or a legacy ``filters`` list).
 
     A block of the wrong shape, or a single filter that cannot be read, is
     recorded under `label` in `failed` and skipped; the remaining filters
@@ -529,8 +529,8 @@ def _pbir_filters(
     label: str,
     parsed: ParsedReportDefinition,
 ) -> List[ReportFilter]:
-    """PBIR filters sit under ``filterConfig.filters`` of a report, page or
-    visual document."""
+    """PBIR filters sit under ``filterConfig.filters`` of a report or page
+    document."""
     filter_config = doc.get(KEY_FILTER_CONFIG)
     if filter_config is None:
         return []

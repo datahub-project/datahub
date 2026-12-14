@@ -459,6 +459,7 @@ def test_workspace_apis_ingest_with_enrichment(
         workspace_apis_source_config(
             extract_model_relationships=True,
             extract_report_field_usage=True,
+            extract_report_filters=True,
             extract_refresh_history=True,
             extract_dax_reference_lineage=True,
             extract_model_properties=True,

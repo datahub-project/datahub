@@ -496,13 +496,12 @@ class PageFieldReference:
         return f"{self.table}[{self.field}]"
 
 
-FilterScope = Literal["report", "page", "visual"]
+FilterScope = Literal["report", "page"]
 
 
 @dataclass(frozen=True)
 class ReportFilter:
-    """A filter declared on a report, a page or a visual in the report
-    definition.
+    """A filter declared on a report or a page in the report definition.
 
     `target` is the field the filter is declared on (None when the definition
     names none); `fields` is every model field the filter reads, the target
@@ -654,7 +653,7 @@ class Report:
     tags: List[str]
     # Only populated for paginated reports without a shared dataset_id.
     datasources: List["ReportDatasource"] = field(default_factory=list)
-    # Report-level filters; populated only when extract_report_field_usage is enabled.
+    # Report-level filters; populated only when extract_report_filters is enabled.
     filters: List[ReportFilter] = field(default_factory=list)
 
     def get_urn_part(self):

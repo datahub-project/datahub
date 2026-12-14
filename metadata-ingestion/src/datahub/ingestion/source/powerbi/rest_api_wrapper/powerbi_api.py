@@ -1456,7 +1456,12 @@ class PowerBiAPI:
                 message="Some report or page filters in the report definition could not be read; they are missing from the `filters` properties and the page's inputFields.",
                 context=f"{context}, filters={parsed.failed_filters}",
             )
-        report.filters = parsed.filters
+        # Filter fields still join inputFields without extract_report_filters;
+        # only the filters themselves, whose conditions carry literal values,
+        # are opt-in.
+        keep_filters = self.__config.extract_report_filters
+        if keep_filters:
+            report.filters = parsed.filters
         self.reporter.report_filters_parsed += len(parsed.filters)
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
@@ -1474,7 +1479,8 @@ class PowerBiAPI:
                 continue
             page.visual_count = len(parsed_page.visuals)
             page.visual_types = parsed_page.visual_types
-            page.filters = parsed_page.filters
+            if keep_filters:
+                page.filters = parsed_page.filters
             self.reporter.report_filters_parsed += len(parsed_page.filters)
             page.field_references = parsed.page_field_refs(parsed_page)
 
