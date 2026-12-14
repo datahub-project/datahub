@@ -246,11 +246,16 @@ class DbtSemanticModelMapper:
         merge_with_server_aspects: Optional[
             Callable[[str, List[_Aspect]], None]
         ] = None,
+        keep_previous_urns: Optional[Callable[[List[str]], bool]] = None,
     ) -> None:
         self.config = config
         # Set under write_semantics PATCH: merges ownership, tags and terms
         # with the server's in place, as the dbt node path does.
         self.merge_with_server_aspects = merge_with_server_aspects
+        # Keeps a skipped metric's urn from the previous run out of stale-entity
+        # removal, as the dbt node path does. False when the urn cannot be
+        # matched to the previous run, which makes the skip a failure.
+        self.keep_previous_urns = keep_previous_urns
         # The source's own, so a rule maps a metric's meta exactly as it maps
         # a model's.
         self.meta_processor = meta_processor
@@ -1217,14 +1222,13 @@ class DbtSemanticModelMapper:
         try:
             aspects = self._metric_meta_aspects(metric_definition)
         except Exception as e:
-            self.report.record_node_failure(
-                metric_definition.unique_id,
+            self._record_skipped_metric(
+                metric_definition,
                 e,
                 title="Failed to build dbt metric metadata",
                 message="Skipping this metric; its tags, owners or meta_mapping "
                 "metadata could not be built from its dbt definition. Every "
                 "other metric is still ingested.",
-                kind="emission",
             )
             return None
         if self.merge_with_server_aspects is None:
@@ -1234,17 +1238,31 @@ class DbtSemanticModelMapper:
                 self._metric_urn(metric_definition.name), aspects
             )
         except Exception as e:
-            self.report.record_node_failure(
-                metric_definition.unique_id,
+            self._record_skipped_metric(
+                metric_definition,
                 e,
                 title="Failed to read existing dbt metric metadata from DataHub",
                 message="Skipping this metric; write_semantics PATCH needs its "
                 "current owners, tags and terms, and they could not be read. "
                 "Every other metric is still ingested.",
-                kind="emission",
             )
             return None
         return aspects
+
+    def _record_skipped_metric(
+        self, metric_definition: DBTMetric, exc: Exception, *, title: str, message: str
+    ) -> None:
+        protected = self.keep_previous_urns is None or self.keep_previous_urns(
+            [self._metric_urn(metric_definition.name)]
+        )
+        self.report.record_node_failure(
+            metric_definition.unique_id,
+            exc,
+            title=title,
+            message=message,
+            kind="emission",
+            level="warning" if protected else "failure",
+        )
 
     def _metric_meta_aspects(self, metric_definition: DBTMetric) -> List[_Aspect]:
         meta_aspects: Dict[str, Any] = {}

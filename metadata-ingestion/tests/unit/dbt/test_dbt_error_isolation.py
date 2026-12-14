@@ -1,13 +1,22 @@
+import json
+from dataclasses import replace
 from datetime import datetime
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Dict, Iterator
+from unittest.mock import MagicMock
 
+import pytest
+
+from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.source.dbt import dbt_common
+from datahub.ingestion.run.pipeline_config import PipelineConfig
+from datahub.ingestion.source.dbt import dbt_common, dbt_core
 from datahub.ingestion.source.dbt.dbt_common import (
     DBT_PLATFORM,
     DBTColumn,
     DBTExposure,
     DBTNode,
+    DBTProject,
     DBTSourceReport,
 )
 from datahub.ingestion.source.dbt.dbt_core import (
@@ -19,6 +28,10 @@ from datahub.ingestion.source.dbt.dbt_tests import (
     DBTFreshnessCriteria,
     DBTFreshnessInfo,
     DBTTest,
+)
+from tests.unit.dbt.test_helpers import (  # type: ignore[import-untyped]
+    run_stateful_dbt_source,
+    soft_deleted_urns,
 )
 
 
@@ -146,6 +159,279 @@ def _valid_manifest_entity(name: str) -> Dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    ("stage", "failure_title"),
+    [
+        ("parse", "Failed to parse dbt node"),
+        ("parse_unknown_identity", "Failed to parse dbt node"),
+        ("parse_unmatched_identity", "Failed to parse dbt node"),
+        ("emit", "Failed to emit dbt-platform metadata"),
+        ("test_assertion", "Failed to emit test-assertion metadata"),
+        ("freshness", "Failed to emit freshness-assertion metadata"),
+        ("exposure", "Failed to emit exposure metadata"),
+    ],
+)
+def test_unreadable_model_is_kept_for_stale_removal(
+    stage: str,
+    failure_title: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_datahub_graph: MagicMock,
+) -> None:
+    model_stages = {
+        "parse",
+        "parse_unknown_identity",
+        "parse_unmatched_identity",
+        "emit",
+    }
+    unsafe_parse = stage in {"parse_unknown_identity", "parse_unmatched_identity"}
+    assertion_node = _make_test_node(
+        "test.project.unreadable", "tests/unreadable.sql", "model.project.healthy"
+    )
+    freshness_node = _make_source_node_with_freshness(
+        "source.project.unreadable", "models/source.yml"
+    )
+    exposure = _make_exposure("exposure.project.unreadable", "models/exposure.yml")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "metadata": {"adapter_type": "postgres", "project_name": "project"},
+                "nodes": {
+                    f"model.project.{name}": _valid_manifest_entity(name)
+                    for name in ("healthy", "unreadable", "removed")
+                    if name != "unreadable" or stage in model_stages
+                },
+                "sources": {},
+            }
+        )
+    )
+    config = DBTCoreConfig(
+        manifest_path=str(manifest),
+        target_platform="postgres",
+        enable_meta_mapping=False,
+        write_semantics="OVERRIDE",
+        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
+    )
+
+    def new_source(run_id: str) -> DBTCoreSource:
+        source = DBTCoreSource(
+            config,
+            PipelineContext(
+                run_id=run_id, pipeline_name="dbt", graph=mock_datahub_graph
+            ),
+        )
+        original_load_projects = source.load_projects
+
+        def load_projects() -> Iterator[DBTProject]:
+            for project in original_load_projects():
+                if run_id != "third":
+                    if stage == "test_assertion":
+                        project = replace(
+                            project, nodes=[*project.nodes, assertion_node]
+                        )
+                    elif stage == "freshness":
+                        project = replace(
+                            project, nodes=[*project.nodes, freshness_node]
+                        )
+                    elif stage == "exposure":
+                        project = replace(project, exposures=[exposure])
+                yield project
+
+        monkeypatch.setattr(source, "load_projects", load_projects)
+        return source
+
+    first_source = new_source("first")
+    _, previous = run_stateful_dbt_source(first_source, None)
+    assert not first_source.report.failures
+    healthy_urn = make_dataset_urn("dbt", "test_db.test_schema.healthy", "PROD")
+    unreadable_urn = make_dataset_urn("dbt", "test_db.test_schema.unreadable", "PROD")
+    removed_urn = make_dataset_urn("dbt", "test_db.test_schema.removed", "PROD")
+    assert {healthy_urn, removed_urn} <= set(previous.state.urns)
+    if stage not in model_stages:
+        prefix = "urn:li:dashboard:" if stage == "exposure" else "urn:li:assertion:"
+        [unreadable_urn] = [
+            urn for urn in previous.state.urns if urn.startswith(prefix)
+        ]
+    assert unreadable_urn in previous.state.urns
+
+    partial_manifest = json.loads(manifest.read_text())
+    del partial_manifest["nodes"]["model.project.removed"]
+    unreadable = partial_manifest["nodes"].get("model.project.unreadable")
+    if stage == "parse_unknown_identity":
+        del unreadable["schema"]
+    elif stage == "parse_unmatched_identity":
+        unreadable["alias"] = "new_name"
+    manifest.write_text(json.dumps(partial_manifest))
+
+    second_source = new_source("second")
+    original_get_columns = dbt_core.get_columns
+    original_generate_aspects = second_source._generate_base_dbt_aspects
+
+    def fail_parsing(dbt_name: str, *args: Any, **kwargs: Any) -> Any:
+        if dbt_name == "model.project.unreadable":
+            raise ValueError("Malformed column metadata")
+        return original_get_columns(dbt_name, *args, **kwargs)
+
+    def fail_emission(node: DBTNode, *args: Any, **kwargs: Any) -> Any:
+        if node.dbt_name == "model.project.unreadable":
+            raise RuntimeError("Could not build dataset aspects")
+        return original_generate_aspects(node, *args, **kwargs)
+
+    def fail_read(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("Could not build metadata")
+
+    with monkeypatch.context() as failure:
+        fault = {
+            "parse": (dbt_core, "get_columns", fail_parsing),
+            "parse_unmatched_identity": (dbt_core, "get_columns", fail_parsing),
+            "emit": (second_source, "_generate_base_dbt_aspects", fail_emission),
+            "test_assertion": (dbt_common, "get_upstreams_for_test", fail_read),
+            "freshness": (dbt_common, "make_assertion_from_freshness", fail_read),
+            "exposure": (exposure, "meta", None),
+        }.get(stage)
+        if fault is not None:
+            failure.setattr(*fault)
+        workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
+    assert unreadable_urn in checkpoint.state.urns
+    if unsafe_parse:
+        assert not soft_deleted_urns(workunits)
+        assert removed_urn in checkpoint.state.urns
+        assert [failure.title for failure in second_source.report.failures] == [
+            failure_title
+        ]
+    else:
+        assert soft_deleted_urns(workunits) == {removed_urn}
+        assert removed_urn not in checkpoint.state.urns
+        assert not second_source.report.failures
+        assert failure_title in {
+            warning.title for warning in second_source.report.warnings
+        }
+    emitted_urns = {wu.get_urn() for wu in workunits}
+    assert healthy_urn in emitted_urns
+    assert unreadable_urn not in emitted_urns
+
+    complete_manifest = json.loads(manifest.read_text())
+    complete_manifest["nodes"].pop("model.project.unreadable", None)
+    manifest.write_text(json.dumps(complete_manifest))
+    third_source = new_source("third")
+    workunits, _ = run_stateful_dbt_source(third_source, checkpoint)
+    assert not third_source.report.failures
+    third_run_deletions = {unreadable_urn}
+    if unsafe_parse:
+        third_run_deletions.add(removed_urn)
+    if stage == "freshness":
+        third_run_deletions.add(
+            make_dataset_urn("dbt", "mydb.myschema.unreadable", "PROD")
+        )
+    assert soft_deleted_urns(workunits) == third_run_deletions
+
+
+@pytest.mark.parametrize(
+    ("node_fields", "config_fields", "multi_project"),
+    [
+        ({"alias": '"Aliased"'}, {}, False),
+        ({"identifier": "Physical"}, {"use_identifiers": True}, False),
+        ({}, {"convert_urns_to_lowercase": True}, False),
+        ({}, {"platform_instance": "MyInstance", "env": "DEV"}, False),
+        ({}, {"include_database_name": False}, False),
+        ({"alias": "Aliased"}, {}, True),
+    ],
+    ids=[
+        "alias",
+        "identifier",
+        "lowercase",
+        "instance-and-env",
+        "no-database",
+        "multi-project",
+    ],
+)
+def test_manifest_parse_failure_protects_the_emitted_dataset_urn(
+    node_fields: Dict[str, Any],
+    config_fields: Dict[str, Any],
+    multi_project: bool,
+    tmp_path: Path,
+    mock_datahub_graph: MagicMock,
+) -> None:
+    manifest = tmp_path / "manifest.json"
+    key = "model.Project.Logical"
+    node = {**_valid_manifest_entity("Logical"), **node_fields}
+    manifest_data = {
+        "metadata": {"adapter_type": "postgres", "project_name": "Project"},
+        "nodes": {
+            key: node,
+            "model.Project.control": _valid_manifest_entity("control"),
+        },
+        "sources": {},
+    }
+    manifest.write_text(json.dumps(manifest_data))
+    if multi_project:
+        (tmp_path / "other.json").write_text(
+            json.dumps(
+                {
+                    **manifest_data,
+                    "metadata": {"adapter_type": "postgres", "project_name": "Other"},
+                    "nodes": {"model.Other.Logical": node},
+                }
+            )
+        )
+    config = DBTCoreConfig(
+        manifest_path=str(tmp_path / "*.json") if multi_project else str(manifest),
+        target_platform="postgres",
+        write_semantics="OVERRIDE",
+        enable_meta_mapping=False,
+        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
+        **{"convert_urns_to_lowercase": False, **config_fields},
+    )
+    recipe = PipelineConfig.model_validate(
+        {"source": {"type": "dbt", "config": config_fields}}
+    )
+
+    def new_source(run_id: str) -> DBTCoreSource:
+        return DBTCoreSource(
+            config,
+            PipelineContext(
+                run_id=run_id,
+                pipeline_name="dbt",
+                graph=mock_datahub_graph,
+                pipeline_config=recipe,
+            ),
+        )
+
+    first = new_source("first")
+    [project] = [
+        project
+        for project in first.load_projects()
+        if project.project_name == "Project"
+    ]
+    [parsed] = [node for node in project.nodes if node.dbt_name == key]
+    parsed.convert_urns_to_lowercase = config.convert_urns_to_lowercase
+    assert project.platform_instance == (
+        "Project" if multi_project else config.platform_instance
+    )
+    expected_urn = parsed.get_urn(DBT_PLATFORM, config.env, project.platform_instance)
+    _, previous = run_stateful_dbt_source(first, None)
+    assert expected_urn in previous.state.urns
+
+    del node["original_file_path"]
+    manifest.write_text(json.dumps(manifest_data))
+
+    first_read = new_source("first_read_with_error")
+    _, first_read_checkpoint = run_stateful_dbt_source(first_read, None)
+    assert not first_read.report.failures
+    assert expected_urn not in first_read_checkpoint.state.urns
+    assert any(
+        w.title == "Failed to parse dbt node" for w in first_read.report.warnings
+    )
+
+    second = new_source("second")
+    workunits, checkpoint = run_stateful_dbt_source(second, previous)
+    assert not second.report.failures
+    assert any(w.title == "Failed to parse dbt node" for w in second.report.warnings)
+    assert expected_urn not in {wu.get_urn() for wu in workunits}
+    assert expected_urn in checkpoint.state.urns
+
+
 def test_infer_schemas_and_update_cll_isolates_node_failure(monkeypatch):
     """One node's CLL processing crashes; the other node is still processed and
     the failure is recorded with the failing node's name and file path."""
@@ -167,6 +453,11 @@ def test_infer_schemas_and_update_cll_isolates_node_failure(monkeypatch):
     source._infer_schemas_and_update_cll(all_nodes_map)
 
     assert source.report.node_cll_failures == 1
+    assert not source.report.failures
+    assert any(
+        warning.title == "Failed to infer schema/lineage for model"
+        for warning in source.report.warnings
+    )
     # The good node was still processed (its CLL debug info got populated).
     assert good.cll_debug_info is not None
 
@@ -393,6 +684,11 @@ def test_create_target_platform_mcps_isolates_node_emission_failure(monkeypatch)
     assert good_urn in emitted_urns
     assert bad_urn not in emitted_urns
     assert source.report.node_emission_failures == 1
+    assert not source.report.failures
+    assert any(
+        warning.title == "Failed to emit target-platform metadata"
+        for warning in source.report.warnings
+    )
 
     [failure_entry] = source.report.node_emission_failures_list
     assert bad.dbt_name in failure_entry
@@ -509,3 +805,93 @@ def test_create_exposure_mcps_isolates_node_emission_failure(monkeypatch):
     [failure_entry] = source.report.node_emission_failures_list
     assert bad.unique_id in failure_entry
     assert "models/bad_exposure.yml" in failure_entry
+
+
+def test_contract_emission_failure_fails_the_run_and_deletes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_datahub_graph: MagicMock,
+) -> None:
+    contracted = _valid_manifest_entity("contracted")
+    contracted["config"] = {"materialized": "table", "contract": {"enforced": True}}
+    contracted["columns"] = {
+        "id": {"name": "id", "data_type": "integer", "description": ""}
+    }
+    manifest = tmp_path / "manifest.json"
+    nodes = {
+        "model.project.healthy": _valid_manifest_entity("healthy"),
+        "model.project.contracted": contracted,
+        "model.project.removed": _valid_manifest_entity("removed"),
+    }
+    manifest.write_text(
+        json.dumps(
+            {
+                "metadata": {"adapter_type": "postgres", "project_name": "project"},
+                "nodes": nodes,
+                "sources": {},
+            }
+        )
+    )
+    config = DBTCoreConfig(
+        manifest_path=str(manifest),
+        target_platform="postgres",
+        enable_meta_mapping=False,
+        write_semantics="OVERRIDE",
+        ingest_contracts=True,
+        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
+    )
+
+    def new_source(run_id: str) -> DBTCoreSource:
+        return DBTCoreSource(
+            config,
+            PipelineContext(
+                run_id=run_id, pipeline_name="dbt", graph=mock_datahub_graph
+            ),
+        )
+
+    first_source = new_source("first")
+    _, previous = run_stateful_dbt_source(first_source, None)
+    assert not first_source.report.failures
+    removed_urn = make_dataset_urn("dbt", "test_db.test_schema.removed", "PROD")
+    assert removed_urn in previous.state.urns
+
+    del nodes["model.project.removed"]
+    manifest.write_text(
+        json.dumps(
+            {
+                "metadata": {"adapter_type": "postgres", "project_name": "project"},
+                "nodes": nodes,
+                "sources": {},
+            }
+        )
+    )
+    second_source = new_source("second")
+
+    def fail_contract(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("Could not build contract assertions")
+
+    monkeypatch.setattr(
+        second_source, "_create_contract_assertions_for_node", fail_contract
+    )
+    workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
+
+    # Constraint-assertion URNs can't be matched to the previous run, so the
+    # run fails and stale removal is held back for the whole run.
+    assert [failure.title for failure in second_source.report.failures] == [
+        "Failed to emit dbt contract assertions"
+    ]
+    assert not soft_deleted_urns(workunits)
+    assert removed_urn in checkpoint.state.urns
+
+
+def test_malformed_schema_field_urn_in_checkpoint_is_skipped() -> None:
+    source = _make_source()
+    dataset_urn = make_dataset_urn("dbt", "test_db.test_schema.model", "PROD")
+    field_urn = f"urn:li:schemaField:({dataset_urn},id)"
+    source.__dict__["_previous_urns"] = {
+        dataset_urn,
+        field_urn,
+        "urn:li:schemaField:(not-a-dataset-urn",
+    }
+
+    assert source._previous_schema_fields == {dataset_urn: [field_urn]}

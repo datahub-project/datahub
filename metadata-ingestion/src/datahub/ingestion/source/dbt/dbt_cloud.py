@@ -1714,10 +1714,8 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
                     else:
                         raw_nodes.extend(data["job"][node_type])
                 except Exception as e:
-                    # A GraphQL failure here silently drops an entire node
-                    # type - every semantic model, say - so it must be
-                    # operator-visible in the report, not just in the log.
-                    self.report.warning(
+                    # An unread node type is not evidence that its entities were deleted.
+                    self.report.failure(
                         title="Failed to fetch dbt Cloud nodes",
                         message="No metadata was ingested for this node type "
                         "from this job. Ingestion continued with the other "
