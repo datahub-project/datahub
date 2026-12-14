@@ -33,8 +33,9 @@ Protobuf.
 
 - The schema's description (JSON Schema `description`, Protobuf comments) becomes the topic and field descriptions.
 - Keywords outside the JSON Schema vocabulary (for example `x-owner` or `tags`), and Protobuf custom options, are kept
-  in each field's JSON properties. With `meta_mapping`, `field_meta_mapping` or `schema_tags_field` set, they add
-  owners, tags, glossary terms and structured properties, as they do for Avro.
+  in each field's JSON properties. A `tags` keyword now adds tags with no recipe change, since `schema_tags_field`
+  defaults to `tags`. With `meta_mapping` or `field_meta_mapping` set, they also add owners, tags, glossary terms and
+  structured properties, as they do for Avro.
 - Keywords written next to a JSON Schema `$ref` are kept, so a `description` beside a `$ref` now replaces the
   referenced schema's.
 - Non-Avro topics get a `Schema Record Name` custom property naming the value message or title.
