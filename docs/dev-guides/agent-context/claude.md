@@ -27,38 +27,27 @@ Prefer your tenant URL directly? Swap the URL for `https://<tenant>.acryl.io/mcp
 
 ### DataHub Cloud — Personal Access Token (Legacy)
 
-For service accounts or DataHub Cloud versions prior to v1.0.2, use a [personal access token](../../authentication/personal-access-tokens.md):
+For service accounts or DataHub Cloud versions prior to v1.0.2, use a [personal access token](../../authentication/personal-access-tokens.md). Paste your token when `read -rs` waits for input. The terminal keeps it hidden and out of shell history.
 
 ```bash
-claude mcp add --transport http \
-  --header "Authorization: Bearer <token>" \
-  datahub-cloud \
-  "https://<tenant>.acryl.io/mcp"
-```
-
-:::tip Keep Your Token Secret
-To avoid putting the token in your shell history, set it as an environment variable first:
-
-```bash
-export DATAHUB_TOKEN="<your-token>"
+read -rs DATAHUB_TOKEN
 claude mcp add --transport http \
   --header "Authorization: Bearer $DATAHUB_TOKEN" \
   datahub-cloud \
   "https://<tenant>.acryl.io/mcp"
 ```
 
-:::
-
 ### DataHub Core
 
-Install [`uv`](https://github.com/astral-sh/uv) (`curl -LsSf https://astral.sh/uv/install.sh | sh`), then:
+DataHub Core v1.10.0+ enables MCP by default and serves `/mcp` on the same address as the UI when the [AI service and frontend proxy](../../features/feature-guides/mcp.md#set-up-mcp) are configured. Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart). `read -rs` takes your token without showing it, so it stays out of your shell history:
 
 ```bash
-claude mcp add datahub \
-  -e DATAHUB_GMS_URL="<your-datahub-url>" \
-  -e DATAHUB_GMS_TOKEN="<your-datahub-token>" \
-  -- uvx mcp-server-datahub@latest
+read -rs DATAHUB_TOKEN
+claude mcp add --transport http datahub "<your-datahub-url>/mcp" \
+  --header "Authorization: Bearer $DATAHUB_TOKEN"
 ```
+
+When Metadata Service Authentication is off, as on a quickstart, connect with `claude mcp add --transport http datahub "<your-datahub-url>/mcp"`. To run the tools locally over stdio instead, see [Run Locally over stdio](../../features/feature-guides/mcp.md#run-locally-over-stdio).
 
 ### Verify
 
@@ -107,23 +96,7 @@ Open **Claude Desktop → Settings → Developer → Edit Config** and update `c
 
 ### DataHub Core
 
-1. Run `which uvx` to find the full path to `uvx`.
-2. Open **Claude Desktop → Settings → Developer → Edit Config** and update `claude_desktop_config.json`:
-
-```js
-{
-  "mcpServers": {
-    "datahub": {
-      "command": "<full-path-to-uvx>",  // e.g. /Users/you/.local/bin/uvx
-      "args": ["mcp-server-datahub@latest"],
-      "env": {
-        "DATAHUB_GMS_URL": "<your-datahub-url>",
-        "DATAHUB_GMS_TOKEN": "<your-datahub-token>"
-      }
-    }
-  }
-}
-```
+Add DataHub as a custom connector: open **Customize → Connectors**, select **Add custom connector**, and enter `<your-datahub-url>/mcp`. Claude calls custom connectors from Anthropic's cloud, so this works only when DataHub has a public HTTPS URL. When Metadata Service Authentication is on, add an `authorization` request header with `Bearer <your-datahub-token>`. See [Connect a Client](../../features/feature-guides/mcp.md#connect-a-client) for the steps. For a private DataHub, use [Claude Code](#claude-code), which connects over HTTP from your machine.
 
 ### Verify
 
@@ -131,4 +104,4 @@ Restart Claude Desktop. The DataHub tools should appear in the tools menu (hamme
 
 ## Troubleshooting
 
-For general troubleshooting (authentication errors, empty results, `uvx` not found), see the [MCP server guide](../../features/feature-guides/mcp.md#troubleshooting).
+For general troubleshooting (authentication errors, empty results, missing tools), see the [MCP server guide](../../features/feature-guides/mcp.md#troubleshooting).
