@@ -1,3 +1,4 @@
+import logging
 import threading
 from typing import Dict, Iterable, List, Optional
 
@@ -14,6 +15,8 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 from datahub.ingestion.source.state.use_case_handler import (
     StatefulIngestionUsecaseHandlerBase,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class UnmappedFileStore(BaseModel):
@@ -264,6 +267,11 @@ class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointS
         checkpoint = current.state.apps.get(app_id) if current is not None else None
         if checkpoint is not None:
             checkpoint.dataset_store_tables = tables
+        elif tables:
+            logger.debug(
+                f"App {app_id} has no checkpoint this run, so the QVDs it stores "
+                "are not remembered"
+            )
 
     def record(self, app_id: str, checkpoint: AppCheckpoint) -> None:
         if not self.is_checkpointing_enabled():

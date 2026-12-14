@@ -455,6 +455,10 @@ class StoreLineageMixin(OnPremQvdMixin):
                 store_tables.setdefault(app_id, {}).setdefault(
                     dataset_urn, set()
                 ).update(last_urns)
+        # Only apps with a checkpoint this run keep what they store: this runs
+        # after the items loop records every read or kept app. Other apps drop
+        # out of the checkpoint, unless the run failed, when
+        # keep_unrecorded_apps carries them over with their old tables.
         for app_id in last_store_apps | set(store_tables):
             self.app_state.set_dataset_store_tables(
                 app_id,
