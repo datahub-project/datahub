@@ -96,6 +96,7 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
         paths: Dict[str, List[BrowsePathEntryClass]] = {}
 
         emitted_urns: Set[str] = set()
+        skipped_urns: Set[str] = set()
         containers_used_as_parent: Set[str] = set()
         for urn, batch in _batch_workunits_by_urn(stream):
             # Do not generate browse path v2 for entities that do not support it
@@ -198,8 +199,12 @@ class AutoBrowsePathV2Processor(WorkunitProcessor[AutoBrowsePathV2ProcessorRepor
                     # (a non-primary workunit) must not give it a fallback path built
                     # from its own platform and platform_instance. A source that owns
                     # such an entity but emits it as non-primary must write its own
-                    # BrowsePathsV2.
-                    self.report.num_fallback_skipped_non_primary += 1
+                    # BrowsePathsV2. Count only urns left with no path, once each.
+                    if urn not in skipped_urns and not any(
+                        wu.get_aspect_of_type(BrowsePathsV2Class) for wu in batch
+                    ):
+                        skipped_urns.add(urn)
+                        self.report.num_fallback_skipped_non_primary += 1
                     continue
                 # Emit a browse path for:
                 # - Root containers (no Container aspect, need empty path)

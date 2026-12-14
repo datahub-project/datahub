@@ -562,6 +562,29 @@ def test_auto_browse_path_v2_skips_non_primary_root_container_fallback(
 @mock.patch(
     "datahub.ingestion.workunit_processors.auto_browse_path_v2.telemetry.telemetry_instance.ping"
 )
+def test_auto_browse_path_v2_non_primary_with_own_path_not_counted_as_skipped(
+    telemetry_ping_mock,
+):
+    urn = make_container_urn("region")
+    workunits = [
+        MetadataChangeProposalWrapper(
+            entityUrn=urn, aspect=models.StatusClass(removed=False)
+        ).as_workunit(is_primary_source=False),
+        MetadataChangeProposalWrapper(
+            entityUrn=urn, aspect=BrowsePathsV2Class(path=[])
+        ).as_workunit(is_primary_source=False),
+    ]
+
+    processor = _make_processor(platform="sqs")
+    new_wus = list(processor.process(workunits))
+
+    assert new_wus == workunits
+    assert processor.report.num_fallback_skipped_non_primary == 0
+
+
+@mock.patch(
+    "datahub.ingestion.workunit_processors.auto_browse_path_v2.telemetry.telemetry_instance.ping"
+)
 def test_auto_browse_path_v2_keeps_owner_path_after_non_primary_reference(
     telemetry_ping_mock,
 ):
