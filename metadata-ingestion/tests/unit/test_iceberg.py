@@ -1667,6 +1667,26 @@ def test_ingesting_namespace_properties() -> None:
         )
 
 
+def test_namespace_containers_get_platform_instance_first() -> None:
+    source = with_iceberg_source(processing_threads=2, platform_instance="inst")
+    mock_catalog = MockCatalog(
+        tables={"namespaceA": {}, "namespaceB": {}},
+        namespace_properties={"namespaceA": {}, "namespaceB": {}},
+    )
+    with patch(
+        "datahub.ingestion.source.iceberg.iceberg.IcebergSourceConfig.get_catalog"
+    ) as get_catalog:
+        get_catalog.return_value = mock_catalog
+        first_aspect: Dict[str, Optional[str]] = {}
+        for unit in source.get_workunits():
+            assert isinstance(unit.metadata, MetadataChangeProposalWrapper)
+            if unit.get_urn().startswith("urn:li:container:"):
+                first_aspect.setdefault(unit.get_urn(), unit.metadata.aspectName)
+
+    assert len(first_aspect) == 2
+    assert set(first_aspect.values()) == {"dataPlatformInstance"}
+
+
 class TestGlueCatalogRoleAssumption:
     """
     This class tests logic we have to workaround PyIceberg library bug, which causes it to not assume indicated IAM role

@@ -85,6 +85,9 @@ from datahub.ingestion.workunit_processors.auto_materialize_referenced_tags_term
 from datahub.ingestion.workunit_processors.auto_patch_last_modified import (
     AutoPatchLastModifiedProcessor,
 )
+from datahub.ingestion.workunit_processors.auto_platform_instance_first import (
+    AutoPlatformInstanceFirstProcessor,
+)
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
@@ -194,6 +197,8 @@ class IcebergSource(StatefulIngestionSourceBase):
             AutoPatchLastModifiedProcessor,
             EnsureAspectSizeProcessor,
             AutoStaleEntityRemovalProcessor,
+            # Holds per URN, so it's safe with the parallel threads.
+            AutoPlatformInstanceFirstProcessor,
         ]
 
     def _get_namespaces(self, catalog: Catalog) -> Iterable[Identifier]:
