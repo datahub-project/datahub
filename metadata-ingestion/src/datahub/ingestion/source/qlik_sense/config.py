@@ -364,6 +364,14 @@ class QlikOnPremConfig(ConfigModel):
         "identified by its file path, so files under these paths join into one "
         "dataset.",
     )
+    link_qvd_path_patterns: bool = Field(
+        default=True,
+        description="Link a QVD path whose folders or file name hold variables "
+        "set at reload, or a LOAD wildcard, as one QVD dataset named by the path "
+        "with a `*` for each such part, so a STORE and a LOAD of the same pattern "
+        "join. Set to false to leave such paths unresolved, without lineage, "
+        "instead of creating datasets with `*` in their names.",
+    )
     qvd_ignored_connections: List[str] = Field(
         default=["ServerLogFolder", "ArchivedLogsFolder"],
         description="Folder data connections whose QVDs are not ingested. By "

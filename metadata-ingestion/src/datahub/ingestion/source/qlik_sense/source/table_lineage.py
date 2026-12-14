@@ -135,7 +135,9 @@ class TableLineageMixin(GraphNamedMixin):
                 # Qlik Cloud's QVDs are files storage sources name one by one,
                 # so a pattern would be a dataset none ingests. Without the
                 # app's variables, a path they would resolve is not a pattern.
-                qvd_path_patterns=not self._on_cloud and not app.variables_read_failed,
+                qvd_path_patterns=self.config.on_prem is not None
+                and self.config.on_prem.link_qvd_path_patterns
+                and not app.variables_read_failed,
             )
             if app.script
             else ParsedScript()

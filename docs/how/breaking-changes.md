@@ -15,6 +15,22 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
+
+**Before:** a QVD path whose folders or file name hold variables set at reload, such as
+`ItemsAggr_$(vYearMonth).qvd`, or a `LOAD` wildcard got no lineage and was listed in
+`unresolved_qvd_paths`.
+
+**Now:** such a path is linked as one QVD dataset named by the path with a `*` for each such part,
+such as `.../dw/*/itemsaggr_*.qvd`, so the app that stores it and the apps that load it are linked
+through it. On the first on-prem run after upgrading, these datasets appear in the catalog.
+
+**Action:** nothing, to get the new lineage. To keep the old behavior and create no datasets with
+`*` in their names, set `on_prem.link_qvd_path_patterns: false` in your Qlik Sense ingestion recipe.
+Pattern datasets an earlier run created are then soft-deleted only with stateful ingestion's stale
+metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
+unresolved `STORE` path leaves the QVDs the app writes unknown.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

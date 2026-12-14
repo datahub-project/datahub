@@ -1503,6 +1503,18 @@ def test_qvd_path_is_no_pattern_when_the_app_variables_were_not_read() -> None:
     ]
 
 
+def test_qvd_path_is_no_pattern_when_patterns_are_off() -> None:
+    source, aspects = _run(
+        [_app("etl-app", PATTERN_ETL_SCRIPT)], on_prem={"link_qvd_path_patterns": False}
+    )
+
+    assert ITEMS_PATTERN not in aspects
+    assert not source.reporter.qvd_path_patterns
+    assert list(source.reporter.unresolved_qvd_paths) == [
+        "etl-app: lib://QVD Data/dw/$(vFolder)/ItemsAggr_$(vYearMonth).qvd"
+    ]
+
+
 def test_qvd_path_pattern_on_a_storage_connection_stays_unresolved() -> None:
     script = PATTERN_ETL_SCRIPT.replace("lib://QVD Data/dw", "lib://Lake - Azure/dw")
     source, _ = _run(
