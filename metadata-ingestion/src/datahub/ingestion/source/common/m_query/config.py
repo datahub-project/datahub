@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, Final, List, Optional, Tuple
+from typing import Callable, Dict, Final, List, Mapping, Optional, Tuple
 
 import pydantic
 from pydantic import field_validator, model_validator
@@ -293,3 +293,34 @@ def reject_case_insensitive_duplicate_dsn_keys(
                     "braces, so give each DSN a single value."
                 )
             seen.setdefault(folded, key)
+
+
+def validate_external_query_requires_flags(
+    external_query_mapping: Mapping[str, BigQueryExternalQueryPlatformDetail],
+    *,
+    extract_lineage: bool,
+    native_query_parsing: bool,
+    enable_advance_lineage_sql_construct: bool,
+) -> None:
+    # Federation resolution only runs while extracting lineage inside
+    # parse_custom_sql, which requires all of these flags. Fail fast so a
+    # configured mapping cannot silently no-op.
+    if not external_query_mapping:
+        return
+    missing = [
+        flag
+        for flag, enabled in (
+            ("extract_lineage", extract_lineage),
+            ("native_query_parsing", native_query_parsing),
+            (
+                "enable_advance_lineage_sql_construct",
+                enable_advance_lineage_sql_construct,
+            ),
+        )
+        if not enabled
+    ]
+    if missing:
+        raise ValueError(
+            "bigquery_external_query_connection_to_platform requires these "
+            f"flags enabled: {missing}"
+        )
