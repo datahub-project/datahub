@@ -385,6 +385,32 @@ public class OperationContext implements AuthorizationSession, OperationFingerpr
     }
   }
 
+  /**
+   * Drops the search template {@link #withViewSearchTemplate} applied, so the search selects its
+   * template as if the View named none. The View's filter is not touched. A template the request
+   * named itself is kept, and a context with no View template is returned unchanged.
+   */
+  @Nonnull
+  public OperationContext withoutViewSearchTemplate() {
+    if (!getSearchContext().isSearchTemplateFromView()) {
+      return this;
+    }
+    final OperationContext unnamed =
+        withSearchFlags(
+            f -> {
+              f.removeSearchTemplate();
+              return f;
+            });
+    try {
+      return unnamed.toBuilder()
+          .searchContext(
+              unnamed.getSearchContext().toBuilder().searchTemplateFromView(false).build())
+          .build(unnamed.getSessionActorContext(), false);
+    } catch (OperationContextException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
   /** Tags the search surface used to select a query template. Does not select the template. */
   @Nonnull
   public OperationContext withSearchSurface(@Nullable String searchSurface) {

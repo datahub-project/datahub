@@ -188,39 +188,8 @@ public class CachingEntitySearchService {
     OperationContext bound = SearchTemplateRuntimes.bind(opContext, query, false, entityNames);
     ResolvedSearchTemplate resolved = bound.getSearchContext().getResolvedSearchTemplate();
     if (SearchTemplateSurfaces.semantic(bound)) {
-      // The Java builder is keyword search, so semantic search without a template fails
-      if (resolved == null) {
-        throw new SearchTemplateFailClosedException(
-            "Semantic search runs a search template, and no template serves this request");
-      }
-      // A template that reaches no vector rung can only serve a keyword page, so it is not run.
-      // One the caller's searchTemplate, or the View the search runs through, named is a bad
-      // request. One a slot or seed selected is the deployment's misconfiguration, so it stays a
-      // server error.
-      if (!resolved.isVectorReachable()) {
-        final String message =
-            "Semantic search is served only by a vector rung, and search template "
-                + resolved.getUrn()
-                + " reaches none";
-        final String namedBy =
-            SearchTemplateMetrics.SLOT_CALLER.equals(resolved.getEngineSlot())
-                ? "SearchFlags.searchTemplate"
-                : SearchTemplateMetrics.SLOT_VIEW.equals(resolved.getEngineSlot())
-                    ? "The View's searchTemplate"
-                    : null;
-        throw namedBy != null
-            ? new SearchTemplateFailClosedException(
-                message,
-                new IllegalArgumentException(
-                    namedBy
-                        + " names "
-                        + resolved.getUrn()
-                        + ", which reaches no vector rung, and only a vector rung serves semantic"
-                        + " search"))
-            : new SearchTemplateFailClosedException(message);
-      }
-      return searchOnce(
-          bound, resolved, entityNames, query, filters, sortCriteria, from, size, facets);
+      return semanticSearch(
+          opContext, bound, entityNames, query, filters, sortCriteria, from, size, facets);
     }
     if (resolved != null && resolved.isVectorReachable()) {
       return searchOnce(
@@ -250,6 +219,67 @@ public class CachingEntitySearchService {
                     querySize),
             enableCache)
         .getSearchResults(opContext, from, size);
+  }
+
+  /**
+   * Semantic search through the template bound to {@code bound}. The Java builder is keyword
+   * search, so semantic search without a template fails. A template that reaches no vector rung can
+   * only serve a keyword page, so it is not run:
+   *
+   * <ul>
+   *   <li>one the View the search runs through names is left out, and the search selects its
+   *       template as if the View named none. The View still filters, and the same View can still
+   *       name a keyword template for keyword search;
+   *   <li>one the caller's {@code searchTemplate} names is a bad request;
+   *   <li>one a slot or seed selected is the deployment's misconfiguration, a server error.
+   * </ul>
+   */
+  @Nonnull
+  private SearchResult semanticSearch(
+      @Nonnull OperationContext opContext,
+      @Nonnull OperationContext bound,
+      @Nonnull List<String> entityNames,
+      @Nonnull String query,
+      @Nullable Filter filters,
+      @Nullable List<SortCriterion> sortCriteria,
+      int from,
+      int size,
+      @Nonnull List<String> facets) {
+    ResolvedSearchTemplate resolved = bound.getSearchContext().getResolvedSearchTemplate();
+    if (resolved != null
+        && !resolved.isVectorReachable()
+        && SearchTemplateMetrics.SLOT_VIEW.equals(resolved.getEngineSlot())) {
+      log.debug(
+          "Semantic search leaves out the View's search template {}, which reaches no vector rung",
+          resolved.getUrn());
+      SearchTemplateMetrics.viewTemplateSkipped(
+          opContext, resolved.getUrn(), opContext.getSearchContext().getSearchSurface());
+      bound =
+          SearchTemplateRuntimes.bind(
+              opContext.withoutViewSearchTemplate(), query, false, entityNames);
+      resolved = bound.getSearchContext().getResolvedSearchTemplate();
+    }
+    if (resolved == null) {
+      throw new SearchTemplateFailClosedException(
+          "Semantic search runs a search template, and no template serves this request");
+    }
+    if (!resolved.isVectorReachable()) {
+      final String message =
+          "Semantic search is served only by a vector rung, and search template "
+              + resolved.getUrn()
+              + " reaches none";
+      throw SearchTemplateMetrics.SLOT_CALLER.equals(resolved.getEngineSlot())
+          ? new SearchTemplateFailClosedException(
+              message,
+              new IllegalArgumentException(
+                  "SearchFlags.searchTemplate names "
+                      + resolved.getUrn()
+                      + ", which reaches no vector rung, and only a vector rung serves semantic"
+                      + " search"))
+          : new SearchTemplateFailClosedException(message);
+    }
+    return searchOnce(
+        bound, resolved, entityNames, query, filters, sortCriteria, from, size, facets);
   }
 
   /**
