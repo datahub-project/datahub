@@ -2,6 +2,7 @@ package com.linkedin.metadata.service;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultStore;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
@@ -82,7 +83,8 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
   public record StateSource(
       @Nonnull OperationContext opContext,
       @Nonnull DataHubUpgradeResultStore upgradeResultStore,
-      @Nonnull Urn upgradeIdUrn) {}
+      @Nonnull Urn upgradeIdUrn,
+      @Nullable EntityIndexConfiguration entityIndexConfig) {}
 
   public record RollbackTarget(
       @Nonnull String indexName,
@@ -144,7 +146,7 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
     }
     return new IncrementalReindexWriteTargets(
         rollbackDualWriteEnabled ? rollbackTargetsIn(phase1State) : Map.of(),
-        fillTargetsIn(phase1State),
+        fillTargetsIn(phase1State, stateSource.entityIndexConfig()),
         dualWriteStartTimeCallback,
         stateSource,
         rollbackDualWriteEnabled);
@@ -204,10 +206,25 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
    */
   @Nonnull
   public static Map<String, String> fillTargetsIn(@Nullable final Map<String, String> phase1State) {
+    return fillTargetsIn(phase1State, null);
+  }
+
+  /**
+   * Indices whose fill is in flight and whose index version is enabled in {@code
+   * entityIndexConfig}, keyed by alias, each mapped to the index the fill writes.
+   */
+  @Nonnull
+  public static Map<String, String> fillTargetsIn(
+      @Nullable final Map<String, String> phase1State,
+      @Nullable final EntityIndexConfiguration entityIndexConfig) {
     final Map<String, String> found = new HashMap<>();
     for (String indexName : IncrementalReindexState.getAllIndexStates(phase1State).keySet()) {
       if (!IncrementalReindexState.isBackfillStatus(
           IncrementalReindexState.getStatus(phase1State, indexName).orElse(null))) {
+        continue;
+      }
+      if (IncrementalReindexState.isIndexVersionDisabled(
+          IncrementalReindexState.getIndexVersion(phase1State, indexName), entityIndexConfig)) {
         continue;
       }
       IncrementalReindexState.get(
@@ -304,7 +321,7 @@ public class IncrementalReindexWriteTargets implements AutoCloseable {
           }
         }
       }
-      refreshFillTargets(fillTargetsIn(phase1State));
+      refreshFillTargets(fillTargetsIn(phase1State, stateSource.entityIndexConfig()));
       for (String indexName : rollbackTargets.keySet()) {
         final boolean disabled =
             IncrementalReindexState.getStatus(phase1State, indexName)

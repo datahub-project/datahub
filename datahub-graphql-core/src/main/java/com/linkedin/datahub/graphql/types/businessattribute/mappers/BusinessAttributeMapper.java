@@ -23,12 +23,20 @@ import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import com.linkedin.datahub.graphql.types.tag.mappers.GlobalTagsMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspectMap;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 public class BusinessAttributeMapper implements ModelMapper<EntityResponse, BusinessAttribute> {
 
   public static final BusinessAttributeMapper INSTANCE = new BusinessAttributeMapper();
+
+  /**
+   * The aspect a mutation response is built from. {@code BusinessAttributeService} reads only this
+   * aspect, so ownership and institutional memory are not part of a mutation response.
+   */
+  public static final Set<String> MUTATION_RESPONSE_ASPECTS =
+      Set.of(BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME);
 
   public static BusinessAttribute map(
       @Nullable final QueryContext context, @Nonnull final EntityResponse entityResponse) {

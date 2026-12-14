@@ -21,6 +21,7 @@ from tests.e2e.utils import (
     wait_for_writes_to_sync,
 )
 from utilities.domains import Domain
+from utilities.multi_user import cleanup_step_actor_user, make_step_actor_user
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ def test_audit_token_events(auth_session, token_audit_user):
     )
 
     create_event = wait_for_audit_event(
-        user_session,
+        auth_session,
         actor_urn=TOKEN_AUDIT_USER_URN,
         event_types=["CreateAccessTokenEvent", "RevokeAccessTokenEvent"],
         event_type="CreateAccessTokenEvent",
@@ -169,7 +170,7 @@ def test_audit_token_events(auth_session, token_audit_user):
         after_timestamp_ms=create_started_ms,
     )
     revoke_event = wait_for_audit_event(
-        user_session,
+        auth_session,
         actor_urn=TOKEN_AUDIT_USER_URN,
         event_types=["CreateAccessTokenEvent", "RevokeAccessTokenEvent"],
         event_type="RevokeAccessTokenEvent",
@@ -191,7 +192,7 @@ def test_login_events(auth_session, login_audit_user):
     )
 
     login_event = wait_for_audit_event(
-        user_session,
+        auth_session,
         actor_urn=LOGIN_AUDIT_USER_URN,
         event_types=["LogInEvent"],
         event_type="LogInEvent",
@@ -200,6 +201,25 @@ def test_login_events(auth_session, login_audit_user):
     )
     logger.info({"passwordLoginEvent": login_event})
     user_session.cookies.clear()
+
+
+def test_audit_search_requires_get_analytics(auth_session):
+    """Audit search is refused to a user who has only the default View Analytics privilege."""
+    user_urn, user_session = make_step_actor_user(
+        auth_session, "audit-events-no-get-analytics"
+    )
+    try:
+        response = user_session.post(
+            f"{get_frontend_url()}/openapi/v1/events/audit/search?size=1",
+            json={"eventTypes": ["LogInEvent"], "actorUrns": [user_urn]},
+        )
+        assert response.status_code == 403, response.text
+    finally:
+        try:
+            user_session.destroy()
+        except Exception:
+            logger.warning("Failed to revoke test user token", exc_info=True)
+        cleanup_step_actor_user(auth_session, user_urn)
 
 
 def test_failed_login_events(failed_login_audit_user):

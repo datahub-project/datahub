@@ -22,6 +22,7 @@ extend type Dataset implements HasInstitutionalMemory
 extend type Document implements HasInstitutionalMemory
 extend type Domain implements HasInstitutionalMemory
 extend type ERModelRelationship implements HasInstitutionalMemory
+extend type GenericEntity implements HasInstitutionalMemory
 extend type GlossaryNode implements HasInstitutionalMemory
 extend type GlossaryTerm implements HasInstitutionalMemory
 extend type MLFeature implements HasInstitutionalMemory

@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
     Iterable,
@@ -109,6 +110,9 @@ from tests.unit.glue.test_glue_source_stubs import (
     target_database_tables,
     test_database,
 )
+
+if TYPE_CHECKING:
+    from mypy_boto3_glue.type_defs import TableIdentifierTypeDef
 
 FROZEN_TIME = "2020-04-14 07:00:00"
 GMS_PORT = 8080
@@ -1431,6 +1435,120 @@ def test_glue_moto_cross_account_and_resource_link_lineage() -> None:
         "amount",
     }
     assert source.report.num_resource_link_schema_from_glue == 1
+
+
+_LINK_VIEW_OWNER_ACCOUNT = "222222222222"
+# An owning catalog mapped to the consumer's own instance.
+_LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
+
+
+@pytest.mark.parametrize(
+    "target_table, expected_upstream, expected_missing, expected_self_referential",
+    [
+        pytest.param(
+            {
+                "CatalogId": _LINK_VIEW_OWNER_ACCOUNT,
+                "DatabaseName": "owner_db",
+                "Name": "events_v",
+            },
+            (
+                "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.owner_db.events_v,PROD)",
+                models.DatasetLineageTypeClass.COPY,
+            ),
+            0,
+            0,
+            id="owner_resolved_copy_edge_only",
+        ),
+        pytest.param(
+            {"DatabaseName": "owner_db", "Name": "events_v"},
+            (
+                "urn:li:dataset:(urn:li:dataPlatform:glue,owner_db.events,PROD)",
+                models.DatasetLineageTypeClass.VIEW,
+            ),
+            1,
+            0,
+            id="owner_unresolved_keeps_parsed_lineage",
+        ),
+        pytest.param(
+            {
+                "CatalogId": _LINK_VIEW_SAME_INSTANCE_ACCOUNT,
+                "DatabaseName": "consumer_db",
+                "Name": "events_v",
+            },
+            (
+                "urn:li:dataset:(urn:li:dataPlatform:glue,owner_db.events,PROD)",
+                models.DatasetLineageTypeClass.VIEW,
+            ),
+            0,
+            1,
+            id="owner_is_link_keeps_parsed_lineage",
+        ),
+    ],
+)
+@mock_aws
+def test_resource_link_to_view_lineage(
+    target_table: "TableIdentifierTypeDef",
+    expected_upstream: Tuple[str, str],
+    expected_missing: int,
+    expected_self_referential: int,
+) -> None:
+    # A link to a view carries the owner's SQL. With a COPY edge to the owner, parsing it
+    # would overwrite that edge; without one, the parsed lineage is all the link has.
+    region = "us-east-1"
+    consumer_account = "123456789012"
+    owner_account = _LINK_VIEW_OWNER_ACCOUNT
+    view_sql = "SELECT event_id, amount FROM owner_db.events"
+
+    glue = boto3.client("glue", region_name=region)
+    glue.create_database(DatabaseInput={"Name": "consumer_db"})
+    glue.create_table(
+        DatabaseName="consumer_db",
+        TableInput={
+            "Name": "events_v",
+            "TableType": "VIRTUAL_VIEW",
+            "ViewOriginalText": view_sql,
+            "StorageDescriptor": {
+                "Columns": [
+                    {"Name": "event_id", "Type": "bigint"},
+                    {"Name": "amount", "Type": "double"},
+                ]
+            },
+            "TargetTable": target_table,
+        },
+    )
+
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-moto-link-view-test"),
+        config=GlueSourceConfig(
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+            aws_region=region,
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+            catalog_to_platform_instance={
+                f"arn:aws:glue:{region}:{consumer_account}": {
+                    "platform_instance": "consumer_inst"
+                },
+                f"arn:aws:glue:{region}:{owner_account}": {
+                    "platform_instance": "owner_inst"
+                },
+                f"arn:aws:glue:{region}:{_LINK_VIEW_SAME_INSTANCE_ACCOUNT}": {
+                    "platform_instance": "consumer_inst"
+                },
+            },
+        ),
+    )
+
+    wus = list(source.get_workunits())
+
+    link_urn = "urn:li:dataset:(urn:li:dataPlatform:glue,consumer_inst.consumer_db.events_v,PROD)"
+
+    upstreams = _upstream_lineage(wus, link_urn)
+    assert len(upstreams) == 1
+    assert [(u.dataset, u.type) for u in upstreams[0].upstreams] == [expected_upstream]
+    assert source.report.num_resource_link_missing_target == expected_missing
+    assert source.report.num_resource_link_self_referential == expected_self_referential
 
 
 def _expected_database_link_tables() -> List[Dict[str, Any]]:
@@ -4619,6 +4737,81 @@ def _schema_column_names(workunits: List[Any]) -> List[str]:
                 for f in schema.fields
             )
     return names
+
+
+@pytest.mark.parametrize("include_non_current", [False, True])
+def test_glue_iceberg_non_current_columns(include_non_current: bool) -> None:
+    config: Dict[str, Any] = {
+        "aws_region": "us-west-2",
+        "extract_transforms": False,
+        "extract_column_parameters": True,
+        "use_s3_bucket_tags": False,
+        "use_s3_object_tags": False,
+        "profiling": {"enabled": True},
+    }
+    if include_non_current:
+        config["include_non_current_iceberg_columns"] = True
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-iceberg-test"),
+        config=GlueSourceConfig.model_validate(config),
+    )
+    table = {
+        "Name": "events",
+        "DatabaseName": "test_db",
+        "CatalogId": "123456789012",
+        "Parameters": {"table_type": "ICEBERG"},
+        "StorageDescriptor": {
+            "Columns": [
+                {
+                    "Name": "current_col",
+                    "Type": "string",
+                    "Parameters": {"iceberg.field.current": "true"},
+                },
+                {
+                    "Name": "dropped_col",
+                    "Type": "string",
+                    "Parameters": {"iceberg.field.current": "FaLsE"},
+                },
+                {"Name": "unmarked_col", "Type": "string"},
+            ]
+        },
+        "PartitionKeys": [
+            {
+                "Name": "dt",
+                "Type": "string",
+                "Parameters": {"iceberg.field.current": "false"},
+            }
+        ],
+    }
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:glue,test_db.events,PROD)"
+    with patch.object(source, "glue_client") as glue_client:
+        glue_client.get_table.return_value = {"Table": {**table, "PartitionKeys": []}}
+        workunits = list(source._extract_record(dataset_urn, table, "test_db.events"))
+    expected_schema = ["current_col", "unmarked_col", "dt"]
+    expected_parameter_columns = {"current_col", "dt"}
+    if include_non_current:
+        expected_schema.insert(1, "dropped_col")
+        expected_parameter_columns.add("dropped_col")
+    assert _schema_column_names(workunits) == expected_schema
+    assert source.report.num_non_current_iceberg_columns_skipped == (
+        0 if include_non_current else 1
+    )
+    assert {
+        wu.get_urn()
+        for wu in workunits
+        if wu.get_aspect_of_type(models.StructuredPropertiesClass) is not None
+    } == {
+        make_schema_field_urn(dataset_urn, f"[version=2.0].[type=string].{name}")
+        for name in expected_parameter_columns
+    }
+    profile = next(
+        profile
+        for wu in workunits
+        if (profile := wu.get_aspect_of_type(models.DatasetProfileClass)) is not None
+    )
+    assert [field.fieldPath for field in profile.fieldProfiles or []] == (
+        ["current_col", "dropped_col"] if include_non_current else ["current_col"]
+    )
 
 
 def _presto_view_text(payload: Any) -> str:

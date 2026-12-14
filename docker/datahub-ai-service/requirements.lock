@@ -31,10 +31,6 @@ attrs==26.1.0
     #   jsonschema
     #   jsonschema-path
     #   referencing
-authlib==1.9.5
-    # via
-    #   -c docker/snippets/ingestion/constraints.txt
-    #   fastmcp-slim
 avro==1.12.2
     # via
     #   acryl-datahub
@@ -48,7 +44,9 @@ beartype==0.23.1
 cached-property==2.0.1
     # via acryl-datahub
 cachetools==8.0.0
-    # via py-key-value-aio
+    # via
+    #   datahub-core-mcp-tools
+    #   py-key-value-aio
 caio==0.12.10
     # via aiofile
 certifi==2026.10.23
@@ -80,7 +78,6 @@ cramjam==2.14.0
 cryptography==50.0.2
     # via
     #   -c docker/snippets/ingestion/constraints.txt
-    #   authlib
     #   joserfc
     #   pyjwt
 cyclopts==5.4.2
@@ -99,16 +96,19 @@ exceptiongroup==1.3.1
     # via fastmcp-slim
 expandvars==1.1.2
     # via acryl-datahub
-fastmcp==4.1.8
+fastmcp==4.2.6
     # via
+    #   -c docker/snippets/ingestion/constraints.txt
     #   datahub-ai-service
     #   datahub-core-mcp-tools
-fastmcp-slim==4.1.8
+fastmcp-slim==4.2.6
     # via fastmcp
 frozenlist==1.8.0
     # via
     #   aiohttp
     #   aiosignal
+google-re2==1.1.20251105
+    # via datahub-core-mcp-tools
 graphql-core==3.3.2
     # via
     #   acryl-datahub
@@ -148,7 +148,6 @@ ijson==3.6.0
 joserfc==1.8.0
     # via
     #   -c docker/snippets/ingestion/constraints.txt
-    #   authlib
     #   fastmcp-slim
 jsonref==1.1.0
     # via
@@ -210,6 +209,8 @@ platformdirs==4.14.5
     # via fastmcp-slim
 progressbar2==4.7.0
     # via acryl-datahub
+prometheus-client==0.26.0
+    # via datahub-ai-service
 propcache==0.5.4
     # via
     #   aiohttp
@@ -260,7 +261,7 @@ python-multipart==0.0.33
     #   -c docker/snippets/ingestion/constraints.txt
     #   fastmcp-slim
     #   mcp
-python-utils==4.2.0
+python-utils==4.2.1
     # via progressbar2
 pywin32==312 ; sys_platform == 'win32'
     # via
@@ -269,6 +270,7 @@ pywin32==312 ; sys_platform == 'win32'
 pyyaml==6.0.3
     # via
     #   acryl-datahub
+    #   datahub-core-mcp-tools
     #   fastmcp-slim
     #   jsonschema-path
 referencing==0.37.0

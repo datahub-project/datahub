@@ -63,12 +63,14 @@ public class EntityGraphDistributedStore {
   private final IMap<String, long[]> visibilityWatermarks;
   private final Map<String, CachedWatermarks> watermarkCache = new ConcurrentHashMap<>();
   private final PartialSeedIndex partialSeedIndex = new PartialSeedIndex();
+  private final Consumer<String> onSnapshotUpdated;
 
   public EntityGraphDistributedStore(
       @Nonnull HazelcastInstance hazelcastInstance,
       @Nonnull EntityGraphRegistry registry,
       @Nonnull Consumer<String> onSnapshotUpdated) {
     this.registry = registry;
+    this.onSnapshotUpdated = onSnapshotUpdated;
     if (registry.hasFullScopeGraphs()) {
       this.fullSnapshots = hazelcastInstance.getMap(EntityGraphCacheProperties.FULL_SNAPSHOTS_MAP);
       registerSnapshotListeners(fullSnapshots, onSnapshotUpdated);
@@ -445,7 +447,7 @@ public class EntityGraphDistributedStore {
                     : existing);
   }
 
-  private static boolean isServable(@Nonnull EntityGraphSnapshot snapshot) {
+  public static boolean isServable(@Nonnull EntityGraphSnapshot snapshot) {
     if (TOMBSTONE_FINGERPRINT.equals(snapshot.getTopologyFingerprint())) {
       return false;
     }
@@ -618,7 +620,12 @@ public class EntityGraphDistributedStore {
         && visibilityRecentlyPassed(definition.getGraphId(), maxWalkMillis(definition))) {
       return FullWalkPublishResult.REJECTED_START_UNKNOWN;
     }
+    long[] watermarks =
+        definition.usesInvalidationVisibility()
+            ? getVisibilityWatermarks(definition.getGraphId())
+            : null;
     FullWalkPublishResult[] outcome = {FullWalkPublishResult.PUBLISHED};
+    boolean[] evictedStale = {false};
     snapshotsForKey(cacheKey)
         .compute(
             cacheKey,
@@ -638,6 +645,12 @@ public class EntityGraphDistributedStore {
                 outcome[0] = FullWalkPublishResult.REJECTED_OUTDATED;
                 return existing;
               }
+              boolean staleExisting =
+                  existing != null
+                      && (!isServable(existing)
+                          || SnapshotFreshnessEvaluator.isStale(existing, definition)
+                          || (watermarks != null
+                              && SnapshotFreshnessEvaluator.isSuperseded(existing, watermarks)));
               long generation = existing == null ? 1L : existing.getGeneration() + 1L;
               String buildSource =
                   existing != null && existing.getBuildSource() != null
@@ -645,7 +658,7 @@ public class EntityGraphDistributedStore {
                       : writeBack.getSource().name().toLowerCase(java.util.Locale.ROOT);
               FullWalkEdit edit =
                   EntityGraphSnapshotEditor.applyFullWalk(
-                      existing,
+                      staleExisting ? null : existing,
                       writeBack.getGraphId(),
                       key,
                       buildSource,
@@ -657,6 +670,10 @@ public class EntityGraphDistributedStore {
                       configuredMaxDepth);
               if (!edit.isContainsAllSeeds() || edit.getSnapshot() == null) {
                 outcome[0] = FullWalkPublishResult.REJECTED_EMPTY_CREATE;
+                if (staleExisting) {
+                  evictedStale[0] = true;
+                  return null;
+                }
                 return existing;
               }
               EntityGraphSnapshot updated = edit.getSnapshot();
@@ -674,6 +691,11 @@ public class EntityGraphDistributedStore {
     if (outcome[0] == FullWalkPublishResult.PUBLISHED) {
       status.remove(cacheKey);
       refreshPartialSeedIndex(cacheKey);
+    } else if (evictedStale[0]) {
+      status.remove(cacheKey);
+      clearRebuildSuppression(cacheKey);
+      refreshPartialSeedIndex(cacheKey);
+      onSnapshotUpdated.accept(cacheKey);
     }
     return outcome[0];
   }

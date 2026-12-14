@@ -13,11 +13,15 @@ import static io.datahubproject.test.search.SearchTestUtils.TEST_ES_SEARCH_CONFI
 import static io.datahubproject.test.search.SearchTestUtils.TEST_OS_SEARCH_CONFIG;
 import static io.datahubproject.test.search.SearchTestUtils.TEST_SEARCH_SERVICE_CONFIG;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.*;
+import static org.testng.Assert.assertFalse;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.exception.ESQueryException;
@@ -59,6 +63,7 @@ import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
+import com.linkedin.metadata.search.MatchedField;
 import com.linkedin.metadata.search.MatchedFieldArray;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
@@ -69,12 +74,16 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchAfterWrapper;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRollout;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.config.SearchCommonTestConfiguration;
+import java.io.UncheckedIOException;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1687,13 +1696,24 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
                 .includes());
     assertEquals(fetched, Set.of("urn"), fetched.toString());
 
-    // A query of only stop words can match no field, so nothing is fetched for it
-    OperationContext highlighting =
+    // A query with no word can match no field, so nothing is fetched for it. A query of only stop
+    // words can still match a keyword clause, which compares whole values, so it fetches as any
+    // query does
+    OperationContext names =
         operationContext.withSearchFlags(
-            flags -> flags.setFulltext(true).setSkipHighlighting(false));
+            flags ->
+                flags.setFulltext(true).setSkipHighlighting(false).setFieldConfiguration("names"));
     assertEquals(
         Set.of(
-            getDatasetSearchSource(highlighting, V3_READ_CONFIG, "the").fetchSource().includes()),
+            getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "the")
+                .fetchSource()
+                .includes()),
+        fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"));
+    assertEquals(
+        Set.of(
+            getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "--")
+                .fetchSource()
+                .includes()),
         Set.of("urn"));
   }
 
@@ -1743,6 +1763,138 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     assertTrue(highlighted.contains("urn"), highlighted.toString());
     assertTrue(highlighted.contains("name"), highlighted.toString());
     assertTrue(Collections.disjoint(highlighted, freeText), highlighted.toString());
+  }
+
+  /**
+   * The matched-field scan drops the words this cluster's analyzers drop, as the analyzer settings
+   * named in its configuration set them: a word longer than their v3_max_token_length matches no
+   * field, while the shipped settings keep it.
+   */
+  @Test
+  public void testV3MatchedFieldsFollowTheConfiguredAnalyzerSettings() {
+    SearchResponse response = mock(SearchResponse.class);
+    SearchHits hits = mock(SearchHits.class);
+    when(response.getHits()).thenReturn(hits);
+    when(hits.getTotalHits()).thenReturn(new TotalHits(1L, TotalHits.Relation.EQUAL_TO));
+    SearchHit hit = mock(SearchHit.class);
+    when(hit.getSourceAsMap())
+        .thenReturn(
+            Map.of(
+                "urn",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.revenue,PROD)",
+                "name",
+                "warehouses table"));
+    when(hits.getHits()).thenReturn(new SearchHit[] {hit});
+    OperationContext highlighting =
+        operationContext.withSearchFlags(
+            flags ->
+                flags
+                    .setFulltext(true)
+                    .setSkipHighlighting(false)
+                    .setCustomHighlightingFields(new StringArray(List.of("name"))));
+    Map<String, List<String>> matched = new HashMap<>();
+    for (String settings :
+        List.of(
+            "search_entity_analyzer_config.yaml",
+            "matched_fields_short_words_analyzer_config.yaml")) {
+      ElasticSearchConfiguration config =
+          testQueryConfig.toBuilder()
+              .entityIndex(
+                  EntityIndexConfiguration.builder()
+                      .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
+                      .v3(
+                          EntityIndexVersionConfiguration.builder()
+                              .enabled(true)
+                              .analyzerConfig(settings)
+                              .build())
+                      .build())
+              .build();
+      SearchRequestHandler handler =
+          SearchRequestHandler.getBuilder(
+              operationContext,
+              operationContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME),
+              config,
+              null,
+              QueryFilterRewriteChain.EMPTY,
+              TEST_SEARCH_SERVICE_CONFIG);
+      matched.put(
+          settings,
+          handler
+              .extractResult(highlighting, response, null, 0, 10, "orders warehouses")
+              .getEntities()
+              .get(0)
+              .getMatchedFields()
+              .stream()
+              .map(MatchedField::getName)
+              .collect(Collectors.toList()));
+    }
+    assertEquals(matched.get("search_entity_analyzer_config.yaml"), List.of("name"));
+    // These analyzers drop "warehouses", and the name does not hold "orders"
+    assertEquals(matched.get("matched_fields_short_words_analyzer_config.yaml"), List.of());
+  }
+
+  /**
+   * A handler reads its analyzer settings only once it has a hit to find matched fields for, so a
+   * count, which fetches nothing to scan and gets no hits back, needs no readable analyzer file.
+   * The scan itself does not fall back.
+   */
+  @Test
+  public void testV3HandlerReadsTheAnalyzerSettingsOnlyToScanMatchedFields() {
+    ElasticSearchConfiguration config =
+        testQueryConfig.toBuilder()
+            .entityIndex(
+                EntityIndexConfiguration.builder()
+                    .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
+                    .v3(
+                        EntityIndexVersionConfiguration.builder()
+                            .enabled(true)
+                            .analyzerConfig("no_such_analyzer_config.yaml")
+                            .build())
+                    .build())
+            .build();
+    SearchRequestHandler handler =
+        SearchRequestHandler.getBuilder(
+            operationContext,
+            operationContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME),
+            config,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG);
+    OperationContext fulltext =
+        operationContext.withSearchFlags(
+            flags ->
+                flags
+                    .setFulltext(true)
+                    .setSkipHighlighting(false)
+                    .setCustomHighlightingFields(new StringArray(List.of("name"))));
+
+    SearchRequest count =
+        handler.getSearchRequest(fulltext, "orders warehouses", null, null, 0, 0, List.of());
+
+    assertEquals(count.source().size(), 0);
+    SearchResponse response = mock(SearchResponse.class);
+    SearchHits hits = mock(SearchHits.class);
+    when(response.getHits()).thenReturn(hits);
+    when(hits.getTotalHits()).thenReturn(new TotalHits(1L, TotalHits.Relation.EQUAL_TO));
+    when(hits.getHits()).thenReturn(new SearchHit[0]);
+    assertEquals(
+        handler
+            .extractResult(fulltext, response, null, 0, 0, "orders warehouses")
+            .getNumEntities()
+            .intValue(),
+        1);
+    SearchHit hit = mock(SearchHit.class);
+    when(hit.getSourceAsMap())
+        .thenReturn(
+            Map.of(
+                "urn",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.revenue,PROD)",
+                "name",
+                "warehouses table"));
+    when(hits.getHits()).thenReturn(new SearchHit[] {hit});
+    assertThrows(
+        UncheckedIOException.class,
+        () -> handler.extractResult(fulltext, response, null, 0, 10, "orders warehouses"));
   }
 
   /**
@@ -1841,6 +1993,69 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
               .isEmpty(),
           String.valueOf(input));
     }
+  }
+
+  /**
+   * A query too short for the analyzers matched only on the term clauses of the query the search
+   * built, so only a field one of those compared reports an exact match. A description searched as
+   * analyzed text that equals the query is no match.
+   */
+  @Test
+  public void testV3ShortQueryReportsOnlyFieldsTheBuiltTermClausesCompared() {
+    SearchRequestHandler handler =
+        SearchRequestHandler.getBuilder(
+            operationContext,
+            operationContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME),
+            V3_READ_CONFIG,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG);
+    Set<String> keywordRoots =
+        RenderedQueryFields.keywordRoots(handler.getQuery(operationContext, "id", true));
+    assertTrue(keywordRoots.contains("name"), keywordRoots.toString());
+    assertFalse(keywordRoots.contains("description"), keywordRoots.toString());
+    SearchResponse response = mock(SearchResponse.class);
+    SearchHits hits = mock(SearchHits.class);
+    when(response.getHits()).thenReturn(hits);
+    when(hits.getTotalHits()).thenReturn(new TotalHits(1L, TotalHits.Relation.EQUAL_TO));
+    SearchHit hit = mock(SearchHit.class);
+    when(hit.getSourceAsMap())
+        .thenReturn(
+            Map.of(
+                "urn",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.id,PROD)",
+                "name",
+                "id",
+                "description",
+                "id"));
+    when(hits.getHits()).thenReturn(new SearchHit[] {hit});
+    OperationContext highlighting =
+        operationContext.withSearchFlags(
+            flags ->
+                flags
+                    .setFulltext(true)
+                    .setSkipHighlighting(false)
+                    .setCustomHighlightingFields(new StringArray(List.of("name", "description"))));
+
+    MatchedFieldArray matched =
+        handler
+            .extractResult(highlighting, response, null, 0, 10, "id")
+            .getEntities()
+            .get(0)
+            .getMatchedFields();
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("name"),
+        matched.toString());
+
+    // The template rollout's shadow run belongs to the search's own query build, so finding the
+    // term clauses again must not run it a second time
+    SearchTemplateCoordinator shadowing = mock(SearchTemplateCoordinator.class);
+    when(shadowing.effect(any())).thenReturn(SearchTemplateRollout.Effect.SHADOW);
+    handler.extractResult(
+        highlighting.withSearchTemplateRuntime(shadowing), response, null, 0, 10, "id");
+    verify(shadowing, never())
+        .shadow(any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean());
   }
 
   private static QueryBuilder relevancyQuery(SearchSourceBuilder source) {

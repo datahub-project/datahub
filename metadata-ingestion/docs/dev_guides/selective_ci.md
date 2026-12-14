@@ -47,6 +47,12 @@ For connectors whose source lives inside a **shared directory** (e.g. `source/sq
 
 When a file in a shared directory has no entry-point match (e.g. `source/sql/sql_common.py`, which is a shared utility), narrowing is disabled for that change and the import graph is consulted instead — so all connectors that import from `sql/` get their tests triggered.
 
+## Affected connectors
+
+Besides the test matrix, the script reports `affected_connectors`: the `setup.py` plugin names whose source changed in the PR, directly or through an import. The list includes connectors that have no integration tests in this repository. For example, changing `source/aws/glue.py` lists `glue` while the test matrix stays empty. Integration test and golden file changes are not counted, and the list is empty when the full suite runs. Selection follows the import graph at the source-directory level, so a change to a shared helper (e.g. `source/aws/aws_common.py`) lists every plugin in the dependent directories, not only the ones that call the changed code.
+
+The connector tests trigger (`.github/workflows/connector-tests-trigger.yml`) maps these names to the connectors tested in `acryldata/connector-tests`. When that repository adds a connector, add its plugin names to that mapping.
+
 ## When you need `connector.yaml`
 
 A `connector.yaml` file in the source directory is only required for exceptions:
@@ -147,7 +153,7 @@ This catches non-obvious dependencies like `dbt` importing `sql/sql_types.py` �
 - **Unknown files** under `source/` that don't belong to any known connector trigger the full suite.
 - **Non-connector files** (api/, emitter/, setup.py, metadata-models/) always trigger the full suite.
 - **Shared test infrastructure** (files directly in `tests/integration/`, e.g. `conftest.py`) triggers the full suite.
-- **Documentation files** (`.md`) inside connector source directories are ignored — they don't affect runtime behavior. All other file types trigger tests.
+- **Documentation files** (`.md`) anywhere under `metadata-ingestion/` or `metadata-models/` are ignored, including inside connector source directories. They don't affect runtime behavior. All other file types follow the rules above.
 - The `run-all-ingestion-tests` label on a PR forces the full suite regardless of changes, on every Python version.
 - If the detection script crashes, the gate job fails the PR — it never silently passes.
 - **Safety net**: if changed source directories produce no test matrix entries (e.g. a source dir with no test path and no entry-point coverage), the full suite runs with a warning — changed code is never silently untested. Connectors marked `integration_tests: false` are exempt.

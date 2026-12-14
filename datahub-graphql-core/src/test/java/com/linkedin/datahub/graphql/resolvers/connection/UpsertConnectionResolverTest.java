@@ -23,9 +23,11 @@ import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.connection.ConnectionService;
+import com.linkedin.metadata.entity.WrittenEntity;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.services.SecretService;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import org.mockito.Mockito;
 import org.testng.Assert;
@@ -80,7 +82,7 @@ public class UpsertConnectionResolverTest {
             Mockito.eq(details.getType()),
             Mockito.eq(details.getJson()),
             Mockito.any(String.class)))
-        .thenReturn(connectionUrn);
+        .thenReturn(WrittenEntity.of(connectionUrn, Map.of()));
     when(connectionService.getConnectionEntityResponse(
             any(OperationContext.class), Mockito.eq(connectionUrn)))
         .thenReturn(

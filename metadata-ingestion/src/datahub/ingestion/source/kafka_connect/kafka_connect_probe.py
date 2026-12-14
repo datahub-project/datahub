@@ -46,6 +46,7 @@ from datahub.ingestion.source.kafka_connect.kafka_connect import (
     CONFLUENT_CLOUD_CREDENTIALS_REQUIRED,
     ConfluentCloudCredentialsRequired,
     KafkaConnectSource,
+    start_jvm_for_java_regex,
 )
 from datahub.metadata.schema_classes import DataJobInputOutputClass
 
@@ -231,9 +232,9 @@ def source_for_probe(
 
     Built via __new__, as glue_source_for_probe is, because __init__ does two
     things a probe must not: a test GET /connectors, and a hard failure on
-    Confluent Cloud without a DataHub graph. Skipping it does not avoid the
-    JVM: transform_plugins starts it at import time, and the probe imports it
-    through common.py.
+    Confluent Cloud without a DataHub graph. Skipping it would also skip the
+    JVM start, which Java-regex matching (topics.regex, Debezium include/exclude
+    lists) needs, so the JVM is started here the same way __init__ does.
 
     Deliberately None: _schema_resolver_provider (the probe has no DataHub
     graph) and _catalog (the probe does not read the Stream Catalog). The
@@ -244,6 +245,7 @@ def source_for_probe(
     ingestion's own try/except around that read turns it into a warning
     (as _get_cached_kafka_topics does), in which case it degrades the same
     way here."""
+    start_jvm_for_java_regex()
     shim = KafkaConnectSource.__new__(KafkaConnectSource)
     shim.config = config
     shim.report = KafkaConnectSourceReport()

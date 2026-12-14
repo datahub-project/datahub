@@ -65,7 +65,7 @@ pytest tests/e2e/test_system_info.py -vv
 pytest tests/e2e/test_system_info.py::test_system_info_main_endpoint -vv
 
 # Run multiple specific tests
-pytest tests/e2e/test_e2e.py::test_healthchecks tests/e2e/test_e2e.py::test_gms_usage_fetch -v
+pytest tests/e2e/test_e2e.py::test_frontend_auth tests/e2e/test_e2e.py::test_gms_usage_fetch -v
 
 # CPU tests (no DataHub stack)
 ./gradlew :smoke-test:stackFreePytest
@@ -139,7 +139,7 @@ Tests the system info API endpoints:
 
 ```bash
 # Run all system info tests (takes ~30 seconds)
-pytest test_system_info.py -vv
+pytest tests/e2e/test_system_info.py -vv
 ```
 
 ### Core E2E Tests (`test_e2e.py`)
@@ -149,14 +149,11 @@ pytest test_system_info.py -vv
 Tests that require data ingestion and full DataHub functionality. Many tests depend on the initial ingestion fixture which can fail if Kafka/Schema Registry aren't properly configured.
 
 ```bash
-# Run health checks only (fast)
-pytest test_e2e.py::test_healthchecks -v
-
 # Run authentication tests (fast)
-pytest test_e2e.py::test_frontend_auth -v
+pytest tests/e2e/test_e2e.py::test_frontend_auth -v
 
 # Run full e2e tests (slow, requires full setup)
-pytest test_e2e.py -vv
+pytest tests/e2e/test_e2e.py -vv
 ```
 
 ## Development Workflow
@@ -183,7 +180,7 @@ After making changes to system info APIs:
    export DATAHUB_VERSION=v1.0.0rc3-SNAPSHOT
    export TEST_STRATEGY=pytests
 
-   pytest test_system_info.py -vv
+   pytest tests/e2e/test_system_info.py -vv
    ```
 
 ### Quick API Verification
@@ -314,17 +311,18 @@ SMOKE_BATCH_PLAN=/tmp/plan.json BATCH_NUMBER=0 \
 
 ### Env parity with the Docker-free stack
 
-The Docker quickstart reads `smoke.common.env`, the compose and GMS image env, and the inline flags
-in `run-quickstart.sh`. The Docker-free stack (`datahub-dev.sh start --local --job smoke-test`)
-reads a copy of them in `smoke-test/env/` and `env/common/` (see [env/README.md](../env/README.md)).
-When you change a smoke value, change it in both places, then run:
+Both stacks read the smoke job layer in `smoke-test/env/` and the shared values in `env/common/`
+(see [env/README.md](../env/README.md)): the Docker quickstart through the job slot that
+`run-quickstart.sh` selects, the Docker-free stack (`datahub-dev.sh start --local --job smoke-test`)
+directly. Values only Docker reads are in `smoke-test/env/docker/`; `run-quickstart.sh` still sets
+a few inline and says why. After changing a smoke value, run:
 
 ```shell
 python3 smoke-test/check_env_parity.py
 ```
 
 It fails on a difference not listed in `env-parity-allowlist.txt`, and on an allowlist line that
-no longer matches a difference. CI runs it in report-only mode in the GMS-lite Local Stack workflow.
+no longer matches a difference. A failing check blocks the GMS-lite Local Stack workflow.
 
 ### The Docker-free pytest lane in CI
 
@@ -337,12 +335,15 @@ stack with the `.github/actions/docker-free-stack` action and runs `smoke.sh` wi
 classifies the PR once for smart testing and calls each lane as a reusable workflow, so lane jobs
 show as `docker / …` and `docker-free / …`.
 
-- **When it runs:** on every push to `master`, full suite in 9 batches, and on dispatch. It does not
-  run on pull requests yet: it will, once it has a record of stable runs on `master`. The PR path is
-  already wired as in the Docker lane: the same `run_pytest` condition, smart testing with batches
-  planned on `pytest_test_weights_docker_free.json` (at most 9; 3 for the fixed `p0` matrix), and
-  its own sticky comment, "Smart test selection (docker-free lane)".
-- **Run a lane alone:** dispatch `docker-free-e2e.yml` (full tier, 9 batches, smart testing off) or
+- **When it runs:** on every push to `master`, full suite in 5 batches, and on dispatch. On a pull
+  request it runs only with the `docker-free:pytests` label. Adding the label restarts the PR's
+  `E2E Tests` run with both lanes; other labels start nothing. A labelled PR runs the lane as the
+  Docker lane runs pytest: the same tier and smart-testing tags, with batches planned on
+  `pytest_test_weights_docker_free.json` (at most 5; 2 for the fixed `p0` matrix), and its own
+  sticky comment, "Smart test selection (docker-free lane)". Fork PRs run it on GitHub-hosted
+  runners with no Depot cache, smart testing off and no sticky comment. It will run on every PR
+  once it has a record of stable runs on `master`.
+- **Run a lane alone:** dispatch `docker-free-e2e.yml` (full tier, 5 batches, smart testing off) or
   `docker-unified.yml` from the Actions tab.
 - **Results:** each batch uploads `Test Results (docker-free smoke tests) pytests <N>` and, on failure,
   `logs-docker-free-pytests-<N>` (launcher, GMS, system-update, frontend and OpenSearch logs). The
@@ -356,11 +357,11 @@ show as `docker / …` and `docker-free / …`.
 
 ## Test Organization
 
-- `test_e2e.py` - Main test suite (1387 lines)
-- `test_system_info.py` - System info API tests (169 lines)
-- `conftest.py` - Test configuration and fixtures
-- `tests/utils.py` - Test utilities and helpers
+- `tests/e2e/test_e2e.py` - Main test suite (1378 lines)
+- `tests/e2e/test_system_info.py` - System info API tests (393 lines)
+- `tests/e2e/conftest.py` - Test configuration and fixtures
+- `tests/e2e/utils.py` - Test utilities and helpers
 
 ---
 
-💡 **Pro Tip**: For rapid development, use `pytest test_system_info.py -vv` which runs in ~30 seconds vs the full test suite which can take 30+ minutes.
+💡 **Pro Tip**: For rapid development, use `pytest tests/e2e/test_system_info.py -vv` which runs in ~30 seconds vs the full test suite which can take 30+ minutes.

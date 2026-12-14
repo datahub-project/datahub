@@ -1,4 +1,5 @@
 import json
+import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,6 +10,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -17,6 +19,7 @@ from typing import (
     Union,
 )
 
+from pydantic import BaseModel, ConfigDict
 from typing_extensions import assert_never
 
 import datahub.emitter.mce_builder as builder
@@ -41,6 +44,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_DEFINITION_ENDPOINT_V2,
     MSTR_DOT_COLLAPSE_RE,
     MSTR_OBJECT_TIMESTAMP_FORMATS,
+    MSTR_PROP_FINGERPRINT,
     MSTR_PROPERTY_DASHBOARD_COUNT,
     MSTR_PROPERTY_DASHBOARD_ID,
     MSTR_PROPERTY_DASHBOARD_IDS,
@@ -90,6 +94,7 @@ from datahub.ingestion.source.microstrategy.models import (
     normalize_object_id,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.ingestion.source.microstrategy.usage import UsageBucket
 from datahub.metadata.schema_classes import (
     AuditStampClass,
@@ -159,14 +164,37 @@ class DatasetSchemaFields:
     object_names: Dict[str, str]
 
 
+class _FolderLevel(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    key: FolderKey
+
+
 class MicroStrategyMapper:
-    def __init__(self, config: MicroStrategyConfig, report: MicroStrategyReport):
+    def __init__(
+        self,
+        config: MicroStrategyConfig,
+        report: MicroStrategyReport,
+        spill_connection: SpillConnection,
+    ):
         self.config = config
         self.report = report
-        self.lineage = MicroStrategyLineageExtractor(config, report)
+        self.lineage = MicroStrategyLineageExtractor(config, report, spill_connection)
         # Folder containers already emitted this run: every dashboard, report
         # and dataset filed under a folder walks the same ancestry.
         self._emitted_folder_keys: Set[str] = set()
+        # Dataset or chart urn -> the normalized object ids it uses, so the
+        # semantic model pass can link it to the metrics it emits.
+        self._metric_consumers: Dict[str, Set[str]] = {}
+        self._metric_consumers_lock = threading.Lock()
+        # Set by the source: with the semantic model on, or to clear the
+        # links a previous run wrote once it is turned off.
+        self.tracks_metric_consumers = config.emit_semantic_model_entities
+        # An unread object's partial ids would replace its links with a full
+        # write. With the semantic model off every write is empty, so unread
+        # objects are recorded too, or their links outlive the metrics.
+        self.skips_unread_metric_consumers = config.emit_semantic_model_entities
 
     def project_key(self, project_id: str) -> ProjectKey:
         return ProjectKey(
@@ -450,22 +478,50 @@ class MicroStrategyMapper:
         predefined_folders: Optional[PredefinedFolderResolution] = None,
     ) -> Iterable[MetadataWorkUnit]:
         parent_key: Optional[ProjectKey] = self.project_key(project_id)
-        current_path = ""
-        for name in self.folder_path_names(dashboard_object, predefined_folders):
-            if not self.config.folder_pattern.allowed(name):
-                continue
-            current_path = f"{current_path}/{name}" if current_path else name
-            folder_key = self.folder_key(project_id, current_path)
+        for level in self._folder_levels(
+            project_id, dashboard_object, predefined_folders
+        ):
+            folder_key = level.key
             if folder_key.guid() not in self._emitted_folder_keys:
                 self.report.report_folder_scanned()
                 yield from gen_containers(
                     container_key=folder_key,
                     parent_container_key=parent_key,
-                    name=name,
+                    name=level.name,
                     sub_types=[BIContainerSubTypes.MICROSTRATEGY_FOLDER],
                 )
                 self._emitted_folder_keys.add(folder_key.guid())
             parent_key = folder_key
+
+    def folder_container_urns(
+        self,
+        project_id: str,
+        mstr_object: MicroStrategyObject,
+        predefined_folders: Optional[PredefinedFolderResolution] = None,
+    ) -> List[str]:
+        return [
+            level.key.as_urn()
+            for level in self._folder_levels(
+                project_id, mstr_object, predefined_folders
+            )
+        ]
+
+    def _folder_levels(
+        self,
+        project_id: str,
+        mstr_object: MicroStrategyObject,
+        predefined_folders: Optional[PredefinedFolderResolution],
+    ) -> List[_FolderLevel]:
+        levels: List[_FolderLevel] = []
+        current_path = ""
+        for name in self.folder_path_names(mstr_object, predefined_folders):
+            if not self.config.folder_pattern.allowed(name):
+                continue
+            current_path = f"{current_path}/{name}" if current_path else name
+            levels.append(
+                _FolderLevel(name=name, key=self.folder_key(project_id, current_path))
+            )
+        return levels
 
     def folder_container_for_dashboard(
         self,
@@ -519,7 +575,7 @@ class MicroStrategyMapper:
         parent_url = f"{self.config.base_url}/app/{project_id}"
         if parent_id:
             parent_url = f"{parent_url}/{parent_id}"
-        if dataset_object is None or _is_cube_object(dataset_object):
+        if dataset_object is None or is_cube_object(dataset_object):
             return parent_url
         return f"{self.config.base_url}/app/{project_id}/{dataset.id}"
 
@@ -530,7 +586,7 @@ class MicroStrategyMapper:
         report used as a dataset, and for a dataset whose object info was
         unavailable, since without the subtype a cube and a report cannot be
         told apart."""
-        if dataset_object is not None and _is_cube_object(dataset_object):
+        if dataset_object is not None and is_cube_object(dataset_object):
             return DatasetSubTypes.CUBE
         return DatasetSubTypes.MICROSTRATEGY_DATASET
 
@@ -597,7 +653,7 @@ class MicroStrategyMapper:
             dataset=dataset,
             parent_key=parent_key,
             custom_properties=custom_properties,
-            include_coarse_lineage=self.config.extract_report_sql_lineage,
+            include_coarse_lineage=self._report_dataset_lineage_enabled(),
             external_url=self.dataset_external_url(
                 project_id, report_object.id, dataset, dataset_object
             ),
@@ -612,6 +668,7 @@ class MicroStrategyMapper:
         dataset_object: Optional[MicroStrategyObject],
         dashboard_ids: Sequence[str],
         report_definition: Optional[ReportDefinition] = None,
+        fingerprint: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         first_dashboard_id = dashboard_ids[0] if dashboard_ids else None
         custom_properties = self._report_dataset_custom_properties(
@@ -622,6 +679,8 @@ class MicroStrategyMapper:
         )
         if dataset_object is not None:
             custom_properties.update(self._dashboard_object_properties(dataset_object))
+        if fingerprint is not None:
+            custom_properties[MSTR_PROP_FINGERPRINT] = fingerprint
         dataset_urn = self.lineage.report_dataset_urn(project_id, dataset)
         yield from self._gen_dataset_entity_workunits(
             dataset_urn=dataset_urn,
@@ -641,6 +700,18 @@ class MicroStrategyMapper:
         if self.config.ingest_owner and dataset_object and dataset_object.owner:
             yield self._ownership_workunit(dataset_urn, dataset_object.owner)
 
+    def record_metric_consumer(self, urn: str, object_ids: Iterable[str]) -> None:
+        if not self.tracks_metric_consumers:
+            return
+        normalized = {normalize_object_id(object_id) for object_id in object_ids}
+        with self._metric_consumers_lock:
+            self._metric_consumers.setdefault(urn, set()).update(normalized)
+
+    def take_metric_consumers(self) -> Dict[str, Set[str]]:
+        with self._metric_consumers_lock:
+            consumers, self._metric_consumers = self._metric_consumers, {}
+        return consumers
+
     def _gen_dataset_entity_workunits(
         self,
         dataset_urn: str,
@@ -653,6 +724,12 @@ class MicroStrategyMapper:
         sub_type: str,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_dataset_scanned()
+        if (
+            dataset.object_ids
+            or not dataset.definition_unread
+            or not self.skips_unread_metric_consumers
+        ):
+            self.record_metric_consumer(dataset_urn, dataset.object_ids)
 
         yield self._platform_instance_workunit(dataset_urn)
         yield MetadataChangeProposalWrapper(
@@ -707,6 +784,10 @@ class MicroStrategyMapper:
             upstream_urns = coarse_upstream_urns
         if upstream_urns:
             self.report.report_warehouse_lineage_edges(len(upstream_urns))
+        upstream_urns = [
+            *upstream_urns,
+            *sorted(set(dataset.source_dataset_urns) - set(upstream_urns)),
+        ]
         # Metric-formula edges are same-dataset field-to-field lineage, so the
         # aspect is emitted even when there are no table-level upstreams.
         if upstream_urns or all_fine_grained_lineages:
@@ -752,10 +833,17 @@ class MicroStrategyMapper:
         report_definition: Optional[ReportDefinition],
         source_dataset: Optional[DatasetObject],
         parent_key: ProjectKey,
+        fingerprint: Optional[str] = None,
+        definition_read: bool = True,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_report_scanned()
         self.report.report_chart_scanned()
         report_urn = self.report_urn(project_id, report_object.id)
+        # A search-result stand-in for a failed definition read lists no metrics.
+        if report_definition is not None and definition_read:
+            self.record_metric_consumer(report_urn, report_definition.object_ids)
+        elif not self.skips_unread_metric_consumers:
+            self.record_metric_consumer(report_urn, [])
         input_urn: Optional[str] = None
         if self.config.extract_lineage and source_dataset is not None:
             input_urn = self.lineage.dataset_urn(
@@ -767,6 +855,14 @@ class MicroStrategyMapper:
         inputs = [input_urn] if input_urn else []
         if inputs:
             self.report.report_chart_lineage_edges(len(inputs))
+        custom_properties = self._report_properties(
+            project_id=project_id,
+            report_object=report_object,
+            report_definition=report_definition,
+            source_dataset=source_dataset,
+        )
+        if fingerprint is not None:
+            custom_properties[MSTR_PROP_FINGERPRINT] = fingerprint
 
         yield self._platform_instance_workunit(report_urn)
         yield MetadataChangeProposalWrapper(
@@ -780,12 +876,7 @@ class MicroStrategyMapper:
                 ),
                 lastModified=self._dashboard_audit_stamps(report_object),
                 chartUrl=f"{self.config.base_url}/app/{project_id}/{report_object.id}",
-                customProperties=self._report_properties(
-                    project_id=project_id,
-                    report_object=report_object,
-                    report_definition=report_definition,
-                    source_dataset=source_dataset,
-                ),
+                customProperties=custom_properties,
                 inputs=inputs,
                 inputEdges=[EdgeClass(destinationUrn=input_urn) for input_urn in inputs]
                 or None,
@@ -816,20 +907,32 @@ class MicroStrategyMapper:
             entity_urn=report_urn,
         )
 
+    def chart_inputs(
+        self,
+        project_id: str,
+        dashboard: DashboardDefinition,
+        visualization: Visualization,
+    ) -> List[str]:
+        return (
+            self.lineage.visualization_inputs(project_id, dashboard, visualization)
+            if self.config.extract_lineage
+            else []
+        )
+
     def gen_chart_workunits(
         self,
         project_id: str,
         dashboard: DashboardDefinition,
         visualization: Visualization,
         parent_key: ProjectKey,
+        inputs: Optional[List[str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_chart_scanned()
         chart_urn = self.chart_urn(project_id, dashboard.id, visualization.key)
-        inputs = (
-            self.lineage.visualization_inputs(project_id, dashboard, visualization)
-            if self.config.extract_lineage
-            else []
-        )
+        if not visualization.details_unread or not self.skips_unread_metric_consumers:
+            self.record_metric_consumer(chart_urn, visualization.object_ids)
+        if inputs is None:
+            inputs = self.chart_inputs(project_id, dashboard, visualization)
         if inputs:
             self.report.report_chart_lineage_edges(len(inputs))
         elif visualization.datasets:
@@ -900,7 +1003,11 @@ class MicroStrategyMapper:
         dashboard: DashboardDefinition,
         parent_key: ProjectKey,
         extra_chart_urns: Sequence[str] = (),
+        fingerprint: Optional[str] = None,
+        chart_inputs: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Iterable[MetadataWorkUnit]:
+        """`chart_inputs` holds each emitted chart's dataset inputs by
+        visualization key, so they are not resolved (and counted) twice."""
         self.report.report_dashboard_scanned()
         dashboard_urn = self.dashboard_urn(project_id, dashboard.id)
         chart_urns = deduplicate_list(
@@ -926,6 +1033,8 @@ class MicroStrategyMapper:
         if dashboard.layouts:
             custom_properties["microstrategyLayoutCount"] = str(len(dashboard.layouts))
             custom_properties["microstrategyLayouts"] = "; ".join(dashboard.layouts)
+        if fingerprint is not None:
+            custom_properties[MSTR_PROP_FINGERPRINT] = fingerprint
 
         # A document exposes no visualizations through the REST API, so no
         # chart carries its dataset lineage the way a dossier's do; its
@@ -941,6 +1050,30 @@ class MicroStrategyMapper:
             )
             else None
         )
+        if (
+            dashboard_dataset_edges
+            and is_document
+            and self.config.extract_charts
+            and self.config.extract_lineage
+        ):
+            # A chart on this document that reads a dataset already carries its
+            # lineage, so a direct edge would show that dataset twice.
+            if chart_inputs is None:
+                chart_inputs = {
+                    visualization.key: self.chart_inputs(
+                        project_id, dashboard, visualization
+                    )
+                    for visualization in dashboard.visualizations
+                }
+            charted = {urn for inputs in chart_inputs.values() for urn in inputs}
+            covered = [urn for urn in dashboard_dataset_edges if urn in charted]
+            if covered:
+                dashboard_dataset_edges = [
+                    urn for urn in dashboard_dataset_edges if urn not in charted
+                ]
+                self.report.report_dashboard_dataset_edges_covered_by_charts(
+                    len(covered)
+                )
         if dashboard_dataset_edges:
             if is_document:
                 self.report.report_document_dataset_edges(len(dashboard_dataset_edges))
@@ -1271,9 +1404,15 @@ class MicroStrategyMapper:
         dataset: DatasetObject,
         model_lineage_index: ModelLineageIndex,
     ) -> Dict[str, List[str]]:
+        # The report SQL names the tables a dataset read, which narrows the model's
+        # candidates. Without it, only fields the model maps to a single table are used.
         allowed_upstream_urns = set(dataset.warehouse_upstream_urns)
-        if not allowed_upstream_urns:
-            return {}
+        unambiguous_only = not allowed_upstream_urns
+
+        def narrowed(urns: List[str]) -> List[str]:
+            if unambiguous_only:
+                return urns
+            return _filter_schema_field_upstreams(urns, allowed_upstream_urns)
 
         field_upstreams: Dict[str, List[str]] = {}
         for spec in _iter_dataset_fields(dataset):
@@ -1282,11 +1421,11 @@ class MicroStrategyMapper:
                 continue
             if spec.kind == "metric":
                 enrichment = _metric_enrichment_for(dataset, spec.item)
-                upstreams = _filter_schema_field_upstreams(
+                upstreams = narrowed(
                     model_lineage_index.fact_field_urns(
-                        enrichment.fact_ids if enrichment else []
-                    ),
-                    allowed_upstream_urns,
+                        enrichment.fact_ids if enrichment else [],
+                        unambiguous_only,
+                    )
                 )
             else:
                 attribute = spec.item
@@ -1294,12 +1433,12 @@ class MicroStrategyMapper:
                 attribute_id = str(
                     attribute.get("id") or attribute.get("objectId") or ""
                 )
-                upstreams = _filter_schema_field_upstreams(
+                upstreams = narrowed(
                     model_lineage_index.attribute_field_urns(
                         attribute_id,
                         _field_name(form),
-                    ),
-                    allowed_upstream_urns,
+                        unambiguous_only,
+                    )
                 )
             if upstreams:
                 field_upstreams[spec.field_path] = upstreams
@@ -1725,7 +1864,7 @@ class MicroStrategyMapper:
             MSTR_PROPERTY_REPORT_SOURCE_ID: dataset.id,
         }
         properties.update(_dataset_semantic_count_properties(dataset))
-        if self.config.extract_report_sql_lineage and dataset.warehouse_upstream_urns:
+        if self._report_dataset_lineage_enabled() and dataset.warehouse_upstream_urns:
             properties.update(
                 _warehouse_upstream_properties(dataset.warehouse_upstream_urns)
             )
@@ -1913,7 +2052,7 @@ def _resolve_folder_name(
     return part.name
 
 
-def _is_cube_object(dataset_object: MicroStrategyObject) -> bool:
+def is_cube_object(dataset_object: MicroStrategyObject) -> bool:
     """Intelligent or super cube, by object subtype (see MSTR_CUBE_SUBTYPES)."""
     return (dataset_object.subtype or "").strip() in MSTR_CUBE_SUBTYPES
 

@@ -16,6 +16,8 @@ import com.linkedin.metadata.aspect.hooks.FieldPathMutator;
 import com.linkedin.metadata.aspect.hooks.IgnoreUnknownMutator;
 import com.linkedin.metadata.aspect.hooks.LifecycleStageTransitionHook;
 import com.linkedin.metadata.aspect.hooks.OwnershipOwnerTypes;
+import com.linkedin.metadata.aspect.hooks.SemanticRefreshMarkerHook;
+import com.linkedin.metadata.aspect.hooks.SemanticRefreshSideEffect;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPObserver;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
@@ -27,6 +29,8 @@ import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.validation.CorpUserCredentialsAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.CorpUserPrivilegedFlagsValidator;
 import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
+import com.linkedin.metadata.aspect.validation.CustomFabricTypeDeleteValidator;
+import com.linkedin.metadata.aspect.validation.CustomFabricTypeKeyValidator;
 import com.linkedin.metadata.aspect.validation.DataPlatformInstanceWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.DataProductDeleteValidator;
 import com.linkedin.metadata.aspect.validation.DataProductMembershipAuthorizationValidator;
@@ -34,17 +38,21 @@ import com.linkedin.metadata.aspect.validation.DataProductPropertiesParentValida
 import com.linkedin.metadata.aspect.validation.DomainPropertiesParentValidator;
 import com.linkedin.metadata.aspect.validation.DomainWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.ExecutionRequestResultValidator;
+import com.linkedin.metadata.aspect.validation.FabricTypeNameFields;
+import com.linkedin.metadata.aspect.validation.FabricTypeValidator;
 import com.linkedin.metadata.aspect.validation.FieldPathValidator;
 import com.linkedin.metadata.aspect.validation.FormAssignmentAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.LifecycleStageValidator;
 import com.linkedin.metadata.aspect.validation.LogicalParentAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.LogicalParentFieldPathValidator;
 import com.linkedin.metadata.aspect.validation.LogicalParentPlatformValidator;
+import com.linkedin.metadata.aspect.validation.McpSettingsValidator;
 import com.linkedin.metadata.aspect.validation.MetricUpstreamsValidator;
 import com.linkedin.metadata.aspect.validation.PolicyFieldTypeValidator;
 import com.linkedin.metadata.aspect.validation.PrivilegeGrantAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.RepositoryLineageDestinationValidator;
 import com.linkedin.metadata.aspect.validation.SearchTemplateValidator;
+import com.linkedin.metadata.aspect.validation.SemanticContentProfileWriteValidator;
 import com.linkedin.metadata.aspect.validation.ServiceDefinitionLargeStringValidator;
 import com.linkedin.metadata.aspect.validation.StructuredPropertyPrivilegeConstraintsValidator;
 import com.linkedin.metadata.aspect.validation.SystemPolicyValidator;
@@ -61,6 +69,9 @@ import com.linkedin.metadata.config.StructuredPropertiesConfiguration;
 import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateSource;
+import com.linkedin.metadata.config.search.SemanticBindingConfig;
+import com.linkedin.metadata.config.search.SemanticProfilesConfiguration;
+import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.dataproducts.sideeffects.DataProductAssetsSideEffect;
 import com.linkedin.metadata.dataproducts.sideeffects.DataProductUnsetSideEffect;
 import com.linkedin.metadata.domains.sideeffects.DomainReferenceDetachSideEffect;
@@ -72,7 +83,9 @@ import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValid
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
+import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
 import com.linkedin.metadata.ingestion.validation.ExecuteIngestionAuthValidator;
+import com.linkedin.metadata.ingestion.validation.IngestionSourceRunEventValidator;
 import com.linkedin.metadata.ingestion.validation.ModifyIngestionSourceAuthValidator;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.roles.sideeffects.RoleReferenceDetachSideEffect;
@@ -80,6 +93,11 @@ import com.linkedin.metadata.schemafields.sideeffects.SchemaFieldSideEffect;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateComponentRegistry;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLoader;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateStampHook;
+import com.linkedin.metadata.search.semantic.profile.AlwaysEligible;
+import com.linkedin.metadata.search.semantic.profile.ConfiguredSemanticProfileRegistry;
+import com.linkedin.metadata.search.semantic.profile.SemanticProfileEligibility;
+import com.linkedin.metadata.search.semantic.profile.SemanticProfileRegistry;
+import com.linkedin.metadata.search.semantic.profile.SemanticVectorGate;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.structuredproperties.hooks.PropertyDefinitionDeleteSideEffect;
 import com.linkedin.metadata.structuredproperties.hooks.StructuredPropertiesAssignmentMutator;
@@ -88,16 +106,17 @@ import com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionV
 import com.linkedin.metadata.structuredproperties.validation.ShowPropertyAsBadgeValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertyMappingLookup;
-import com.linkedin.metadata.timeline.eventgenerator.EntityChangeEventGeneratorRegistry;
-import com.linkedin.metadata.timeline.eventgenerator.SchemaMetadataChangeEventGenerator;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -105,6 +124,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -220,12 +240,6 @@ public class SpringStandardPluginConfiguration {
             .supportedEntityAspectNames(supported)
             .build();
 
-    // prevent recursive dependency from using primary bean
-    final EntityChangeEventGeneratorRegistry entityChangeEventGeneratorRegistry =
-        new EntityChangeEventGeneratorRegistry();
-    entityChangeEventGeneratorRegistry.register(
-        SCHEMA_METADATA_ASPECT_NAME, new SchemaMetadataChangeEventGenerator());
-
     log.info(
         "Initialized {} (domainEnabled={}, ownershipEnabled={})",
         SchemaFieldSideEffect.class.getName(),
@@ -234,8 +248,7 @@ public class SpringStandardPluginConfiguration {
     return new SchemaFieldSideEffect()
         .setConfig(config)
         .setDomainEnabled(domainEnabled)
-        .setOwnershipEnabled(ownershipEnabled)
-        .setEntityChangeEventGeneratorRegistry(entityChangeEventGeneratorRegistry);
+        .setOwnershipEnabled(ownershipEnabled);
   }
 
   @Bean
@@ -355,6 +368,20 @@ public class SpringStandardPluginConfiguration {
     return new DomainReferenceDetachSideEffect()
         .setMaxFanoutPerCommit(Math.max(1, maxFanoutPerCommit))
         .setConfig(config);
+  }
+
+  @Bean
+  public AspectPayloadValidator ingestionSourceRunEventValidator() {
+    log.info("Initialized {}", IngestionSourceRunEventValidator.class.getName());
+    return new IngestionSourceRunEventValidator()
+        .setConfig(IngestionSourceRunEventValidator.pluginConfig());
+  }
+
+  @Bean
+  public MutationHook ingestionSourceRunSummaryMutator() {
+    log.info("Initialized {}", IngestionSourceRunSummaryMutator.class.getName());
+    return new IngestionSourceRunSummaryMutator()
+        .setConfig(IngestionSourceRunSummaryMutator.pluginConfig());
   }
 
   @Bean
@@ -1094,6 +1121,59 @@ public class SpringStandardPluginConfiguration {
                 .build());
   }
 
+  /** Checks env / origin values on new uses, in every FabricTypeName field of the registry. */
+  @Bean
+  public AspectPayloadValidator fabricTypeValidator(
+      @Qualifier("entityRegistry") EntityRegistry entityRegistry,
+      ConfigurationProvider configurationProvider) {
+    return FabricTypeValidator.create(
+        entityRegistry, () -> configurationProvider.getFeatureFlags().isCustomFabricTypesEnabled());
+  }
+
+  @Bean
+  public AspectPayloadValidator customFabricTypeKeyValidator(
+      ConfigurationProvider configurationProvider) {
+    return new CustomFabricTypeKeyValidator()
+        .setCustomTypesEnabled(
+            () -> configurationProvider.getFeatureFlags().isCustomFabricTypesEnabled())
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(CustomFabricTypeKeyValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator customFabricTypeDeleteValidator(
+      @Qualifier("entityRegistry") EntityRegistry entityRegistry) {
+    return new CustomFabricTypeDeleteValidator()
+        .setFields(FabricTypeNameFields.discover(entityRegistry))
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(CustomFabricTypeDeleteValidator.class.getName())
+                .enabled(true)
+                // RESTATE is left out so restoring a backup in any order is not blocked.
+                .supportedOperations(List.of(DELETE, UPSERT, UPDATE, CREATE, PATCH))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(CUSTOM_FABRIC_TYPE_ENTITY_NAME)
+                            .aspectName(STATUS_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
   @Bean
   @ConditionalOnProperty(
       name = "metadataChangeProposal.validation.aspectAuthorization.dataProductMembership.enabled",
@@ -1431,6 +1511,135 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
+  @ConditionalOnMissingBean(SemanticProfileRegistry.class)
+  public SemanticProfileRegistry semanticProfileRegistry(ConfigurationProvider configProvider) {
+    return new ConfiguredSemanticProfileRegistry(semanticSearch(configProvider));
+  }
+
+  /**
+   * The one vector rule. The write validator, the side effect and the Search V3 index writer all
+   * take this bean, so SQL and the index accept the same vectors.
+   */
+  @Bean
+  @ConditionalOnMissingBean(SemanticVectorGate.class)
+  public SemanticVectorGate semanticVectorGate(ConfigurationProvider configProvider) {
+    return SemanticVectorGate.from(semanticSearch(configProvider));
+  }
+
+  @Bean
+  @ConditionalOnMissingBean(SemanticProfileEligibility.class)
+  public SemanticProfileEligibility semanticProfileEligibility() {
+    return new AlwaysEligible();
+  }
+
+  @Bean
+  public MutationHook semanticRefreshMarkerHook(SemanticProfileRegistry registry) {
+    return new SemanticRefreshMarkerHook()
+        .setRegistry(registry)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(SemanticRefreshMarkerHook.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH, DELETE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(SEMANTIC_CONTENT_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public MCPSideEffect semanticRefreshSideEffect(
+      SemanticProfileRegistry registry,
+      SemanticVectorGate gate,
+      ConfigurationProvider configProvider) {
+    List<AspectPluginConfig.EntityAspectName> supported = new ArrayList<>();
+    for (String aspect : semanticSourceAspects(semanticSearch(configProvider))) {
+      supported.add(
+          AspectPluginConfig.EntityAspectName.builder().entityName(ALL).aspectName(aspect).build());
+    }
+    return new SemanticRefreshSideEffect()
+        .setRegistry(registry)
+        .setGate(searchV3Enabled(configProvider) ? gate : null)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(SemanticRefreshSideEffect.class.getName())
+                .enabled(!supported.isEmpty())
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH, DELETE))
+                .supportedEntityAspectNames(supported)
+                .build());
+  }
+
+  /**
+   * Every aspect any binding triggers on, matching {@link ConfiguredSemanticProfileRegistry}, which
+   * always keeps a {@code documentText} binding. Included-only aspects never move the marker, so
+   * they are not watched. {@code semanticContent} is excluded so the side effect never reacts to
+   * its own patch.
+   */
+  @Nonnull
+  static Set<String> semanticSourceAspects(@Nullable SemanticSearchConfiguration semanticSearch) {
+    Map<String, SemanticBindingConfig> bindings =
+        semanticSearch != null
+                && semanticSearch.getProfiles() != null
+                && semanticSearch.getProfiles().getBindings() != null
+            ? semanticSearch.getProfiles().getBindings()
+            : SemanticProfilesConfiguration.defaultBindings();
+    Stream<String> triggered =
+        bindings.values().stream()
+            .filter(Objects::nonNull)
+            .filter(b -> b.getTriggers() != null)
+            .flatMap(b -> b.getTriggers().keySet().stream());
+    Stream<String> documentTextDefaults =
+        bindings.containsKey(SemanticProfilesConfiguration.DOCUMENT_TEXT_BINDING)
+            ? Stream.empty()
+            : SemanticProfilesConfiguration.defaultDocumentTextTriggers().keySet().stream();
+    return Stream.concat(triggered, documentTextDefaults)
+        .filter(aspect -> !SEMANTIC_CONTENT_ASPECT_NAME.equals(aspect))
+        .collect(Collectors.toCollection(LinkedHashSet::new));
+  }
+
+  @Bean
+  public AspectPayloadValidator semanticContentProfileWriteValidator(
+      SemanticProfileRegistry registry,
+      SemanticVectorGate gate,
+      ConfigurationProvider configProvider) {
+    return new SemanticContentProfileWriteValidator()
+        .setRegistry(registry)
+        .setGate(gate)
+        .setRequireConfiguredProfiles(searchV3Enabled(configProvider))
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(SemanticContentProfileWriteValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH, DELETE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(SEMANTIC_CONTENT_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  private static boolean searchV3Enabled(ConfigurationProvider configProvider) {
+    return configProvider.getElasticSearch() != null
+        && configProvider.getElasticSearch().getEntityIndex() != null
+        && configProvider.getElasticSearch().getEntityIndex().getV3() != null
+        && configProvider.getElasticSearch().getEntityIndex().getV3().isEnabled();
+  }
+
+  @Nullable
+  private static SemanticSearchConfiguration semanticSearch(ConfigurationProvider configProvider) {
+    if (configProvider.getElasticSearch() == null
+        || configProvider.getElasticSearch().getEntityIndex() == null) {
+      return null;
+    }
+    return configProvider.getElasticSearch().getEntityIndex().getSemanticSearch();
+  }
+
+  @Bean
   public MutationHook lifecycleStageTransitionHook() {
     return new LifecycleStageTransitionHook()
         .setConfig(
@@ -1494,6 +1703,23 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(POLICY_ENTITY_NAME)
                             .aspectName(DATAHUB_POLICY_INFO_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator mcpSettingsValidator() {
+    return new McpSettingsValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(McpSettingsValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH, RESTATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(GLOBAL_SETTINGS_ENTITY_NAME)
+                            .aspectName(GLOBAL_SETTINGS_INFO_ASPECT_NAME)
                             .build()))
                 .build());
   }

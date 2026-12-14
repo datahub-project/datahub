@@ -16,7 +16,7 @@ import { DataProductPage } from '../../pages/data-product.page';
 import { SearchPage } from '../../pages/search.page';
 import { TIMEOUTS } from '../../utils/constants';
 import { withRandomSuffix } from '../../utils/random';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'data-products' });
 
@@ -97,19 +97,23 @@ test.describe('Data product lifecycle', () => {
     },
   );
 
-  test('renames a data product from its profile', { tag: [DomainTag.Catalog] }, async ({ page, logger, cleanup }) => {
-    const dataProductPage = new DataProductPage(page, logger);
-    const name = withRandomSuffix('PWRenameProduct');
-    const newName = withRandomSuffix('PWRenamedProduct');
+  test(
+    'renames a data product from its profile',
+    { tag: [DomainTag.Catalog, Requires.DockerFreeInvestigation] },
+    async ({ page, logger, cleanup }) => {
+      const dataProductPage = new DataProductPage(page, logger);
+      const name = withRandomSuffix('PWRenameProduct');
+      const newName = withRandomSuffix('PWRenamedProduct');
 
-    await dataProductPage.openDomainDataProductsTab(DOMAIN_URN);
-    const urn = await dataProductPage.createDataProduct(name);
-    cleanup.track(urn);
+      await dataProductPage.openDomainDataProductsTab(DOMAIN_URN);
+      const urn = await dataProductPage.createDataProduct(name);
+      cleanup.track(urn);
 
-    await dataProductPage.openProfile(urn);
-    await dataProductPage.renameFromProfile(newName);
+      await dataProductPage.openProfile(urn);
+      await dataProductPage.renameFromProfile(newName);
 
-    await dataProductPage.openProfile(urn);
-    await dataProductPage.expectProfileName(newName);
-  });
+      await dataProductPage.openProfile(urn);
+      await dataProductPage.expectProfileName(newName);
+    },
+  );
 });
