@@ -80,9 +80,7 @@ patches/
     │   └── ...
     ├── v1.50.0/                 # Patches for OpenLineage 1.50.0 (historical)
     ├── v1.45.0/                 # Patches for OpenLineage 1.45.0 (historical)
-    ├── v1.38.0/                 # Patches for OpenLineage 1.38.0 (historical)
-    └── v1.33.0/                 # Patches for OpenLineage 1.33.0 (historical)
-        └── ...
+    └── v1.38.0/                 # Patches for OpenLineage 1.38.0 (historical)
 
 # Temporary files (NOT committed, downloaded when patching):
 patches/upstream-<version>/      # Original OpenLineage files
@@ -398,7 +396,7 @@ If you need to customize additional files:
 **Files that are entirely DataHub-specific:**
 
 - Redshift vendor files - Complete custom Redshift support
-- These have `.note` files instead of `.patch` files
+- These have no upstream counterpart, so they have no `.patch` file
 
 **Debugging patches:**
 
