@@ -288,6 +288,15 @@ def test_parse_entity_partition_unquotes_expression_source() -> None:
     assert table.partition.expression_source == "DirectQuery to AS - Insurance Model"
 
 
+def test_parse_column_unquotes_quoted_source_column() -> None:
+    table = parse_table(
+        IMPORT_TABLE.replace("sourceColumn: POLICY_ID", "sourceColumn: 'Policy ID'")
+    )
+    assert table is not None
+    columns = {c.name: c for c in table.columns}
+    assert columns["PolicyId"].source_column == "Policy ID"
+
+
 def test_parse_query_partition_keeps_sql_and_following_properties() -> None:
     table = parse_table(QUERY_TABLE)
     assert table is not None
