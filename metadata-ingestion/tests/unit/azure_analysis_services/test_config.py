@@ -232,3 +232,28 @@ def test_athena_override_values_are_stripped_and_blanks_rejected():
                 ]
             )
         )
+
+
+def test_dsn_to_database_schema_is_normalised():
+    # The shared M-Query engine splits these values without re-checking them.
+    config = AzureAnalysisServicesConfig.model_validate(
+        _service_principal(dsn_to_database_schema={"my_dsn": " db . sch "})
+    )
+    assert config.dsn_to_database_schema == {"my_dsn": "db.sch"}
+
+
+@pytest.mark.parametrize("value", ["a.b.c", "db.", " "])
+def test_dsn_to_database_schema_malformed_rejected(value):
+    with pytest.raises(ValidationError, match="dsn_to_database_schema"):
+        AzureAnalysisServicesConfig.model_validate(
+            _service_principal(dsn_to_database_schema={"my_dsn": value})
+        )
+
+
+def test_dsn_keys_naming_same_dsn_with_different_values_rejected():
+    with pytest.raises(ValidationError, match="same DSN"):
+        AzureAnalysisServicesConfig.model_validate(
+            _service_principal(
+                dsn_to_platform_name={"My_DSN": "snowflake", "{my_dsn}": "postgres"}
+            )
+        )

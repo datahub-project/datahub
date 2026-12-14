@@ -16,8 +16,10 @@ from datahub.ingestion.source.common.m_query.config import (
     DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
+    reject_case_insensitive_duplicate_dsn_keys,
     reject_case_insensitive_duplicate_server_keys,
     validate_athena_platform_overrides,
+    validate_dsn_to_database_schema,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -271,6 +273,18 @@ class AzureAnalysisServicesConfig(
         self,
     ) -> "AzureAnalysisServicesConfig":
         validate_athena_platform_overrides(self.athena_table_platform_override)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_dsn_mappings(self) -> "AzureAnalysisServicesConfig":
+        # The shared engine reads dsn_to_database_schema as already split,
+        # stripped and checked, the way Power BI's config leaves it.
+        validate_dsn_to_database_schema(self.dsn_to_database_schema)
+        reject_case_insensitive_duplicate_dsn_keys(
+            self.dsn_to_platform_name,
+            self.dsn_to_database_schema,
+            self.convert_lineage_urns_to_lowercase,
+        )
         return self
 
     def is_upstream_platform_in_dataset_type_mapping(
