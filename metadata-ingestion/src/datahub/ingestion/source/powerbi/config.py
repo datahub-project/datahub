@@ -1339,12 +1339,9 @@ class PowerBiDashboardSourceConfig(
         default=False,
         description="Read each report's definition to record which model columns and "
         "measures its visuals use, emitted as `inputFields` on the page charts together "
-        "with visual counts and types. Report-level and page-level filters are included "
-        "as a `filters` property (a JSON-encoded list of name, type, target field and "
-        "condition) plus `filterCount` on the report and its page charts; the fields a "
-        "page filter reads join that page's `inputFields`, and the fields a report "
-        "filter reads join every page's. Note that a filter's condition includes the "
-        "literal values it compares against, which may be business data. "
+        "with visual counts and types. The fields a page-level filter reads join that "
+        "page's `inputFields`, and the fields a report-level filter reads join every "
+        "page's; set `extract_report_filters` to also record the filters themselves. "
         "Page charts and tiles pinned from the report then list only the model "
         "tables their fields read as inputs, instead of every table of the model. "
         "A table counts as read when a field reference names it, even if that "
@@ -1354,6 +1351,17 @@ class PowerBiDashboardSourceConfig(
         "Adds one Fabric getDefinition call per report. "
         "Requires `extract_reports`, `extract_dataset_schema` and either "
         "`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`.",
+    )
+    extract_report_filters: bool = pydantic.Field(
+        default=False,
+        description="Record each report's report-level and page-level filters as a "
+        "`filters` property (a JSON-encoded list of name, type, target field and "
+        "condition) plus `filterCount` on the report and its page charts, and the "
+        "visual-level filters on visual charts when `extract_report_visuals` is on. A filter's "
+        "condition includes the literal values it compares against (for example the "
+        "selected categories or thresholds), which may be business data, so this is "
+        "a separate opt-in. Turning it off removes these properties from reports on "
+        "the next run. Requires `extract_report_field_usage`.",
     )
     extract_dax_reference_lineage: bool = pydantic.Field(
         default=False,
@@ -1421,7 +1429,8 @@ class PowerBiDashboardSourceConfig(
         "visuals without a unique name on their page) as its own Chart entity "
         "(subtype `PowerBI Visual`) under the report, with `inputFields` for exactly "
         "the model columns and measures that visual reads, the visual's title and "
-        "type, and its visual-level filters as `filters` / `filterCount` properties. "
+        "type, and, with `extract_report_filters`, its visual-level filters as "
+        "`filters` / `filterCount` properties. "
         "Page charts are unchanged. Requires `extract_report_field_usage`, and so "
         "either `metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`. Note: with `patch_metadata: true` the "
         "report's chart list is patched add-only, so a visual removed from the "
@@ -1580,6 +1589,14 @@ class PowerBiDashboardSourceConfig(
             raise ValueError(
                 "enrich_from_item_definitions is only supported for the COMMERCIAL "
                 "environment; the Fabric API has no verified GCC endpoint."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_report_filters_flag(self) -> "PowerBiDashboardSourceConfig":
+        if self.extract_report_filters and not self.extract_report_field_usage:
+            raise ValueError(
+                "extract_report_filters requires extract_report_field_usage: true."
             )
         return self
 

@@ -552,21 +552,21 @@ def test_filter_fields_include_condition_reads_and_empty_filter_is_a_failure() -
         "filter": {"Where": [{"Condition": {"Exists": {"Expression": {}}}}]},
     }
     failed: List[str] = []
-    filters = parse_filters([implicit, unresolved, exotic], "visual", "v1", failed)
+    filters = parse_filters([implicit, unresolved, exotic], "page", "p1", failed)
 
     assert failed == [
-        "v1#1 (ValueError: neither a target field nor a condition was found)"
+        "p1#1 (ValueError: neither a target field nor a condition was found)"
     ]
     assert _filter_summary(filters) == [
         {
-            "scope": "visual",
+            "scope": "page",
             "name": "f_implicit",
             "type": "Categorical",
             "target": None,
             "condition": 'In ["Open"]',
         },
         {
-            "scope": "visual",
+            "scope": "page",
             "name": "f_exotic",
             "type": "Advanced",
             "target": "Claims[Status]",
@@ -575,7 +575,7 @@ def test_filter_fields_include_condition_reads_and_empty_filter_is_a_failure() -
     ]
     assert filters[0].fields == [PageFieldReference("Claims", "Status", "column")]
     assert filters[0].to_dict() == {
-        "scope": "visual",
+        "scope": "page",
         "name": "f_implicit",
         "type": "Categorical",
         "condition": 'In ["Open"]',

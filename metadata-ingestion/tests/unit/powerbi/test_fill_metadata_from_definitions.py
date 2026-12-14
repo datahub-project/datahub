@@ -1120,7 +1120,10 @@ def _column_ref(entity: str, prop: str) -> Dict[str, Any]:
     }
 
 
-def test_report_and_page_filters_are_applied_and_bad_filters_only_warn() -> None:
+@pytest.mark.parametrize("extract_report_filters", [True, False])
+def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
+    extract_report_filters: bool,
+) -> None:
     report_part = json.dumps(
         {
             "filterConfig": {
@@ -1194,7 +1197,10 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn() -> None
     )
     api = _api(
         definitions={"r1": definition},
-        config=_config(extract_report_field_usage=True),
+        config=_config(
+            extract_report_field_usage=True,
+            extract_report_filters=extract_report_filters,
+        ),
     )
     page = Page(id="r1.p1", displayName="Overview", name="p1", order=0)
     # A REST page the definition does not describe.
@@ -1215,12 +1221,18 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn() -> None
 
     api._fill_report_field_usage(_workspace(), report)
 
-    assert [(f.scope, f.name, f.condition) for f in report.filters] == [
-        ("report", "f_status", 'In ["Open"]')
-    ]
-    assert [(f.scope, f.name, f.condition) for f in page.filters] == [
-        ("page", "f_state", None)
-    ]
+    if extract_report_filters:
+        assert [(f.scope, f.name, f.condition) for f in report.filters] == [
+            ("report", "f_status", 'In ["Open"]')
+        ]
+        assert [(f.scope, f.name, f.condition) for f in page.filters] == [
+            ("page", "f_state", None)
+        ]
+    else:
+        # Conditions carry literal values, so the filters are opt-in; the
+        # fields they read are still lineage.
+        assert report.filters == []
+        assert page.filters == []
     # Visual fields, then page-filter targets, then report-filter targets.
     assert page.field_references == [
         PageFieldReference("Policies", "WrittenPremium", "column"),
@@ -1334,13 +1346,16 @@ def test_report_definition_parser_crash_is_a_warning_for_that_report_only() -> N
     assert not api.reporter.failures
 
 
-def _fill_visuals(definition: Any, extract_report_visuals: bool) -> Any:
+def _fill_visuals(
+    definition: Any, extract_report_visuals: bool, extract_report_filters: bool = True
+) -> Any:
     """`definition` is an ItemDefinition, or an exception the definition
     fetch raises."""
     api = _api(
         definitions={"r1": definition},
         config=_config(
             extract_report_field_usage=True,
+            extract_report_filters=extract_report_filters,
             extract_report_visuals=extract_report_visuals,
         ),
     )
@@ -1427,6 +1442,13 @@ def test_visuals_are_attached_to_pages_only_with_the_flag_and_only_when_parsed()
     ]
     assert [f.scope for f in visual.filters] == ["visual"]
     assert api.reporter.report_filters_parsed == 1
+
+    # Visual filter conditions hold literal values, so they need their own flag.
+    _, unfiltered = _fill_visuals(
+        definition, extract_report_visuals=True, extract_report_filters=False
+    )
+    assert [v.name for v in unfiltered.visuals] == ["v1"]
+    assert unfiltered.visuals[0].filters == []
 
 
 def test_visual_filter_failures_groups_unnamed_and_duplicates_are_reported() -> None:

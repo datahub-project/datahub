@@ -295,6 +295,22 @@ def test_lakehouse_sql_endpoint(resolver: FabricDefinitionResolver) -> None:
         endpoint = resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh")
         assert endpoint is not None
         assert endpoint.connection_string == "abc.datawarehouse.fabric.microsoft.com"
+        # A host that is not a Fabric endpoint would block display-name
+        # matching, so it is dropped and the endpoint keeps only its id.
+        m.get(
+            url,
+            json={
+                "properties": {
+                    "sqlEndpointProperties": {
+                        "id": "ep",
+                        "connectionString": "Server=sql.example.com;Database=lh",
+                    }
+                }
+            },
+        )
+        endpoint = resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh")
+        assert endpoint is not None
+        assert endpoint.connection_string is None
         m.get(url, json={"properties": {}})
         assert resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh") is None
 
@@ -364,6 +380,11 @@ def test_warehouse_connection_string_returns_the_host(
             == "abc.datawarehouse.fabric.microsoft.com"
         )
         m.get(url, json={"properties": {}})
+        assert resolver.get_warehouse_connection_string(WORKSPACE, "wh") is None
+        m.get(
+            url,
+            json={"properties": {"connectionString": "Server=not-a-fabric-host"}},
+        )
         assert resolver.get_warehouse_connection_string(WORKSPACE, "wh") is None
 
 

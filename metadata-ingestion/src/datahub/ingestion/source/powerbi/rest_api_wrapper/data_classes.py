@@ -750,7 +750,7 @@ class Report:
     tags: List[str]
     # Only populated for paginated reports without a shared dataset_id.
     datasources: List["ReportDatasource"] = field(default_factory=list)
-    # Report-level filters; populated only when extract_report_field_usage is enabled.
+    # Report-level filters; populated only when extract_report_filters is enabled.
     filters: List[ReportFilter] = field(default_factory=list)
 
     def get_urn_part(self):
