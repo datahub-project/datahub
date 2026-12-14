@@ -373,3 +373,29 @@ def test_a_denied_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None
     assert names == ["s3://bkt-b/data/1.csv"]
     assert probe.failures and not probe.warnings
     assert "keeps its datasets from stale-metadata removal" in probe.failures[0]
+
+
+def test_a_missing_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None:
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="bkt-b")
+        probe = _probe("s3://no-such-bucket/data/*.csv")
+        assert probe.datasets(limit=10) == []
+
+    assert not probe.failures
+    assert "skips this bucket" in probe.warnings[0]
+
+
+def test_wildcard_buckets_beyond_the_budget_are_warned_about(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(object_store_probe, "MAX_RESOLVED_PREFIXES", 1)
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        for name in ("bkt-a", "bkt-b"):
+            client.create_bucket(Bucket=name)
+            client.put_object(Bucket=name, Key="data/1.csv", Body=b"a\n1\n")
+        probe = _probe("s3://*/data/*.csv")
+        names = [d["name"] for d in probe.datasets(limit=10)]
+
+    assert names == ["s3://bkt-a/data/1.csv"]
+    assert "listed only the first 1 buckets" in probe.warnings[0]
