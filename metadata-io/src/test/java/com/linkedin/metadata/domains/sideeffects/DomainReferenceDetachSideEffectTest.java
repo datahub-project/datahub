@@ -5,6 +5,8 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DOMAINS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOMAIN_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DOMAIN_KEY_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -29,6 +31,8 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.DomainKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -43,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -132,6 +137,11 @@ public class DomainReferenceDetachSideEffectTest {
 
     assertEquals(output.size(), 1);
     assertRemoveDomainPatch(output.get(0), PRODUCT_URN);
+    ArgumentCaptor<Filter> filter = ArgumentCaptor.forClass(Filter.class);
+    verify(mockSearchRetriever).scroll(any(), filter.capture(), any(), any(), any(), any());
+    assertEquals(
+        filter.getValue().getOr().get(0).getAnd().get(1),
+        buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
   }
 
   @Test

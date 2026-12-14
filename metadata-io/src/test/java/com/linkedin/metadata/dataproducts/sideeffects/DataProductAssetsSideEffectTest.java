@@ -6,7 +6,9 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCTS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -37,6 +39,7 @@ import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
@@ -298,10 +301,12 @@ public class DataProductAssetsSideEffectTest {
     assertEquals(filter.getOr().size(), 1);
     List<Criterion> andCriteria = filter.getOr().get(0).getAnd();
     assertNotNull(andCriteria);
-    assertEquals(andCriteria.size(), 1);
+    assertEquals(andCriteria.size(), 2);
     assertEquals(andCriteria.get(0).getField(), "dataProduct");
     assertEquals(andCriteria.get(0).getValues().size(), 1);
     assertEquals(andCriteria.get(0).getValues().get(0), PRODUCT_URN.toString());
+    assertEquals(
+        andCriteria.get(1), buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
 
     assertEquals(
         output.size(),
