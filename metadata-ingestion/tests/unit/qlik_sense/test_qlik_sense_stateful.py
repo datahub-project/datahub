@@ -8,7 +8,12 @@ import pytest
 from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.qlik_sense.app_state import QlikAppStateHandler
 from datahub.ingestion.source.qlik_sense.config import QlikSourceConfig
+from datahub.ingestion.source.qlik_sense.constants import (
+    CHECKPOINT_LOAD_FAILED_TITLE,
+    DATASET_WRITERS_UNKNOWN_TITLE,
+)
 from datahub.ingestion.source.qlik_sense.data_classes import (
     PERSONAL_SPACE_DICT,
     App,
@@ -605,6 +610,11 @@ def _etl_app(script: Optional[str], graph_names_curve: bool = True) -> App:
     return app
 
 
+def _tables_unknown(app: App) -> App:
+    app.tables_read_failed = True
+    return app
+
+
 def _stored_qvd(stored_from: List[str]) -> QlikDataset:
     return QlikDataset.model_validate(
         {
@@ -661,6 +671,11 @@ def _upstream_ops(workunits: List[MetadataWorkUnit], urn: str) -> List[Tuple[str
             False,
             id="script no longer stores",
         ),
+        pytest.param(
+            _tables_unknown(_etl_app("Curve:\nLOAD 1 AS day AUTOGENERATE 1;\n")),
+            False,
+            id="script no longer stores and app tables unknown",
+        ),
         pytest.param(None, False, id="app deleted"),
     ],
 )
@@ -703,6 +718,82 @@ def test_dataset_keeps_the_app_table_that_stored_into_it_before(
     etl = checkpoint.state.apps.get("etl-app")
     assert (etl.dataset_store_tables if etl else {}) == (
         {STORED: [CURVE]} if kept else {}
+    )
+
+
+@pytest.mark.parametrize(
+    "script, kept",
+    [
+        pytest.param(STORING_SCRIPT, True, id="last reload skipped store"),
+        pytest.param(
+            "Curve:\nLOAD 1 AS day AUTOGENERATE 1;\n",
+            False,
+            id="script no longer stores",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "load_fails, warning",
+    [
+        pytest.param(True, CHECKPOINT_LOAD_FAILED_TITLE, id="checkpoint fails to load"),
+        pytest.param(False, DATASET_WRITERS_UNKNOWN_TITLE, id="checkpoint not trusted"),
+    ],
+)
+def test_dataset_writers_are_judged_after_a_run_that_could_not_know_them(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    script: str,
+    kept: bool,
+    load_fails: bool,
+    warning: str,
+) -> None:
+    mock_datahub_graph.get_aspect.side_effect = lambda urn, aspect_type: (
+        UpstreamLineageClass(upstreams=[UpstreamClass(dataset=CURVE, type="COPY")])
+        if aspect_type is UpstreamLineageClass and urn == STORED
+        else None
+    )
+    datasets = [
+        ListedDataset(space_id="space-1", name="stored.qvd", secure_qri=STORED_QVD)
+    ]
+    _cloud_run(
+        mock_datahub_graph,
+        "run-1",
+        [],
+        datasets=datasets,
+        items=[_etl_app(STORING_SCRIPT), _stored_qvd([f"{ETL_APP_QRI}#Curve"])],
+    )
+    # Not trusted is None; failing to load raises.
+    with patch.object(
+        QlikAppStateHandler,
+        "previous_apps",
+        side_effect=RuntimeError("state unreadable") if load_fails else None,
+        return_value=None,
+    ):
+        second, second_wus = _cloud_run(
+            mock_datahub_graph,
+            "run-2",
+            [],
+            datasets=datasets,
+            items=[_etl_app(script), _stored_qvd([])],
+        )
+    _, third_wus = _cloud_run(
+        mock_datahub_graph,
+        "run-3",
+        [],
+        datasets=datasets,
+        items=[_etl_app(script), _stored_qvd([])],
+    )
+
+    # Which tables stored into the dataset before is unknown, so even an edge
+    # whose app no longer stores it is kept, and remembered for the next run.
+    assert ("remove", f"/upstreams/{CURVE}") not in _upstream_ops(second_wus, STORED)
+    assert warning in [w.title for w in second.reporter.warnings]
+    checkpoint = second.app_state.state_provider.get_current_checkpoint(
+        second.app_state.job_id
+    )
+    assert checkpoint is not None
+    assert checkpoint.state.apps["etl-app"].dataset_store_tables == {STORED: [CURVE]}
+    assert (("remove", f"/upstreams/{CURVE}") in _upstream_ops(third_wus, STORED)) is (
+        not kept
     )
 
 

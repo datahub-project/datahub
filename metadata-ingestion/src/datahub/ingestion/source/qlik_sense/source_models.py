@@ -156,7 +156,8 @@ class DatasetWriters:
     tables_by_app: Dict[str, Set[str]] = field(default_factory=dict)
     # Tables the dataset's lineage graph no longer names but that are kept.
     kept: Set[str] = field(default_factory=set)
-    # Tables of apps no longer read, whose edges are removed.
+    # Tables that no longer store into the dataset, or whose apps are no
+    # longer read, whose edges are removed.
     gone: Set[str] = field(default_factory=set)
 
 
