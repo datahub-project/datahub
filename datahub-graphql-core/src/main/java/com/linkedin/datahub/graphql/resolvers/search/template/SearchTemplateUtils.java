@@ -77,7 +77,7 @@ public class SearchTemplateUtils {
       return true;
     }
     final StoredTemplate stored = load(systemOperationContext, service, urn);
-    if (SearchTemplateWriteRules.isSystem(urn, stored.properties())) {
+    if (SearchTemplateWriteRules.isSystem(stored.properties())) {
       return false;
     }
     final SearchTemplateType storedType =

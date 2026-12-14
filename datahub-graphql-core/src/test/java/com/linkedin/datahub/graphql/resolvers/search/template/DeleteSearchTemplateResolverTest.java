@@ -63,6 +63,12 @@ public class DeleteSearchTemplateResolverTest {
   public void testSystemTemplateIsDenied() throws Exception {
     SearchTemplateService service =
         templateOwnedByOwner(SYSTEM_TEMPLATE, SearchTemplateType.GLOBAL);
+    when(service.getSearchTemplateProperties(any(), eq(SYSTEM_TEMPLATE)))
+        .thenReturn(
+            new SearchTemplateProperties()
+                .setName("Fulltext")
+                .setType(SearchTemplateType.GLOBAL)
+                .setEditable(false));
 
     assertDenied(service, getMockAllowContext(OWNER.toString()), SYSTEM_TEMPLATE);
   }

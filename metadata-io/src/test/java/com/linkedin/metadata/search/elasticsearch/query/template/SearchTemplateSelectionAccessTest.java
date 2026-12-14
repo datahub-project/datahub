@@ -98,10 +98,21 @@ public class SearchTemplateSelectionAccessTest {
   }
 
   @Test
-  public void testAShippedSystemTemplateIsNotChecked() {
-    harness.store(SHIPPED, template("Light"));
+  public void testASystemTemplateIsNotChecked() {
+    harness.store(SHIPPED, template("Light").setEditable(false));
 
     assertEquals(preview(named(user(true), SHIPPED)).resolvedUrn(), SHIPPED);
+  }
+
+  @Test
+  public void testASystemTemplateIsDecidedByEditableNotByName() {
+    String locked = "urn:li:searchTemplate:lockedByEditable";
+    harness.store(locked, template("Locked").setEditable(false));
+    harness.store(SHIPPED, template("Light"));
+
+    assertEquals(preview(named(user(true), locked)).resolvedUrn(), locked);
+    // A shipped name stored editable is a user template like any other
+    expectThrows(ActorAccessException.class, () -> preview(named(user(true), SHIPPED)));
   }
 
   @Test

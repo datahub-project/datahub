@@ -4,7 +4,6 @@ import static com.linkedin.metadata.Constants.OWNERSHIP_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SYSTEM_IDS;
 import static com.linkedin.metadata.Constants.SYSTEM_ACTOR;
 import static com.linkedin.metadata.utils.CriterionUtils.buildConjunctiveCriterion;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
@@ -37,6 +36,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateE
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateHoles;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLoader;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRoutes;
+import com.linkedin.metadata.service.SearchTemplateWriteRules;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateProperties;
@@ -172,22 +172,23 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       @Nonnull Map<String, SearchTemplateProperties> batch,
       @Nonnull Set<String> deleted) {
     boolean systemActor = isSystemActor(item);
-    boolean systemId = isSystemId(item.getUrn());
+    // A system template is one stored with editable false, which only the system actor may write.
+    // No name is reserved: a shipped template is written by the blocking bootstrap before GMS
+    // serves, so it is stored, and so protected, from the first request. A create that races a
+    // rolling upgrade at a URN the new release ships is overwritten by that release's bootstrap.
+    SearchTemplateProperties stored = read(operationContext, item.getUrn(), retrieverContext);
+    boolean lockedForCaller = SearchTemplateWriteRules.isSystem(stored) && !systemActor;
     if (ChangeType.DELETE.equals(item.getChangeType())
         && OWNERSHIP_ASPECT_NAME.equals(item.getAspectName())) {
       // Removing owners does not remove the template; SearchTemplateAuthorization decides it.
-      if (systemId && !systemActor) {
+      if (lockedForCaller) {
         throw new SearchTemplateException("System search templates cannot be modified");
       }
       return;
     }
     if (ChangeType.DELETE.equals(item.getChangeType())) {
-      if (systemId) {
+      if (lockedForCaller) {
         throw new SearchTemplateException("System search templates cannot be deleted");
-      }
-      SearchTemplateProperties stored = read(operationContext, item.getUrn(), retrieverContext);
-      if (stored != null && !stored.isEditable() && !systemActor) {
-        throw new SearchTemplateException("Search template is not editable");
       }
       // A child keeps this URN as parent. Deleting it fails the child's next load.
       for (Urn child : childrenOf(item.getUrn(), retrieverContext)) {
@@ -213,12 +214,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       validateNoReferrers(operationContext, item.getUrn(), retrieverContext, batch, deleted);
       return;
     }
-    if (systemId && !systemActor) {
+    if (lockedForCaller) {
       throw new SearchTemplateException("System search templates cannot be modified");
-    }
-    SearchTemplateProperties stored = read(operationContext, item.getUrn(), retrieverContext);
-    if (stored != null && !stored.isEditable() && !systemActor) {
-      throw new SearchTemplateException("Search template is not editable");
     }
     if (!(item.getRecordTemplate() instanceof SearchTemplateProperties properties)) {
       return;
@@ -844,12 +841,6 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       }
     }
     return batch;
-  }
-
-  private static boolean isSystemId(Urn urn) {
-    return SEARCH_TEMPLATE_ENTITY_NAME.equals(urn.getEntityType())
-        && urn.getEntityKey().size() == 1
-        && SEARCH_TEMPLATE_SYSTEM_IDS.contains(urn.getEntityKey().get(0));
   }
 
   private static boolean isSystemActor(BatchItem item) {

@@ -1,8 +1,6 @@
 package com.linkedin.metadata.service;
 
 import static com.linkedin.metadata.Constants.CORP_USER_ENTITY_NAME;
-import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_ENTITY_NAME;
-import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SYSTEM_IDS;
 
 import com.linkedin.common.Owner;
 import com.linkedin.common.Ownership;
@@ -26,9 +24,11 @@ import javax.annotation.Nullable;
  * validator, and the GraphQL resolvers so they cannot drift. Callers load the aspects and decide
  * whether the writer holds {@code MANAGE_GLOBAL_SEARCH_TEMPLATES}.
  *
- * <p>A template is PERSONAL or GLOBAL, as a View is. Unset type is GLOBAL. A system template (a
- * shipped id, or {@code editable: false}) counts as global and only the system changes it. An owner
- * is a user listed in the template's {@code ownership} aspect; group owners do not count.
+ * <p>A template is PERSONAL or GLOBAL, as a View is. Unset type is GLOBAL. A system template is one
+ * whose properties say {@code editable: false}, as every shipped template's do; only the system
+ * actor may set that, so no template name is reserved in code. A system template counts as global
+ * and only the system changes it. An owner is a user listed in the template's {@code ownership}
+ * aspect; group owners do not count.
  */
 public final class SearchTemplateWriteRules {
   private SearchTemplateWriteRules() {}
@@ -48,16 +48,12 @@ public final class SearchTemplateWriteRules {
     return effectiveType(properties) == SearchTemplateType.PERSONAL;
   }
 
-  /** A shipped template id. Only the system writes it, and it cannot be deleted. */
-  public static boolean isSystemId(@Nonnull Urn urn) {
-    return SEARCH_TEMPLATE_ENTITY_NAME.equals(urn.getEntityType())
-        && urn.getEntityKey().size() == 1
-        && SEARCH_TEMPLATE_SYSTEM_IDS.contains(urn.getEntityKey().get(0));
-  }
-
-  /** A shipped id or a template marked not editable. System classification wins over type. */
-  public static boolean isSystem(@Nonnull Urn urn, @Nullable SearchTemplateProperties properties) {
-    return isSystemId(urn) || (properties != null && !properties.isEditable());
+  /**
+   * A template marked not editable: the stored properties, or the shipped copy served before the
+   * template is stored. System classification wins over type.
+   */
+  public static boolean isSystem(@Nullable SearchTemplateProperties properties) {
+    return properties != null && !properties.isEditable();
   }
 
   /** The user owners of a template. Group owners are left out. */
@@ -165,25 +161,24 @@ public final class SearchTemplateWriteRules {
   }
 
   /**
-   * Whether any template may reference {@code target}: a system or global template. No template,
-   * personal or global, references a personal template.
+   * Whether any template may reference a target with these properties: a system or global template.
+   * No template, personal or global, references a personal template.
    */
-  public static boolean templateMayReference(
-      @Nonnull Urn target, @Nullable SearchTemplateProperties targetProperties) {
-    return isSystem(target, targetProperties) || !isPersonal(targetProperties);
+  public static boolean templateMayReference(@Nullable SearchTemplateProperties targetProperties) {
+    return isSystem(targetProperties) || !isPersonal(targetProperties);
   }
 
   /**
-   * Whether a View may name {@code target}. Any View may name a system or global template. A
-   * personal View may also name a personal template whose user owners include the View's creator.
+   * Whether a View may name a target with these properties and owners. Any View may name a system
+   * or global template. A personal View may also name a personal template whose user owners include
+   * the View's creator.
    */
   public static boolean viewMayReference(
       @Nonnull DataHubViewType viewType,
       @Nullable Urn viewCreator,
-      @Nonnull Urn target,
       @Nullable SearchTemplateProperties targetProperties,
       @Nullable Ownership targetOwnership) {
-    if (templateMayReference(target, targetProperties)) {
+    if (templateMayReference(targetProperties)) {
       return true;
     }
     return viewType == DataHubViewType.PERSONAL && isOwner(targetOwnership, viewCreator);

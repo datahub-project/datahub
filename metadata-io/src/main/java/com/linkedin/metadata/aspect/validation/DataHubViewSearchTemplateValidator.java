@@ -134,7 +134,7 @@ public class DataHubViewSearchTemplateValidator extends AspectPayloadValidator {
                 aspects.get(OWNERSHIP_ASPECT_NAME), Ownership::new);
     Urn creator = info.hasCreated() ? info.getCreated().getActor() : null;
     if (!SearchTemplateWriteRules.viewMayReference(
-        info.getType(), creator, target, properties, ownership)) {
+        info.getType(), creator, properties, ownership)) {
       return "View "
           + view
           + " cannot use personal search template "
@@ -145,7 +145,7 @@ public class DataHubViewSearchTemplateValidator extends AspectPayloadValidator {
     // The creator is read from the payload, so only the creator, writing as themselves, may point
     // their View at their personal template; another writer could otherwise name anyone as creator.
     if (SearchTemplateWriteRules.isPersonal(properties)
-        && !SearchTemplateWriteRules.isSystem(target, properties)
+        && !SearchTemplateWriteRules.isSystem(properties)
         && !SYSTEM_ACTOR.equals(writer == null ? null : writer.toString())
         && !Objects.equals(writer, creator)) {
       return "View "

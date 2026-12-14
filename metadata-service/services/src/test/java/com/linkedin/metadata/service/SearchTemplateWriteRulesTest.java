@@ -27,24 +27,22 @@ import org.testng.annotations.Test;
 public class SearchTemplateWriteRulesTest {
   private static final Urn ALICE = UrnUtils.getUrn("urn:li:corpuser:alice");
   private static final Urn GROUP = UrnUtils.getUrn("urn:li:corpGroup:team");
-  private static final Urn CUSTOM = UrnUtils.getUrn("urn:li:searchTemplate:custom");
-  private static final Urn FULLTEXT = UrnUtils.getUrn("urn:li:searchTemplate:fulltext");
 
   private static Urn template(String id) {
     return UrnUtils.getUrn("urn:li:searchTemplate:" + id);
   }
 
   @Test
-  public void testUnsetTypeIsGlobalAndSystemWinsOverType() {
+  public void testUnsetTypeIsGlobalAndSystemIsNotEditable() {
     assertEquals(SearchTemplateWriteRules.effectiveType(new SearchTemplateProperties()), GLOBAL);
     assertEquals(
         SearchTemplateWriteRules.effectiveType(new SearchTemplateProperties().setType(PERSONAL)),
         PERSONAL);
-    assertTrue(SearchTemplateWriteRules.isSystem(FULLTEXT, null));
     assertTrue(
-        SearchTemplateWriteRules.isSystem(
-            CUSTOM, new SearchTemplateProperties().setEditable(false)));
-    assertFalse(SearchTemplateWriteRules.isSystem(CUSTOM, new SearchTemplateProperties()));
+        SearchTemplateWriteRules.isSystem(new SearchTemplateProperties().setEditable(false)));
+    assertFalse(SearchTemplateWriteRules.isSystem(new SearchTemplateProperties()));
+    // No template is system by name: an unknown template is not
+    assertFalse(SearchTemplateWriteRules.isSystem(null));
   }
 
   @Test
@@ -114,23 +112,20 @@ public class SearchTemplateWriteRulesTest {
             .setOwners(
                 new OwnerArray(
                     List.of(new Owner().setOwner(ALICE).setType(OwnershipType.TECHNICAL_OWNER))));
-    assertFalse(SearchTemplateWriteRules.templateMayReference(CUSTOM, personal));
+    assertFalse(SearchTemplateWriteRules.templateMayReference(personal));
+    assertTrue(SearchTemplateWriteRules.templateMayReference(new SearchTemplateProperties()));
+    // A system template counts as global whatever its stored type
     assertTrue(
-        SearchTemplateWriteRules.templateMayReference(CUSTOM, new SearchTemplateProperties()));
-    assertTrue(SearchTemplateWriteRules.templateMayReference(FULLTEXT, null));
+        SearchTemplateWriteRules.templateMayReference(
+            new SearchTemplateProperties().setType(PERSONAL).setEditable(false)));
 
     assertTrue(
         SearchTemplateWriteRules.viewMayReference(
-            DataHubViewType.PERSONAL, ALICE, CUSTOM, personal, alices));
+            DataHubViewType.PERSONAL, ALICE, personal, alices));
+    assertFalse(
+        SearchTemplateWriteRules.viewMayReference(DataHubViewType.GLOBAL, ALICE, personal, alices));
     assertFalse(
         SearchTemplateWriteRules.viewMayReference(
-            DataHubViewType.GLOBAL, ALICE, CUSTOM, personal, alices));
-    assertFalse(
-        SearchTemplateWriteRules.viewMayReference(
-            DataHubViewType.PERSONAL,
-            UrnUtils.getUrn("urn:li:corpuser:bob"),
-            CUSTOM,
-            personal,
-            alices));
+            DataHubViewType.PERSONAL, UrnUtils.getUrn("urn:li:corpuser:bob"), personal, alices));
   }
 }

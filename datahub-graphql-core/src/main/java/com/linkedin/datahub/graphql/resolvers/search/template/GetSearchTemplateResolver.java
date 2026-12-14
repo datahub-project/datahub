@@ -39,8 +39,7 @@ public class GetSearchTemplateResolver implements DataFetcher<CompletableFuture<
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
           final Urn urn = UrnUtils.requireUrn(urnString);
-          if (!SEARCH_TEMPLATE_ENTITY_NAME.equals(urn.getEntityType())
-              || !ListSearchTemplatesResolver.canRead(context, urn)) {
+          if (!SEARCH_TEMPLATE_ENTITY_NAME.equals(urn.getEntityType())) {
             return null;
           }
           try {
@@ -54,7 +53,10 @@ public class GetSearchTemplateResolver implements DataFetcher<CompletableFuture<
                     .get(urn);
             final SearchTemplateProperties properties =
                 ListSearchTemplatesResolver.properties(response);
-            return properties == null ? null : SearchTemplateMapper.map(urn, properties);
+            return properties == null
+                    || !ListSearchTemplatesResolver.canRead(context, urn, properties)
+                ? null
+                : SearchTemplateMapper.map(urn, properties);
           } catch (Exception e) {
             throw new RuntimeException("Failed to load search template " + urn, e);
           }

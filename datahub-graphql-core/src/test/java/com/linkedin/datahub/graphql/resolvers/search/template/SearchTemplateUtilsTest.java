@@ -129,16 +129,7 @@ public class SearchTemplateUtilsTest {
   public void testSystemTemplatesAreRefused() {
     QueryContext ownerManager = context(OWNER, true);
 
-    // A shipped id, even for an owner who manages global templates.
-    SearchTemplateService shipped = service(SYSTEM_TEMPLATE, properties(SearchTemplateType.GLOBAL));
-    assertFalse(
-        SearchTemplateUtils.canUpdateSearchTemplate(
-            SYSTEM_CONTEXT, shipped, SYSTEM_TEMPLATE, null, ownerManager));
-    assertFalse(
-        SearchTemplateUtils.canUpdateSearchTemplate(
-            SYSTEM_CONTEXT, shipped, SYSTEM_TEMPLATE, SearchTemplateType.PERSONAL, ownerManager));
-
-    // A template marked not editable.
+    // A template marked not editable, even for an owner who manages global templates.
     SearchTemplateService locked =
         service(TEMPLATE, properties(SearchTemplateType.GLOBAL).setEditable(false));
     assertFalse(
@@ -147,11 +138,18 @@ public class SearchTemplateUtilsTest {
     assertFalse(
         SearchTemplateUtils.canUpdateSearchTemplate(
             SYSTEM_CONTEXT, locked, TEMPLATE, SearchTemplateType.PERSONAL, ownerManager));
+
+    // A shipped name alone does not make a template a system template.
+    SearchTemplateService named = service(SYSTEM_TEMPLATE, properties(SearchTemplateType.GLOBAL));
+    assertTrue(
+        SearchTemplateUtils.canUpdateSearchTemplate(
+            SYSTEM_CONTEXT, named, SYSTEM_TEMPLATE, null, ownerManager));
   }
 
   @Test
   public void testSystemOperationIsAllowed() {
-    // The validator does not check a system operation; it still refuses deleting a shipped id.
+    // The validator does not check a system operation; it lets the system change or delete a
+    // system template.
     QueryContext system = mock(QueryContext.class);
     when(system.getOperationContext()).thenReturn(SYSTEM_CONTEXT);
     SearchTemplateService shipped = service(SYSTEM_TEMPLATE, properties(SearchTemplateType.GLOBAL));

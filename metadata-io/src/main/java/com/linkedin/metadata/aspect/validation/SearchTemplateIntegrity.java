@@ -96,7 +96,7 @@ final class SearchTemplateIntegrity {
     }
     Urn urn = change.getUrn();
     boolean personal = SearchTemplateWriteRules.isPersonal(properties);
-    if (personal && SearchTemplateWriteRules.isSystem(urn, properties)) {
+    if (personal && SearchTemplateWriteRules.isSystem(properties)) {
       return "System search template " + urn + " cannot be PERSONAL";
     }
     for (Urn target : SearchTemplateWriteRules.references(properties)) {
@@ -107,7 +107,7 @@ final class SearchTemplateIntegrity {
           batch.properties(target, () -> stored(operationContext, retriever, target));
       // A missing target is reported by the existence checks.
       if (targetProperties != null
-          && !SearchTemplateWriteRules.templateMayReference(target, targetProperties)) {
+          && !SearchTemplateWriteRules.templateMayReference(targetProperties)) {
         return "Search template "
             + urn
             + " references personal search template "

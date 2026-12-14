@@ -29,6 +29,7 @@ import com.linkedin.metadata.service.SearchTemplateWriteRules;
 import com.linkedin.search.template.SearchTemplateProperties;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -61,9 +62,18 @@ public class ListSearchTemplatesResolver
   private static final String MATCH_ALL = "*";
 
   private final EntityClient entityClient;
+  private final OperationContext systemOperationContext;
 
-  public ListSearchTemplatesResolver(@Nonnull final EntityClient entityClient) {
+  /**
+   * @param systemOperationContext loads each listed template's properties, so a system template is
+   *     decided by its stored {@code editable} even when the caller's read of it would be refused
+   */
+  public ListSearchTemplatesResolver(
+      @Nonnull final EntityClient entityClient,
+      @Nonnull final OperationContext systemOperationContext) {
     this.entityClient = Objects.requireNonNull(entityClient, "entityClient must not be null");
+    this.systemOperationContext =
+        Objects.requireNonNull(systemOperationContext, "systemOperationContext must not be null");
   }
 
   @Override
@@ -153,26 +163,25 @@ public class ListSearchTemplatesResolver
 
   /**
    * Loads the page in search order. A template the caller may not read, or whose properties are
-   * gone because the index lags a delete, is left out.
+   * gone because the index lags a delete, is left out. Properties are loaded as the system and the
+   * caller's read is decided per template, so a system template is listed for every caller.
    */
   @Nonnull
   private List<SearchTemplate> hydrate(@Nonnull QueryContext context, @Nonnull List<Urn> urns)
       throws Exception {
-    final List<Urn> readable =
-        urns.stream().filter(urn -> canRead(context, urn)).collect(Collectors.toList());
-    if (readable.isEmpty()) {
+    if (urns.isEmpty()) {
       return Collections.emptyList();
     }
     final Map<Urn, EntityResponse> responses =
         entityClient.batchGetV2(
-            context.getOperationContext(),
+            systemOperationContext,
             SEARCH_TEMPLATE_ENTITY_NAME,
-            new LinkedHashSet<>(readable),
+            new LinkedHashSet<>(urns),
             Set.of(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME));
     final List<SearchTemplate> results = new ArrayList<>();
-    for (final Urn urn : readable) {
+    for (final Urn urn : urns) {
       final SearchTemplateProperties properties = properties(responses.get(urn));
-      if (properties != null) {
+      if (properties != null && canRead(context, urn, properties)) {
         results.add(SearchTemplateMapper.map(urn, properties));
       }
     }
@@ -180,12 +189,15 @@ public class ListSearchTemplatesResolver
   }
 
   /**
-   * Whether the caller may read the template. A shipped system template holds no user content and
-   * is the default every search may run, so it is readable without a check, as {@code
-   * SearchTemplateSelector} reads it at search time.
+   * Whether the caller may read the template. A system template ({@code editable: false}) holds no
+   * user content and may be the default every search runs, so it is readable without a check, as
+   * {@code SearchTemplateSelector} reads it at search time.
    */
-  static boolean canRead(@Nonnull QueryContext context, @Nonnull Urn urn) {
-    return SearchTemplateWriteRules.isSystemId(urn)
+  static boolean canRead(
+      @Nonnull QueryContext context,
+      @Nonnull Urn urn,
+      @Nullable SearchTemplateProperties properties) {
+    return SearchTemplateWriteRules.isSystem(properties)
         || AuthorizationUtils.canView(context.getOperationContext(), urn);
   }
 

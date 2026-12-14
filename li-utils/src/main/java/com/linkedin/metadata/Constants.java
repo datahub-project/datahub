@@ -4,7 +4,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 
 /** Static class containing commonly-used constants across DataHub services. */
 public class Constants {
@@ -614,20 +613,6 @@ public class Constants {
   public static final String SEARCH_TEMPLATE_SEARCH_URN = "urn:li:searchTemplate:search";
   public static final String SEARCH_TEMPLATE_AUTOCOMPLETE_URN =
       "urn:li:searchTemplate:autocomplete";
-  public static final Set<String> SEARCH_TEMPLATE_SYSTEM_IDS =
-      Set.of(
-          "fulltext",
-          "light",
-          "list",
-          "listUrn",
-          "structured",
-          "exact",
-          "structuredExact",
-          "identity",
-          "search",
-          "searchLight",
-          "autocomplete",
-          "semantic");
 
   // Module
   public static final String DATAHUB_PAGE_MODULE_ENTITY_NAME = "dataHubPageModule";

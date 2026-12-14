@@ -77,19 +77,25 @@ public class SearchTemplateSelector {
    * A template the request or its View names is read under the usual policies, as reading it
    * through the entity APIs is: with view authorization on, a caller who may not read it may not
    * search with it. A View's template is checked too, since naming one in a View checks no read and
-   * a View is resolved without checking the caller may use it. Shipped system templates are not
-   * checked: they hold no user content and are the defaults every search may run. The templates a
-   * named one reaches through parents and routes are not checked, because a template may only
-   * reference system or global ones.
+   * a View is resolved without checking the caller may use it. System templates ({@code editable:
+   * false}, as every shipped one is) are not checked: they hold no user content and may be the
+   * defaults every search runs. The leaf alone is read for that, before anything is merged, so a
+   * template the caller may not read cannot fail on its parents first. The templates a named one
+   * reaches through parents and routes are not checked, because a template may only reference
+   * system or global ones.
    */
-  static void requireReadable(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
+  void requireReadable(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
     ViewAuthorizationConfiguration config =
         opContext.getOperationContextConfig().getViewAuthorizationConfiguration();
-    if (config.isEnabled()
-        && !opContext.isSystemAuth()
-        && !SearchTemplateWriteRules.isSystemId(urn)
-        && AuthUtil.isViewRestrictedEntityType(config, urn.getEntityType())
-        && !EntityAuthorizationUtils.canViewEntity(opContext, urn)) {
+    if (!config.isEnabled()
+        || opContext.isSystemAuth()
+        || !AuthUtil.isViewRestrictedEntityType(config, urn.getEntityType())) {
+      return;
+    }
+    if (SearchTemplateWriteRules.isSystem(loader.leaf(opContext, urn.toString()))) {
+      return;
+    }
+    if (!EntityAuthorizationUtils.canViewEntity(opContext, urn)) {
       throw new ActorAccessException("Not authorized to read search template " + urn);
     }
   }

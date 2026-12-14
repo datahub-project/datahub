@@ -64,7 +64,6 @@ public class SearchTemplateServiceTest {
     verify(client, never()).ingestProposal(any(), any(), anyBoolean());
 
     assertEquals(urn.getEntityType(), Constants.SEARCH_TEMPLATE_ENTITY_NAME);
-    assertFalse(SearchTemplateWriteRules.isSystemId(urn));
     UUID.fromString(urn.getId());
 
     assertEquals(batch.getValue().size(), 2);
@@ -83,6 +82,7 @@ public class SearchTemplateServiceTest {
             SearchTemplateProperties.class);
     assertEquals(written.getType(), type);
     assertEquals(written.getName(), "My template");
+    assertFalse(SearchTemplateWriteRules.isSystem(written));
 
     Ownership ownership = aspect(byAspect.get(Constants.OWNERSHIP_ASPECT_NAME), Ownership.class);
     assertEquals(ownership.getOwners().size(), 1);

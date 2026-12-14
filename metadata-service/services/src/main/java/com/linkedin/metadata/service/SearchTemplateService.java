@@ -42,7 +42,7 @@ public class SearchTemplateService extends BaseService {
 
   /**
    * Creates a search template owned by the acting user. The id is generated so a caller cannot pick
-   * a shipped system id. The properties and the ownership are written in one batch so they are
+   * a shipped template's id. The properties and the ownership are written in one batch so they are
    * validated together.
    *
    * @throws IllegalArgumentException if {@code body} already carries a different type

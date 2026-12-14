@@ -14,7 +14,7 @@ public class SearchTemplateMapper {
 
   @Nonnull
   public static SearchTemplate map(@Nonnull Urn urn, @Nonnull SearchTemplateProperties properties) {
-    final boolean system = SearchTemplateWriteRules.isSystem(urn, properties);
+    final boolean system = SearchTemplateWriteRules.isSystem(properties);
     final SearchTemplate result = new SearchTemplate();
     result.setUrn(urn.toString());
     result.setName(properties.getName());

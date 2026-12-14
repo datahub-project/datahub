@@ -62,10 +62,13 @@ import org.testng.annotations.Test;
 public class ListSearchTemplatesResolverTest {
 
   private static final String ACTOR = "urn:li:corpuser:test";
-  private static final Urn SYSTEM = UrnUtils.getUrn("urn:li:searchTemplate:fulltext");
+  // A system template by editable: false, not by its name
+  private static final Urn SYSTEM = UrnUtils.getUrn("urn:li:searchTemplate:locked");
   private static final Urn MINE = UrnUtils.getUrn("urn:li:searchTemplate:mine");
   private static final Urn SHARED = UrnUtils.getUrn("urn:li:searchTemplate:shared");
   private static final Urn GONE = UrnUtils.getUrn("urn:li:searchTemplate:gone");
+  private static final OperationContext SYSTEM_CONTEXT =
+      TestOperationContexts.systemContextNoSearchAuthorization();
 
   @Test
   public void testGlobalViewMatchesGlobalAndSystemTemplatesOnly() {
@@ -97,7 +100,7 @@ public class ListSearchTemplatesResolverTest {
         .thenReturn(searchResult(SHARED, GONE, SYSTEM, MINE));
     Map<Urn, EntityResponse> stored = new HashMap<>();
     stored.put(SHARED, response(SHARED, properties("Shared", null)));
-    stored.put(SYSTEM, response(SYSTEM, properties("Fulltext", null)));
+    stored.put(SYSTEM, response(SYSTEM, system("Fulltext")));
     stored.put(
         MINE,
         response(
@@ -106,7 +109,7 @@ public class ListSearchTemplatesResolverTest {
         .thenReturn(stored);
 
     ListSearchTemplatesResult result =
-        new ListSearchTemplatesResolver(client)
+        new ListSearchTemplatesResolver(client, SYSTEM_CONTEXT)
             .get(
                 environment(
                     getMockAllowContext(ACTOR),
@@ -130,7 +133,7 @@ public class ListSearchTemplatesResolverTest {
     EntityClient client = mock(EntityClient.class);
     when(client.search(any(), any(), any(), any(), any(), anyInt(), anyInt()))
         .thenReturn(searchResult());
-    ListSearchTemplatesResolver resolver = new ListSearchTemplatesResolver(client);
+    ListSearchTemplatesResolver resolver = new ListSearchTemplatesResolver(client, SYSTEM_CONTEXT);
 
     resolver
         .get(
@@ -185,18 +188,18 @@ public class ListSearchTemplatesResolverTest {
   }
 
   @Test
-  public void testListLeavesOutAnUnreadableTemplateButNotAShippedOne() throws Exception {
+  public void testListLeavesOutAnUnreadableTemplateButNotASystemOne() throws Exception {
     EntityClient client = mock(EntityClient.class);
     when(client.search(any(), any(), any(), any(), any(), anyInt(), anyInt()))
         .thenReturn(searchResult(SHARED, SYSTEM));
-    when(client.batchGetV2(any(), eq(SEARCH_TEMPLATE_ENTITY_NAME), any(), any()))
+    when(client.batchGetV2(eq(SYSTEM_CONTEXT), eq(SEARCH_TEMPLATE_ENTITY_NAME), any(), any()))
         .thenReturn(
             Map.of(
                 SHARED, response(SHARED, properties("Shared", null)),
-                SYSTEM, response(SYSTEM, properties("Fulltext", null))));
+                SYSTEM, response(SYSTEM, system("Fulltext"))));
 
     ListSearchTemplatesResult result =
-        new ListSearchTemplatesResolver(client)
+        new ListSearchTemplatesResolver(client, SYSTEM_CONTEXT)
             .get(
                 environment(
                     viewDeniedContext(),
@@ -213,12 +216,12 @@ public class ListSearchTemplatesResolverTest {
   }
 
   @Test
-  public void testGetHidesAnUnreadableTemplateButNotAShippedOne() throws Exception {
+  public void testGetHidesAnUnreadableTemplateButNotASystemOne() throws Exception {
     EntityClient client = mock(EntityClient.class);
     when(client.batchGetV2(any(), eq(SEARCH_TEMPLATE_ENTITY_NAME), eq(Set.of(SHARED)), any()))
         .thenReturn(Map.of(SHARED, response(SHARED, properties("Shared", null))));
     when(client.batchGetV2(any(), eq(SEARCH_TEMPLATE_ENTITY_NAME), eq(Set.of(SYSTEM)), any()))
-        .thenReturn(Map.of(SYSTEM, response(SYSTEM, properties("Fulltext", null))));
+        .thenReturn(Map.of(SYSTEM, response(SYSTEM, system("Fulltext"))));
     GetSearchTemplateResolver resolver = new GetSearchTemplateResolver(client);
     QueryContext denied = viewDeniedContext();
 
@@ -283,6 +286,10 @@ public class ListSearchTemplatesResolverTest {
       properties.setType(type);
     }
     return properties;
+  }
+
+  private static SearchTemplateProperties system(String name) {
+    return properties(name, null).setEditable(false);
   }
 
   private static EntityResponse response(Urn urn, SearchTemplateProperties properties) {

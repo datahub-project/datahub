@@ -1419,7 +1419,8 @@ public class GmsGraphQLEngine {
                     "listGlobalViews",
                     new ListGlobalViewsResolver(this.entityClient, this.entityIndexConfiguration))
                 .dataFetcher(
-                    "listSearchTemplates", new ListSearchTemplatesResolver(this.entityClient))
+                    "listSearchTemplates",
+                    new ListSearchTemplatesResolver(this.entityClient, this.systemOperationContext))
                 .dataFetcher("searchTemplate", new GetSearchTemplateResolver(this.entityClient))
                 .dataFetcher(
                     "globalViewsSettings", new GlobalViewsSettingsResolver(this.settingsService))

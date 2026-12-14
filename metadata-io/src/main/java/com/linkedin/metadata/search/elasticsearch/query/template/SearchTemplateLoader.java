@@ -254,6 +254,27 @@ public class SearchTemplateLoader {
   }
 
   /**
+   * The template's own properties, without its parents: the stored aspect, or the shipped copy when
+   * none is stored, or null when neither exists. Classpath mode reads only the shipped copy.
+   * Nothing is merged, so this cannot fail on a parent; a caller reads it to decide access before
+   * the template is merged and run.
+   */
+  @Nullable
+  public SearchTemplateProperties leaf(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    if (source != SearchTemplateSource.CLASSPATH) {
+      Aspect aspect =
+          opContext
+              .getAspectRetriever()
+              .getLatestAspectObject(
+                  opContext, UrnUtils.getUrn(urn), SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME);
+      if (aspect != null && aspect.data() != null) {
+        return new SearchTemplateProperties(aspect.data());
+      }
+    }
+    return shipped(urn);
+  }
+
+  /**
    * Merges {@code leaf} with parents loaded from storage. The leaf is not read from storage, so a
    * proposed write can be checked before it is committed. The result is not cached.
    */

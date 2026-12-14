@@ -119,7 +119,7 @@ public class SearchTemplateAuthorizationTest extends SearchTemplateFixture {
   @Test
   public void testUsersCannotWriteSystemTemplates() {
     Urn fulltext = UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN);
-    store(SEARCH_TEMPLATE_FULLTEXT_URN, body("Fulltext", MATCH_ALL, null));
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, body("Fulltext", MATCH_ALL, null).setEditable(false));
     assertDenied(
         MANAGER, "only be changed by the system", create(fulltext, MANAGER, global("Fulltext")));
     assertDenied(MANAGER, "only be changed by the system", owners(fulltext, MANAGER, MANAGER));
@@ -290,7 +290,7 @@ public class SearchTemplateAuthorizationTest extends SearchTemplateFixture {
     assertPreCommitDenied(
         "cannot be PERSONAL",
         UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN),
-        personal("Fulltext"),
+        personal("Fulltext").setEditable(false),
         owners(UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN), SYSTEM, ALICE));
   }
 

@@ -123,7 +123,7 @@ final class SearchTemplateAuthorization {
   private static String decide(@Nonnull Context context, @Nonnull Batch batch) {
     BatchItem item = context.item();
     Urn urn = item.getUrn();
-    if (SearchTemplateWriteRules.isSystem(urn, context.stored())) {
+    if (SearchTemplateWriteRules.isSystem(context.stored())) {
       return "System search template " + urn + " can only be changed by the system";
     }
     String aspect = item.getAspectName();

@@ -191,7 +191,8 @@ type SearchTemplate {
   type: SearchTemplateType!
 
   """
-  Whether the template is a system template, which only the system changes
+  Whether the template is a system template, which only the system changes: one marked
+  editable false, as every shipped template is
   """
   system: Boolean!
 }
