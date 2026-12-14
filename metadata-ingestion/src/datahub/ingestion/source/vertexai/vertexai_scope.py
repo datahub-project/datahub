@@ -656,9 +656,7 @@ class CarryForward:
     def keep_model_group(self, group_urn: str) -> None:
         """Keeps a model group and the folder it sits in."""
         self.keep_urn(group_urn)
-        name = _model_group_name(group_urn)
-        if name is None:
-            return
+        name = _model_group_name(group_urn) or ""
         project, separator, _ = name.partition(_model_group_prefix(""))
         if separator:
             self.keep_urn(self._model_group_folder(project, name))
