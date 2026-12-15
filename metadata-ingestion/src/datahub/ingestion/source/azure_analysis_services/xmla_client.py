@@ -180,7 +180,10 @@ class XmlaClient:
                     "credential supports only endpoints that sign in through "
                     f"{constants.AUTHORITY_PUBLIC}; use auth_type for this server"
                 )
-            return self.config.credential.get_credential()
+            try:
+                return self.config.credential.get_credential()
+            except Exception as e:
+                raise XmlaClientError(f"Failed to build Azure credential: {e}") from e
         auth = self.config.auth_type
         if auth == AasAuthType.SERVICE_PRINCIPAL:
             # tenant/client/secret presence is enforced by config validation.

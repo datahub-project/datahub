@@ -394,7 +394,17 @@ class AzureAnalysisServicesConfig(
     def _validate_auth(self) -> "AzureAnalysisServicesConfig":
         if self.credential is not None:
             # Two sources of identity would leave it unclear which one signs in.
-            conflicting = sorted(_AUTH_FIELDS & self.model_fields_set)
+            # A key left at null, empty or the default auth_type (as recipe
+            # templates and the UI form write it) is not a second identity.
+            conflicting = sorted(
+                name
+                for name in _AUTH_FIELDS & self.model_fields_set
+                if getattr(self, name)
+                and not (
+                    name == "auth_type"
+                    and self.auth_type == AasAuthType.SERVICE_PRINCIPAL
+                )
+            )
             if conflicting:
                 raise ValueError(
                     "credential cannot be combined with: " + ", ".join(conflicting)

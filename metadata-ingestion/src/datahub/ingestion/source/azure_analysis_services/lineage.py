@@ -10,7 +10,6 @@ from datahub.ingestion.source.azure_analysis_services.config import (
 )
 from datahub.ingestion.source.azure_analysis_services.connection_string import (
     PLATFORM_MSSQL,
-    redact_credentials,
 )
 from datahub.ingestion.source.azure_analysis_services.models import (
     AasCalcDependency,
@@ -152,17 +151,6 @@ class AasLineageExtractor:
             if partition.query_definition in seen_queries:
                 continue
             seen_queries.add(partition.query_definition)
-            # The engine and the SQL parser put the whole expression in a
-            # failure's report context; an inline PWD= or AccountKey= must not
-            # reach the stored report. Redaction only replaces secret values,
-            # so servers, databases and lineage are unchanged.
-            partition = partition.model_copy(
-                update={
-                    "query_definition": redact_credentials(
-                        partition.query_definition or ""
-                    )
-                }
-            )
             # A query partition stores native SQL against its provider data
             # source, not M, so it goes to the SQL parser instead of the engine.
             if partition.is_sql:
@@ -257,14 +245,21 @@ class AasLineageExtractor:
             self.report.sql_partitions_without_lineage += 1
             self.report.warning(
                 title=constants.TITLE_SQL_PARTITION_PARSE_FAILED,
-                message=constants.MESSAGE_SQL_PARTITION_PARSE_FAILED,
+                message=constants.MESSAGE_SQL_PARTITION_LINEAGE_ERROR,
                 context=f"table={table.full_name}, platform={source.platform}",
                 exc=e,
             )
             return result
         if not lineage.upstreams:
-            # The engine reported why; this counts the partition.
+            # The engine reports the parse detail, some of it only at info
+            # level; this warning keeps every SQL partition without lineage
+            # under the connector's own title.
             self.report.sql_partitions_without_lineage += 1
+            self.report.warning(
+                title=constants.TITLE_SQL_PARTITION_PARSE_FAILED,
+                message=constants.MESSAGE_SQL_PARTITION_PARSE_FAILED,
+                context=f"table={table.full_name}, platform={source.platform}",
+            )
             return result
 
         for upstream_table in lineage.upstreams:

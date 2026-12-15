@@ -403,3 +403,17 @@ def test_shared_credential_rejects_connector_auth_fields(extra):
                 **extra,
             }
         )
+
+
+def test_shared_credential_ignores_blank_and_default_auth_fields():
+    # Recipe templates and the UI form write these keys even when unused.
+    config = AzureAnalysisServicesConfig.model_validate(
+        {
+            "server": _ASAZURE,
+            "credential": {"authentication_method": "managed_identity"},
+            "auth_type": AasAuthType.SERVICE_PRINCIPAL,
+            "tenant_id": None,
+            "client_secret": "",
+        }
+    )
+    assert config.credential is not None

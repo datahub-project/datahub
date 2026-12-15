@@ -312,3 +312,6 @@ TITLE_SQL_PARTITION_PARSE_FAILED = "SQL partition lineage not resolved"
 MESSAGE_SQL_PARTITION_PARSE_FAILED = (
     "The SQL parser found no upstream table in a native SQL partition."
 )
+MESSAGE_SQL_PARTITION_LINEAGE_ERROR = (
+    "Lineage extraction failed for a native SQL partition."
+)

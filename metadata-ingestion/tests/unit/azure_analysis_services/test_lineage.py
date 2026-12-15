@@ -693,3 +693,22 @@ def test_failed_partition_parse_does_not_put_credentials_in_report() -> None:
     report_text = extractor.report.as_string()
     assert "my_dsn" in report_text
     assert secret not in report_text
+
+
+def test_sql_partition_with_secret_like_column_keeps_lineage() -> None:
+    # Credential redaction applies to the report, not to the parsed text: a
+    # column named like a secret is ordinary SQL.
+    extractor = _extractor()
+    table = _sql_partition_table(
+        "SELECT a.col_a FROM my_schema.events a "
+        "JOIN my_schema.users b ON a.api_token = b.api_token",
+        _sql_server_source(),
+    )
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "SalesModel.Sales"
+    )
+    result = extractor.extract_upstream_for_table(table, dataset_urn)
+    assert sorted(u.dataset for u in result.upstreams) == [
+        builder.make_dataset_urn("mssql", "my_db.my_schema.events"),
+        builder.make_dataset_urn("mssql", "my_db.my_schema.users"),
+    ]

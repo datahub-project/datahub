@@ -1,5 +1,12 @@
 from dataclasses import dataclass, field
+from typing import Optional
 
+from typing_extensions import LiteralString
+
+from datahub.ingestion.api.source import StructuredLogCategory
+from datahub.ingestion.source.azure_analysis_services.connection_string import (
+    redact_credentials,
+)
 from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
@@ -35,6 +42,73 @@ class AzureAnalysisServicesReport(StaleEntityRemovalSourceReport, MQueryLineageR
 
     filtered_databases: LossyList[str] = field(default_factory=LossyList)
     filtered_tables: LossyList[str] = field(default_factory=LossyList)
+
+    # The shared M-Query engine and SQL parser quote the whole partition text,
+    # and exception messages, in a report context. That text can carry an
+    # inline PWD= or AccountKey=, so every context is redacted here, where
+    # over-redacting costs nothing, instead of redacting the text before it is
+    # parsed, where it would destroy lineage (``a.api_token = b.api_token``).
+    # The exception is folded into the context so neither the report nor the
+    # console log quotes it unredacted.
+    @staticmethod
+    def _redact_context(
+        context: Optional[str], exc: Optional[BaseException]
+    ) -> Optional[str]:
+        if exc is not None:
+            exc_text = f"{type(exc)}: {exc}"
+            context = f"{context} {exc_text}" if context else exc_text
+        return redact_credentials(context) if context else context
+
+    def warning(
+        self,
+        message: LiteralString,
+        context: Optional[str] = None,
+        title: Optional[LiteralString] = None,
+        exc: Optional[BaseException] = None,
+        log: bool = True,
+        log_category: Optional[StructuredLogCategory] = None,
+    ) -> None:
+        super().warning(
+            message=message,
+            context=self._redact_context(context, exc),
+            title=title,
+            log=log,
+            log_category=log_category,
+        )
+
+    def failure(
+        self,
+        message: LiteralString,
+        context: Optional[str] = None,
+        title: Optional[LiteralString] = None,
+        exc: Optional[BaseException] = None,
+        log: bool = True,
+        log_category: Optional[StructuredLogCategory] = None,
+    ) -> None:
+        super().failure(
+            message=message,
+            context=self._redact_context(context, exc),
+            title=title,
+            log=log,
+            log_category=log_category,
+        )
+
+    def info(
+        self,
+        message: LiteralString,
+        context: Optional[str] = None,
+        title: Optional[LiteralString] = None,
+        exc: Optional[BaseException] = None,
+        log: bool = True,
+        log_category: Optional[StructuredLogCategory] = None,
+    ) -> None:
+        super().info(
+            message=message,
+            context=self._redact_context(context, exc),
+            title=title,
+            log=log,
+            log_category=log_category,
+        )
 
     def report_database_filtered(self, name: str) -> None:
         self.filtered_databases.append(name)
