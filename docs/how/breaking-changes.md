@@ -29,6 +29,50 @@ When a request meets a server error, a timeout, a dropped connection or a failed
 
 **Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
 
+### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
+
+**Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
+
+**Before:** SDKs from v1.6.0 up to this release key these writes on the property urn plus the attribution source. If the property already has a value from a different source, including one set in the UI or by an action, the write adds a second value assignment and GMS rejects the whole patch, so the other properties in it are not written either. Sent asynchronously, the failure appears only in the GMS or MCE consumer logs, not to the caller. SDKs older than v1.6.0 key these writes on the property urn alone and are not affected.
+
+**Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. If an aspect still holds two values for one property, written before GMS rejected that, any structured property patch to it now merges them into one entry instead of being rejected; the merged entry can take its values from one and its attribution or creation stamp from the other. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. The source-scoped remove keeps the source in its key, so a builder given it along with writes sends them in separate requests: two, or more if the same property alternates between them. See the next entry for how a builder orders requests. The Java `setStringProperty(urn, value, attributionSource)` overload is deprecated; the source was never stored.
+
+**Action:** if you use an SDK from v1.6.0 up to this release, upgrade it; SDK writes need no server change. If you use forms, upgrade GMS. In Java, a builder given a source-scoped `removeProperty` along with other operations needs `buildAll()` instead of `build()`: `build()` on such a builder now throws `IllegalStateException` at run time, which the compiler does not catch. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
+
+### SDK: patch builders send requests in call order ([#20253](https://github.com/datahub-project/datahub/pull/20253))
+
+**Affected code:** Python patch builders (`DatasetPatchBuilder` and the other entity builders) that, in one builder, mix operations on one aspect that use different array keys:
+
+- tags: `add_tag` with a `remove_tag` that has no `attribution_source`, which removes the tag from every source;
+- terms: `add_term` with `set_terms_for_source`;
+- structured properties: writes with a source-scoped `remove_structured_property`.
+
+Links are affected the same way, without attribution: `add_institutional_memory` with the `_by_url_and_label` methods.
+
+**Before:** a builder sent one request per aspect unless its operations on that aspect used more than one set of array keys. In that case `build()` sent one request per set, in the order each set first appeared, so an operation could reach GMS before an earlier one on the same entry. For example, `add_tag(t)`, `remove_tag(t)`, `add_tag(t)` sent two requests, both adds and then the remove, and the tag ended up removed.
+
+**Now:** builders that use one set of keys still send one request per aspect. A builder that mixes keys starts another request only when an operation would otherwise be sent before an earlier operation on the same entry, so the result matches call order. Such a builder can send more requests than before: the example above sends three, and the tag is kept.
+
+**Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
+
+### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
+
+### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
+
+**Before:** a QVD path whose folders or file name hold variables set at reload, such as
+`ItemsAggr_$(vYearMonth).qvd`, or a `LOAD` wildcard got no lineage and was listed in
+`unresolved_qvd_paths`.
+
+**Now:** such a path is linked as one QVD dataset named by the path with a `*` for each such part,
+such as `.../dw/*/itemsaggr_*.qvd`, so the app that stores it and the apps that load it are linked
+through it. On the first on-prem run after upgrading, these datasets appear in the catalog.
+
+**Action:** nothing, to get the new lineage. To keep the old behavior and create no datasets with
+`*` in their names, set `on_prem.link_qvd_path_patterns: false` in your Qlik Sense ingestion recipe.
+Pattern datasets an earlier run created are then soft-deleted only with stateful ingestion's stale
+metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
+unresolved `STORE` path leaves the QVDs the app writes unknown.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
@@ -37,6 +81,27 @@ schema history.
 
 **Action:** No change is needed to ingest the current schema. To keep the old behavior, set
 `include_non_current_iceberg_columns: true` in your Glue ingestion recipe.
+
+### Kafka: JSON Schema and Protobuf topics now carry their schema's annotations ([#21814](https://github.com/datahub-project/datahub/pull/21814))
+
+**Affected config:** Kafka recipes that ingest topics whose value schema in the schema registry is JSON Schema or
+Protobuf.
+
+**Now:** those topics are read the way Avro topics already were.
+
+- The schema's description (JSON Schema `description`, Protobuf comments) becomes the topic and field descriptions.
+- Keywords outside the JSON Schema vocabulary (for example `x-owner` or `tags`), and Protobuf custom options, are kept
+  in each field's JSON properties. A `tags` keyword now adds tags with no recipe change, since `schema_tags_field`
+  defaults to `tags`. With `meta_mapping` or `field_meta_mapping` set, they also add owners, tags, glossary terms and
+  structured properties, as they do for Avro.
+- Keywords written next to a JSON Schema `$ref` are kept, so a `description` beside a `$ref` now replaces the
+  referenced schema's.
+- Non-Avro topics get a `Schema Record Name` custom property naming the value message or title.
+
+**Action:** none for most recipes. Expect new descriptions and, where your mappings match these annotations, new
+owners, tags, terms and structured properties on JSON Schema and Protobuf topics. The new `write_semantics: PATCH`
+option merges them with values already in DataHub instead of replacing them; it needs a DataHub connection (the
+`datahub-rest` sink or `datahub_api`).
 
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
