@@ -887,6 +887,13 @@ class PowerBiDashboardSourceConfig(
         "except with `metadata_api_mode: workspace_apis`, where lineage is read from the semantic-model definitions "
         "(TMDL partitions).",
     )
+    emit_report_dataset_edges: bool = pydantic.Field(
+        default=True,
+        description="Whether to emit direct lineage between Power BI reports and their input tables. "
+        "When false, the next ingestion run removes all direct report-to-table edges on non-paginated reports, "
+        "including edges added manually or by other sources. "
+        "Page lineage is unchanged. Paginated reports keep their direct edges because they have no pages.",
+    )
     # Enable/Disable extracting endorsements to tags. Please notice this may overwrite
     # any existing tags defined to those entities
     extract_endorsements_to_tags: bool = pydantic.Field(

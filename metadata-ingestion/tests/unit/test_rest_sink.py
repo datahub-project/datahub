@@ -1270,3 +1270,114 @@ def test_sink_skips_mce_without_aspects() -> None:
     assert callback.on_success.call_args.args[0] is envelope
     callback.on_failure.assert_not_called()
     assert len(sink.report.warnings) == 1
+
+
+def test_write_record_async_fails_only_the_invalid_record():
+    """An unreadable urn must not be batched with, or fail, its valid siblings.
+
+    ASYNC_BATCH is the mode at risk: emit_mcps is all-or-nothing and
+    BatchPartitionExecutor attributes a single batch failure to every record in
+    it, so the guard has to run per record in the sink rather than only in the
+    emitter.
+    """
+    from datahub.utilities.partition_executor import BatchPartitionExecutor
+
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.ASYNC_BATCH
+    )
+    sink.report = MagicMock()
+    sink.executor = MagicMock(spec=BatchPartitionExecutor)
+    sink._gms_emit_mode = EmitMode.ASYNC
+
+    write_callback = MagicMock()
+
+    bad = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(looker,my_dashboard (copy))",
+        aspect=models.StatusClass(removed=False),
+    )
+    sink.write_record_async(RecordEnvelope(bad, metadata={}), write_callback)
+
+    write_callback.on_failure.assert_called_once()
+    sink.executor.submit.assert_not_called()
+
+    good = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dataset:(urn:li:dataPlatform:foo,bar,PROD)",
+        aspect=models.StatusClass(removed=False),
+    )
+    sink.write_record_async(RecordEnvelope(good, metadata={}), write_callback)
+
+    sink.executor.submit.assert_called_once()
+    write_callback.on_failure.assert_called_once()
+
+
+def test_sync_mode_reports_rejected_record_as_failure():
+    """SYNC must count a rejected record in the sink report like the async
+    modes do; the default LoggingCallback only logs, so the run would pass."""
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.SYNC
+    )
+    sink.report = MagicMock()
+    sink._emitter_thread_local = threading.local()
+    sink._emitter_thread_local.emitter = DatahubRestEmitter(MOCK_GMS_ENDPOINT)
+    sink._gms_emit_mode = EmitMode.SYNC_PRIMARY
+
+    bad = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(looker,my_dashboard (copy))",
+        aspect=models.StatusClass(removed=False),
+    )
+    write_callback = MagicMock()
+    sink.write_record_async(RecordEnvelope(bad, metadata={}), write_callback)
+
+    write_callback.on_failure.assert_called_once()
+    sink.report.report_failure.assert_called_once()
+
+
+def test_async_batch_lets_soft_delete_of_bad_urn_through():
+    """Stale-entity removal soft-deletes urns stored by earlier runs."""
+    from datahub.utilities.partition_executor import BatchPartitionExecutor
+
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.ASYNC_BATCH
+    )
+    sink.report = MagicMock()
+    sink.executor = MagicMock(spec=BatchPartitionExecutor)
+    sink._gms_emit_mode = EmitMode.ASYNC
+
+    soft_delete = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(looker,my_dashboard (copy))",
+        aspect=models.StatusClass(removed=True),
+    )
+    write_callback = MagicMock()
+    sink.write_record_async(RecordEnvelope(soft_delete, metadata={}), write_callback)
+
+    sink.executor.submit.assert_called_once()
+    write_callback.on_failure.assert_not_called()
+
+
+def test_async_batch_lets_soft_delete_mce_of_bad_urn_through():
+    """Same exemption as for MCPs: SYNC and ASYNC split the MCE and accept it."""
+    from datahub.metadata.com.linkedin.pegasus2avro.mxe import MetadataChangeEvent
+    from datahub.utilities.partition_executor import BatchPartitionExecutor
+
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.config = DatahubRestSinkConfig(
+        server=MOCK_GMS_ENDPOINT, mode=RestSinkMode.ASYNC_BATCH
+    )
+    sink.report = MagicMock()
+    sink.executor = MagicMock(spec=BatchPartitionExecutor)
+    sink._gms_emit_mode = EmitMode.ASYNC
+
+    mce = MetadataChangeEvent(
+        proposedSnapshot=models.DashboardSnapshotClass(
+            urn="urn:li:dashboard:(looker,my_dashboard (copy))",
+            aspects=[models.StatusClass(removed=True)],
+        )
+    )
+    write_callback = MagicMock()
+    sink.write_record_async(RecordEnvelope(mce, metadata={}), write_callback)
+
+    sink.executor.submit.assert_called_once()
+    write_callback.on_failure.assert_not_called()
