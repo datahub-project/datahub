@@ -105,7 +105,7 @@
     "sharedCopy.copyOf": "Copy of <originLink>{{origin}}</originLink>",
     "sharedCopy.copyOfUnlinked": "Copy of {{origin}}",
     "sharedCopy.label": "Shared copy",
-    "sharedCopy.originNotIngested": "The origin is not mapped to an ingested dataset.",
+    "sharedCopy.originNotLinked": "Not linked: the original couldn't be matched to a dataset in DataHub. Check that its account is mapped in the ingestion recipe.",
     "sharedCopy.sourceAccount": "Shared from account {{account}}",
     "structuredProperty.addMore": "+ Add More",
     "structuredProperty.selectPlaceholder": "Select",
