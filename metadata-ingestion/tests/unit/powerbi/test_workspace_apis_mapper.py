@@ -587,3 +587,120 @@ def test_page_input_fields_resolve_against_dataset_schema() -> None:
         "Total",
     ]
     assert mapper._Mapper__reporter.report_field_references_unresolved == 2  # type: ignore[attr-defined]
+
+
+def test_extract_report_visual_charts_emits_column_lineage_before_pages() -> None:
+    from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
+    from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
+        Visual,
+        Workspace,
+    )
+    from datahub.metadata.schema_classes import (
+        ChartInfoClass,
+        DashboardInfoClass,
+        SubTypesClass,
+    )
+
+    mapper = _mapper(_config(extract_report_visual_charts=True))
+    policies = Table(
+        name="Policies",
+        full_name="Model.Policies",
+        columns=[_column("State")],
+        measures=[Measure(name="Total", expression="1", isHidden=False)],
+    )
+    dataset = _dataset([policies])
+    visual = Visual(
+        id="vis1",
+        name="barChart",
+        visual_type="barChart",
+        field_references=[
+            PageFieldReference("Policies", "State", "column"),
+            PageFieldReference("policies", "TOTAL", "measure"),
+        ],
+    )
+    page = Page(
+        id="r1.p1",
+        displayName="Overview",
+        name="p1",
+        order=0,
+        field_references=visual.field_references,
+        visual_count=1,
+        visual_types=["barChart"],
+        visuals=[visual],
+    )
+    report = Report(
+        id="r1",
+        name="Report",
+        type=ReportType.PowerBIReport,
+        webUrl=None,
+        embedUrl=None,
+        description="",
+        dataset_id=dataset.id,
+        dataset=dataset,
+        pages=[page],
+        users=[],
+        tags=[],
+    )
+    workspace = Workspace(
+        id="ws1",
+        name="Workspace",
+        type="Workspace",
+        dashboards=[],
+        reports=[report],
+        datasets={},
+        report_endorsements={},
+        dashboard_endorsements={},
+        scan_result={},
+        independent_datasets=[],
+        app=None,
+    )
+
+    ds_mcps = mapper.to_datahub_dataset(dataset, workspace)
+    chart_mcps = mapper.pages_to_chart([page], workspace, ds_mcps, report)
+    report_mcps = mapper.report_to_dashboard(workspace, report, chart_mcps, [], [])
+
+    policies_urn = _urn(mapper, policies)
+    visual_urn = "urn:li:chart:(powerbi,pages.r1.p1.visuals.vis1)"
+    page_urn = "urn:li:chart:(powerbi,pages.r1.p1)"
+
+    visual_info = next(
+        m.aspect
+        for m in chart_mcps
+        if m.entityUrn == visual_urn and isinstance(m.aspect, ChartInfoClass)
+    )
+    assert visual_info.inputs == [policies_urn]
+    assert visual_info.customProperties == {
+        "visualId": "vis1",
+        "visualType": "barChart",
+    }
+
+    visual_input_fields = next(
+        m.aspect
+        for m in chart_mcps
+        if m.entityUrn == visual_urn and isinstance(m.aspect, InputFieldsClass)
+    )
+    assert [f.schemaFieldUrn for f in visual_input_fields.fields] == [
+        f"urn:li:schemaField:({policies_urn},State)",
+        f"urn:li:schemaField:({policies_urn},Total)",
+    ]
+
+    visual_subtype = next(
+        m.aspect
+        for m in chart_mcps
+        if m.entityUrn == visual_urn and isinstance(m.aspect, SubTypesClass)
+    )
+    assert visual_subtype.typeNames == [BIAssetSubTypes.POWERBI_VISUAL]
+
+    page_info = next(
+        m.aspect
+        for m in chart_mcps
+        if m.entityUrn == page_urn and isinstance(m.aspect, ChartInfoClass)
+    )
+    assert page_info.inputs is None
+    assert page_info.inputEdges is not None
+    assert [edge.destinationUrn for edge in page_info.inputEdges] == [visual_urn]
+
+    dashboard_info = next(
+        m.aspect for m in report_mcps if isinstance(m.aspect, DashboardInfoClass)
+    )
+    assert dashboard_info.charts == [page_urn]

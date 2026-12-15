@@ -325,15 +325,27 @@ class PageFieldReference:
 
 
 @dataclass
+class Visual:
+    id: str
+    name: str
+    visual_type: Optional[str] = None
+    field_references: List[PageFieldReference] = field(default_factory=list)
+
+    def get_urn_part(self, page_id: str) -> str:
+        return f"pages.{page_id}.visuals.{self.id}"
+
+
+@dataclass
 class Page:
     id: str
     displayName: str
     name: str
     order: int
-    # Populated only when extract_report_field_usage is enabled.
+    # Populated when extract_report_field_usage or extract_report_visual_charts is enabled.
     field_references: List[PageFieldReference] = field(default_factory=list)
     visual_count: Optional[int] = None
     visual_types: List[str] = field(default_factory=list)
+    visuals: List[Visual] = field(default_factory=list)
 
     def get_urn_part(self):
         return f"pages.{self.id}"

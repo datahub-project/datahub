@@ -91,6 +91,23 @@ def test_workspace_apis_rejects_admin_only_features(
             "extract_dataset_schema",
             id="relationships_need_schema",
         ),
+        pytest.param(
+            {
+                "extract_report_visual_charts": True,
+                "extract_reports": False,
+            },
+            "extract_reports",
+            id="visual_charts_need_reports",
+        ),
+        pytest.param(
+            {
+                "extract_report_visual_charts": True,
+                "extract_dataset_schema": False,
+                "extract_column_level_lineage": False,
+            },
+            "extract_dataset_schema",
+            id="visual_charts_need_schema",
+        ),
     ],
 )
 def test_definition_enrichment_flag_dependencies(
@@ -109,6 +126,14 @@ def test_refresh_history_allowed_in_admin_scan_but_not_admin_only() -> None:
         PowerBiDashboardSourceConfig.model_validate(
             {**BASE, "extract_refresh_history": True, "admin_apis_only": True}
         )
+
+
+def test_report_visual_charts_allowed_in_admin_scan() -> None:
+    config = PowerBiDashboardSourceConfig.model_validate(
+        {**BASE, "extract_report_visual_charts": True}
+    )
+    assert config.extract_report_visual_charts
+    assert config.metadata_api_mode == PowerBiMetadataApiMode.ADMIN_SCAN
 
 
 def test_workspace_apis_owner_criteria_must_name_a_workspace_role() -> None:

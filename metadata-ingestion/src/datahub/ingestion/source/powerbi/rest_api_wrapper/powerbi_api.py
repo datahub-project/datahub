@@ -42,6 +42,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     ReportType,
     Table,
     User,
+    Visual,
     Workspace,
     new_powerbi_dashboards,
     new_powerbi_dataset,
@@ -171,14 +172,18 @@ class PowerBiAPI:
         self.__admin_api_resolver = make_resolver(config, AdminAPIResolver)
 
         self.__fabric_resolver: Optional[FabricDefinitionResolver] = None
-        if config.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS:
+        if (
+            config.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS
+            or config.extract_report_visual_charts
+        ):
             self.__fabric_resolver = FabricDefinitionResolver(
                 msal_client=self.__regular_api_resolver.msal_client,
                 request_session=self.__regular_api_resolver.request_session,
                 lro_timeout_seconds=config.scan_timeout,
             )
             # Fail fast, like the Power BI token in DataResolverBase: without
-            # a Fabric token this mode cannot ingest a single semantic model.
+            # a Fabric token this mode cannot ingest a single semantic model or
+            # fetch report definitions for visual charts.
             self.__fabric_resolver.get_access_token()
 
         # Workspace roles stand in for per-item users in workspace_apis mode;
@@ -572,7 +577,10 @@ class PowerBiAPI:
                         message="Report pages could not be fetched; the report will appear in DataHub without chart children.",
                         context=f"workspace={workspace.name}, report_name={report.name}, report_id={report.id}",
                     )
-            if self.__config.extract_report_field_usage:
+            if (
+                self.__config.extract_report_field_usage
+                or self.__config.extract_report_visual_charts
+            ):
                 self._fill_report_field_usage(workspace, report)
             if report.dataset_id:
                 report.dataset = self.dataset_registry.get(report.dataset_id)
@@ -1150,6 +1158,15 @@ class PowerBiAPI:
             page.visual_count = len(parsed_page.visuals)
             page.visual_types = parsed_page.visual_types
             page.field_references = parsed_page.field_refs
+            page.visuals = [
+                Visual(
+                    id=visual.name or f"visual_{idx}",
+                    name=visual.visual_type or visual.name or f"visual_{idx}",
+                    visual_type=visual.visual_type,
+                    field_references=visual.fields,
+                )
+                for idx, visual in enumerate(parsed_page.visuals)
+            ]
 
     def _fabric_artifacts_from_items(
         self, workspace: Workspace, items: List[FabricItem]
