@@ -54,12 +54,19 @@ class _Route:
     steps: tuple[_Step, ...]
     # Steps run in order unless they are alternatives (any one of them does the job).
     alternatives: bool = False
+    # A route whose later steps read this tool's output is dropped without it.
+    requires: Optional[str] = None
 
 
 # Ordered by how often users bring the job.
 _ROUTES = (
     _Route(
         "Find a table, dashboard, or owner", (_Step("search"), _Step("get_entities"))
+    ),
+    _Route(
+        "What is in a domain or data product",
+        (_Step("get_entities"), _Step("search", " with its membersHint filter")),
+        requires="get_entities",
     ),
     _Route(
         "What a term or metric means",
@@ -94,6 +101,8 @@ _EMPTY_SEARCH = (
 def _use_cases(served: Collection[str]) -> list[str]:
     lines = []
     for route in _ROUTES:
+        if route.requires is not None and route.requires not in served:
+            continue
         steps = [f"`{s.tool}`{s.note}" for s in route.steps if s.tool in served]
         if not steps:
             continue

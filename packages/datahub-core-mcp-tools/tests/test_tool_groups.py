@@ -335,3 +335,12 @@ async def test_the_writes_switch_removes_the_ingestion_groups_writes(
         "list_ingestion_run_entities",
     }
     assert all(t.annotations.read_only_hint for t in tools)
+
+
+def test_domain_route_is_dropped_without_get_entities():
+    # Its search step follows the membersHint that only get_entities returns.
+    with_it = build_instructions(InstructionSize.LARGE, {"search", "get_entities"})
+    without = build_instructions(InstructionSize.LARGE, {"search"})
+
+    assert with_it is not None and "membersHint" in with_it
+    assert without is not None and "membersHint" not in without
