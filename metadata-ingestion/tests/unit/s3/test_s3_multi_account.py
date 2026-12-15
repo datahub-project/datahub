@@ -358,7 +358,7 @@ def test_account_where_every_listing_failed_is_failed(s3: Session) -> None:
         list(source.get_workunits_internal())
 
     assert source.report.aws_accounts_failed == [ACCOUNT_A]
-    assert "No S3 path could be listed for an AWS account" in [
+    assert "Nothing ingested from an AWS account after failed listings" in [
         f.title for f in source.report.failures
     ]
 

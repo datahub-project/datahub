@@ -858,7 +858,8 @@ def test_gcs_reports_what_its_s3_source_skipped():
             ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"),
         )
         gcs.s3_source.report.failure(
-            title="No S3 path could be listed", message="Every listing failed"
+            title="Nothing ingested after failed listings",
+            message="Every listing failed",
         )
         yield from ()
 
@@ -869,7 +870,9 @@ def test_gcs_reports_what_its_s3_source_skipped():
 
     report = gcs.get_report()
     assert [w.title for w in report.warnings] == ["Failed to list S3 path"]
-    assert [f.title for f in report.failures] == ["No S3 path could be listed"]
+    assert [f.title for f in report.failures] == [
+        "Nothing ingested after failed listings"
+    ]
     assert report.paths_skipped_on_listing_error == 1
     assert report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)"
