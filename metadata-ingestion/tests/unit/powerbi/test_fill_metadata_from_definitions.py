@@ -1226,6 +1226,8 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
 
     api._fill_report_field_usage(_workspace(), report)
 
+    # Only a read definition may replace the stored filter properties.
+    assert report.filters_read is extract_report_filters
     if extract_report_filters:
         assert [(f.scope, f.name, f.condition) for f in report.filters] == [
             ("report", "f_status", 'In ["Open"]')
