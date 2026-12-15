@@ -282,27 +282,22 @@ class _EvictingSchemaResolver(SchemaResolver):
         with self._definitive_lookup():
             return super()._resolve_schema_info(urn)
 
-    def _search_key(self, key: str) -> None:
+    def _search_key(self, key: str) -> bool:
         # A successful search's None means "stored without a schema", not a failed
-        # lookup.
+        # lookup. A failed one caches nothing, so record its key; shadow is left
+        # alone, since v1 answered there.
         with self._definitive_lookup():
-            super()._search_key(key)
+            found = super()._search_key(key)
+        if not found and self._version == "v2":
+            self._failed_search_keys.add(key)
+        return found
 
     def _resolve_table_v2(
         self, table: _TableName
     ) -> Tuple[str, Optional[SchemaInfo], CasingRule]:
-        # A failed search caches nothing, so record it here as a failed lookup of
-        # the URN v2 answered. Shadow is left alone: v1 answered there.
-        failures = self.report.num_v2_search_failures
         urn, schema_info, rule = super()._resolve_table_v2(table)
-        # shortcut: the report is shared, so a concurrent failure in another
-        # resolver can mark this lookup failed too; that only skips its columns
-        # and retries it. Return the search's outcome instead if that matters.
-        if self._version == "v2" and self.report.num_v2_search_failures > failures:
+        if lowercased_urn(self.get_urn_for_table(table)) in self._failed_search_keys:
             self._failed_lookup_urns.add(urn)
-            key = lowercased_urn(self.get_urn_for_table(table))
-            if key is not None:
-                self._failed_search_keys.add(key)
         return urn, schema_info, rule
 
     def _save_to_cache(

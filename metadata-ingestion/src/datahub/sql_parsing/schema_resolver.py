@@ -493,8 +493,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             )
         )
 
-    def _search_key(self, key: str) -> None:
-        """Ask GMS once for every stored casing of `key`, with its schema."""
+    def _search_key(self, key: str) -> bool:
+        """Ask GMS once for every stored casing of `key`, with its schema. False if
+        the search failed."""
         assert self.graph is not None and self._casings is not None
         self.report.num_v2_searches += 1
         try:
@@ -517,11 +518,12 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             )
             self.report.num_v2_search_failures += 1
             self._merge_casings(key, [], searched=True)
-            return
+            return False
 
         for urn, (schema_info, original_paths) in results:
             self._store_searched_schema(urn, schema_info, original_paths)
         self._merge_casings(key, [urn for urn, _ in results], searched=True)
+        return True
 
     def _store_searched_schema(
         self,
