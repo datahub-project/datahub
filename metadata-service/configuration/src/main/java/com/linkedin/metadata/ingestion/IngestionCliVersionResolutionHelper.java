@@ -77,6 +77,24 @@ public final class IngestionCliVersionResolutionHelper {
       @Nonnull IngestionCliVersionMatrixService matrixService,
       @Nullable String defaultCliVersion,
       boolean honorSourceVersion) {
+    return resolve(
+        explicitVersion, connectorType, null, matrixService, defaultCliVersion, honorSourceVersion);
+  }
+
+  /**
+   * Same as {@link #resolve(String, String, IngestionCliVersionMatrixService, String, boolean)},
+   * for a run of a specific ingestion source, so matrix cohorts narrowed to that source can apply.
+   *
+   * @param ingestionSourceUrn the source's URN, or {@code null} when the run has no source (test
+   *     connection)
+   */
+  public static Result resolve(
+      @Nullable String explicitVersion,
+      @Nullable String connectorType,
+      @Nullable String ingestionSourceUrn,
+      @Nonnull IngestionCliVersionMatrixService matrixService,
+      @Nullable String defaultCliVersion,
+      boolean honorSourceVersion) {
 
     // The GMS server version is read from the matrix service (its single source of truth) instead
     // of being threaded in by every caller — keeps the audit stamp consistent across all three
@@ -102,13 +120,15 @@ public final class IngestionCliVersionResolutionHelper {
 
     if (connectorType != null && !connectorType.isEmpty()) {
       Optional<IngestionCliVersionMatrixService.MatrixResolution> matrixResult =
-          matrixService.resolveVersionWithSource(connectorType);
+          matrixService.resolveVersionWithSource(connectorType, ingestionSourceUrn);
       if (matrixResult.isPresent()) {
         IngestionCliVersionMatrixService.MatrixResolution r = matrixResult.get();
+        // A cohort narrowed to the ingestion source is still a cohort: it is stamped as one, and
+        // the matrix entry that matched tells the two apart.
         CliVersionSource pdlSource =
-            r.getSource() == IngestionCliVersionMatrixService.MatrixSourceLevel.COHORT
-                ? CliVersionSource.MATRIX_COHORT
-                : CliVersionSource.MATRIX_CONNECTOR_DEFAULT;
+            r.getSource() == IngestionCliVersionMatrixService.MatrixSourceLevel.CONNECTOR_DEFAULT
+                ? CliVersionSource.MATRIX_CONNECTOR_DEFAULT
+                : CliVersionSource.MATRIX_COHORT;
         return new Result(
             r.getResolved(), stampWithSource(pdlSource, serverVersion), ignoredSourceVersion);
       }

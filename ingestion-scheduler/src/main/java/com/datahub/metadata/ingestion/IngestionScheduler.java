@@ -423,6 +423,7 @@ public class IngestionScheduler {
             IngestionCliVersionResolutionHelper.resolve(
                 ingestionSourceInfo.getConfig().getVersion(),
                 ingestionSourceInfo.getType(),
+                ingestionSourceUrn.toString(),
                 versionMatrixService,
                 ingestionConfiguration.getDefaultCliVersion(),
                 IngestionCliVersionResolutionHelper.honorsSourceVersion(

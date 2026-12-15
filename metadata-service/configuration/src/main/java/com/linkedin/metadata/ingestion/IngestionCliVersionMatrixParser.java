@@ -39,6 +39,7 @@ public final class IngestionCliVersionMatrixParser {
   private static final String COHORTS_FIELD = "cohorts";
   private static final String VERSION_FIELD = "version";
   private static final String DEPLOYMENTS_FIELD = "deployments";
+  private static final String INGESTION_SOURCES_FIELD = "ingestionSources";
 
   /**
    * Permissive cleanliness check for version strings — NOT a PEP 440 validator. The regex accepts
@@ -242,7 +243,45 @@ public final class IngestionCliVersionMatrixParser {
           cohortIndex,
           deploymentsNode.getNodeType().toString().toLowerCase());
     }
-    return new Cohort(version, deployments);
+
+    // Optional: narrows the cohort to specific ingestion sources (recipes). Entries may be full
+    // source URNs or bare ids; both are stored as ids.
+    Set<String> ingestionSourceIds = new HashSet<>();
+    JsonNode sourcesNode = cohortNode.path(INGESTION_SOURCES_FIELD);
+    if (sourcesNode.isArray()) {
+      for (JsonNode s : sourcesNode) {
+        String id = s.isTextual() ? Cohort.toIngestionSourceId(s.asText()) : null;
+        if (id != null) {
+          ingestionSourceIds.add(id);
+        } else {
+          log.warn(
+              "Ignoring invalid ingestion source entry: server='{}' connector='{}' cohort[{}] (got {})",
+              serverVersion,
+              connector,
+              cohortIndex,
+              s.toString());
+        }
+      }
+      if (ingestionSourceIds.isEmpty()) {
+        // An ingestionSources list with no usable entry must not widen the cohort to the whole
+        // deployment, so drop it instead of treating it as deployment-wide.
+        log.warn(
+            "Skipping cohort: server='{}' connector='{}' cohort[{}] lists 'ingestionSources' but none are valid",
+            serverVersion,
+            connector,
+            cohortIndex);
+        return null;
+      }
+    } else if (!sourcesNode.isMissingNode() && !sourcesNode.isNull()) {
+      log.warn(
+          "Skipping cohort: server='{}' connector='{}' cohort[{}] 'ingestionSources' is not an array (got {})",
+          serverVersion,
+          connector,
+          cohortIndex,
+          sourcesNode.getNodeType().toString().toLowerCase());
+      return null;
+    }
+    return new Cohort(version, deployments, ingestionSourceIds);
   }
 
   /**
