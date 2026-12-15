@@ -31,6 +31,7 @@ from databricks.sdk.service.catalog import TableType
 from typing_extensions import LiteralString
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
+from datahub.emitter import mce_builder
 from datahub.emitter.mce_builder import (
     UNKNOWN_USER,
     make_data_platform_urn,
@@ -52,6 +53,8 @@ from datahub.emitter.mcp_builder import (
     NotebookKey,
     UnitySchemaKey,
     UnitySchemaKeyWithMetastore,
+    UnityVolumeFolderKey,
+    UnityVolumeFolderKeyWithMetastore,
     UnityVolumeKey,
     UnityVolumeKeyWithMetastore,
     add_dataset_to_container,
@@ -85,6 +88,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
     SourceCapabilityModifier,
 )
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.state.entity_removal_state import (
     GenericCheckpointState,
 )
@@ -137,6 +141,7 @@ from datahub.ingestion.source.unity.profiler import UnityCatalogProfiler
 from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
 from datahub.ingestion.source.unity.proxy_types import (
     DATA_TYPE_REGISTRY,
+    VOLUMES_ROOT,
     Catalog,
     CatalogType,
     Column,
@@ -152,6 +157,7 @@ from datahub.ingestion.source.unity.proxy_types import (
     Table,
     TableReference,
     Volume,
+    escape_unity_name,
 )
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.tag_entities import (
@@ -159,6 +165,15 @@ from datahub.ingestion.source.unity.tag_entities import (
     UnityCatalogTagPlatformResourceId,
 )
 from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
+from datahub.ingestion.source.unity.volume_datasets import (
+    MAX_URN_BYTES,
+    VolumeDataset,
+    VolumeFileFormat,
+    infer_volume_file_schema,
+    spec_may_hold,
+    urn_encoded_length,
+    volume_schema_inferrer,
+)
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     GlobalTags,
     MetadataAttribution,
@@ -186,6 +201,7 @@ from datahub.metadata.schema_classes import (
     MLModelPropertiesClass,
     MySqlDDLClass,
     NullTypeClass,
+    OtherSchemaClass,
     OwnerClass,
     OwnershipClass,
     OwnershipTypeClass,
@@ -228,7 +244,6 @@ _METRIC_VIEW_SKIPPED: LiteralString = (
     "removed."
 )
 
-
 # Databricks external lineage can return object-storage paths with a trailing
 # partition-set component in brace-list syntax, e.g.
 #   s3://bucket/topics/event/{20260410,20260411,20260412}
@@ -257,6 +272,20 @@ def _strip_s3_partition_from_path(path: str) -> str:
     if not cleaned:
         return path
     return f"{scheme}://{'/'.join(cleaned)}"
+
+
+_VOLUME_LINEAGE_PREFIXES = (VOLUMES_ROOT, f"dbfs:{VOLUMES_ROOT}")
+
+
+def _listed_completely(dataset_path: str, failed_dirs: Set[str]) -> bool:
+    """False when a folder at, under or above the dataset could not be listed,
+    so its file counts, sizes and schema sample would be partial."""
+    return not any(
+        failed == dataset_path
+        or failed.startswith(f"{dataset_path}/")
+        or dataset_path.startswith(f"{failed}/")
+        for failed in failed_dirs
+    )
 
 
 # PyYAML's safe_load follows YAML 1.1, which coerces bareword keys/values
@@ -403,6 +432,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     - metastores
     - schemas
     - tables and column lineage
+    - Unity Catalog volumes (named storage locations), and optionally datasets inside them
     - model and model versions
     - Genie agents (opt-in)
     """
@@ -468,6 +498,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         # Global map of service principal application id -> ServicePrincipal
         self.service_principals: Dict[str, ServicePrincipal] = {}
+        # Formats whose inferrer failed to import, so later datasets in that
+        # format are not downloaded for nothing.
+        self._volume_schema_formats_missing: Set[VolumeFileFormat] = set()
         self.groups: List[str] = []
         # Global set of table refs
         self.table_refs: Set[TableReference] = set()
@@ -1151,6 +1184,215 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             if table.is_metric_view and self.config.include_metric_views:
                 self.report.metric_views.processed(table.id)
 
+    def _volume_path_specs(self, volume: Volume) -> List[PathSpec]:
+        root = f"{volume.fs_root}/"
+        return [
+            spec for spec in self.config.volume_path_specs if spec_may_hold(spec, root)
+        ]
+
+    def process_volume_datasets(self, volume: Volume) -> Iterable[MetadataWorkUnit]:
+        specs = self._volume_path_specs(volume)
+        if not specs:
+            return
+        if volume.browse_only:
+            # BROWSE grants metadata only; listing files needs READ VOLUME.
+            self.report.warning(
+                title="Volume files not listed",
+                message="The principal can only browse this volume, so no datasets "
+                "were read from it. Grant READ VOLUME to ingest them.",
+                context=volume.id,
+            )
+            return
+
+        metastore = volume.schema.catalog.metastore
+        # Keyed by urn: with lowercased urns, folders differing only by case
+        # are one dataset.
+        datasets: Dict[str, VolumeDataset] = {}
+        failed_dirs: Set[str] = set()
+        for volume_file in self.unity_catalog_api_proxy.volume_files(
+            volume,
+            dir_allowed=lambda path: any(spec_may_hold(spec, path) for spec in specs),
+            failed_dirs=failed_dirs,
+        ):
+            spec = next((s for s in specs if s.allowed(volume_file.path)), None)
+            if spec is None:
+                continue
+            name, path = spec.extract_table_name_and_path(volume_file.path)
+            urn = self.gen_volume_dataset_urn(path, metastore)
+            dataset = datasets.get(urn)
+            if dataset is None:
+                dataset = datasets[urn] = VolumeDataset(name=name, path=path)
+            dataset.add(volume_file)
+
+        # With lowercased urns, folders differing only by case are one dataset.
+        ignore_case = mce_builder.DATASET_URN_TO_LOWER
+        if ignore_case:
+            failed_dirs = {failed.lower() for failed in failed_dirs}
+        emitted_folders: Set[str] = set()
+        for dataset in datasets.values():
+            try:
+                yield from self._gen_volume_dataset_workunits(
+                    volume,
+                    dataset,
+                    emitted_folders,
+                    listing_complete=_listed_completely(
+                        dataset.path.lower() if ignore_case else dataset.path,
+                        failed_dirs,
+                    ),
+                )
+            except Exception as e:
+                # A failure, not a warning, so stale-entity removal keeps the
+                # dataset a previous run ingested.
+                self.report.failure(
+                    title="Failed to ingest volume dataset",
+                    message="The dataset was skipped.",
+                    context=dataset.path,
+                    exc=e,
+                )
+
+    def _gen_volume_dataset_workunits(
+        self,
+        volume: Volume,
+        dataset: VolumeDataset,
+        emitted_folders: Set[str],
+        listing_complete: bool = True,
+    ) -> Iterable[MetadataWorkUnit]:
+        dataset_urn = self.gen_volume_dataset_urn(
+            dataset.path, volume.schema.catalog.metastore
+        )
+        if urn_encoded_length(dataset_urn) > MAX_URN_BYTES:
+            self.report.num_volume_datasets_urn_too_long += 1
+            self.report.warning(
+                title="Volume dataset path too long",
+                message="DataHub limits urns to 512 bytes once URL-encoded, so this "
+                "dataset was skipped.",
+                context=dataset.path,
+            )
+            return
+
+        container_key = self.gen_volume_key(volume)
+        if self.config.include_volume_folders:
+            relative = dataset.path[len(volume.fs_root) :].strip("/")
+            folder_path = ""
+            for segment in [s for s in relative.split("/")[:-1] if s]:
+                folder_path = f"{folder_path}/{segment}" if folder_path else segment
+                folder_key = self.gen_volume_folder_key(volume, folder_path)
+                folder_guid = folder_key.guid()
+                if folder_guid not in emitted_folders:
+                    emitted_folders.add(folder_guid)
+                    self.report.num_volume_folders_emitted += 1
+                    yield from gen_containers(
+                        container_key=folder_key,
+                        name=segment,
+                        sub_types=[DatasetContainerSubTypes.FOLDER],
+                        parent_container_key=container_key,
+                    )
+                container_key = folder_key
+        yield from add_dataset_to_container(
+            container_key=container_key, dataset_urn=dataset_urn
+        )
+
+        aspects: List[Any] = [
+            DatasetPropertiesClass(
+                name=dataset.name,
+                qualifiedName=dataset.path,
+                customProperties={
+                    "volume": volume.id,
+                    **(
+                        {
+                            "number_of_files": str(dataset.num_files),
+                            "total_size": str(dataset.total_size),
+                        }
+                        if listing_complete
+                        else {}
+                    ),
+                },
+                lastModified=TimeStampClass(make_ts_millis(dataset.last_modified))
+                if dataset.last_modified and listing_complete
+                else None,
+                externalUrl=self._volume_external_url(volume),
+            ),
+            SubTypesClass(typeNames=[DatasetSubTypes.DATABRICKS_VOLUME_DATA]),
+            self._create_data_platform_instance_aspect(),
+            self._get_domain_aspect(
+                dataset_name=f"{volume.id}{dataset.path[len(volume.fs_root) :]}"
+            ),
+        ]
+        if self.config.include_volume_dataset_schemas and not listing_complete:
+            # A sample picked from a partial listing may not be the newest file.
+            self.report.num_volume_dataset_schema_skipped += 1
+        elif self.config.include_volume_dataset_schemas:
+            schema_metadata = self._volume_dataset_schema(dataset)
+            if schema_metadata is not None:
+                aspects.append(schema_metadata)
+
+        for mcp in MetadataChangeProposalWrapper.construct_many(
+            entityUrn=dataset_urn, aspects=aspects
+        ):
+            yield mcp.as_workunit()
+        self.report.volume_datasets.processed(dataset.path)
+
+    def _volume_dataset_schema(
+        self, dataset: VolumeDataset
+    ) -> Optional[SchemaMetadataClass]:
+        sample, file_format = dataset.sample_file, dataset.sample_format
+        max_bytes = self.config.volume_schema_max_bytes
+        if (
+            sample is None
+            or file_format is None
+            or (sample.size is not None and sample.size > max_bytes)
+        ):
+            self.report.num_volume_dataset_schema_skipped += 1
+            return None
+        if file_format in self._volume_schema_formats_missing:
+            self.report.num_volume_dataset_schema_failed += 1
+            return None
+        try:
+            # Built before the download: it raises ImportError without the extra.
+            inferrer = volume_schema_inferrer(
+                file_format, self.config.volume_schema_max_rows
+            )
+        except ImportError as e:
+            self._volume_schema_formats_missing.add(file_format)
+            self.report.num_volume_dataset_schema_failed += 1
+            self.report.warning(
+                title="Volume dataset schemas need an extra",
+                message="Install acryl-datahub[databricks-volume-schemas] to infer "
+                "volume dataset schemas.",
+                context=f"{file_format}: {sample.path}",
+                exc=e,
+            )
+            return None
+        try:
+            contents = self.unity_catalog_api_proxy.download_volume_file(
+                sample.path, max_bytes
+            )
+            if contents is None:
+                self.report.num_volume_dataset_schema_skipped += 1
+                return None
+            fields = infer_volume_file_schema(inferrer, contents)
+        except Exception as e:
+            self.report.num_volume_dataset_schema_failed += 1
+            self.report.warning(
+                title="Failed to infer volume dataset schema",
+                message="The dataset was emitted without a schema.",
+                context=sample.path,
+                exc=e,
+            )
+            return None
+        if not fields:
+            self.report.num_volume_dataset_schema_skipped += 1
+            return None
+        self.report.num_volume_dataset_schemas_inferred += 1
+        return SchemaMetadataClass(
+            schemaName=dataset.path,
+            platform=make_data_platform_urn(self.platform),
+            version=0,
+            hash="",
+            fields=fields,
+            platformSchema=OtherSchemaClass(rawSchema=""),
+        )
+
     def process_table(
         self,
         table: Table,
@@ -1312,9 +1554,20 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.volumes.dropped(volume.id)
                     continue
                 yield from self._gen_volume_workunits(volume)
+                try:
+                    yield from self.process_volume_datasets(volume)
+                except Exception as e:
+                    self.report.failure(
+                        title="Failed to ingest volume datasets",
+                        message="Datasets in this volume were skipped.",
+                        context=volume.id,
+                        exc=e,
+                    )
                 self.report.volumes.processed(volume.id)
         except Exception as e:
-            self.report.warning(
+            # A failure, so this run removes no stale entities rather than the
+            # volumes and datasets it could not list.
+            self.report.failure(
                 title="Failed to ingest volumes",
                 message="Volumes in this schema were skipped. Check the READ VOLUME or BROWSE privilege.",
                 context=schema.id,
@@ -1572,12 +1825,28 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         if self.config.include_external_lineage:
+            volume_upstreams: Set[str] = set()
             for external_ref in table.external_upstreams:
                 if not external_ref.has_permission or not external_ref.path:
                     self.report.num_external_upstreams_lacking_permissions += 1
                     logger.warning(
                         f"Lacking permissions for external file upstream on {table.ref}"
                     )
+                elif external_ref.path.startswith(_VOLUME_LINEAGE_PREFIXES):
+                    volume_urn = self._resolve_volume_lineage_path(
+                        external_ref.path, table.schema.catalog.metastore
+                    )
+                    if volume_urn is None:
+                        self.report.num_external_upstreams_volume_unmatched += 1
+                    elif volume_urn not in volume_upstreams:
+                        volume_upstreams.add(volume_urn)
+                        self.report.num_external_upstreams_volume_resolved += 1
+                        upstreams.append(
+                            UpstreamClass(
+                                dataset=volume_urn,
+                                type=DatasetLineageTypeClass.COPY,
+                            )
+                        )
                 elif external_ref.path.startswith("s3://"):
                     normalized_path = _strip_s3_partition_from_path(external_ref.path)
                     if normalized_path != external_ref.path:
@@ -1606,6 +1875,57 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         else:
             return None
 
+    def _resolve_volume_lineage_path(
+        self, path: str, metastore: Optional[Metastore]
+    ) -> Optional[str]:
+        """The urn of the volume dataset this path reads, or None when no
+        volume_path_specs entry this run ingests covers it. Never a guessed
+        dataset: an unmatched path would point lineage at nothing."""
+        if not self.config.include_volumes:
+            return None
+        parts: List[str] = []
+        for part in path.removeprefix("dbfs:").split("/")[1:]:
+            # A brace-list partition set (`{2025,2026}`) ends the path, as for
+            # S3; a folder name that only contains a comma does not.
+            if part.startswith("{") and part.endswith("}"):
+                break
+            if part:
+                parts.append(part)
+        if len(parts) < 4 or f"/{parts[0]}/" != VOLUMES_ROOT:
+            return None
+        catalog, schema, volume = parts[1], parts[2], parts[3]
+        pinned = self.config.pinned_catalogs()
+        if pinned is not None and catalog not in pinned:
+            return None
+        catalog_id = escape_unity_name(catalog)
+        if metastore:
+            catalog_id = f"{metastore.id}.{catalog_id}"
+        if not (
+            self.config.catalog_pattern.allowed(catalog_id)
+            and self.config.schema_pattern.allowed(
+                f"{catalog_id}.{escape_unity_name(schema)}"
+            )
+            and self.config.volume_pattern.allowed(f"{catalog}.{schema}.{volume}")
+        ):
+            return None
+        normalized = "/" + "/".join(parts)
+        for spec in self.config.volume_path_specs:
+            if spec.allowed(normalized):
+                table_path: Optional[str] = spec.extract_table_name_and_path(
+                    normalized
+                )[1]
+            elif spec.allowed(normalized, ignore_ext=True):
+                # A file the spec does not ingest: its folder may hold no
+                # dataset, so no lineage rather than a dangling urn.
+                continue
+            else:
+                table_path = spec.fold_dir_to_table(normalized).table_path
+            if table_path is None:
+                continue
+            urn = self.gen_volume_dataset_urn(table_path, metastore)
+            return urn if urn_encoded_length(urn) <= MAX_URN_BYTES else None
+        return None
+
     def _get_domain_aspect(self, dataset_name: str) -> Optional[DomainsClass]:
         domain_urn = self._gen_domain_urn(dataset_name)
         if not domain_urn:
@@ -1624,13 +1944,16 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             user = self.service_principals[user].display_name
         return make_user_urn(user)
 
-    def gen_dataset_urn(self, table_ref: TableReference) -> str:
+    def _gen_dataset_urn(self, name: str) -> str:
         return make_dataset_urn_with_platform_instance(
             platform=self.platform,
             platform_instance=self.platform_instance_name,
-            name=str(table_ref),
+            name=name,
             env=self.config.env,
         )
+
+    def gen_dataset_urn(self, table_ref: TableReference) -> str:
+        return self._gen_dataset_urn(str(table_ref))
 
     def gen_volume_key(self, volume: Volume) -> ContainerKey:
         schema_key = self.gen_schema_key(volume.schema)
@@ -1640,6 +1963,29 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
         assert isinstance(schema_key, UnitySchemaKey)
         return UnityVolumeKey(**schema_key.model_dump(), volume=volume.name)
+
+    def _volume_external_url(self, volume: Volume) -> str:
+        return (
+            f"{self.external_url_base}/volumes/"
+            f"{volume.schema.catalog.name}/{volume.schema.name}/{volume.name}"
+        )
+
+    def gen_volume_folder_key(self, volume: Volume, folder_path: str) -> ContainerKey:
+        # Folder ids follow dataset urn casing, so a folder whose case changes
+        # between runs stays one container when urns are lowercased.
+        if mce_builder.DATASET_URN_TO_LOWER:
+            folder_path = folder_path.lower()
+        base = self.gen_volume_key(volume)
+        if isinstance(base, UnityVolumeKeyWithMetastore):
+            return UnityVolumeFolderKeyWithMetastore(
+                **base.model_dump(), folder_path=folder_path
+            )
+        return UnityVolumeFolderKey(**base.model_dump(), folder_path=folder_path)
+
+    def gen_volume_dataset_urn(self, path: str, metastore: Optional[Metastore]) -> str:
+        # Same metastore scoping as TableReference, so the urn a lineage path
+        # resolves to matches the one the volume walk emits.
+        return self._gen_dataset_urn(f"{metastore.id}{path}" if metastore else path)
 
     def gen_ml_model_urn(self, name: str) -> str:
         return make_ml_model_group_urn(

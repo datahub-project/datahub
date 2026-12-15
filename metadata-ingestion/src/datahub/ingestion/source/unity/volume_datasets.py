@@ -1,0 +1,142 @@
+import fnmatch
+import io
+import re
+import urllib.parse
+from datetime import datetime
+from typing import List, Optional
+
+from pydantic import BaseModel, ConfigDict
+
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
+from datahub.ingestion.source.unity.proxy_types import VolumeFile
+from datahub.metadata.schema_classes import SchemaFieldClass
+from datahub.utilities.str_enum import StrEnum
+
+_COMPRESSION_SUFFIXES = (".gz", ".bz2", ".zst", ".snappy", ".lz4", ".zip")
+
+# GMS rejects urns longer than this once URL-encoded
+# (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
+MAX_URN_BYTES = 512
+
+
+def urn_encoded_length(urn: str) -> int:
+    """The urn's length as GMS checks it: URL-encoded the way Java's URLEncoder
+    does it."""
+    # quote_plus never escapes `~`; URLEncoder writes it as %7E.
+    return len(urllib.parse.quote_plus(urn, safe="*")) + 2 * urn.count("~")
+
+
+def spec_may_hold(spec: PathSpec, directory: str) -> bool:
+    """Whether files this spec admits can sit at or under `directory`.
+
+    PathSpec.dir_allowed is not used: it rejects a volume root when the
+    include ends in `{table}` or when tables_filter_pattern rejects its
+    placeholder table name, which would skip the whole volume."""
+    globs = re.sub(r"\{[^}]+\}", "*", spec.include).split("/")
+    # An include ending in {table} or ** admits files at any depth below it.
+    open_ended = spec.include.endswith(("{table}", "**"))
+    parts = directory.rstrip("/").split("/")
+    for i, part in enumerate(parts):
+        if i >= len(globs):
+            return open_ended
+        if globs[i] == "**":
+            return True
+        if i == len(globs) - 1 and not open_ended:
+            # The last segment names files, not directories.
+            return False
+        if not fnmatch.fnmatchcase(part, globs[i]):
+            return False
+    return True
+
+
+class VolumeFileFormat(StrEnum):
+    PARQUET = "parquet"
+    CSV = "csv"
+    TSV = "tsv"
+    JSON = "json"
+    JSONL = "jsonl"
+    AVRO = "avro"
+
+
+def volume_file_format(path: str) -> Optional[VolumeFileFormat]:
+    """The format named by the file's extension. Compressed files return None:
+    the inferrers read raw bytes and would misread them."""
+    name = path.rsplit("/", 1)[-1].lower()
+    if name.endswith(_COMPRESSION_SUFFIXES) or "." not in name:
+        return None
+    extension = name.rsplit(".", 1)[-1]
+    try:
+        return VolumeFileFormat(extension)
+    except ValueError:
+        return None
+
+
+def volume_schema_inferrer(
+    file_format: VolumeFileFormat, max_rows: int
+) -> SchemaInferenceBase:
+    # Imported here because each inferrer needs the databricks-volume-schemas
+    # extra; an ImportError tells the caller that extra is missing.
+    if file_format == VolumeFileFormat.PARQUET:
+        from datahub.ingestion.source.schema_inference.parquet import ParquetInferrer
+
+        return ParquetInferrer()
+    if file_format == VolumeFileFormat.CSV:
+        from datahub.ingestion.source.schema_inference.csv_tsv import CsvInferrer
+
+        return CsvInferrer(max_rows=max_rows)
+    if file_format == VolumeFileFormat.TSV:
+        from datahub.ingestion.source.schema_inference.csv_tsv import TsvInferrer
+
+        return TsvInferrer(max_rows=max_rows)
+    if file_format == VolumeFileFormat.AVRO:
+        from datahub.ingestion.source.schema_inference.avro import AvroInferrer
+
+        return AvroInferrer()
+    from datahub.ingestion.source.schema_inference.json import JsonInferrer
+
+    return JsonInferrer(max_rows=max_rows, format=str(file_format))
+
+
+def infer_volume_file_schema(
+    inferrer: SchemaInferenceBase, contents: bytes
+) -> List[SchemaFieldClass]:
+    return inferrer.infer_schema(io.BytesIO(contents))
+
+
+class VolumeDataset(BaseModel):
+    """The files under one `{table}` folder of a volume path spec."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str
+    path: str
+    num_files: int = 0
+    total_size: int = 0
+    last_modified: Optional[datetime] = None
+    # The most recently modified file in a format the schema inferrers read.
+    sample_file: Optional[VolumeFile] = None
+    sample_format: Optional[VolumeFileFormat] = None
+
+    def add(self, volume_file: VolumeFile) -> None:
+        self.num_files += 1
+        self.total_size += volume_file.size or 0
+        modified = volume_file.last_modified
+        if modified is not None and (
+            self.last_modified is None or modified > self.last_modified
+        ):
+            self.last_modified = modified
+        file_format = volume_file_format(volume_file.path)
+        if file_format is not None and _newer(volume_file, self.sample_file):
+            self.sample_file = volume_file
+            self.sample_format = file_format
+
+
+def _newer(candidate: VolumeFile, current: Optional[VolumeFile]) -> bool:
+    if current is None:
+        return True
+    if candidate.last_modified is None:
+        return False
+    return (
+        current.last_modified is None or candidate.last_modified > current.last_modified
+    )

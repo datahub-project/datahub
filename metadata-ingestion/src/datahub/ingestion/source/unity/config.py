@@ -39,6 +39,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
 )
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.profiling.config import ProfilingConfig
 from datahub.ingestion.source.sql.sql_config import (
     SQLCommonConfig,
@@ -53,6 +54,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.ingestion.source.unity.connection import UnityCatalogConnectionConfig
 from datahub.ingestion.source.unity.proxy_types import (
+    VOLUMES_ROOT,
     escape_unity_name,
     qualified_table_name,
 )
@@ -454,8 +456,42 @@ class UnityCatalogSourceConfig(
     ] = pydantic.Field(
         default=False,
         description="Ingest Unity Catalog volumes, represented as DataHub containers "
-        "with the `Volume` subtype inside their schema container. Only volume-level "
-        "metadata is ingested, not the files or folders inside.",
+        "with the `Volume` subtype inside their schema container. Files inside a "
+        "volume are read only for the datasets `volume_path_specs` defines.",
+    )
+
+    volume_path_specs: List[PathSpec] = Field(
+        default=[],
+        description="Datasets to ingest inside volumes. Each `include` is a "
+        "`/Volumes/<catalog>/<schema>/<volume>/...` path with a `{table}` folder; "
+        "that folder becomes one dataset and the files under it are its partitions. "
+        "Table lineage that reads a matching `/Volumes/...` path points at these "
+        "datasets. Requires `include_volumes`.",
+    )
+
+    include_volume_folders: bool = Field(
+        default=True,
+        description="Emit folder containers for the directories between a volume "
+        "and its `volume_path_specs` datasets.",
+    )
+
+    include_volume_dataset_schemas: bool = Field(
+        default=False,
+        description="Infer each volume dataset's schema from its most recently "
+        "modified file. Needs the `databricks-volume-schemas` extra.",
+    )
+
+    volume_schema_max_rows: int = Field(
+        default=100,
+        ge=1,
+        description="Rows sampled when inferring csv, tsv and json schemas.",
+    )
+
+    volume_schema_max_bytes: int = Field(
+        default=100 * 1024 * 1024,
+        ge=1,
+        description="Sample files larger than this many bytes are not downloaded "
+        "for schema inference.",
     )
 
     include_ownership: bool = pydantic.Field(
@@ -1005,6 +1041,32 @@ class UnityCatalogSourceConfig(
             logger.warning(msg)
             add_global_warning(msg)
         return v
+
+    @model_validator(mode="after")
+    def validate_volume_path_specs(self) -> "UnityCatalogSourceConfig":
+        if self.volume_path_specs and not self.include_volumes:
+            raise ValueError("volume_path_specs requires include_volumes to be true")
+        for path_spec in self.volume_path_specs:
+            if not path_spec.include.startswith(VOLUMES_ROOT):
+                raise ValueError(
+                    f"volume_path_specs include must start with {VOLUMES_ROOT}: "
+                    f"{path_spec.include}"
+                )
+            # ["", "Volumes", catalog, schema, volume, ...]: the dataset folder
+            # has to sit inside a volume.
+            # A whole segment, so the dataset path is the real folder: with
+            # `tbl_{table}` it would drop the `tbl_` prefix.
+            segments = path_spec.include.split("/")
+            if "{table}" not in segments[5:]:
+                raise ValueError(
+                    "volume_path_specs include must name a dataset folder inside "
+                    f"the volume with a whole {{table}} segment: {path_spec.include}"
+                )
+        if self.include_volume_dataset_schemas and not self.volume_path_specs:
+            raise ValueError(
+                "include_volume_dataset_schemas requires volume_path_specs"
+            )
+        return self
 
     @model_validator(mode="after")
     def set_warehouse_id_from_profiling(self):

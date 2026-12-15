@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime
 from typing import (
     Any,
+    Callable,
     Dict,
     Generator,
     Iterable,
@@ -28,6 +29,7 @@ import cachetools
 import yaml
 from cachetools import cached
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import NotFound, PermissionDenied, Unauthenticated
 from databricks.sdk.service.catalog import (
     CatalogInfo,
     ColumnInfo,
@@ -89,6 +91,7 @@ from datahub.ingestion.source.unity.proxy_types import (
     Table,
     TableReference,
     Volume,
+    VolumeFile,
     escape_unity_name,
     make_schema,
     qualified_table_name,
@@ -99,10 +102,11 @@ from datahub.utilities.file_backed_collections import FileBackedDict
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+
 # It is enough to keep the cache size to 1, since we only process one catalog at a time
 # We need to change this if we want to support parallel processing of multiple catalogs
 _MAX_CONCURRENT_CATALOGS = 1
-
 
 # Import and apply the proxy patch from separate module
 try:
@@ -682,6 +686,103 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                         exc=e,
                         log=False,
                     )
+
+    def volume_files(
+        self,
+        volume: Volume,
+        dir_allowed: Callable[[str], bool],
+        failed_dirs: Optional[Set[str]] = None,
+    ) -> Iterable[VolumeFile]:
+        """Every file under the volume, walking only directories dir_allowed
+        accepts. A directory that cannot be listed is reported as a failure, so
+        stale-entity removal does not delete datasets it could not see, and is
+        added to failed_dirs."""
+        root = volume.fs_root
+        pending: List[str] = [root]
+        # A self-referential listing would otherwise loop forever.
+        visited: Set[str] = set()
+        while pending:
+            directory_path = pending.pop()
+            if directory_path in visited:
+                continue
+            visited.add(directory_path)
+            try:
+                entries = list(
+                    self._files_api.list_directory_contents(
+                        directory_path,
+                        page_size=self.databricks_api_page_size or None,
+                    )
+                )
+            except Exception as e:
+                self._report_volume_list_failure(volume, directory_path, e)
+                if failed_dirs is not None:
+                    failed_dirs.add(directory_path)
+                continue
+            for entry in entries:
+                path = (entry.path or "").rstrip("/")
+                if path != root and not path.startswith(root + "/"):
+                    self.report.num_volume_entries_outside_volume += 1
+                    self.report.warning(
+                        title="Skipped Unity Catalog volume entry",
+                        message="The Files API returned a path outside the volume "
+                        "being listed, so the entry was skipped.",
+                        context=f"{volume.id}: {entry.path!r}",
+                        log=False,
+                    )
+                    continue
+                if entry.is_directory:
+                    if dir_allowed(path):
+                        pending.append(path)
+                    continue
+                yield VolumeFile(
+                    path=path,
+                    size=entry.file_size,
+                    last_modified=(
+                        parse_ts_millis(entry.last_modified)
+                        if entry.last_modified is not None
+                        else None
+                    ),
+                )
+
+    def _report_volume_list_failure(
+        self, volume: Volume, directory_path: str, error: Exception
+    ) -> None:
+        self.report.num_volume_files_list_failed += 1
+        if isinstance(error, (PermissionDenied, Unauthenticated)):
+            message = (
+                "Files under this path were not listed. Grant READ VOLUME on the "
+                "volume and use a token with the files scope."
+            )
+        elif isinstance(error, NotFound):
+            message = "The directory was removed while the volume was being listed."
+        else:
+            message = "Files under this path were not listed."
+        self.report.failure(
+            title="Failed to list files in Unity Catalog volume",
+            message=message,
+            context=f"{volume.id}: {directory_path}",
+            exc=error,
+        )
+
+    def download_volume_file(self, path: str, max_bytes: int) -> Optional[bytes]:
+        """The file's bytes, or None when it holds more than max_bytes. Errors
+        propagate to the caller, which reports them."""
+        download_response: DownloadResponse = self._files_api.download(file_path=path)
+        contents = download_response.contents if download_response else None
+        if contents is None:
+            raise ValueError("The Files API returned no content")
+        buffer = bytearray()
+        with closing(contents):
+            while len(buffer) <= max_bytes:
+                chunk = contents.read(
+                    min(_DOWNLOAD_CHUNK_BYTES, max_bytes + 1 - len(buffer))
+                )
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+        if len(buffer) > max_bytes:
+            return None
+        return bytes(buffer)
 
     def ml_models(
         self, schema: Schema, max_results: Optional[int] = None
