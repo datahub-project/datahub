@@ -502,11 +502,26 @@
                         "actor": "urn:li:corpuser:unknown"
                     }
                 }
+            },
+            {
+                "op": "remove",
+                "path": "/customProperties/filters",
+                "value": {}
+            },
+            {
+                "op": "remove",
+                "path": "/customProperties/filterCount",
+                "value": {}
+            },
+            {
+                "op": "remove",
+                "path": "/customProperties/filtersTruncated",
+                "value": {}
             }
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1643851800000,
+        "lastObserved": 1643871600000,
         "runId": "powerbi-test",
         "lastRunId": "no-run-id-provided"
     }

@@ -1575,6 +1575,7 @@ class PowerBiAPI:
             )
         if keep_filters:
             report.filters = parsed.filters
+            report.filters_read = True
         self.reporter.report_filters_parsed += len(parsed.filters)
         # A part or filter that failed to parse may hold fields any page
         # reads, so no page's field usage is complete then.

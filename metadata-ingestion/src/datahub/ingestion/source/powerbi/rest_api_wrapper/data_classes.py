@@ -752,6 +752,10 @@ class Report:
     datasources: List["ReportDatasource"] = field(default_factory=list)
     # Report-level filters; populated only when extract_report_filters is enabled.
     filters: List[ReportFilter] = field(default_factory=list)
+    # True once this run read the report definition's filters. Stored filter
+    # properties are only replaced when they were, so an unread definition
+    # does not erase them.
+    filters_read: bool = False
 
     def get_urn_part(self):
         return Report.get_urn_part_by_id(self.id)
