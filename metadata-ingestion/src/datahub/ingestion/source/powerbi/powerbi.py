@@ -818,6 +818,16 @@ class Mapper:
 
         return schema_metadata
 
+    def find_shared_semantic_model_tables(
+        self, datasets: Iterable[powerbi_data_classes.PowerBIDataset]
+    ) -> None:
+        self._semantic_mapper.find_shared_tables(datasets)
+
+    def emit_shared_semantic_model_tables(
+        self,
+    ) -> List[MetadataChangeProposalWrapper]:
+        return self._semantic_mapper.emit_shared_tables()
+
     def to_datahub_dataset(
         self,
         dataset: Optional[powerbi_data_classes.PowerBIDataset],
@@ -2558,6 +2568,13 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             self.mapper.ingested_workspace_ids.update(
                 set(workspace_ids) - excluded_workspace_ids
             )
+            if self.source_config.emit_semantic_model_entities:
+                # Phase 1 has read every dataset's tables, so the table URNs
+                # that several semantic models map to are known before any
+                # model is mapped.
+                self.mapper.find_shared_semantic_model_tables(
+                    self.powerbi_client.dataset_registry.values()
+                )
 
             # Phase 2: fetch the rest of the metadata per workspace. We skip
             # workspaces the scan excluded (inactive or wrong type) to avoid
@@ -2630,7 +2647,24 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 # scan_result and parsed children.
                 del workspaces[workspace_id]
 
+            if self.source_config.emit_semantic_model_entities:
+                yield from self._shared_semantic_model_table_workunits()
+
         self._report_unmatched_athena_table_platform_overrides()
+
+    def _shared_semantic_model_table_workunits(self) -> Iterable[MetadataWorkUnit]:
+        # Each workspace that maps a shared table already returned its URN with
+        # a status aspect, inside that workspace's own stale-removal job, so
+        # these owner aspects need no checkpoint of their own.
+        workunits = auto_workunit(self.mapper.emit_shared_semantic_model_tables())
+        if self.source_config.modified_since:
+            # With modified_since the source processors run per workspace, not
+            # over the whole stream, so they are applied here too.
+            yield from self._apply_workunit_processors(
+                super().get_workunit_processors(), workunits
+            )
+        else:
+            yield from workunits
 
     def _report_unmatched_athena_table_platform_overrides(self) -> None:
         # A typo in an override silently leaves lineage on Athena, so surface every

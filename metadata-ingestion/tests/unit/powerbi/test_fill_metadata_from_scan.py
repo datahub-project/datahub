@@ -14,7 +14,9 @@ from unittest import mock
 
 import pytest
 
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.source.powerbi.config import (
     Constant,
     PowerBiDashboardSourceConfig,
@@ -35,6 +37,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     new_powerbi_user,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
+from datahub.metadata.schema_classes import SemanticModelPropertiesClass
 from datahub.utilities.file_backed_collections import FileBackedDict
 from tests.unit.powerbi.conftest import make_dataset, make_table, make_workspace
 
@@ -615,6 +618,44 @@ def test_semantic_mode_emits_container_of_workspace_whose_phase_2_fails():
     assert container_urns == {source.mapper.make_container_urn_for_workspace(ws_failed)}
 
 
+def test_semantic_mode_writes_a_shared_table_once_after_every_workspace():
+    """Two workspaces whose same-named models map a table to one URN: the
+    table's aspects are written once, from the model whose URN sorts first,
+    after every workspace is mapped, whichever workspace is processed first."""
+    ws_b = _make_workspace("WS-B", name="beta")
+    ws_a = _make_workspace("WS-A", name="alpha")
+    source = _make_source(
+        workspaces_to_return=[ws_b, ws_a],
+        excluded_ids=set(),
+        emit_semantic_model_entities=True,
+    )
+    datasets: Dict[str, PowerBIDataset] = {}
+    for ws in (ws_b, ws_a):
+        dataset = make_dataset(f"ds-{ws.id}", workspace=ws)
+        dataset.tables = [make_table(dataset=dataset)]
+        datasets[ws.id] = dataset
+    source.powerbi_client.dataset_registry.update({d.id: d for d in datasets.values()})
+    source.get_workspace_workunit = mock.MagicMock(  # type: ignore[method-assign]
+        side_effect=lambda workspace: auto_workunit(
+            mcp
+            for mcp in source.mapper.to_datahub_dataset(
+                datasets[workspace.id], workspace
+            )
+            if isinstance(mcp, MetadataChangeProposalWrapper)
+        )
+    )
+
+    links = [
+        wu.metadata.aspect.semanticModel
+        for wu in source.get_workunits_internal()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, SemanticModelPropertiesClass)
+    ]
+
+    assert links == ["urn:li:semanticModel:(urn:li:dataPlatform:powerbi,alpha,ds-WS-A)"]
+    assert source.reporter.semantic_model_tables_skipped == 1
+
+
 def test_get_workunits_internal_modified_since_branch_runs_per_workspace():
     """When modified_since is configured, each workspace must register a fresh
     job_id with the stale entity removal handler before yielding workunits.
@@ -638,6 +679,26 @@ def test_get_workunits_internal_modified_since_branch_runs_per_workspace():
         f"set_job_id must be called once per workspace; got {job_ids}"
     )
     assert source._apply_workunit_processors.call_count == 2
+
+
+def test_semantic_mode_modified_since_processes_shared_tables_too():
+    """With modified_since the source processors run per workspace, so the
+    shared semantic model tables written after the last workspace need them
+    applied as well."""
+    workspaces = [_make_workspace("WS-A"), _make_workspace("WS-B")]
+    source = _make_source(
+        workspaces_to_return=workspaces,
+        excluded_ids=set(),
+        modified_since="2024-01-01T00:00:00",
+        emit_semantic_model_entities=True,
+    )
+    source.stale_entity_removal_handler = mock.MagicMock()  # type: ignore[assignment]
+    source.state_provider = mock.MagicMock()  # type: ignore[assignment]
+    source._apply_workunit_processors = mock.MagicMock(return_value=iter([]))  # type: ignore[method-assign]
+
+    list(source.get_workunits_internal())
+
+    assert source._apply_workunit_processors.call_count == 3
 
 
 def test_get_workunits_internal_batches_phase_1_by_scan_batch_size():

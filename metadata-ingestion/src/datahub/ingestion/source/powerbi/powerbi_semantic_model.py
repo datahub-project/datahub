@@ -1,5 +1,16 @@
 import logging
-from typing import AbstractSet, Callable, Dict, List, Optional, Set, Tuple, Union
+from dataclasses import dataclass
+from typing import (
+    AbstractSet,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
@@ -48,10 +59,21 @@ _TIME_DIMENSION_TYPES = frozenset({"datetime", "date", "time"})
 _TABLE_CLAIMED_TITLE = "Semantic Model Table URN Shared"
 _TABLE_CLAIMED_MESSAGE = (
     "Two semantic models map a table to the same dataset URN. The table stays "
-    "with the first model; the second model's metrics still point at it. "
-    "Setting include_workspace_name_in_dataset_urn: true gives tables of "
+    "with the model whose URN sorts first; the other models' metrics still "
+    "point at it. Setting include_workspace_name_in_dataset_urn: true gives tables of "
     "same-named datasets in different workspaces their own URNs."
 )
+
+
+@dataclass
+class _HeldTable:
+    """A shared table's aspects from the best model mapped so far, and every
+    model that mapped it."""
+
+    model_urn: str
+    mcps: List[MetadataChangeProposalWrapper]
+    models: Set[str]
+
 
 # Metrics need a JSON patch (MetadataChangeProposalClass) on top of their
 # aspects, which a MetadataChangeProposalWrapper can't carry.
@@ -121,11 +143,15 @@ class PowerBiSemanticModelMapper:
         self._seen_urns: Set[str] = set()
         # Table URNs leave out the workspace unless
         # include_workspace_name_in_dataset_urn is on, so same-named datasets in
-        # two workspaces map their tables to one URN. The first model to claim a
-        # URN keeps it; letting a later one overwrite semanticModelProperties,
-        # the container and the browse path would leave the first model empty.
-        self._model_by_table_urn: Dict[str, str] = {}
-        self._reported_claims: Set[Tuple[str, str]] = set()
+        # two workspaces map their tables to one URN. Only one model may write
+        # such a table's aspects: each overwriting semanticModelProperties, the
+        # container and the browse path would leave the table with whichever
+        # model was mapped last. The owner is the model whose URN sorts first
+        # among those mapped this run, which is only known at the end of the
+        # run, so a shared table's aspects are held until then: one copy, from
+        # the best model mapped so far.
+        self._shared_table_urns: Set[str] = set()
+        self._held_tables: Dict[str, _HeldTable] = {}
         self._append_tag_mcp = append_tag_mcp
         self._owner_urn = owner_urn
         self._refresh_operation = refresh_operation
@@ -135,14 +161,7 @@ class PowerBiSemanticModelMapper:
         dataset: data_classes.PowerBIDataset,
         workspace: data_classes.Workspace,
     ) -> List[DatasetMcp]:
-        # `workspace` is the one being processed, which for a dataset shared into
-        # it from elsewhere is not the dataset's own. Model and metric identity
-        # come from the dataset's workspace so a shared dataset maps to one model.
-        workspace_part = data_classes.workspace_dataset_identifier(
-            dataset.workspace_id,
-            dataset.workspace_name,
-            self._config.workspace_id_as_urn_part,
-        )
+        workspace_part = self._workspace_part(dataset)
         model = self._semantic_model(dataset, workspace, workspace_part)
         model_urn = str(model.urn)
 
@@ -152,19 +171,24 @@ class PowerBiSemanticModelMapper:
 
         for table in dataset.tables:
             ds_urn = self._table_dataset_urn(table)
-            if self._claim_table(ds_urn, model_urn):
+            if ds_urn in self._shared_table_urns:
+                self._hold_table(dataset, table, ds_urn, model_urn, workspace)
+                # Callers build chart inputs and report lineage from the dataset
+                # URNs returned here, and with modified_since each workspace's
+                # stale-removal job records only what its stream carries. So the
+                # table and its field URNs are still returned, with an aspect
+                # that overwrites nothing the owner writes.
+                mcps.extend(
+                    MetadataChangeProposalWrapper(
+                        entityUrn=urn, aspect=StatusClass(removed=False)
+                    )
+                    for urn in [ds_urn, *self._field_urns(table, ds_urn)]
+                )
+            else:
                 mcps.extend(
                     self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
                 )
-            else:
-                # Callers build chart inputs and report lineage from the dataset
-                # URNs returned here, so a table owned by another model is still
-                # returned, with only an aspect that overwrites nothing of its.
-                mcps.append(
-                    MetadataChangeProposalWrapper(
-                        entityUrn=ds_urn, aspect=StatusClass(removed=False)
-                    )
-                )
+                self._count_table(ds_urn)
             for measure in table.measures or []:
                 metric = self._metric(
                     dataset, table, measure, ds_urn, model_urn, workspace_part
@@ -198,8 +222,103 @@ class PowerBiSemanticModelMapper:
         operation_mcp = self._refresh_operation(dataset, ds_urn)
         if operation_mcp is not None:
             mcps.append(operation_mcp)
+        return mcps
+
+    def _hold_table(
+        self,
+        dataset: data_classes.PowerBIDataset,
+        table: data_classes.Table,
+        ds_urn: str,
+        model_urn: str,
+        workspace: data_classes.Workspace,
+    ) -> None:
+        held = self._held_tables.get(ds_urn)
+        if held is not None:
+            held.models.add(model_urn)
+            # Only a model that sorts before the held one can own the table, so
+            # the others skip building its aspects (lineage parsing included).
+            if model_urn >= held.model_urn:
+                return
+        mcps = self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
+        models = held.models if held is not None else {model_urn}
+        self._held_tables[ds_urn] = _HeldTable(model_urn, mcps, models)
+
+    def _field_urns(self, table: data_classes.Table, ds_urn: str) -> List[str]:
+        # The schemaField entities _field_annotation_mcps writes.
+        if not self._config.extract_dataset_schema:
+            return []
+        names = [column.name for column in table.columns or []]
+        names.extend(measure.name for measure in table.measures or [])
+        return [SchemaFieldUrn(ds_urn, name).urn() for name in names]
+
+    def _count_table(self, ds_urn: str) -> None:
         if self._first_seen(ds_urn):
             self._report.semantic_model_datasets_emitted += 1
+
+    def _workspace_part(self, dataset: data_classes.PowerBIDataset) -> str:
+        # The workspace being processed is, for a dataset shared into it from
+        # elsewhere, not the dataset's own. Model and metric identity come from
+        # the dataset's workspace so a shared dataset maps to one model.
+        return data_classes.workspace_dataset_identifier(
+            dataset.workspace_id,
+            dataset.workspace_name,
+            self._config.workspace_id_as_urn_part,
+        )
+
+    def _model_urn(self, dataset: data_classes.PowerBIDataset) -> str:
+        return str(
+            SemanticModel(
+                platform=Constant.PLATFORM_NAME,
+                path=self._scoped_path(self._workspace_part(dataset)),
+                id=dataset.id,
+                platform_instance=self._config.platform_instance,
+            ).urn
+        )
+
+    def find_shared_tables(
+        self, datasets: Iterable[data_classes.PowerBIDataset]
+    ) -> None:
+        """Record the table URNs that more than one semantic model maps to.
+
+        Run once every dataset this run may map is known, before any is
+        mapped: only those tables are held back to pick one owner."""
+        model_by_table: Dict[str, str] = {}
+        for dataset in datasets:
+            try:
+                model_urn = self._model_urn(dataset)
+            except Exception as e:
+                # Mapping this dataset would fail the same way; it must not stop
+                # the check for every other dataset.
+                self._report.warning(
+                    title="Semantic Model URN Not Built",
+                    message="A semantic model URN could not be built, so its tables are not checked for URNs shared with other models.",
+                    context=f"dataset={dataset.name} id={dataset.id}",
+                    exc=e,
+                )
+                continue
+            for table in dataset.tables:
+                ds_urn = self._table_dataset_urn(table)
+                if model_by_table.setdefault(ds_urn, model_urn) != model_urn:
+                    self._shared_table_urns.add(ds_urn)
+
+    def emit_shared_tables(self) -> List[MetadataChangeProposalWrapper]:
+        """Aspects of each shared table, from the model whose URN sorts first
+        among the models mapped this run, so the owner does not depend on the
+        order workspaces are processed in."""
+        mcps: List[MetadataChangeProposalWrapper] = []
+        for ds_urn, held in self._held_tables.items():
+            kept = held.model_urn
+            skipped = sorted(held.models - {kept})
+            mcps.extend(held.mcps)
+            self._count_table(ds_urn)
+            if skipped:
+                self._report.semantic_model_tables_skipped += len(skipped)
+                self._report.warning(
+                    title=_TABLE_CLAIMED_TITLE,
+                    message=_TABLE_CLAIMED_MESSAGE,
+                    context=f"table={ds_urn}, kept_model={kept}, skipped_models={skipped}",
+                )
+        self._held_tables.clear()
         return mcps
 
     def _parent_workspace(
@@ -223,23 +342,6 @@ class PowerBiSemanticModelMapper:
                 dataset
             )
         return workspace.name, self._workspace_container_urn(workspace)
-
-    def _claim_table(self, ds_urn: str, model_urn: str) -> bool:
-        owner = self._model_by_table_urn.setdefault(ds_urn, model_urn)
-        if owner == model_urn:
-            return True
-        # A model is mapped once per report or tile that uses it: report each
-        # collision once.
-        if (ds_urn, model_urn) in self._reported_claims:
-            return False
-        self._reported_claims.add((ds_urn, model_urn))
-        self._report.semantic_model_tables_skipped += 1
-        self._report.warning(
-            title=_TABLE_CLAIMED_TITLE,
-            message=_TABLE_CLAIMED_MESSAGE,
-            context=f"table={ds_urn}, kept_model={owner}, skipped_model={model_urn}",
-        )
-        return False
 
     def _first_seen(self, urn: str) -> bool:
         if urn in self._seen_urns:

@@ -475,33 +475,68 @@ def _same_named_dataset_in_other_workspace() -> PowerBIDataset:
     return dataset
 
 
-def test_same_named_datasets_in_two_workspaces_keep_the_first_model() -> None:
-    mapper = _build_mapper()
-    first = mapper.to_datahub_dataset(_dataset(), _workspace())
-    other = _same_named_dataset_in_other_workspace()
-    second = mapper.to_datahub_dataset(other, _other_workspace())
-    # A second report or tile on the same model reports the collision again.
-    mapper.to_datahub_dataset(other, _other_workspace())
+def _model_links(mcps: Iterable[DatasetMcp]) -> List[str]:
+    return [
+        m.aspect.semanticModel
+        for m in mcps
+        if m.entityUrn == _DS_URN and isinstance(m.aspect, SemanticModelPropertiesClass)
+    ]
 
-    first_model, _ = _model_and_metric_urns(first)
-    second_model, second_metric = _model_and_metric_urns(second)
-    assert first_model != second_model
-    # The second model does not take over the table...
-    assert _DS_URN not in _urns_with(second, SemanticModelPropertiesClass)
-    assert _DS_URN not in _urns_with(second, ContainerClass)
-    assert [
-        p.semanticModel for p in _aspects_of(first, SemanticModelPropertiesClass)
-    ] == [first_model]
-    # ...but still returns its URN, which chart inputs and report lineage are
-    # built from, and keeps its own metrics on it.
-    assert _DS_URN in {m.entityUrn for m in second}
-    assert second_metric == (
+
+@pytest.mark.parametrize(
+    "other_first", [False, True], ids=["test_first", "other_first"]
+)
+def test_same_named_datasets_in_two_workspaces_keep_one_model(
+    other_first: bool,
+) -> None:
+    mapper = _build_mapper()
+    other = _same_named_dataset_in_other_workspace()
+    mapper.find_shared_semantic_model_tables([_dataset(), other])
+    calls = [(_dataset(), _workspace()), (other, _other_workspace())]
+    if other_first:
+        calls.reverse()
+    inline = {ds.id: mapper.to_datahub_dataset(ds, ws) for ds, ws in calls}
+    # A second report or tile on a model maps it again.
+    mapper.to_datahub_dataset(*calls[1])
+    shared = mapper.emit_shared_semantic_model_tables()
+
+    test_model, test_metric = _model_and_metric_urns(inline["ds-123"])
+    other_model, _ = _model_and_metric_urns(inline["ds-456"])
+    assert other_model is not None and test_model is not None
+    assert other_model < test_model
+    # Neither model writes the shared table while mapping, but both return its
+    # URN, which chart inputs and report lineage are built from...
+    field_urn = f"urn:li:schemaField:({_DS_URN},pickup_date)"
+    for mcps in inline.values():
+        assert {_DS_URN, field_urn} <= {m.entityUrn for m in mcps}
+        assert not _model_links(mcps)
+        assert not _aspects_of(mcps, ContainerClass)
+    # ...and only the model whose URN sorts first writes it, whatever the order.
+    assert _model_links(shared) == [other_model]
+    assert _urns_with(shared, ContainerClass) == {_DS_URN}
+    # The other model keeps its own metrics on the shared table.
+    assert test_metric == (
         "urn:li:metric:(urn:li:dataPlatform:powerbi,"
-        "otherworkspace.ds-456.green_tripdata_2017,Total Trips)"
+        "testworkspace.ds-123.green_tripdata_2017,Total Trips)"
     )
     report = mapper._Mapper__reporter  # type: ignore[attr-defined]
     assert report.semantic_model_tables_skipped == 1
     assert [w.title for w in report.warnings] == ["Semantic Model Table URN Shared"]
+
+
+def test_shared_table_mapped_by_one_model_this_run_goes_to_that_model() -> None:
+    # The model that sorts first is not mapped (no report uses it, say), so the
+    # table goes to the model that is, without a warning.
+    mapper = _build_mapper()
+    mapper.find_shared_semantic_model_tables(
+        [_dataset(), _same_named_dataset_in_other_workspace()]
+    )
+    inline = mapper.to_datahub_dataset(_dataset(), _workspace())
+    test_model, _ = _model_and_metric_urns(inline)
+    assert _model_links(mapper.emit_shared_semantic_model_tables()) == [test_model]
+    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
+    assert report.semantic_model_tables_skipped == 0
+    assert not report.warnings
 
 
 def test_same_dataset_mapped_twice_is_not_a_collision() -> None:
@@ -513,3 +548,15 @@ def test_same_dataset_mapped_twice_is_not_a_collision() -> None:
     report = mapper._Mapper__reporter  # type: ignore[attr-defined]
     assert report.semantic_model_tables_skipped == 0
     assert not report.warnings
+
+
+def test_shared_table_check_skips_a_dataset_whose_model_urn_fails() -> None:
+    mapper = _build_mapper()
+    broken = _same_named_dataset_in_other_workspace()
+    broken.id = ""
+    mapper.find_shared_semantic_model_tables([broken, _dataset()])
+    # The table is not held: the broken dataset never counted as a second model.
+    inline = mapper.to_datahub_dataset(_dataset(), _workspace())
+    assert _model_links(inline)
+    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
+    assert [w.title for w in report.warnings] == ["Semantic Model URN Not Built"]
