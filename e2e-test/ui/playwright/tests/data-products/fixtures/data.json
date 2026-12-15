@@ -35,5 +35,74 @@
         "domains": ["urn:li:domain:pw-data-product-domain"]
       }
     }
+  },
+  {
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+      "json": {
+        "platform": "urn:li:dataPlatform:snowflake"
+      }
+    }
+  },
+  {
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelInfo",
+    "aspect": {
+      "json": {
+        "name": "pw_data_product_model",
+        "description": "Semantic model the data product lifecycle spec attaches to a data product"
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+      "json": {
+        "platform": "urn:li:dataPlatform:snowflake"
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "metricInfo",
+    "aspect": {
+      "json": {
+        "name": "pw_data_product_metric",
+        "description": "Metric the data product lifecycle spec attaches to a data product",
+        "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)"
+      }
+    }
   }
 ]
