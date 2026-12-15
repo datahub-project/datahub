@@ -34,7 +34,7 @@ from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
 from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE_TABLES
 from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
-from datahub.utilities.stats_collections import TopKDict, int_top_k_dict
+from datahub.utilities.stats_collections import TopKDict
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import lowercased_urn
 
@@ -63,11 +63,6 @@ CasingRule = Literal[
     "lowercase_casing",
     "no_casing_chosen",
 ]
-_RULE_EXACT: CasingRule = "exact_casing_with_schema"
-_RULE_ONLY_CASING: CasingRule = "only_casing"
-_RULE_ONLY_CASING_WITH_SCHEMA: CasingRule = "only_casing_with_schema"
-_RULE_LOWERCASE: CasingRule = "lowercase_casing"
-_RULE_NO_CASING: CasingRule = "no_casing_chosen"
 
 
 @dataclass(frozen=True)
@@ -86,7 +81,9 @@ class SchemaResolverReport(Report):
 
     resolver_version: SchemaResolverVersion = "v1"
     # How each v2 answer was decided, by rule name (see `_choose_casing`).
-    v2_rule_counts: TopKDict[str, int] = field(default_factory=int_top_k_dict)
+    v2_rule_counts: TopKDict[CasingRule, int] = field(
+        default_factory=lambda: TopKDict(int)
+    )
     num_v2_searches: int = 0
     num_v2_search_failures: int = 0
     # Shadow mode only: v2 errors, which v1's answer survives.
@@ -101,18 +98,22 @@ class CasingEntry(TypedDict):
     searched: bool
 
 
-def schema_resolver_v2_enabled(graph: Optional["DataHubGraph"]) -> bool:
-    """The env var is on and, with a graph, its aliases backfill has succeeded.
-    An unreadable marker raises with v2 on, so a run never silently switches version;
-    in shadow, where v1 answers either way, it falls back to v1."""
+def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVersion:
+    """The version a resolver for `graph` runs: the env var's, once the aliases
+    backfill has succeeded on `graph`. Without a graph there is no marker to read,
+    so the env var alone decides.
+
+    An unreadable marker fails the run with v2 on, so a run never silently switches
+    version; in shadow, where v1 answers either way, it runs v1 with a warning.
+    """
     mode = get_schema_resolver_v2_mode()
     if mode == "false":
-        return False
+        return "v1"
     if graph is None:
-        return True
+        return "shadow" if mode == "shadow" else "v2"
     try:
-        return graph.dataset_aliases_ready()
-    except Exception as e:
+        ready = graph.dataset_aliases_ready()
+    except _GMS_LOOKUP_ERRORS as e:
         if mode == "shadow":
             logger.warning(
                 "DATAHUB_SCHEMA_RESOLVER_V2 is shadow, but the dataset aliases "
@@ -120,16 +121,23 @@ def schema_resolver_v2_enabled(graph: Optional["DataHubGraph"]) -> bool:
                 "alone: this run has no v2 comparison.",
                 exc_info=True,
             )
-            return False
+            return "v1"
         raise GraphError(
             "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset aliases backfill "
             f"marker could not be read from DataHub: {e}"
         ) from e
+    if not ready:
+        logger.warning(
+            f"DATAHUB_SCHEMA_RESOLVER_V2 is {mode}, but the dataset-aliases-v1 "
+            "backfill has not succeeded on this DataHub. Running SchemaResolver v1."
+        )
+        return "v1"
+    return "shadow" if mode == "shadow" else "v2"
 
 
-def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVersion:
-    """The version resolvers for `graph` run."""
-    return _version_for(schema_resolver_v2_enabled(graph))
+def schema_resolver_v2_enabled(graph: Optional["DataHubGraph"]) -> bool:
+    """Whether a resolver for `graph` runs v2, alone or in shadow."""
+    return schema_resolver_version(graph) != "v1"
 
 
 def _version_for(use_v2: bool) -> SchemaResolverVersion:
@@ -179,7 +187,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         use_v2: Optional[bool] = None,
     ):
         """`use_v2` lets a graph-less resolver follow the pipeline's graph; None
-        decides from `graph` (see `schema_resolver_v2_enabled`)."""
+        decides from `graph` (see `schema_resolver_version`)."""
         # Also supports platform with an urn prefix.
         self._platform = DataPlatformUrn(platform).platform_name
         self.platform_instance = platform_instance
@@ -207,9 +215,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         )
 
         # Decided once and never changed, so a table gets one answer for the run.
-        if use_v2 is None:
-            use_v2 = schema_resolver_v2_enabled(graph)
-        self._version = _version_for(use_v2)
+        self._version = (
+            schema_resolver_version(graph) if use_v2 is None else _version_for(use_v2)
+        )
         # A v1 resolver leaves a report shared with v2 resolvers as they set it.
         if self._version != "v1":
             self.report.resolver_version = self._version
@@ -465,23 +473,23 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         case_insensitive = self._prefers_urn_lower()
 
         if schemas.get(exact) is not None:
-            return _CasingChoice(exact, schemas[exact], _RULE_EXACT)
+            return _CasingChoice(exact, schemas[exact], "exact_casing_with_schema")
 
         if case_insensitive and len(stored) == 1:
-            return _CasingChoice(stored[0], schemas[stored[0]], _RULE_ONLY_CASING)
+            return _CasingChoice(stored[0], schemas[stored[0]], "only_casing")
         if case_insensitive and len(with_schema) == 1:
             only = with_schema[0]
-            return _CasingChoice(only, schemas[only], _RULE_ONLY_CASING_WITH_SCHEMA)
+            return _CasingChoice(only, schemas[only], "only_casing_with_schema")
 
         lowercase = [urn for urn in self._lowercase_urns(table, key) if urn in schemas]
         for urn in lowercase:
             if schemas[urn] is not None:
-                return _CasingChoice(urn, schemas[urn], _RULE_LOWERCASE)
+                return _CasingChoice(urn, schemas[urn], "lowercase_casing")
         if case_insensitive and lowercase:
-            return _CasingChoice(lowercase[0], None, _RULE_LOWERCASE)
+            return _CasingChoice(lowercase[0], None, "lowercase_casing")
 
         return _CasingChoice(
-            self.get_urn_for_unresolved_table(table), None, _RULE_NO_CASING
+            self.get_urn_for_unresolved_table(table), None, "no_casing_chosen"
         )
 
     def _lowercase_urns(self, table: _TableName, key: str) -> List[str]:

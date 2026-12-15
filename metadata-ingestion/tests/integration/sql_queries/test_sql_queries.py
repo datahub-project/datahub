@@ -353,7 +353,7 @@ _V2_GOLDEN = "golden/schema-resolver-v2-on.json"
 @pytest.mark.parametrize(
     "mode, marker, golden_file",
     [
-        ("off", "succeeded", _V1_GOLDEN),
+        ("false", "succeeded", _V1_GOLDEN),
         ("true", "succeeded", _V2_GOLDEN),
         # A 404 marker reads as absent; the unit tests cover the other states.
         ("true", "absent", _V1_GOLDEN),
@@ -371,7 +371,7 @@ def test_schema_resolver_v2_lineage(
     """The marker decides v1 or v2 when the flag is on; shadow emits v1's lineage."""
     mock_gms.store(marker)
     _run_v2_recipe(pytestconfig, monkeypatch, mode, golden_file)
-    assert mock_gms.calls().marker_reads == (0 if mode == "off" else 1)
+    assert mock_gms.calls().marker_reads == (0 if mode == "false" else 1)
 
 
 def test_schema_resolver_v2_unreadable_marker_fails_the_run(
@@ -403,7 +403,7 @@ def test_schema_resolver_v2_shadow_gms_calls(
 ) -> None:
     """Shadow adds one search per key and one marker read to v1's calls."""
     mock_gms.store("succeeded")
-    _run_v2_recipe(pytestconfig, monkeypatch, "off", golden_file=None)
+    _run_v2_recipe(pytestconfig, monkeypatch, "false", golden_file=None)
     off = mock_gms.calls()
 
     mock_gms.store("succeeded")

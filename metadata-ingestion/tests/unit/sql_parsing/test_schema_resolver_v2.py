@@ -1,3 +1,4 @@
+import logging
 import threading
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
@@ -377,6 +378,20 @@ def test_exact_registered_spelling_makes_no_gms_call() -> None:
     assert gms.fetched_urns == []
 
 
+def test_exact_spelling_without_a_schema_still_searches() -> None:
+    # Rule 1 needs a schema; without one the search may find a casing that has it.
+    gms = _gms_for({"ORDERS": "a"})
+    resolver = _v2_resolver("lazy", gms)
+    resolver.add_graphql_schema_metadata(_urn("db.s.Orders"), None)
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.ORDERS"),
+        {"a": "INT"},
+    )
+    assert gms.searched_keys == [_urn("db.s.orders")]
+    assert resolver.report.v2_rule_counts == {"only_casing_with_schema": 1}
+
+
 def test_one_search_per_key_whatever_the_sql_casing() -> None:
     gms = _gms_for({"ORDERS": "a"})
     resolver = _v2_resolver("lazy", gms)
@@ -652,6 +667,20 @@ def _http_error(status: int) -> HTTPError:
     response = Response()
     response.status_code = status
     return HTTPError(f"{status} error", response=response)
+
+
+@pytest.mark.parametrize("mode", ["true", "shadow"])
+def test_unfinished_backfill_runs_v1_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, mode)
+    graph = _graph()
+    with (
+        patch.object(graph, "get_aspect", return_value=None),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert schema_resolver_version(graph) == "v1"
+    assert "dataset-aliases-v1" in caplog.text
 
 
 @pytest.mark.parametrize("mode", ["", "false", "off"])
