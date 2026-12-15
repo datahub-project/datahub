@@ -135,17 +135,6 @@ def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVe
     return "shadow" if mode == "shadow" else "v2"
 
 
-def schema_resolver_v2_enabled(graph: Optional["DataHubGraph"]) -> bool:
-    """Whether a resolver for `graph` runs v2, alone or in shadow."""
-    return schema_resolver_version(graph) != "v1"
-
-
-def _version_for(use_v2: bool) -> SchemaResolverVersion:
-    if not use_v2:
-        return "v1"
-    return "shadow" if get_schema_resolver_v2_mode() == "shadow" else "v2"
-
-
 class GraphQLSchemaField(TypedDict):
     fieldPath: str
     nativeDataType: str
@@ -184,9 +173,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         _cache_filename: Optional[pathlib.Path] = None,
         report: Optional[SchemaResolverReport] = None,
         keep_platform_instance_case: bool = False,
-        use_v2: Optional[bool] = None,
+        version: Optional[SchemaResolverVersion] = None,
     ):
-        """`use_v2` lets a graph-less resolver follow the pipeline's graph; None
+        """`version` lets a graph-less resolver follow the pipeline's graph; None
         decides from `graph` (see `schema_resolver_version`)."""
         # Also supports platform with an urn prefix.
         self._platform = DataPlatformUrn(platform).platform_name
@@ -215,9 +204,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         )
 
         # Decided once and never changed, so a table gets one answer for the run.
-        self._version = (
-            schema_resolver_version(graph) if use_v2 is None else _version_for(use_v2)
-        )
+        self._version = schema_resolver_version(graph) if version is None else version
         # A v1 resolver leaves a report shared with v2 resolvers as they set it.
         if self._version != "v1":
             self.report.resolver_version = self._version

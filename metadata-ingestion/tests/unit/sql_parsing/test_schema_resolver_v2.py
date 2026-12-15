@@ -23,6 +23,7 @@ from datahub.sql_parsing.schema_resolver import (
     GraphQLSchemaMetadata,
     SchemaInfo,
     SchemaResolver,
+    SchemaResolverVersion,
     _SchemaResolverWithExtras,
     schema_resolver_version,
 )
@@ -137,10 +138,10 @@ def _v2_resolver(
             platform=platform,
             platform_instance=platform_instance,
             graph=gms.graph(),
-            use_v2=True,
+            version="v2",
         )
     resolver = SchemaResolver(
-        platform=platform, platform_instance=platform_instance, use_v2=True
+        platform=platform, platform_instance=platform_instance, version="v2"
     )
     for urn, column in gms.stored.items():
         if urn not in gms.soft_deleted:
@@ -419,9 +420,7 @@ def test_fetch_by_urn_does_not_add_a_casing() -> None:
     assert resolver.report.v2_rule_counts == {"no_casing_chosen": 1}
 
 
-def test_v1_batch_fetch_in_shadow_does_not_add_a_casing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_v1_batch_fetch_in_shadow_does_not_add_a_casing() -> None:
     # v1's fetch by URN reaches the soft-deleted `orders`; v2 must still see ORDERS
     # alone. Shadow is only checked to answer what v1 answers, whatever that is.
     def gms() -> _FakeGms:
@@ -432,8 +431,9 @@ def test_v1_batch_fetch_in_shadow_does_not_add_a_casing(
     v1_answer = SchemaResolver(platform="snowflake", graph=gms().graph()).resolve_table(
         _table("db.s.Orders")
     )
-    monkeypatch.setenv(_ENV_VAR, "shadow")
-    resolver = SchemaResolver(platform="snowflake", graph=gms().graph(), use_v2=True)
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms().graph(), version="shadow"
+    )
 
     assert resolver.resolve_table(_table("db.s.Orders")) == v1_answer
     assert resolver.report.v2_rule_counts == {"only_casing": 1}
@@ -552,15 +552,12 @@ def _all_rows_gms() -> Tuple[_FakeGms, List[_TableName]]:
     return _FakeGms(stored), tables
 
 
-def test_search_schema_replaces_a_none_left_by_a_failed_fetch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(_ENV_VAR, "shadow")
+def test_search_schema_replaces_a_none_left_by_a_failed_fetch() -> None:
     gms = _gms_for({"orders": "a"})
     graph = gms.graph()
     # v1's batch fetch fails and caches None for each spelling it tried.
     graph.get_entities.side_effect = TimeoutError("timed out")
-    resolver = SchemaResolver(platform="snowflake", graph=graph, use_v2=True)
+    resolver = SchemaResolver(platform="snowflake", graph=graph, version="shadow")
 
     resolver.resolve_table(_table("db.s.Orders"))
 
@@ -573,14 +570,13 @@ def test_search_schema_replaces_a_none_left_by_a_failed_fetch(
     assert resolver.resolve_urn(_urn("db.s.orders"))[1] is None
 
 
-def test_shadow_v2_error_keeps_v1_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shadow_v2_error_keeps_v1_answer() -> None:
     v1_answer = SchemaResolver(
         platform="snowflake", graph=_gms_for({"orders": "a"}).graph()
     ).resolve_table(_table("db.s.Orders"))
-    monkeypatch.setenv(_ENV_VAR, "shadow")
     gms = _gms_for({"orders": "a"})
     gms.search_error = RuntimeError("bug")
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), use_v2=True)
+    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="shadow")
 
     assert resolver.resolve_table(_table("db.s.Orders")) == v1_answer
     assert resolver.report.num_v2_errors == 1
@@ -588,7 +584,7 @@ def test_shadow_v2_error_keeps_v1_answer(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_search_schema_replaces_a_none_left_by_a_failed_fetch_with_v2_on() -> None:
     gms = _gms_for({"orders": "a"})
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), use_v2=True)
+    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="v2")
     # What a failed or empty fetch by URN leaves in the cache.
     resolver.add_schema_metadata_from_fetch(_urn("db.s.orders"), None)
 
@@ -599,9 +595,7 @@ def test_search_schema_replaces_a_none_left_by_a_failed_fetch_with_v2_on() -> No
     assert resolver.resolve_urn(_urn("db.s.orders"))[1] == {"a": "INT"}
 
 
-def test_shadow_search_does_not_change_later_v1_answers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_shadow_search_does_not_change_later_v1_answers() -> None:
     # v1 caches `orders` for the first query. The search also finds `ORDERS`; a
     # later `ORDERS` must still get v1's cached `orders`, with v1's GMS calls.
     tables = [_table("db.s.orders"), _table("db.s.ORDERS")]
@@ -609,9 +603,10 @@ def test_shadow_search_does_not_change_later_v1_answers(
     v1 = SchemaResolver(platform="snowflake", graph=v1_gms.graph())
     v1_answers = [v1.resolve_table(t) for t in tables]
 
-    monkeypatch.setenv(_ENV_VAR, "shadow")
     shadow_gms = _gms_for({"ORDERS": "a", "orders": "b"})
-    shadow = SchemaResolver(platform="snowflake", graph=shadow_gms.graph(), use_v2=True)
+    shadow = SchemaResolver(
+        platform="snowflake", graph=shadow_gms.graph(), version="shadow"
+    )
 
     assert [shadow.resolve_table(t) for t in tables] == v1_answers
     assert shadow_gms.fetched_urns == v1_gms.fetched_urns
@@ -621,16 +616,15 @@ def test_shadow_search_does_not_change_later_v1_answers(
     )
 
 
-def test_shadow_returns_v1_answers_and_counts_gms_calls(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_shadow_returns_v1_answers_and_counts_gms_calls() -> None:
     v1_gms, tables = _all_rows_gms()
     v1 = SchemaResolver(platform="snowflake", graph=v1_gms.graph())
     v1_answers = [v1.resolve_table(t) for t in tables]
 
-    monkeypatch.setenv(_ENV_VAR, "shadow")
     shadow_gms, _ = _all_rows_gms()
-    shadow = SchemaResolver(platform="snowflake", graph=shadow_gms.graph(), use_v2=True)
+    shadow = SchemaResolver(
+        platform="snowflake", graph=shadow_gms.graph(), version="shadow"
+    )
     shadow_answers = [shadow.resolve_table(t) for t in tables]
 
     assert shadow_answers == v1_answers
@@ -769,12 +763,12 @@ def test_unreadable_marker_in_shadow_runs_v1(
 
 
 def test_graph_less_resolver_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    def version(use_v2: Optional[bool] = None) -> str:
+    def version(version: Optional[SchemaResolverVersion] = None) -> str:
         return SchemaResolver(
-            platform="snowflake", use_v2=use_v2
+            platform="snowflake", version=version
         ).report.resolver_version
 
     assert version() == "v1"
     monkeypatch.setenv(_ENV_VAR, "true")
     assert version() == "v2"
-    assert version(use_v2=False) == "v1"
+    assert version("v1") == "v1"
