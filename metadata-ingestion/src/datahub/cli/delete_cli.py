@@ -775,14 +775,6 @@ def _delete_one_urn(
         # Clean up references before the hard delete: the server finds them through
         # incoming graph edges, which the hard delete's MCL removes asynchronously.
         if guess_entity_type(urn) in DELETE_WITH_REFERENCES_TYPES:
-            # Checked before the references go: the server would refuse the hard
-            # delete afterwards and leave the entity with its references removed.
-            if graph.is_version_set_head_with_snapshots(urn):
-                raise ValueError(
-                    f"{urn} is the live entity of a version set that has snapshots, "
-                    "so it can't be hard-deleted. Soft delete it, or delete the "
-                    "version set (deleteVersionSet)."
-                )
             referenced_entities_affected, _ = graph.delete_references_to_urn(
                 urn=urn,
                 dry_run=dry_run,
