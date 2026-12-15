@@ -360,8 +360,7 @@ def report_skipped_listing(
 ) -> None:
     report.warning(
         title=title,
-        message=f"{message}, so it was skipped and its datasets from the previous "
-        "run were kept from stale-metadata removal.",
+        message=message,
         context=scope,
         exc=exc,
     )

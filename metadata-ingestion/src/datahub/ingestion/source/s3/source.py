@@ -837,9 +837,11 @@ class S3Source(StatefulIngestionSourceBase):
         report_skipped_listing(
             self.report,
             title="Missing bucket" if missing else "Failed to list S3 path",
-            message="The bucket does not exist"
+            message="The bucket does not exist, so it was skipped and its datasets "
+            "from the previous run were kept from stale-metadata removal."
             if missing
-            else "Listing this path failed",
+            else "Listing this path failed, so it was skipped and its datasets from "
+            "the previous run were kept from stale-metadata removal.",
             scope=context,
             platform=self.source_config.platform,
             platform_instance=self.source_config.platform_instance,
