@@ -10,6 +10,7 @@ import { BasePage } from './base.page';
 import type { DataHubLogger } from '../utils/logger';
 import { GraphQLHelper } from '../helpers/graphql-helper';
 import { TIMEOUTS } from '../utils/constants';
+import { DataProductFormComponent } from './common/data-product-form.component';
 
 export class DataProductPage extends BasePage {
   private readonly graphqlHelper: GraphQLHelper;
@@ -19,6 +20,8 @@ export class DataProductPage extends BasePage {
   readonly nameInput: Locator;
   readonly submitButton: Locator;
   readonly profileName: Locator;
+  /** The title a user who cannot rename the product sees; the breadcrumb renders one too. */
+  readonly readOnlyProfileName: Locator;
   readonly dataProductSidebarSection: Locator;
   readonly setDataProductButton: Locator;
   readonly dataProductSearchInput: Locator;
@@ -26,6 +29,9 @@ export class DataProductPage extends BasePage {
   readonly threeDotMenu: Locator;
   readonly entityMenuDeleteButton: Locator;
   readonly deleteConfirmButton: Locator;
+  readonly domainTabForm: DataProductFormComponent;
+  readonly domainSidebarSection: Locator;
+  readonly setDomainButton: Locator;
 
   constructor(page: Page, logger?: DataHubLogger, logDir?: string) {
     super(page, logger, logDir);
@@ -35,6 +41,7 @@ export class DataProductPage extends BasePage {
     this.nameInput = page.getByTestId('name-input');
     this.submitButton = page.getByTestId('submit-button');
     this.profileName = page.getByTestId('entity-name-editable');
+    this.readOnlyProfileName = page.getByTestId('entity-header-test-id').getByTestId('entity-name-display');
     // The section is titled "Data Product" or "Data Products" depending on the multiple-data-products flag.
     this.dataProductSidebarSection = page.getByTestId(/^sidebar-section-content-Data Products?$/);
     this.setDataProductButton = page.getByTestId('set-data-product-button');
@@ -43,6 +50,82 @@ export class DataProductPage extends BasePage {
     this.threeDotMenu = page.getByTestId('MoreVertOutlinedIcon');
     this.entityMenuDeleteButton = page.getByTestId('entity-menu-delete-button');
     this.deleteConfirmButton = page.getByRole('button', { name: 'Yes' });
+    // The test id sits on antd's modal root, which Playwright reports as hidden; the dialog is inside.
+    this.domainTabForm = new DataProductFormComponent(
+      page,
+      page.getByTestId('create-data-product-modal').getByRole('dialog'),
+    );
+    this.domainSidebarSection = page.getByTestId('sidebar-section-content-Domain');
+    this.setDomainButton = page.getByTestId('set-domain-button');
+  }
+
+  /** The Domain chip in the profile sidebar's Domain section. */
+  domainChip(domainName: string): Locator {
+    return this.domainSidebarSection.getByTestId(`domain-${domainName}`);
+  }
+
+  async expectDomainChip(domainName: string): Promise<void> {
+    await expect(this.domainChip(domainName)).toBeVisible({ timeout: TIMEOUTS.LONG });
+  }
+
+  /** The Domain section shows its empty text and no Domain chip. */
+  async expectNoDomain(): Promise<void> {
+    await expect(this.domainSidebarSection).toContainText('No domain yet', { timeout: TIMEOUTS.LONG });
+    await expect(this.domainSidebarSection.getByTestId(/^domain-/)).toHaveCount(0);
+  }
+
+  /** Remove the open Data Product's Domain from its sidebar chip, confirming the dialog. */
+  async removeDomainFromSidebar(domainName: string): Promise<void> {
+    const chip = this.domainChip(domainName);
+    await this.domainChipRemoveIcon(domainName).click();
+    // The click leaves the pointer on the chip, whose hover card would open over the confirmation, so
+    // park the pointer on the confirm button until the card is gone.
+    await this.entityHoverCard.dismiss(this.removeConfirmButton, domainName);
+    await this.removeConfirmButton.click();
+    await this.toast.expectVisible('Removed Domain.', { timeout: TIMEOUTS.LONG });
+    await expect(chip).toHaveCount(0, { timeout: TIMEOUTS.MEDIUM });
+  }
+
+  /**
+   * Hover the Domain chip, then move away: the remove icon must not show either way. The chip and
+   * the set-domain button render only once the viewer's privileges have loaded (the button shows to
+   * anyone who can edit Domains), so waiting for both keeps the absence check from
+   * passing before the section has settled.
+   */
+  async expectDomainChipNotRemovable(domainName: string): Promise<void> {
+    const chip = this.domainChip(domainName);
+    const removeIcon = this.domainChipRemoveIcon(domainName);
+    await expect(chip).toContainText(domainName, { timeout: TIMEOUTS.LONG });
+    await expect(this.setDomainButton).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+    await chip.hover();
+    await expect(removeIcon).toHaveCount(0);
+    await this.page.mouse.move(0, 0);
+    await expect(removeIcon).toHaveCount(0);
+  }
+
+  /** The remove icon on the Domain chip; only users who can edit the Domain get it. */
+  domainChipRemoveIcon(domainName: string): Locator {
+    return this.domainChip(domainName).getByTestId('remove-icon');
+  }
+
+  /** The browser is on the Data Product's profile. The urn may be percent-encoded in the URL. */
+  async expectOnProfile(dataProductUrn: string): Promise<void> {
+    const profilePath = `/dataProduct/${dataProductUrn}`;
+    await expect
+      .poll(
+        () => {
+          const path = decodeURIComponent(new URL(this.page.url()).pathname);
+          return path === profilePath || path.startsWith(`${profilePath}/`);
+        },
+        { timeout: TIMEOUTS.LONG },
+      )
+      .toBe(true);
+  }
+
+  /** Open the Domain tab's create modal. */
+  async openDomainTabCreateForm(): Promise<void> {
+    await this.createButton.click();
+    await expect(this.domainTabForm.dialog).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
   }
 
   /** A data product's card in a list, such as a domain's Data Products tab. */
@@ -96,6 +179,11 @@ export class DataProductPage extends BasePage {
   async expectProfileName(name: string): Promise<void> {
     // antd ellipsizes the visible title, but mirrors the full text in aria-label.
     await expect(this.profileName).toHaveAttribute('aria-label', name, { timeout: TIMEOUTS.LONG });
+  }
+
+  /** The profile title for a user who cannot rename the product, such as a Reader. */
+  async expectReadOnlyProfileName(name: string): Promise<void> {
+    await expect(this.readOnlyProfileName).toHaveText(name, { timeout: TIMEOUTS.LONG });
   }
 
   /**
