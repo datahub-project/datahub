@@ -94,15 +94,17 @@ class SchemaResolverReport(Report):
 
     # Counted once per table as the SQL spells it, from its first lookup in a
     # resolver; a resolver rebuilt for the same tables counts them again.
-    # Samples read "v1_urn -> v2_urn (rule)".
-    # Shadow mode only: where v2's answer differs from v1's.
+    # A table under a key whose search failed is left out; a failed key is not
+    # searched again in the run. Samples read "v1_urn -> v2_urn (rule)".
+    # Shadow only: where v2's answer differs from v1's.
     num_v2_found_v1_missed: int = 0
     v2_found_v1_missed: LossyList[str] = field(default_factory=LossyList)
     num_v1_found_v2_missed: int = 0
     v1_found_v2_missed: LossyList[str] = field(default_factory=LossyList)
     num_v2_picked_other_dataset: int = 0
     v2_picked_other_dataset: LossyList[str] = field(default_factory=LossyList)
-    # v2 picked a casing without a schema while another casing had one.
+    # Shadow and v2: v2 picked a casing without a schema while another casing
+    # had one.
     num_v2_picked_schemaless_over_schema: int = 0
     v2_picked_schemaless_over_schema: LossyList[str] = field(default_factory=LossyList)
 
@@ -358,6 +360,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         # error, which would drop v1's lineage.
         try:
             v2_urn, _, rule, first_lookup = self._resolve_table_v2(table)
+            if first_lookup:
+                self._report_shadow_difference(v1_urn, v1_schema, v2_urn, rule)
         except Exception as e:
             logger.warning(
                 f"SchemaResolver v2 failed for {v1_urn} in shadow mode "
@@ -365,9 +369,6 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                 exc_info=True,
             )
             self.report.num_v2_errors += 1
-        else:
-            if first_lookup:
-                self._report_shadow_difference(v1_urn, v1_schema, v2_urn, rule)
         return v1_urn, v1_schema
 
     def _report_shadow_difference(
@@ -491,7 +492,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         choice = self._choose_casing(table, key, exact)
         self.report.v2_rule_counts[choice.rule] += 1
         # After a failed search v2 decides on this run's registrations only, so
-        # its answer is not counted until a search for the key succeeds.
+        # the key's tables stay out of the counters unless a later search for it
+        # succeeds (only MicroStrategy's eviction searches a key again).
         first_lookup = key not in self._v2_failed_keys and self._first_v2_lookup(exact)
         if first_lookup and choice.passed_over_schema:
             self.report.num_v2_picked_schemaless_over_schema += 1

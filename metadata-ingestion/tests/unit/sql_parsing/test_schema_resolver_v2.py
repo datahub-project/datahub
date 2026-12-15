@@ -911,6 +911,28 @@ def test_microstrategy_retries_a_failed_key_search(
     assert resolver.evict_failed_lookups() == []
 
 
+def test_microstrategy_counts_a_table_once_its_retried_search_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    gms = _gms_for({"ORDERS": "a", "OrDeRs": "b", "orders": None})
+    gms.search_error = ConnectionError("GMS down")
+    resolver = _EvictingSchemaResolver(
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        graph=gms.graph(),
+        report=SchemaResolverReport(),
+    )
+    resolver.resolve_table(_table("db.s.Orders"))
+    resolver.evict_failed_lookups()
+    gms.search_error = None
+
+    resolver.resolve_table(_table("db.s.Orders"))
+
+    assert resolver.report.num_v2_picked_schemaless_over_schema == 1
+
+
 def test_microstrategy_shadow_search_failure_is_not_a_failed_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
