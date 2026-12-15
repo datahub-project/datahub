@@ -94,6 +94,7 @@ def test_query_history_sql_defaults(make_source: SourceFactory) -> None:
     assert "query_type IN ('SELECT', 'INSERT', 'MERGE', 'UPDATE', 'DELETE')" in sql
     assert "end_time >= timestamp '2024-01-01 00:00:00.000000 UTC'" in sql
     assert "end_time < timestamp '2024-01-02 00:00:00.000000 UTC'" in sql
+    assert "ORDER BY" not in sql
     assert "LIMIT" not in sql
 
 
@@ -110,7 +111,8 @@ def test_query_history_sql_overrides(make_source: SourceFactory) -> None:
 
     assert '"sepbackendservice"."query_logs".completed_queries' in sql
     assert "query_type IN ('INSERT', 'MERGE')" in sql
-    assert sql.endswith("LIMIT 500")
+    # One row over the limit, to tell a truncated window from an exactly full one.
+    assert sql.endswith("ORDER BY end_time DESC\nLIMIT 501")
 
 
 @pytest.mark.parametrize(
@@ -154,24 +156,27 @@ def test_observed_query_mapping(make_source: SourceFactory) -> None:
     assert observed.timestamp == datetime(2024, 1, 1, 12, 0, 1, tzinfo=timezone.utc)
 
 
-def test_observed_query_keeps_email_and_defaults_unknown_user(
+def test_observed_query_with_email_user_and_string_time(
     make_source: SourceFactory,
 ) -> None:
     source = make_source(include_query_history=True)
 
-    with_email, without_user = _observed(
+    (with_email,) = _observed(
         source,
         [
-            _row(usr="bob@corp.example", catalog=None, schema=" "),
-            _row(usr=None, end_time="2024-01-01 12:00:01.000000 UTC"),
+            _row(
+                usr="bob@corp.example",
+                catalog=None,
+                schema=" ",
+                end_time="2024-01-01 12:00:01.000000 UTC",
+            )
         ],
     )
 
     assert with_email.user == CorpUserUrn("bob")
     assert with_email.default_db is None
     assert with_email.default_schema is None
-    assert without_user.user == CorpUserUrn("unknown")
-    assert without_user.timestamp == datetime(2024, 1, 1, 12, 0, 1, tzinfo=timezone.utc)
+    assert with_email.timestamp == datetime(2024, 1, 1, 12, 0, 1, tzinfo=timezone.utc)
 
 
 def test_observed_queries_skip_empty_and_filtered_users(
@@ -184,28 +189,42 @@ def test_observed_queries_skip_empty_and_filtered_users(
 
     observed = _observed(
         source,
-        [_row(query=None), _row(query="  "), _row(usr="svc_etl"), _row()],
+        [
+            _row(query=None),
+            _row(query="  "),
+            _row(usr=None),
+            _row(usr=" "),
+            _row(usr="svc_etl"),
+            _row(),
+        ],
     )
 
     assert len(observed) == 1
-    assert source.report.num_query_history_rows == 4
+    assert source.report.num_query_history_rows == 6
     assert source.report.num_query_history_rows_skipped_no_query == 2
+    # Like the usage path, rows without a user are skipped, not made "unknown".
+    assert source.report.num_query_history_rows_skipped_no_user == 2
     assert source.report.num_query_history_rows_skipped_user_filter == 1
 
 
 def test_truncated_query_history_warns(make_source: SourceFactory) -> None:
     source = make_source(include_query_history=True, max_query_history_rows=2)
 
-    _observed(source, [_row(), _row()])
+    # The SQL returns max + 1 rows when the window holds more than the limit.
+    observed = _observed(source, [_row(), _row(), _row()])
 
+    assert len(observed) == 2
+    assert source.report.num_query_history_rows == 2
     assert [w.title for w in source.report.warnings] == ["Query history truncated"]
 
 
 def test_untruncated_query_history_does_not_warn(make_source: SourceFactory) -> None:
-    source = make_source(include_query_history=True, max_query_history_rows=3)
+    source = make_source(include_query_history=True, max_query_history_rows=2)
 
-    _observed(source, [_row(), _row()])
+    # Exactly max rows in the window: nothing was cut off.
+    observed = _observed(source, [_row(), _row()])
 
+    assert len(observed) == 2
     assert not source.report.warnings
 
 

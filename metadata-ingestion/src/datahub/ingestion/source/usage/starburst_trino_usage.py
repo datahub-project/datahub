@@ -95,7 +95,6 @@ WHERE query_state = 'FINISHED'
 AND query_type IN ({query_types})
 AND end_time >= timestamp '{start_time}'
 AND end_time < timestamp '{end_time}'
-ORDER BY end_time DESC
 """.strip()
 
 # Values of completed_queries.query_type: the queryType values of resource group
@@ -308,6 +307,7 @@ class TrinoUsageReport(SourceReport):
     num_joined_access_events_skipped: int = 0
     num_query_history_rows: int = 0
     num_query_history_rows_skipped_no_query: int = 0
+    num_query_history_rows_skipped_no_user: int = 0
     num_query_history_rows_skipped_user_filter: int = 0
     sql_aggregator: Optional[SqlAggregatorReport] = None
 
@@ -444,28 +444,47 @@ class TrinoUsageSource(Source):
             end_time=self.config.end_time.strftime(trino_datetime_format),
         )
         if self.config.max_query_history_rows is not None:
-            sql += f"\nLIMIT {int(self.config.max_query_history_rows)}"
+            # Sorting is only needed to keep the newest rows under a limit. One
+            # extra row tells a truncated window apart from one that holds exactly
+            # max_query_history_rows rows.
+            limit = int(self.config.max_query_history_rows) + 1
+            sql += f"\nORDER BY end_time DESC\nLIMIT {limit}"
         return sql
 
     def _get_query_history_rows(self) -> Iterable[Mapping[str, Any]]:
-        # Stream the rows: a long time window can hold many large statements.
+        # Iterate the result instead of fetchall(): the Trino DBAPI cursor pages
+        # rows from the coordinator as they are read, and a long time window can
+        # hold many large statements.
         engine = self._make_sql_engine()
         try:
             with engine.connect() as conn:
-                result = conn.execution_options(stream_results=True).execute(
-                    text(self._make_query_history_query())
-                )
+                result = conn.execute(text(self._make_query_history_query()))
                 for row in result:
                     yield dict(row._mapping)
         finally:
             engine.dispose()
 
     def _get_observed_queries(self) -> Iterable[ObservedQuery]:
+        max_rows = self.config.max_query_history_rows
         for raw_row in self._get_query_history_rows():
+            if max_rows is not None and self.report.num_query_history_rows >= max_rows:
+                # The SQL asks for one row more than the limit, to detect this.
+                self.report.warning(
+                    title="Query history truncated",
+                    message="The completed_queries rows in the time window exceed "
+                    "max_query_history_rows; only the newest rows were read.",
+                    context=f"max_query_history_rows={max_rows}",
+                )
+                break
             self.report.num_query_history_rows += 1
             row = StarburstQueryHistoryRow.from_mapping(raw_row)
             if not row.query:
                 self.report.num_query_history_rows_skipped_no_query += 1
+                continue
+            if not row.usr:
+                # Same as the usage path, which skips rows without a user rather
+                # than attributing them to a made-up user.
+                self.report.num_query_history_rows_skipped_no_user += 1
                 continue
 
             user_email = self._make_user_email(row.usr)
@@ -481,17 +500,6 @@ class TrinoUsageSource(Source):
                 default_db=row.catalog,
                 default_schema=row.schema_name,
                 source_query_id=row.query_id,
-            )
-
-        if (
-            self.config.max_query_history_rows is not None
-            and self.report.num_query_history_rows >= self.config.max_query_history_rows
-        ):
-            self.report.warning(
-                title="Query history truncated",
-                message="The number of completed_queries rows in the time window "
-                "reached max_query_history_rows; only the newest rows were read.",
-                context=f"max_query_history_rows={self.config.max_query_history_rows}",
             )
 
     def _make_user_email(self, usr: Optional[str]) -> str:
@@ -519,13 +527,11 @@ class TrinoUsageSource(Source):
         query = self._make_usage_query()
         engine = self._make_sql_engine()
         events = []
-        # Stream the rows rather than fetchall(): only the converted event dicts
-        # are kept, not a second full copy of the result set as Row objects.
+        # Iterate the result rather than fetchall(): only the converted event
+        # dicts are kept, not a second full copy of the result set as Row objects.
         try:
             with engine.connect() as conn:
-                result = conn.execution_options(stream_results=True).execute(
-                    text(query)
-                )
+                result = conn.execute(text(query))
                 for row in result:
                     event_dict = row._asdict()
 
