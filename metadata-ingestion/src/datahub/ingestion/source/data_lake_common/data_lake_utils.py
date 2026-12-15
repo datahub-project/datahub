@@ -3,7 +3,7 @@ import logging
 from typing import Callable, Iterable, List, Optional, Tuple
 from urllib.parse import unquote
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from datahub.emitter.mcp_builder import (
     BucketKey,
@@ -33,6 +33,9 @@ from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.gcs.gcs_utils import (
     get_gcs_prefix,
     is_gcs_uri,
+)
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalSourceReport,
 )
 from datahub.metadata.schema_classes import (
     SchemaFieldClass,
@@ -298,6 +301,8 @@ def _comparable_name(name: str) -> str:
 
 
 class _ComparableDataset(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     platform: str
     name: str
 
@@ -340,3 +345,26 @@ def skipped_path_matcher(
         return dataset.name == name_prefix or dataset.name.startswith(name_prefix + "/")
 
     return matches
+
+
+def report_skipped_listing(
+    report: StaleEntityRemovalSourceReport,
+    *,
+    title: str,
+    message: str,
+    scope: str,
+    platform: str,
+    platform_instance: Optional[str],
+    dataset_name_prefix: str,
+    exc: Optional[Exception] = None,
+) -> None:
+    report.warning(
+        title=title,
+        message=f"{message}, so it was skipped and its datasets from the previous "
+        "run were kept from stale-metadata removal.",
+        context=scope,
+        exc=exc,
+    )
+    report.keep_from_stale_removal(
+        scope, skipped_path_matcher(platform, platform_instance, dataset_name_prefix)
+    )

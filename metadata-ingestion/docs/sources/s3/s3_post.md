@@ -322,7 +322,7 @@ Credentials must come from the default AWS credential chain: environment variabl
 
 Every path spec runs in every account, so the bucket name in each `include` must be a wildcard or a placeholder such as `{table}`. With `emit_folders_only`, each account's role needs `s3:ListAllMyBuckets` and `s3:ListBucket`, but not `s3:GetObject`.
 
-If an account or one of its path specs fails, for example because the role cannot be assumed, the run reports a failure and carries on with the rest. If listing one bucket or folder fails, for example because the connection drops, only that bucket or folder is skipped: the run reports a warning and keeps that bucket's or folder's datasets from the previous run, while stale-metadata removal still runs for the rest. One failure turns off stale-metadata removal for the whole run, so nothing is soft-deleted from any account, and the report sets `stale_removal_skipped_due_to_account_failures`. An account that fails on every run therefore stops stale metadata from being removed for all accounts: fix its role or bucket permissions, or remove it from `aws_accounts`. An account that works but matches nothing is reported as a warning, and no container is created for it.
+If an account or one of its path specs fails, for example because the role cannot be assumed, the run reports a failure and carries on with the rest. If listing one bucket or folder fails, for example because the connection drops, only that bucket or folder is skipped: the run reports a warning and keeps that bucket's or folder's datasets from the previous run, while stale-metadata removal still runs for the rest. An account where every listing fails is reported as failed. One failure turns off stale-metadata removal for the whole run, so nothing is soft-deleted from any account, and the report sets `stale_removal_skipped_due_to_account_failures`. An account that fails on every run therefore stops stale metadata from being removed for all accounts: fix its role or bucket permissions, or remove it from `aws_accounts`. An account that works but matches nothing is reported as a warning, and no container is created for it.
 
 Moving accounts that are already ingested by one recipe each into `aws_accounts` keeps their bucket, folder and dataset URNs, provided those recipes did not set `platform_instance`. Recipes that set `platform_instance` to the account produce different URNs, so switching creates new entities, and documentation, tags and terms added in DataHub do not carry over. Those recipes can keep running as they are.
 
@@ -387,8 +387,10 @@ datahub recipe probe run tags --recipe s3.yml --bucket my-bucket --key data/a.cs
   carries on with the rest of the path_spec. It reports a warning and keeps the bucket's or
   folder's datasets from the previous run, so stale-metadata removal still cleans up everything
   else. A missing bucket is only a warning, because ingestion warns "Missing bucket", skips
-  that bucket and keeps its datasets too. A rejected credential or an invalid request, such
-  as a malformed bucket name, still stops ingestion.
+  that bucket and keeps its datasets too. If every listing fails and nothing is ingested, or the
+  bucket list itself cannot be read for a wildcard bucket, the run reports a failure and nothing is
+  soft-deleted. A rejected credential, a clock skew that fails request signing, a TLS or proxy error, or
+  an invalid request such as a malformed bucket name, still stops ingestion.
 - With `use_s3_content_type: true`, file extensions are not checked, the same as in ingestion.
 - `buckets` needs `s3:ListAllMyBuckets`, and so does a path_spec whose bucket is a wildcard. A
   credential scoped to named buckets reports a failure, not an empty list.

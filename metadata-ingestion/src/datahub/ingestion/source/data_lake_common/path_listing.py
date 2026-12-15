@@ -46,7 +46,7 @@ def simple_listing_roots(
         return
     # Buckets are listed by the name before the first `*`, so `data-*-prod` would
     # also return `data-a-dev`, whose listing could only fail or match nothing.
-    bucket_pattern = get_bucket_name(include)
+    bucket_pattern = re.sub(r"\{[^}]*\}", "*", get_bucket_name(include))
     for bucket in list_buckets(root.startswith, aws_config):
         if fnmatch.fnmatchcase(bucket, bucket_pattern):
             yield ListingPrefix(prefix=f"{root.prefix}{bucket}/", startswith="")
