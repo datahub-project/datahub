@@ -956,9 +956,13 @@ def urns_mapping(
     aspect category:
 
     \b
-      Always merged (additive):   ownership, tags, glossary terms, lineage.
+      Always merged (additive):   ownership, tags, glossary terms, structured
+                                  properties, and lineage (datasets only).
                                   Source items are unioned into the target
-                                  regardless of --on-conflict.
+                                  regardless of --on-conflict. Applies to
+                                  datasets, schema fields, glossary terms and
+                                  nodes, containers, domains and tags; every
+                                  other entity type is fully overwritten.
       Strategy-dependent (scalar): schema, editable schema, view properties,
                                   and any other non-additive registry aspect.
                                   "overwrite" replaces the target value;

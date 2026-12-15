@@ -68,11 +68,12 @@ ENV_ENTITY_TYPES = {"dataset"}
 
 # Non-dataset types that get the additive merge when the target exists. Each was
 # checked to keep no lineage in an aspect the entity-agnostic patch builder cannot
-# union, so keeping the target's copy of a conflicting aspect loses no lineage when
-# the source is deleted. Every other non-dataset type (charts, dashboards, dataJobs,
-# ML entities, dataProcessInstance, semanticModel, ...) keeps the full overwrite
-# under every conflict strategy, because lineage in aspects like chartInfo,
-# mlFeatureProperties.sources or dataProcessInstanceInput would otherwise be lost.
+# union. Their other aspects, including reference lists such as
+# glossaryRelatedTerms, follow --on-conflict like any scalar aspect. Every other
+# non-dataset type is fully overwritten under every conflict strategy: charts,
+# dashboards, dataJobs, ML entities, dataProcessInstance and semanticModel keep
+# lineage in aspects like chartInfo, mlFeatureProperties.sources or
+# dataProcessInstanceInput, and the rest have not been checked yet.
 ADDITIVE_MERGE_ENTITY_TYPES = frozenset(
     {"schemaField", "glossaryTerm", "glossaryNode", "container", "domain", "tag"}
 )
@@ -846,9 +847,9 @@ def _merge_generic_entity(
 
     # Everything not handled above is copied conflict-aware. Taking the complement
     # (rather than enumerating buckets) means a NON_ADDITIVE/MIXED aspect that a
-    # non-dataset entity happens to carry — e.g. schemaMetadata on glossaryTerm —
-    # and any newly-modeled aspect can never
-    # silently fall through and be lost when the source is deleted.
+    # non-dataset entity carries (e.g. schemaMetadata on glossaryTerm), or any
+    # newly-modeled aspect, cannot fall through and be lost when the source is
+    # deleted.
     handled_elsewhere = (
         _GENERIC_UNIONABLE_ASPECTS | ALWAYS_OVERWRITE_ASPECTS | MERGE_EXCLUDED_ASPECTS
     )
