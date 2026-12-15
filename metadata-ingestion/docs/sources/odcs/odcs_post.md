@@ -369,7 +369,8 @@ whether or not a physical table resolves.
 - Each assertion carries `odcs.id`, `odcs.rule.id`, `odcs.rule.metric`, `odcs.rule.unit` and
   serialized `odcs.rule.arguments` (plus dimension, severity and businessImpact when set) in
   `customProperties`, a `dataPlatformInstance` for `odcs`, and an `externalUrl` from the
-  rule's `authoritativeDefinitions`.
+  rule's `authoritativeDefinitions`. A custom assertion whose `logic` is the rule's `query` or
+  `implementation` also carries the thresholds it must meet, as JSON in `odcs.rule.thresholds`.
 - Assertion urns come from the contract id, the rule's `id` and the target dataset, so
   renaming or reordering rules keeps them. A rule without an `id` is keyed on its name, kind
   and column instead (on its position when it has no name), so renaming it, or reordering

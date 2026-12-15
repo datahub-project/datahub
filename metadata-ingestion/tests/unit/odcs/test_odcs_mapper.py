@@ -1246,6 +1246,41 @@ def test_sql_rule_without_threshold_routes_to_custom_with_query_logic() -> None:
     info = _single_info(mcps)
     assert info.type == AssertionTypeClass.CUSTOM
     assert _custom_logic(info) == "SELECT 1"
+    assert info.customProperties is not None
+    assert "odcs.rule.thresholds" not in info.customProperties
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"mustBeGreaterThan": 0, "mustBeLessThan": 100},
+        {"mustNotBeBetween": [1, 10]},
+    ],
+)
+def test_sql_rule_kept_as_custom_records_its_thresholds(
+    bounds: Dict[str, Any],
+) -> None:
+    """The query says how to measure, not what passes, so the thresholds go beside it."""
+    query = "SELECT COUNT(*) FROM t"
+    _, mcps, _ = _route_single(
+        {"type": "sql", "query": query, **bounds}, on_column=None
+    )
+    info = _single_info(mcps)
+    assert info.type == AssertionTypeClass.CUSTOM
+    assert _custom_logic(info) == query
+    assert info.customProperties is not None
+    assert json.loads(info.customProperties["odcs.rule.thresholds"]) == bounds
+
+
+def test_library_rule_kept_as_custom_has_its_thresholds_in_its_logic() -> None:
+    _, mcps, _ = _route_single(
+        {"metric": "rowCount", "mustBeGreaterThan": 0, "mustBeLessThan": 100},
+        on_column=None,
+    )
+    info = _single_info(mcps)
+    assert info.customProperties is not None
+    assert "odcs.rule.thresholds" not in info.customProperties
+    assert "mustBeLessThan" in _custom_logic(info)
 
 
 def test_custom_rule_uses_engine_and_implementation() -> None:

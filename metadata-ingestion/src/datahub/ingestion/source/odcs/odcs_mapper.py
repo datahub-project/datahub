@@ -79,6 +79,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     PROP_RULE_METRIC,
     PROP_RULE_NAME,
     PROP_RULE_SEVERITY,
+    PROP_RULE_THRESHOLDS,
     PROP_RULE_TYPE,
     PROP_RULE_UNIT,
     PROP_SCHEMA_NAME,
@@ -2407,6 +2408,19 @@ def _build_custom_assertion(
         make_schema_field_urn(ctx.entity_urn, ctx.column) if ctx.column else None
     )
     info = _assertion_info_template(ctx, AssertionTypeClass.CUSTOM)
+    combined = _thresholds_set(ctx.rule)
+    props = info.customProperties
+    if (
+        props is not None
+        and combined
+        and (ctx.rule.query or _has_implementation(ctx.rule))
+    ):
+        # The logic then says how to measure, not what passes; keep the thresholds beside it.
+        props[PROP_RULE_THRESHOLDS] = json.dumps(
+            {name: getattr(ctx.rule, name) for name in combined},
+            sort_keys=True,
+            default=str,
+        )
     info.customAssertion = CustomAssertionInfoClass(
         type=resolved_type,
         entity=ctx.entity_urn,
