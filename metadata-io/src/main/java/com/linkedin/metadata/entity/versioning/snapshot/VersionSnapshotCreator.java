@@ -98,6 +98,13 @@ final class VersionSnapshotCreator {
   private static final int FIXED_ROWS = 3;
 
   /**
+   * Rows each named column is assumed to write when write permits are reserved, its key and
+   * snapshot flags included. Most columns write fewer (many have no copy at all), a few write more;
+   * the reservation is an estimate, not a bound.
+   */
+  private static final int ESTIMATED_ROWS_PER_COLUMN = 5;
+
+  /**
    * System metadata property on a new snapshot's versionProperties row: a random id per create
    * call, so a call whose write threw can tell whether the stored snapshot is its own.
    */
@@ -108,7 +115,10 @@ final class VersionSnapshotCreator {
   private final VersionSnapshotLimits limits;
   private final VersionSnapshotSupport support;
 
-  /** One permit per aspect row being written by a create on this server; waiters queue fairly. */
+  /**
+   * Permits for the aspect rows creates on this server are writing, taken from an estimate of each
+   * create's rows (see {@link WritePermits}); waiters queue fairly.
+   */
   private final Semaphore writePermits;
 
   /**
@@ -501,9 +511,9 @@ final class VersionSnapshotCreator {
   }
 
   /**
-   * HEAD's copied aspects, then its columns. Write permits for an upper bound of the create's rows
-   * are reserved between the two, so a create waiting in the queue holds HEAD's own aspects but
-   * none of its columns or proposals.
+   * HEAD's copied aspects, then its columns. Write permits for an estimate of the create's rows are
+   * reserved between the two, so a create waiting in the queue holds HEAD's own aspects but none of
+   * its columns or proposals.
    */
   @Nonnull
   private HeadCopy readHead(
@@ -535,10 +545,9 @@ final class VersionSnapshotCreator {
     final Set<Urn> named = SnapshotColumns.namedBy(liveUrn, entity);
     final Set<String> columnAspects =
         copiedAspectNames(SnapshotColumns.spec(support), rule.columnExcludedAspects());
-    // Each copied column writes its key, its aspects and the snapshot flags; a create copying more
-    // than maxColumns is refused.
-    final long copiedAtMost = Math.min(named.size(), limits.maxColumns());
-    final long columnRows = copiedAtMost * (columnAspects.size() + 2);
+    // Named columns past maxColumns aren't counted: a create copying that many is refused.
+    final long columnRows =
+        (long) Math.min(named.size(), limits.maxColumns()) * ESTIMATED_ROWS_PER_COLUMN;
     permits.reserve((int) Math.min(entityRows + columnRows, limits.maxAspects()));
     final Map<Urn, EntityResponse> columns =
         SnapshotColumns.read(entityService, primary, named, columnAspects, limits.maxColumns());
@@ -715,8 +724,8 @@ final class VersionSnapshotCreator {
   }
 
   /**
-   * Writes the proposals as one batch (the caller holds one write permit per row) and turns a
-   * failure into the right outcome (see {@link #recoverFromFailure}).
+   * Writes the proposals as one batch (the caller holds write permits for them, see {@link
+   * WritePermits}) and turns a failure into the right outcome (see {@link #recoverFromFailure}).
    */
   @Nonnull
   private VersionSnapshotResult ingest(
@@ -1030,8 +1039,12 @@ final class VersionSnapshotCreator {
   }
 
   /**
-   * The write permits one create holds, released when it ends. Reserved as an upper bound before
-   * HEAD's columns are read, then trimmed to the rows actually written.
+   * The write permits one create holds, released when it ends. Reserved from an estimate before
+   * HEAD's columns are read, then trimmed to the rows actually written. A create that writes more
+   * rows than it reserved doesn't wait for more, since waiting while holding permits can stall
+   * creates against each other; the pod limit is approximate by that much. Typical columns write
+   * fewer than the estimate; in the worst case, columns carrying nearly every copyable aspect, a
+   * pod can write about 4x its limit.
    */
   private final class WritePermits implements AutoCloseable {
     private int held;
@@ -1041,7 +1054,7 @@ final class VersionSnapshotCreator {
       held += rows;
     }
 
-    /** Releases the permits reserved beyond {@code rows}; the reservation is an upper bound. */
+    /** Releases the permits reserved beyond {@code rows}; never acquires more. */
     private void trimTo(int rows) {
       if (rows < held) {
         writePermits.release(held - rows);
