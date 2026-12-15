@@ -2585,7 +2585,7 @@ Requirements:
 
 ## v1.6.0.3
 
-LTS hotfix on v1.6.0: authorization tightening, SecretService caller guard, Python **3.11+** on this line, and CVE dependency bumps. Changelog: [v1.6.0.2...v1.6.0.3](https://github.com/datahub-project/datahub/compare/v1.6.0.2...v1.6.0.3).
+Patch release for v1.6.0: authorization tightening, SecretService caller guard, Python **3.11+** on this line, and CVE dependency bumps. Changelog: [v1.6.0.2...v1.6.0.3](https://github.com/datahub-project/datahub/compare/v1.6.0.2...v1.6.0.3).
 
 Requirements:
 
@@ -2596,7 +2596,7 @@ From v1.6.0 / v1.6.0.1 / v1.6.0.2: drop-in image bump. Upgrade the CLI to 1.7.0.
 
 ### Breaking Changes
 
-- **(CLI / Python, v1.6.0.x packages only)** The v1.6.0 LTS hotfix CLI/SDK line requires **Python 3.11+** (`master` / 1.7.0.x still supports 3.10). If you stay on 1.6.0.3 packages, rebuild venvs. Notable floors on that line: `urllib3` 2.x, `confluent-kafka` ≥2.15.1, `snowflake-connector-python` ≥4.7.3, patched `unstructured` extras. Airflow 2.x urllib3 1.26 constraint files are unsatisfiable.
+- **(CLI / Python, v1.6.0.x packages only)** The v1.6.0.x CLI/SDK line requires **Python 3.11+** (`master` / 1.7.0.x still supports 3.10). If you stay on 1.6.0.3 packages, rebuild venvs. Notable floors on that line: `urllib3` 2.x, `confluent-kafka` ≥2.15.1, `snowflake-connector-python` ≥4.7.3, patched `unstructured` extras. Airflow 2.x urllib3 1.26 constraint files are unsatisfiable.
 
 - **(GMS / Secrets)** `SECRET_SERVICE_CALLER_GUARD_MODE` defaults to **`ENFORCE`**. Browser sessions and user PATs can no longer decrypt UI secrets via `getSecretValues`. Use [datahub-actions](../actions/actions/executor.md) with system client credentials, or `AUDIT` during rollout. Custom plugins must call `SecretService.encrypt/decrypt(OperationContext, ...)`.
 
