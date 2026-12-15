@@ -10,7 +10,7 @@ With `include_query_history: true`, the module also reads finished statements of
 
 - a Query entity for each distinct statement, with its users and run times
 - query usage statistics, which surface popular queries on each dataset
-- table- and column-level lineage from `INSERT`, `CREATE TABLE AS` and `MERGE` statements, when `include_query_lineage` is enabled (default). Lineage is written as a patch, so it adds to the connector lineage that the `trino` module writes on the same datasets instead of replacing it.
+- table- and column-level lineage from `INSERT`, `CREATE TABLE AS` and `MERGE` statements, when `include_query_lineage` is enabled (default). Lineage is written as a patch, so it adds to the connector lineage that the `trino` module writes on the same datasets instead of replacing it. Set `incremental_lineage: true` in the `trino` module recipe as well (see Limitations).
 - operation aspects for written tables, when `include_operations` is enabled
 
 Dataset usage statistics keep coming from `accessed_metadata` only, so enabling query history does not double-count usage. Query entities and dataset usage statistics use the same user URNs. Dataset URNs match those of the `trino` module (platform `trino`, `<catalog>.<schema>.<table>`, same `platform_instance` and `env`).
@@ -32,6 +32,16 @@ query_history_catalog_pattern:
 - Statements that the SQL parser cannot handle produce no lineage; they are counted in the ingestion report.
 - Rows without a user are skipped, as in the usage statistics, and counted in the ingestion report.
 - Because query lineage is written as a patch, an upstream that a later statement no longer reads is not removed automatically.
+- By default the `trino` module re-states `upstreamLineage` on each run (it writes the connector lineage to Hive, Iceberg and other connectors as a full aspect). Each `trino` run then removes the query-derived upstreams until this module runs again. To keep both, set `incremental_lineage: true` in the `trino` module recipe, which makes it write its lineage as a patch too:
+
+  ```yaml
+  source:
+    type: trino
+    config:
+      # ...
+      incremental_lineage: true
+  ```
+
 - SEP keeps `completed_queries` rows until its data retention setting (`insights.data-retention.max-age`) removes them, so the time window can only reach back as far as SEP retained the rows.
 
 ### Troubleshooting
