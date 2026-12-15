@@ -18,6 +18,7 @@ from datahub.cli.docker_check import (
 from datahub.cli.docker_cli import (
     _check_upgrade_and_show_instructions,
     _docker_compose_v2,
+    _echo_quickstart_mcp_hint,
     _ensure_upgrade_image,
     _keep_existing_opensearch2_install,
     _opensearch2_overrides,
@@ -836,3 +837,18 @@ def test_quickstart_mcp_url(
     services: Set[str], env: Dict[str, str], expected: Optional[str]
 ) -> None:
     assert _quickstart_mcp_url(services, env) == expected
+
+
+def test_quickstart_mcp_hint_printed_only_when_mcp_is_served(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("MCP_SERVER_ENABLED", raising=False)
+    monkeypatch.delenv("DATAHUB_AI_MCP_ENABLED", raising=False)
+    monkeypatch.setenv("DATAHUB_MAPPED_FRONTEND_PORT", "59002")
+
+    _echo_quickstart_mcp_hint(_V1_10_SERVICES)
+    out = capsys.readouterr().out
+    assert "claude mcp add --transport http datahub http://localhost:59002/mcp" in out
+
+    _echo_quickstart_mcp_hint({"datahub-gms-quickstart"})
+    assert capsys.readouterr().out == ""
