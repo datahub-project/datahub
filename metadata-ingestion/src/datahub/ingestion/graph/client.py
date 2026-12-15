@@ -1118,14 +1118,39 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         status: RemovedStatusFilter = RemovedStatusFilter.NOT_SOFT_DELETED,
         batch_size: int = 100,
         extraFilters: Optional[List[RawSearchFilterRule]] = None,
-        extra_or_filters: Optional[RawSearchFilter] = None,
-        include_schemaless: bool = False,
-    ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
+    ) -> Iterable[Tuple[str, "GraphQLSchemaMetadata"]]:
         """Fetch schema info for datasets that match all of the given filters.
 
         :return: An iterable of (urn, schema info) tuple that match the filters.
-            With `include_schemaless`, datasets without a schema yield (urn, None).
         """
+        for urn, schema_info in self._bulk_fetch_dataset_schemas(
+            platform=platform,
+            platform_instance=platform_instance,
+            env=env,
+            query=query,
+            container=container,
+            status=status,
+            batch_size=batch_size,
+            extraFilters=extraFilters,
+        ):
+            if schema_info is not None:
+                yield urn, schema_info
+
+    def _bulk_fetch_dataset_schemas(
+        self,
+        *,
+        platform: Union[None, str, List[str]] = None,
+        platform_instance: Optional[str] = None,
+        env: Optional[str] = None,
+        query: Optional[str] = None,
+        container: Union[None, str, List[str]] = None,
+        status: RemovedStatusFilter = RemovedStatusFilter.NOT_SOFT_DELETED,
+        batch_size: int = 100,
+        extraFilters: Optional[List[RawSearchFilterRule]] = None,
+        extra_or_filters: Optional[RawSearchFilter] = None,
+    ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
+        """Like `_bulk_fetch_schema_info_by_filter`, but every matching dataset:
+        one without a schema yields (urn, None)."""
         types = self._get_types(["dataset"])
 
         # Add the query default of * if no query is specified.
@@ -1188,10 +1213,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         }
 
         for entity in self._scroll_across_entities(graphql_query, variables):
-            if entity.get("schemaMetadata"):
-                yield entity["urn"], entity["schemaMetadata"]
-            elif include_schemaless:
-                yield entity["urn"], None
+            yield entity["urn"], entity.get("schemaMetadata") or None
 
     def get_urns_by_filter(
         self,
@@ -1347,11 +1369,8 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             yield entity["urn"]
 
     def get_dataset_urns_ignoring_case(self, lowercased_urn: str) -> List[str]:
-        """Every stored casing of `lowercased_urn`, which must already be lowercased.
-
-        Matched on `urn` as well as `aliases.lowercasedUrn`: GMS skips the alias for a
-        dataset already equal to its lowercased form, so that one is findable only by urn.
-        """
+        """Every stored casing of the dataset whose key is `lowercased_urn`, as
+        `dataset_key_filters` describes it."""
         or_filters = dataset_key_filters(lowercased_urn)
         # Deduped: matching under both fields would otherwise read as a casing collision.
         return list(
@@ -1902,8 +1921,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     def dataset_aliases_ready(self) -> bool:
         """Whether the dataset aliases backfill has succeeded on this server.
 
-        Read once per graph. A failed read is not kept: the caller fails, and a
-        long-lived graph reads again on its next call.
+        Read once per graph and kept, ready or not, so a run never switches from v1 to
+        v2 partway: a graph that first reads "not ready" stays so until it is recreated.
+        A failed read is not kept: the caller fails, and the next call reads again.
         """
         if self._dataset_aliases_ready is None:
             # No marker means the backfill never ran: get_aspect answers None on 404.

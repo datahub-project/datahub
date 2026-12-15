@@ -105,23 +105,21 @@ _ENTITIES = [
 ]
 
 
-@pytest.mark.parametrize("include_schemaless", [False, True])
-def test_bulk_fetch_yields_schemaless_datasets_only_when_asked(
-    include_schemaless: bool,
-) -> None:
+def test_bulk_fetch_yields_schemaless_datasets_only_from_dataset_schemas() -> None:
     graph = _graph()
-    with patch.object(graph, "_scroll_across_entities", return_value=iter(_ENTITIES)):
-        results = list(
-            graph._bulk_fetch_schema_info_by_filter(
-                platform="snowflake", include_schemaless=include_schemaless
-            )
+    with patch.object(
+        graph, "_scroll_across_entities", side_effect=lambda *_: iter(_ENTITIES)
+    ):
+        with_schema = list(
+            graph._bulk_fetch_schema_info_by_filter(platform="snowflake")
         )
+        every_dataset = list(graph._bulk_fetch_dataset_schemas(platform="snowflake"))
+    assert with_schema == [("urn:with-schema", _SCHEMA)]
     expected: List[Tuple[str, Optional[Dict[str, Any]]]] = [
-        ("urn:with-schema", _SCHEMA)
+        ("urn:with-schema", _SCHEMA),
+        ("urn:schemaless", None),
     ]
-    if include_schemaless:
-        expected.append(("urn:schemaless", None))
-    assert results == expected
+    assert every_dataset == expected
 
 
 def test_bulk_fetch_matches_the_key_on_the_alias_or_the_urn() -> None:
@@ -130,7 +128,7 @@ def test_bulk_fetch_matches_the_key_on_the_alias_or_the_urn() -> None:
         graph, "_scroll_across_entities", return_value=iter([])
     ) as scroll:
         list(
-            graph._bulk_fetch_schema_info_by_filter(
+            graph._bulk_fetch_dataset_schemas(
                 platform="snowflake", extra_or_filters=dataset_key_filters(_KEY)
             )
         )

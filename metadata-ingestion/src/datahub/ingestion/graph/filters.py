@@ -171,7 +171,11 @@ def generate_filter(
 
 
 def dataset_key_filters(lowercased_urn: str) -> RawSearchFilter:
-    """Match every stored casing of `lowercased_urn`, which must already be lowercased.
+    """Match every stored casing of a dataset by its key, `lowercased_urn`.
+
+    The key is what `lowercased_urn()` returns: the dataset name lowercased, the
+    platform and env as they are. A URN lowercased whole (`urn.lower()`) matches
+    nothing, which reads as "no such dataset".
 
     Matched on `urn` as well as `aliases.lowercasedUrn`: GMS skips the alias for a
     dataset already equal to its lowercased form, so that one is findable only by urn.
