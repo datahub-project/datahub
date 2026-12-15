@@ -3160,6 +3160,65 @@ public class UpdateIndicesV3StrategyTest {
   }
 
   @Test
+  public void testTimeseriesHydrationProjectsEnvelopeWithoutSystemMetadata() throws Exception {
+    when(aspectRetriever.getEntityRegistry()).thenReturn(operationContext.getEntityRegistry());
+    OperationContext hydratedContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(aspectRetriever);
+    AspectSpec profileSpec = searchableTimeseriesSpec(DATASET_PROFILE_ASPECT_NAME);
+    when(mockEntitySpec.getAspectSpecs()).thenReturn(List.of(mockAspectSpec, profileSpec));
+    SystemAspect key = hydratedKeyAspect(hydratedContext);
+    when(aspectRetriever.getLatestSystemAspects(eq(hydratedContext), anyMap()))
+        .thenReturn(Map.of(testUrn, Map.of("datasetKey", key)));
+    RecordTemplate versionedAspect = org.mockito.Mockito.mock(RecordTemplate.class);
+    MCLItem event =
+        aspectEvent(
+            testUrn,
+            mockAspectSpec,
+            versionedAspect,
+            ChangeType.UPSERT,
+            null,
+            BackfillHeaders.MODE_CATCH_UP);
+    EnvelopedAspect envelopeWithoutSystemMetadata =
+        new EnvelopedAspect()
+            .setAspect(
+                GenericRecordUtils.serializeAspect(new DatasetProfile().setTimestampMillis(1L)));
+    when(timeseriesAspectService.getLatestTimeseriesAspectValuesStrict(
+            eq(hydratedContext), anySet(), eq(Set.of(DATASET_PROFILE_ASPECT_NAME)), eq(null)))
+        .thenReturn(
+            Map.of(testUrn, Map.of(DATASET_PROFILE_ASPECT_NAME, envelopeWithoutSystemMetadata)));
+    when(searchDocumentTransformer.transformAspect(
+            eq(hydratedContext),
+            any(Urn.class),
+            any(RecordTemplate.class),
+            eq(profileSpec),
+            eq(false),
+            nullable(AuditStamp.class)))
+        .thenReturn(
+            Optional.of(JsonNodeFactory.instance.objectNode().put("profileMarker", "profile-1")));
+    when(searchDocumentTransformer.transformAspect(
+            eq(hydratedContext),
+            eq(testUrn),
+            eq(versionedAspect),
+            eq(mockAspectSpec),
+            eq(false),
+            eq(mockAuditStamp)))
+        .thenReturn(Optional.of(searchDocument("first")));
+
+    strategy.processBatch(hydratedContext, Map.of(testUrn, List.of(event)), true);
+
+    ArgumentCaptor<V3SearchDocumentWrite> writeCaptor =
+        ArgumentCaptor.forClass(V3SearchDocumentWrite.class);
+    verify(elasticSearchService).writeV3SearchDocument(eq(hydratedContext), writeCaptor.capture());
+    assertEquals(
+        hydratedContext
+            .getObjectMapper()
+            .readTree(writeCaptor.getValue().source())
+            .get("profileMarker")
+            .asText(),
+        "profile-1");
+  }
+
+  @Test
   public void testProcessBatch_IncludesRunIdInV3WriteWhenRunIdPresent() throws Exception {
     when(mockSystemMetadata.hasRunId()).thenReturn(true);
     when(mockSystemMetadata.getRunId()).thenReturn("run-456");
