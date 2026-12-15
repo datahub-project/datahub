@@ -32,6 +32,9 @@ import javax.annotation.Nullable;
  */
 public final class VersionSnapshotWriters {
 
+  /** The writer name of the snapshot create service. */
+  public static final String CREATE_SNAPSHOT_WRITER = "createVersionSnapshot";
+
   private VersionSnapshotWriters() {}
 
   /**

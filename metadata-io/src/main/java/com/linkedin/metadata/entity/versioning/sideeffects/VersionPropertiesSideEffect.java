@@ -22,10 +22,13 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
@@ -133,6 +136,11 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       // so any snapshot supersedes it.
       if (!VersionSnapshotMarker.isHead(prevLatest, versionSetProperties)) {
         if (!supersedes(versionProperties, prevLatestProperties)) {
+          // The create checked its sortId was above latest before copying HEAD; a create that
+          // committed since then with a sortId at or above this one makes the check stale.
+          if (isNewSnapshotFromCreate(operationFingerprint, changeMCP, versionProperties)) {
+            throw concurrentlyOvertaken(changeMCP, prevLatest, prevLatestProperties);
+          }
           // A snapshot linked below latest gets an explicit isLatest=false.
           if (VersioningSideEffectSupport.isSnapshot(versionProperties)
               && !versionProperties.hasIsLatest()) {
@@ -215,6 +223,43 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   public static boolean supersedes(
       @Nonnull VersionProperties proposed, @Nonnull VersionProperties previousLatest) {
     return proposed.getSortId().compareTo(previousLatest.getSortId()) > 0;
+  }
+
+  /**
+   * True for the snapshot create service writing a new snapshot's versionProperties. Other snapshot
+   * writes (the isLatest patch on the previous latest, lifecycle patches, a system-update rewrite)
+   * either aren't from that writer or find a stored row.
+   */
+  private static boolean isNewSnapshotFromCreate(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull ChangeMCP changeMCP,
+      @Nonnull VersionProperties versionProperties) {
+    final boolean fromCreate =
+        VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER.equals(
+            VersionSnapshotWriters.exemptWriter(operationFingerprint));
+    final boolean newRow = changeMCP.getPreviousSystemAspect() == null;
+    return fromCreate
+        && newRow
+        && VersioningSideEffectSupport.isSnapshot(versionProperties)
+        && VersionSnapshotMarker.isSnapshotWrite(changeMCP.getUrn(), changeMCP.getSystemMetadata());
+  }
+
+  /**
+   * The precondition failure for a create overtaken by a concurrent one; the create service reports
+   * it as STALE_LATEST.
+   */
+  private static ValidationException concurrentlyOvertaken(
+      @Nonnull ChangeMCP changeMCP,
+      @Nonnull Urn latest,
+      @Nonnull VersionProperties latestProperties) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    exceptions.addException(
+        AspectValidationException.forPrecondition(
+            changeMCP,
+            String.format(
+                "%s no longer sorts above latest %s (sortId %s), created concurrently",
+                changeMCP.getUrn(), latest, latestProperties.getSortId())));
+    return new ValidationException(exceptions);
   }
 
   private static Stream<ChangeMCP> createVersionSet(

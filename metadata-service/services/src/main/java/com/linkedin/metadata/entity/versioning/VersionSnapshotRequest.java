@@ -13,7 +13,9 @@ import lombok.Builder;
  *     Server-assigned labels are not idempotent, so a retry of a create that succeeded without the
  *     caller seeing it makes a second snapshot unless the retry passes expectedLatest (it then gets
  *     STALE_LATEST and can reconcile by reading latest). Caller-supplied labels are the idempotency
- *     key instead.
+ *     key instead. It is checked before HEAD is copied, not in the write itself: if another create
+ *     commits in between, this one still fails when its sortId no longer sorts above the new
+ *     latest, but with a higher sortId it becomes latest although expectedLatest is now stale.
  * @param ifUnmodifiedSince epoch ms; fails with HEAD_MODIFIED if any copied aspect of HEAD or its
  *     columns was written after it. Pass the created time of your own last write (server time).
  *     Best effort: a write is stamped when it starts, so one in flight at this time can slip in. It
