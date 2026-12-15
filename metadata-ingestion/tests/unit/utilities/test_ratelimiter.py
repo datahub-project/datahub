@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
-from typing import Callable, Dict, Iterator, List, Optional
+from typing import Callable, Dict, Iterator, List
 
 import pytest
 import time_machine
@@ -97,11 +97,8 @@ def _use_fake_time(
     monkeypatch: pytest.MonkeyPatch,
     clock: List[float],
     sleep: Callable[[float], None],
-    wall: Optional[List[float]] = None,
 ) -> None:
     fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
-    if wall is not None:
-        fake_time.time = lambda: wall[0]
     monkeypatch.setattr(ratelimiter_module, "time", fake_time)
 
 
@@ -160,34 +157,6 @@ def test_wait_lasts_until_the_oldest_call_leaves_the_window(
     assert sleep_calls == [5]
 
 
-@pytest.mark.parametrize("step", [0.0, -10.0], ids=["frozen", "backwards"])
-def test_clock_that_does_not_move_forward_lets_one_call_through_per_sleep(
-    monkeypatch: pytest.MonkeyPatch, step: float
-) -> None:
-    clock = [1000.0]
-    sleep_calls: List[float] = []
-
-    def sleep(seconds: float) -> None:
-        sleep_calls.append(seconds)
-        # Fail instead of hanging if a call keeps waiting.
-        assert len(sleep_calls) < 3
-        clock[0] += step
-
-    _use_fake_time(monkeypatch, clock, sleep)
-    limiter = RateLimiter(max_calls=1, period=10)
-
-    for _ in range(2):
-        with limiter:
-            pass
-    assert sleep_calls == [10]
-
-    # Once the clock moves on, the window has drained.
-    clock[0] += 20
-    with limiter:
-        pass
-    assert sleep_calls == [10]
-
-
 def test_lock_is_released_during_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [1000.0]
     sleep_calls: List[float] = []
@@ -209,24 +178,18 @@ def test_lock_is_released_during_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     assert lock_held_during_sleep == [False]
 
 
-def test_wall_clock_step_back_during_an_early_wake_does_not_end_the_wait(
+def test_a_waiter_that_wakes_early_sleeps_again_for_the_rest_of_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = [1000.0]
-    wall = [5000.0]
     sleep_calls: List[float] = []
 
     def sleep(seconds: float) -> None:
         sleep_calls.append(seconds)
-        if len(sleep_calls) == 1:
-            # An early wake while the wall clock jumps back 100 s.
-            clock[0] += seconds / 2
-            wall[0] -= 100
-        else:
-            clock[0] += seconds
-            wall[0] += seconds
+        # The first sleep wakes halfway through.
+        clock[0] += seconds / 2 if len(sleep_calls) == 1 else seconds
 
-    _use_fake_time(monkeypatch, clock, sleep, wall)
+    _use_fake_time(monkeypatch, clock, sleep)
     limiter = RateLimiter(max_calls=1, period=10)
 
     with limiter:
@@ -234,7 +197,7 @@ def test_wall_clock_step_back_during_an_early_wake_does_not_end_the_wait(
     with limiter:
         pass
 
-    # The monotonic clock says 5 s of the window remain after the early wake.
+    # After the early wake, 5 s of the window remain.
     assert sleep_calls == [10, 5]
     assert list(limiter.calls) == [1010.0]
 
@@ -274,6 +237,34 @@ def test_nested_use_on_one_thread_takes_its_own_slot(
     assert sleep_calls == [60]
 
 
+def test_a_waiter_stalled_for_three_periods_warns_once_per_limiter(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        # Each waiter gives up at its fifth sleep instead of waiting forever.
+        if len(sleep_calls) % 5 == 0:
+            raise _WouldSleep
+        clock[0] += seconds
+
+    _use_fake_time(monkeypatch, clock, sleep)
+    limiter = RateLimiter(max_calls=1, period=60)
+
+    with caplog.at_level(logging.WARNING, logger=ratelimiter_module.__name__):
+        with _slot_held_on_another_thread(limiter):
+            for _ in range(2):
+                with pytest.raises(_WouldSleep), limiter:
+                    pass
+    assert sleep_calls == [60] * 10
+    stalls = [r for r in caplog.records if r.name == ratelimiter_module.__name__]
+    assert len(stalls) == 1
+    # max_calls, minutes waited, max_calls, period
+    assert stalls[0].args == (1, 3.0, 1, 60)
+
+
 def test_exit_on_another_thread_releases_the_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -305,68 +296,6 @@ def test_exit_on_another_thread_releases_the_slot(
     with pytest.raises(_WouldSleep), limiter:
         pass
     assert sleep_calls == [10]
-
-
-def test_waiters_that_wake_on_a_stalled_clock_share_the_freed_slots(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    max_calls = 2
-    waiters = 3
-    first_sleeps = threading.Barrier(waiters)
-    started = time.monotonic()
-    events: List[str] = []
-    events_lock = threading.Lock()
-    release = threading.Event()
-
-    def sleep(seconds: float) -> None:
-        with events_lock:
-            events.append("sleep")
-            sleeps = events.count("sleep")
-        # Fail instead of hanging if a waiter keeps sleeping on its own.
-        assert time.monotonic() - started < _PATIENCE_S
-        if sleeps <= waiters:
-            # Every waiter falls asleep before any wakes, as on a coarse clock
-            # where they all wake within one tick.
-            first_sleeps.wait(_PATIENCE_S)
-        else:
-            time.sleep(0.005)
-
-    _use_fake_time(monkeypatch, [1000.0], sleep)
-    limiter = RateLimiter(max_calls=max_calls, period=10)
-    for _ in range(max_calls):
-        with limiter:
-            pass
-
-    def wait_then_hold() -> None:
-        with limiter:
-            with events_lock:
-                events.append("in")
-            release.wait(_PATIENCE_S)
-
-    workers = [threading.Thread(target=wait_then_hold) for _ in range(waiters)]
-    for worker in workers:
-        worker.start()
-    # Settled when every waiter got in, or two did and the third has gone back
-    # to sleep several times since.
-    admitted = 0
-    deadline = time.monotonic() + _PATIENCE_S
-    while time.monotonic() < deadline:
-        with events_lock:
-            admitted = events.count("in")
-            third_waits = events.count("sleep") >= waiters + 4
-        if admitted == waiters or (admitted == max_calls and third_waits):
-            break
-        time.sleep(0.01)
-    release.set()
-    for worker in workers:
-        worker.join(_PATIENCE_S)
-
-    # The clock never moved, so each waiter had to sleep through the slot it
-    # took: the second one in needed a sleep of its own after the first round.
-    assert admitted == max_calls
-    second_in = [i for i, event in enumerate(events) if event == "in"][1]
-    assert events[:second_in].count("sleep") > waiters
-    assert events.count("in") == waiters
 
 
 def test_idle_gap_longer_than_period_does_not_sleep(

@@ -17,11 +17,11 @@ the one you are on and the one you are moving to, not just the target.
 
 ### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
 
-**Affected config:** Mode recipes with `max_threads` above 1, and Vertex AI recipes with `rate_limit: true`. Mode with `max_threads` 1, BigQuery and document chunking use the same limiter from one thread at a time; they get only the change after a pause. Slack gets that change too. Its public channel listing counted each request twice, so it got at most half of `api_requests_per_min` (default 10 a minute); it now gets the full rate.
+**Affected config:** Mode recipes with `max_threads` above 1, Vertex AI recipes with `rate_limit: true`, and Slack recipes.
 
-**Before:** a call counted against the limit only when it finished, so calls still running did not count. With N parallel requests, up to N − 1 extra calls a minute could go over the setting: at Mode's default of 180 with 50 threads, up to 229. After a pause, the next call could wait up to a minute for no reason.
+**Before:** parallel Mode and Vertex AI requests could go over the per-minute limit, and Slack's public channel listing got at most half of `api_requests_per_min`.
 
-**Now:** a call counts against the limit from when it starts until a minute after it ends, so calls running in parallel no longer push a minute over `requests_per_minute` (Mode) or, for the Vertex AI calls that go through the limiter, `requests_per_min`. A call after a pause no longer waits.
+**Now:** parallel Mode and Vertex AI runs stay within the per-minute limit you set (`api_options.requests_per_minute` for Mode, `requests_per_min` for Vertex AI) and may take longer. Slack's public channel listing gets the full `api_requests_per_min`.
 
 **Action:** none.
 
@@ -31,7 +31,7 @@ the one you are on and the one you are moving to, not just the target.
 
 **Before:** `requests_per_min` paced list pages and some reads. Pipeline run details, experiment run details, some model reads and retry attempts were sent without waiting.
 
-**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. Until your `acryl-datahub` version also has the rate limiter fix in [#22163](https://github.com/datahub-project/datahub/pull/22163), requests sent at the same time can still go over `requests_per_min` by up to two in a minute, or by more if the system clock jumps forward during the run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
+**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
 
 When a request hits the Vertex AI quota (a 429 error), it waits one minute and is tried once more, with `rate_limit` on or off. That wait happens at most once per kind of call, project and region in a run. If the same kind of call hits the quota again later in the run, in the same project and region, it is not retried. It is handled like any temporary error: what it reads keeps its previous version, and the report lists that read under `lost_reads`. The report lists the waits in `quota_retry_waits`.
 

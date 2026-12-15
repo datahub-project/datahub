@@ -4,9 +4,13 @@ import threading
 import time
 from contextlib import AbstractContextManager
 from datetime import datetime, timezone
-from typing import Any, Deque, Optional
+from typing import Any, Deque
 
 logger = logging.getLogger(__name__)
+
+# A waiter that has slept this many periods with every slot held by a running call,
+# and no finished call left in the window, logs the stall warning.
+_STALLED_PERIODS = 3
 
 
 # Modified version of https://github.com/RazerM/ratelimiter/blob/master/ratelimiter/_sync.py
@@ -38,39 +42,48 @@ class RateLimiter(AbstractContextManager):
         self._lock = threading.Lock()
         # Calls still running hold a slot however long they last.
         self._running = 0
-        # End stamps removed from the front so far, so a waiter can tell
-        # whether the stamp it waited for is still the oldest.
-        self._retired = 0
+        # The stall warning is logged once per limiter, not once per waiter.
+        self._stall_warned = False
 
     def __enter__(self) -> "RateLimiter":
-        slept_from: Optional[float] = None
-        waited_for: Optional[int] = None
+        stalled_sleeps = 0
         while True:
             with self._lock:
                 now = time.monotonic()
                 while self.calls and now - self.calls[0] >= self.period:
                     self.calls.popleft()
-                    self._retired += 1
-                # If the clock did not move across the sleep, retire the oldest call
-                # this waiter slept for, unless another waiter already retired one.
-                clock_stalled = slept_from is not None and now <= slept_from
-                if clock_stalled and self.calls and waited_for == self._retired:
-                    self.calls.popleft()
-                    self._retired += 1
                 if len(self.calls) + self._running < self.max_calls:
                     self._running += 1
                     return self
-                # With every slot still running there is no end time to wait
-                # for. Check again after one period: a call that ends meanwhile
-                # frees its slot no sooner than that.
-                waited_for = self._retired if self.calls else None
-                sleeptime = (
-                    self.calls[0] + self.period - now if self.calls else self.period
-                )
-            slept_from = now
+                if self.calls:
+                    stalled_sleeps = 0
+                    sleeptime = self.calls[0] + self.period - now
+                else:
+                    # With every slot still running there is no end time to wait
+                    # for. Check again after one period: a call that ends meanwhile
+                    # frees its slot no sooner than that.
+                    if stalled_sleeps == _STALLED_PERIODS and not self._stall_warned:
+                        self._stall_warned = True
+                        self._warn_stalled(stalled_sleeps * self.period / 60)
+                    stalled_sleeps += 1
+                    sleeptime = self.period
             # Sleep without the lock so other callers are not queued behind
             # this one, then re-check: another caller may take the freed slot.
             time.sleep(sleeptime)
+
+    def _warn_stalled(self, minutes: float) -> None:
+        logger.warning(
+            "Rate limiter: all %d slots have been held for %.1f minutes by calls that "
+            "are still running, so no new call can start. Either code entered the "
+            "limiter again on a thread that already holds a slot (that call waits "
+            "forever), or the limit of %d calls per %.0f seconds is no higher than the "
+            "number of calls running in parallel, each for minutes. Enter the limiter "
+            "once per request, or raise the limit above the number of parallel calls.",
+            self.max_calls,
+            minutes,
+            self.max_calls,
+            self.period,
+        )
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
         with self._lock:
