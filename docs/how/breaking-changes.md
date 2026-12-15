@@ -3306,10 +3306,6 @@ Patch release focused on security and dependency updates (Play frontend and Java
 - #11518 - DataHub Garbage Collection: Various entities that are soft-deleted (after 10d) or are timeseries _entities_ (dataprocess, execution requests) will be removed automatically using logic in the `datahub-gc` ingestion source.
 - #12020 - Removed `sql_parser` configuration from the Redash source, as Redash now exclusively uses the sqlglot-based parser for lineage extraction.
 - #12020 - Removed `datahub.utilities.sql_parser`, `datahub.utilities.sql_parser_base` and `datahub.utilities.sql_lineage_parser_impl` module along with `SqlLineageSQLParser` and `DefaultSQLParser`. Use `create_lineage_sql_parsed_result` from `datahub.sql_parsing.sqlglot_lineage` module instead.
-- #11518 - DataHub Garbage Collection: Various entities that are soft-deleted
-  (after 10d) or are timeseries _entities_ (dataprocess, execution requests)
-  will be removed automatically using logic in the `datahub-gc` ingestion
-  source.
 - #12067 - Default behavior of DataJobPatchBuilder in Python sdk has been
   changed to NOT fill out `created` and `lastModified` auditstamps by default
   for input and output dataset edges. This should not have any user-observable
