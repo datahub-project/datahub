@@ -887,6 +887,74 @@ public class VersionPropertiesSideEffectTest {
     }
   }
 
+  /** A create's new row above snapshot 2 whose request expected {@code checkedLatest}. */
+  private ChangeItemImpl newSnapshotRowExpecting(Urn checkedLatest) {
+    final ChangeItemImpl item = newSnapshotRow(SNAPSHOT_1_URN, "AAAAAAAC");
+    item.getSystemMetadata()
+        .getProperties()
+        .put(VersionSnapshotMarker.EXPECTED_LATEST_KEY, checkedLatest.toString());
+    return item;
+  }
+
+  @Test
+  public void testCreateExpectingAnOlderLatestFailsAsPrecondition() {
+    // The request expected HEAD (no snapshot yet) when it was checked; snapshot 2 committed since.
+    // Its higher sortId would make it latest, so only the carried expectation can stop it.
+    final ValidationException e =
+        expectThrows(
+            ValidationException.class,
+            () ->
+                applyTo(
+                    writer(VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER),
+                    latestIsSnapshot2(),
+                    List.of(newSnapshotRowExpecting(HEAD_URN))));
+    assertTrue(
+        e.getValidationExceptionCollection()
+            .getSubTypes()
+            .contains(ValidationSubType.PRECONDITION));
+  }
+
+  @Test
+  public void testCreateExpectingHeadMatchesASetWithNoSnapshotYet() {
+    // The set exists with latest == HEAD; the create read it that way and expected HEAD.
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(SNAPSHOT_SET_URN, List.of(storedSnapshotSet(HEAD_URN)));
+    data.put(HEAD_URN, List.of(headProperties()));
+
+    final List<MCPItem> results =
+        applyTo(
+            writer(VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER),
+            data,
+            List.of(newSnapshotRowExpecting(HEAD_URN)));
+
+    assertTrue(
+        results.stream()
+            .anyMatch(
+                i ->
+                    i.getUrn().equals(SNAPSHOT_SET_URN)
+                        && SNAPSHOT_1_URN.equals(
+                            i.getAspect(VersionSetProperties.class).getLatest())),
+        results.toString());
+  }
+
+  @Test
+  public void testCreateExpectingTheCurrentLatestBecomesLatest() {
+    final List<MCPItem> results =
+        applyTo(
+            writer(VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER),
+            latestIsSnapshot2(),
+            List.of(newSnapshotRowExpecting(SNAPSHOT_2_URN)));
+
+    assertTrue(
+        results.stream()
+            .anyMatch(
+                i ->
+                    i.getUrn().equals(SNAPSHOT_SET_URN)
+                        && SNAPSHOT_1_URN.equals(
+                            i.getAspect(VersionSetProperties.class).getLatest())),
+        results.toString());
+  }
+
   private static void assertWrittenNotLatest(List<MCPItem> results) {
     final MCPItem written =
         results.stream().filter(i -> i.getUrn().equals(SNAPSHOT_1_URN)).findFirst().orElseThrow();

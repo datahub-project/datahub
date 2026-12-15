@@ -52,6 +52,7 @@ public final class VersioningSideEffectSupport {
     if (copy.hasProperties()) {
       final StringMap properties = new StringMap(copy.getProperties());
       properties.remove(VersionSnapshotMarker.NAMING_HINT_KEY);
+      properties.remove(VersionSnapshotMarker.EXPECTED_LATEST_KEY);
       copy.setProperties(properties);
     }
     if (isSnapshot(targetVp)) {

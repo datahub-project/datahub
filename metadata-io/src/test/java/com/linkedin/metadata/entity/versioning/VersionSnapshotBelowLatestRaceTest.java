@@ -95,7 +95,7 @@ public class VersionSnapshotBelowLatestRaceTest {
 
     for (String sortId : List.of("001", "002")) {
       final ValidationException e =
-          expectThrows(ValidationException.class, () -> createSnapshot(LOSER, sortId));
+          expectThrows(ValidationException.class, () -> createSnapshot(LOSER, sortId, null));
       assertTrue(
           e.getValidationExceptionCollection()
               .getSubTypes()
@@ -104,6 +104,26 @@ public class VersionSnapshotBelowLatestRaceTest {
       assertNull(entityService.getLatestAspect(opContext, LOSER, VERSION_PROPERTIES_ASPECT_NAME));
       assertEquals(storedSet().getLatest(), WINNER);
     }
+  }
+
+  @Test(dataProvider = "lockingModes")
+  public void testCreateWhoseExpectedLatestMovedFailsEvenAboveLatest(boolean optimistic) {
+    setUp(optimistic);
+    winnerIsLatestWithSortId("002");
+
+    // The request expected HEAD (no snapshot yet); the winner committed since. Its sortId sorts
+    // above the winner's, so only the expectation carried on the write can refuse it.
+    final ValidationException e =
+        expectThrows(ValidationException.class, () -> createSnapshot(LOSER, "003", HEAD));
+    assertTrue(
+        e.getValidationExceptionCollection()
+            .getSubTypes()
+            .contains(ValidationSubType.PRECONDITION));
+    assertNull(entityService.getLatestAspect(opContext, LOSER, VERSION_PROPERTIES_ASPECT_NAME));
+    assertEquals(storedSet().getLatest(), WINNER);
+
+    createSnapshot(LOSER, "003", WINNER);
+    assertEquals(storedSet().getLatest(), LOSER);
   }
 
   @Test(dataProvider = "lockingModes")
@@ -204,10 +224,18 @@ public class VersionSnapshotBelowLatestRaceTest {
     assertEquals(storedSet().getLatest(), WINNER);
   }
 
-  /** The slower create's write, as the create service sends it: marked and exempt. */
-  private void createSnapshot(Urn snapshot, String sortId) {
+  /**
+   * The slower create's write, as the create service sends it: marked and exempt, carrying the
+   * latest its request expected when it has one.
+   */
+  private void createSnapshot(Urn snapshot, String sortId, Urn checkedLatest) {
     final SystemMetadata marked = new SystemMetadata();
     VersionSnapshotMarker.mark(marked, snapshot);
+    if (checkedLatest != null) {
+      marked
+          .getProperties()
+          .put(VersionSnapshotMarker.EXPECTED_LATEST_KEY, checkedLatest.toString());
+    }
     ingest(
         VersionSnapshotWriters.markExempt(opContext, VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER),
         List.of(versionProperties(snapshot, sortId, true, marked)));

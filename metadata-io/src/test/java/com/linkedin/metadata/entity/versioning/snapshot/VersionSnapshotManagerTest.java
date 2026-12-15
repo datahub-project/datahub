@@ -1012,6 +1012,38 @@ public class VersionSnapshotManagerTest {
         .data();
   }
 
+  /** The latest the create's versionProperties write asks the transaction to re-check, if any. */
+  private String expectedLatestSent(Urn snapshot) {
+    return batchCaptor.getValue().getMCPItems().stream()
+        .filter(
+            i ->
+                i.getUrn().equals(snapshot)
+                    && i.getAspectName().equals(VERSION_PROPERTIES_ASPECT_NAME))
+        .findFirst()
+        .orElseThrow()
+        .getSystemMetadata()
+        .getProperties()
+        .get(VersionSnapshotMarker.EXPECTED_LATEST_KEY);
+  }
+
+  @Test
+  public void testExpectedLatestIsCheckedAgainInTheWrite() {
+    final VersionSnapshotResult first = create(server("HEAD"));
+    assertEquals(expectedLatestSent(first.snapshotUrn()), HEAD.toString());
+
+    final Urn latest = addSnapshot("1", "AAAAAAAB", SERVER);
+    headInSet(latest, 1L, SERVER);
+    final VersionSnapshotResult next = create(server("1"));
+    assertEquals(expectedLatestSent(next.snapshotUrn()), latest.toString());
+  }
+
+  @Test
+  public void testCreateWithoutExpectedLatestSendsNone() {
+    final VersionSnapshotResult result = create(caller("v1", "001"));
+
+    assertNull(expectedLatestSent(result.snapshotUrn()));
+  }
+
   @Test
   public void testMetadataOnAV1AliasColumnIsCopiedUnderTheSamePath() {
     // A nested (v2) field whose column metadata was written on its v1 alias, as lineage and some

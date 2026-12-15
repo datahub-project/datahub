@@ -112,6 +112,10 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    if (isNewSnapshotFromCreate(operationFingerprint, changeMCP, versionProperties)) {
+      checkExpectedLatest(changeMCP, versionSetProperties);
+    }
+
     if (versionSetProperties == null) {
       return createVersionSet(versionProperties, changeMCP, retrieverContext);
     }
@@ -139,7 +143,11 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
           // The create checked its sortId was above latest before copying HEAD; a create that
           // committed since then with a sortId at or above this one makes the check stale.
           if (isNewSnapshotFromCreate(operationFingerprint, changeMCP, versionProperties)) {
-            throw concurrentlyOvertaken(changeMCP, prevLatest, prevLatestProperties);
+            throw staleLatest(
+                changeMCP,
+                String.format(
+                    "%s no longer sorts above latest %s (sortId %s), created concurrently",
+                    entityUrn, prevLatest, prevLatestProperties.getSortId()));
           }
           // A snapshot linked below latest gets an explicit isLatest=false.
           if (VersioningSideEffectSupport.isSnapshot(versionProperties)
@@ -245,20 +253,42 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   }
 
   /**
-   * The precondition failure for a create overtaken by a concurrent one; the create service reports
-   * it as STALE_LATEST.
+   * Fails a create whose request named an expected latest when the set's latest has moved since the
+   * create checked it. The create sends the set's latest as it read it, HEAD when the set has none
+   * yet; the set read here is the row this transaction writes over (with If-Version-Match when it
+   * becomes latest), so a create committing after this read is caught too.
    */
-  private static ValidationException concurrentlyOvertaken(
-      @Nonnull ChangeMCP changeMCP,
-      @Nonnull Urn latest,
-      @Nonnull VersionProperties latestProperties) {
+  private static void checkExpectedLatest(
+      @Nonnull ChangeMCP changeMCP, @Nullable VersionSetProperties set) {
+    final SystemMetadata systemMetadata = changeMCP.getSystemMetadata();
+    final String checked =
+        systemMetadata == null || !systemMetadata.hasProperties()
+            ? null
+            : systemMetadata.getProperties().get(VersionSnapshotMarker.EXPECTED_LATEST_KEY);
+    if (checked == null) {
+      return;
+    }
+    final Urn latest =
+        set == null || !set.hasLatest()
+            ? VersionSnapshotMarker.headOf(systemMetadata)
+            : set.getLatest();
+    if (!checked.equals(String.valueOf(latest))) {
+      throw staleLatest(
+          changeMCP,
+          String.format(
+              "latest is now %s, not %s as when %s was requested",
+              latest, checked, changeMCP.getUrn()));
+    }
+  }
+
+  /**
+   * The precondition failure for a create that latest moved under; the create service reports it as
+   * STALE_LATEST.
+   */
+  private static ValidationException staleLatest(
+      @Nonnull ChangeMCP changeMCP, @Nonnull String message) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    exceptions.addException(
-        AspectValidationException.forPrecondition(
-            changeMCP,
-            String.format(
-                "%s no longer sorts above latest %s (sortId %s), created concurrently",
-                changeMCP.getUrn(), latest, latestProperties.getSortId())));
+    exceptions.addException(AspectValidationException.forPrecondition(changeMCP, message));
     return new ValidationException(exceptions);
   }
 
