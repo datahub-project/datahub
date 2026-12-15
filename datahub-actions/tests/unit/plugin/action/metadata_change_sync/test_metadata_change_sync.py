@@ -57,3 +57,14 @@ def test_auth_and_token_mutually_exclusive():
             },
             pipeline_context,
         )
+
+
+@pytest.mark.parametrize("include_version_snapshots", [False, True])
+def test_version_snapshots_follow_config(include_version_snapshots: bool) -> None:
+    config: dict = {"gms_server": "https://demo.datahub.com/"}
+    if include_version_snapshots:
+        config["include_version_snapshots"] = True
+
+    action = MetadataChangeSyncAction.create(config, pipeline_context)
+
+    assert action.applies_to_version_snapshots() is include_version_snapshots
