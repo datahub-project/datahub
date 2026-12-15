@@ -41,3 +41,13 @@ def test_a_bucket_wildcard_lists_only_the_buckets_it_matches() -> None:
         roots = list(simple_listing_roots("s3://data-*-prod/x/*.csv", None))
 
     assert [r.prefix for r in roots] == ["s3://data-a-prod/", "s3://data-b-prod/"]
+
+
+def test_a_templated_bucket_name_matches_like_a_wildcard() -> None:
+    with patch(
+        "datahub.ingestion.source.data_lake_common.path_listing.list_buckets",
+        return_value=["dev-data", "prod-data", "prod-logs"],
+    ):
+        roots = list(simple_listing_roots("s3://{env}-data/x/*.csv", None))
+
+    assert [r.prefix for r in roots] == ["s3://dev-data/", "s3://prod-data/"]

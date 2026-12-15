@@ -9,9 +9,14 @@ import boto3
 import pytest
 from botocore.exceptions import (
     ClientError,
+    ConnectionClosedError,
     ConnectTimeoutError,
     EndpointConnectionError,
     NoCredentialsError,
+    NoRegionError,
+    ParamValidationError,
+    ProxyConnectionError,
+    SSLError,
 )
 from moto import mock_aws
 
@@ -25,6 +30,7 @@ from datahub.ingestion.source.aws.aws_common import (
     get_instance_metadata_token,
     get_instance_role_arn,
     is_running_on_ec2,
+    is_skippable_aws_request_error,
 )
 
 
@@ -871,6 +877,35 @@ class TestAwsErrorCode:
             aws_error_code(ConnectTimeoutError(endpoint_url="https://x"))
             == "ConnectTimeoutError"
         )
+
+
+@pytest.mark.parametrize(
+    "exc, skippable",
+    [
+        (ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"), True),
+        (ClientError({"Error": {"Code": "NoSuchBucket"}}, "ListObjectsV2"), True),
+        (ConnectionClosedError(endpoint_url="https://bkt"), True),
+        (EndpointConnectionError(endpoint_url="https://bkt"), True),
+        (ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole"), False),
+        (ClientError({"Error": {"Code": "ExpiredToken"}}, "ListObjectsV2"), False),
+        (
+            ClientError({"Error": {"Code": "RequestTimeTooSkewed"}}, "ListObjectsV2"),
+            False,
+        ),
+        (SSLError(endpoint_url="https://bkt", error=ValueError("bad cert")), False),
+        (
+            ProxyConnectionError(proxy_url="http://proxy", error=ValueError("refused")),
+            False,
+        ),
+        (NoCredentialsError(), False),
+        (NoRegionError(), False),
+        (ParamValidationError(report="bad bucket name"), False),
+    ],
+)
+def test_only_errors_scoped_to_one_request_are_skippable(
+    exc: Exception, skippable: bool
+) -> None:
+    assert is_skippable_aws_request_error(exc) is skippable
 
 
 class TestAwsClientConfig:

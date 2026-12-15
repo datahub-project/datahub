@@ -474,15 +474,17 @@ def test_table_folder_without_matching_files_emits_nothing(
     assert dataset_urns(aspects_by_urn(source.get_workunits_internal())) == []
 
 
-def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
+def test_missing_bucket_in_templated_path_is_warned_and_the_empty_run_fails() -> None:
     source = make_s3_source(
         {"include": "s3://missing/data/{table}/*.csv", "table_name": "{table}"},
         aws_config=AWS_CONFIG,
     )
 
     assert list(source.get_workunits_internal()) == []
-    assert not source.report.failures
-    assert [w.title for w in source.report.warnings] == ["Missing bucket"]
+    # The only path spec was skipped, so the run as a whole fails and nothing is
+    # soft-deleted; the bucket itself is still only a warning.
+    assert [f.title for f in source.report.failures] == ["No S3 path could be listed"]
+    assert "Missing bucket" in [w.title for w in source.report.warnings]
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:s3,missing/data/t1,PROD)"
     )
@@ -533,7 +535,7 @@ def _listing_warning(source: S3Source) -> Any:
         w for w in source.report.warnings if w.title == "Failed to list S3 path"
     ]
     [scope] = source.report.stale_removal_kept_scopes
-    assert warning.context[0].startswith(f"{scope} ")
+    assert scope in warning.context[0]
     return warning
 
 
@@ -641,3 +643,36 @@ def test_listing_error_in_one_bucket_of_a_simple_path_skips_only_that_bucket(
     assert len(urns) == 1
     assert "bkt-b" in urns[0]
     assert "s3://bkt-a/" in _listing_warning(source).context[0]
+
+
+def test_a_failed_bucket_listing_is_a_failure_and_keeps_nothing() -> None:
+    # Without the bucket list there is no scope to keep, so the run must fail for
+    # the stale-removal fail-safe to protect every bucket.
+    source = make_s3_source({"include": "s3://*/data/*.csv"}, aws_config=AWS_CONFIG)
+
+    with patch(
+        "datahub.ingestion.source.s3.source.simple_listing_roots",
+        side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, "ListBuckets"),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert "Failed to list S3 buckets" in [f.title for f in source.report.failures]
+    assert not source.report.stale_removal_keeps
+
+
+def test_a_run_where_every_listing_failed_is_a_failure(s3_client: S3Client) -> None:
+    s3_client.create_bucket(Bucket="bkt")
+    s3_client.put_object(Bucket="bkt", Key="data/events/1.csv", Body=CSV_BODY)
+    source = make_s3_source(
+        {"include": "s3://bkt/data/{table}/*.csv", "table_name": "{table}"},
+        aws_config=AWS_CONFIG,
+    )
+
+    with patch(
+        "datahub.ingestion.source.s3.source.list_folders_path",
+        side_effect=_fail_listing_of("s3://bkt/"),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert [f.title for f in source.report.failures] == ["No S3 path could be listed"]
+    assert "Failed to list S3 path" in [w.title for w in source.report.warnings]
