@@ -181,6 +181,35 @@ def test_upstream_lineage_via_engine() -> None:
     assert len(result.fine_grained) == 1
 
 
+def test_lowercase_urns_folds_lineage_even_when_lineage_flag_is_off() -> None:
+    extractor = _extractor(
+        convert_urns_to_lowercase=True, convert_lineage_urns_to_lowercase=False
+    )
+    table = AasTable(
+        name="Sales",
+        partitions=[
+            AasPartition(name="p", query_definition="let Source = 1 in Source")
+        ],
+    )
+    dataset_urn = builder.make_dataset_urn(
+        "azure-analysis-services", "salesmodel.sales"
+    )
+    upstream_urn = "urn:li:dataset:(urn:li:dataPlatform:mssql,MyDb.dbo.Events,PROD)"
+    fake_lineage = SimpleNamespace(
+        upstreams=[SimpleNamespace(urn=upstream_urn)], column_lineage=[]
+    )
+
+    with mock.patch(
+        "datahub.ingestion.source.azure_analysis_services.lineage.parser.get_upstream_tables",
+        return_value=[fake_lineage],
+    ):
+        result = extractor.extract_upstream_for_table(table, dataset_urn)
+
+    assert [u.dataset for u in result.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,mydb.dbo.events,PROD)"
+    ]
+
+
 def test_upstream_lineage_merges_all_partitions() -> None:
     # A table with several query partitions must contribute lineage from every
     # partition, not just the first, with duplicate upstreams collapsed.

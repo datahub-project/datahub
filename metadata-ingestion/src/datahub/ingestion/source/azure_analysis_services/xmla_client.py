@@ -1,7 +1,7 @@
 import logging
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Type, TypeVar
+from typing import Dict, List, Optional, Set, Type, TypeVar
 from xml.etree.ElementTree import (  # nosec B405 - only the Element / ParseError types and tostring (serialization) are imported; all parsing goes through defusedxml
     Element,
     ParseError,
@@ -526,17 +526,20 @@ class XmlaClient:
         self,
         dmv: str,
         model_cls: Type[_RowT],
-        catalog: Optional[str] = None,
+        catalog: str,
+        incomplete_reads: Set[str],
         required: bool = False,
     ) -> List[_RowT]:
         # Every DMV feeds something this run writes: tables, schema fields and
         # metrics, or the foreign keys, lineage and properties written whole on
         # them. Under stateful ingestion a partial read must therefore be a
         # failure, the only report entry that keeps stale removal off. A
-        # required DMV is one the model cannot be built without, so its query
-        # failure propagates and the catalog is skipped; an optional one lets
-        # the rest of the model emit. An empty rowset is not an error: an empty
-        # model is legitimate.
+        # required DMV is one the model cannot be built without, so a query
+        # failure or a dropped row propagates and the catalog is skipped rather
+        # than emitted short. An optional one lets the rest of the model emit
+        # and is recorded in incomplete_reads, so the mapper leaves out the
+        # aspects it feeds instead of rewriting them from partial rows. An
+        # empty rowset is not an error: an empty model is legitimate.
         try:
             raw_rows = self._query_dmv(dmv, catalog)
         except XmlaClientError as e:
@@ -548,6 +551,7 @@ class XmlaClient:
                 context=f"dmv={dmv}, catalog={catalog}",
                 exc=e,
             )
+            incomplete_reads.add(dmv)
             return []
 
         parsed: List[_RowT] = []
@@ -562,6 +566,11 @@ class XmlaClient:
                     context=f"dmv={dmv}, catalog={catalog}",
                     exc=e,
                 )
+                incomplete_reads.add(dmv)
+        if required and dmv in incomplete_reads:
+            raise XmlaClientError(
+                f"{constants.MESSAGE_REQUIRED_DMV_ROWS_MALFORMED} (dmv={dmv})"
+            )
         return parsed
 
     def _build_columns(self, column_rows: List[AasColumnRow]) -> _ColumnBuild:
@@ -729,11 +738,16 @@ class XmlaClient:
                 )
         return relationships
 
-    def _build_calc_dependencies(self, catalog: str) -> List[AasCalcDependency]:
+    def _build_calc_dependencies(
+        self, catalog: str, incomplete_reads: Set[str]
+    ) -> List[AasCalcDependency]:
         if not self.config.extract_column_level_lineage:
             return []
         rows = self._fetch_rows(
-            constants.DMV_CALC_DEPENDENCY, AasCalcDependencyRow, catalog
+            constants.DMV_CALC_DEPENDENCY,
+            AasCalcDependencyRow,
+            catalog,
+            incomplete_reads,
         )
         dependencies: List[AasCalcDependency] = []
         for row in rows:
@@ -765,12 +779,18 @@ class XmlaClient:
             )
         return dependencies
 
-    def _fetch_model_definition(self, catalog: AasCatalog) -> Optional[str]:
+    def _fetch_model_definition(
+        self, catalog: AasCatalog, incomplete_reads: Set[str]
+    ) -> Optional[str]:
         if not self.config.extract_model_definition:
             return None
         try:
             return self.get_model_definition(catalog)
         except XmlaClientError as e:
+            # A warning, not a failure: no entity depends on the definition, so
+            # stale removal is safe. Recording the miss keeps the mapper from
+            # clearing the definition stored by an earlier run.
+            incomplete_reads.add(constants.DISCOVER_XML_METADATA_REQUEST_TYPE)
             self.report.model_definition_failures += 1
             self.report.warning(
                 title=constants.TITLE_MODEL_DEFINITION_UNAVAILABLE,
@@ -782,31 +802,46 @@ class XmlaClient:
 
     def fetch_tabular_model(self, aas_catalog: AasCatalog) -> AasTabularModel:
         catalog = aas_catalog.name
-        model_rows = self._fetch_rows(constants.DMV_MODEL, AasModelRow, catalog)
+        incomplete_reads: Set[str] = set()
+        model_rows = self._fetch_rows(
+            constants.DMV_MODEL, AasModelRow, catalog, incomplete_reads
+        )
         model_row = model_rows[0] if model_rows else None
 
         table_rows = self._fetch_rows(
-            constants.DMV_TABLES, AasTableRow, catalog, required=True
+            constants.DMV_TABLES, AasTableRow, catalog, incomplete_reads, required=True
         )
         column_build = self._build_columns(
             self._fetch_rows(
-                constants.DMV_COLUMNS, AasColumnRow, catalog, required=True
+                constants.DMV_COLUMNS,
+                AasColumnRow,
+                catalog,
+                incomplete_reads,
+                required=True,
             )
         )
         # Measures become schema fields and metrics, and partitions decide a
         # table's subtype and lineage: losing either would drop emitted metadata.
         measures_by_table = self._build_measures(
             self._fetch_rows(
-                constants.DMV_MEASURES, AasMeasureRow, catalog, required=True
+                constants.DMV_MEASURES,
+                AasMeasureRow,
+                catalog,
+                incomplete_reads,
+                required=True,
             )
         )
         partitions_by_table = self._build_partitions(
             self._fetch_rows(
-                constants.DMV_PARTITIONS, AasPartitionRow, catalog, required=True
+                constants.DMV_PARTITIONS,
+                AasPartitionRow,
+                catalog,
+                incomplete_reads,
+                required=True,
             )
         )
         relationship_rows = self._fetch_rows(
-            constants.DMV_RELATIONSHIPS, AasRelationshipRow, catalog
+            constants.DMV_RELATIONSHIPS, AasRelationshipRow, catalog, incomplete_reads
         )
 
         table_name_by_id: Dict[int, str] = {t.id: t.name for t in table_rows}
@@ -824,13 +859,17 @@ class XmlaClient:
                     description=r.description,
                     model_permission=r.model_permission,
                 )
-                for r in self._fetch_rows(constants.DMV_ROLES, AasRoleRow, catalog)
+                for r in self._fetch_rows(
+                    constants.DMV_ROLES, AasRoleRow, catalog, incomplete_reads
+                )
             ]
             if self.config.extract_roles
             else []
         )
         data_sources = self._build_data_sources(
-            self._fetch_rows(constants.DMV_DATA_SOURCES, AasDataSourceRow, catalog)
+            self._fetch_rows(
+                constants.DMV_DATA_SOURCES, AasDataSourceRow, catalog, incomplete_reads
+            )
         )
         self._attach_data_sources(tables, data_sources)
 
@@ -843,8 +882,9 @@ class XmlaClient:
             relationships=relationships,
             roles=roles,
             data_sources=data_sources,
-            calc_dependencies=self._build_calc_dependencies(catalog),
-            definition=self._fetch_model_definition(aas_catalog),
+            calc_dependencies=self._build_calc_dependencies(catalog, incomplete_reads),
+            definition=self._fetch_model_definition(aas_catalog, incomplete_reads),
+            incomplete_reads=incomplete_reads,
         )
 
     def test_connection(self) -> None:

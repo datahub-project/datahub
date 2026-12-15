@@ -10,7 +10,10 @@ from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.config import (
     AzureAnalysisServicesConfig,
 )
-from datahub.ingestion.source.azure_analysis_services.lineage import AasLineageExtractor
+from datahub.ingestion.source.azure_analysis_services.lineage import (
+    AasLineageExtractor,
+    UpstreamLineageResult,
+)
 from datahub.ingestion.source.azure_analysis_services.mapper import (
     AasMapper,
     dax_column_reference,
@@ -31,9 +34,11 @@ from datahub.ingestion.source.azure_analysis_services.report import (
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.metadata.schema_classes import (
     ContainerPropertiesClass,
+    DatasetLineageTypeClass,
     DateTypeClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
+    MetadataChangeProposalClass,
     MetricInfoClass,
     MetricUpstreamsClass,
     NullTypeClass,
@@ -45,6 +50,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelKeyClass,
     SemanticModelPropertiesClass,
     SubTypesClass,
+    UpstreamClass,
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
@@ -995,3 +1001,96 @@ def test_semantic_model_urn_encodes_server_and_catalog() -> None:
         "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,"
         "srv %28eu%29,Sales%2C 100%25)"
     )
+
+
+def _aspects_by_urn(workunits: List[MetadataWorkUnit]) -> Dict[str, set]:
+    found: Dict[str, set] = {}
+    for wu in workunits:
+        mcp = wu.metadata
+        assert isinstance(
+            mcp, (MetadataChangeProposalWrapper, MetadataChangeProposalClass)
+        )
+        assert mcp.entityUrn is not None
+        found.setdefault(mcp.entityUrn, set()).add(mcp.aspectName)
+    return found
+
+
+@pytest.mark.parametrize(
+    "read, withheld",
+    [
+        (
+            constants.DMV_MODEL,
+            {
+                ("container", "containerProperties"),
+                ("cube", "datasetProperties"),
+                ("semantic_model", "semanticModelInfo"),
+            },
+        ),
+        (
+            constants.DMV_RELATIONSHIPS,
+            {("table", "schemaMetadata"), ("semantic_model", "semanticModelInfo")},
+        ),
+        (
+            constants.DMV_ROLES,
+            {("container", "containerProperties"), ("cube", "datasetProperties")},
+        ),
+        (
+            constants.DMV_DATA_SOURCES,
+            {("table", "upstreamLineage"), ("cube", "upstreamLineage")},
+        ),
+        (
+            constants.DMV_CALC_DEPENDENCY,
+            {("table", "upstreamLineage"), ("metric", "metricUpstreams")},
+        ),
+        (
+            constants.DISCOVER_XML_METADATA_REQUEST_TYPE,
+            {("cube", "viewProperties"), ("semantic_model", "semanticModelInfo")},
+        ),
+    ],
+)
+def test_incomplete_read_withholds_only_the_aspects_it_feeds(
+    read: str, withheld: set
+) -> None:
+    # A partial read must not rewrite the whole aspects it feeds: written from
+    # partial rows they would replace an earlier run's complete values.
+    mapper = _mapper(emit_semantic_model={"enabled": True})
+    upstream = UpstreamClass(
+        dataset=builder.make_dataset_urn("databricks", "prod.sales.orders"),
+        type=DatasetLineageTypeClass.TRANSFORMED,
+    )
+    mapper.lineage_extractor.extract_upstream_for_table = (  # type: ignore[method-assign]
+        lambda table, dataset_urn: UpstreamLineageResult(upstreams=[upstream])
+    )
+
+    def model(incomplete: set) -> AasTabularModel:
+        return AasTabularModel(
+            catalog="SalesModel",
+            name="Model",
+            description="Sales model",
+            definition='{"name":"SalesModel"}',
+            tables=[
+                AasTable(
+                    name="Sales",
+                    measures=[AasMeasure(name="Total", expression="SUM(Sales[A])")],
+                )
+            ],
+            incomplete_reads=incomplete,
+        )
+
+    urns = {
+        "container": mapper._model_key("SalesModel").as_urn(),
+        "cube": mapper._dataset_urn("SalesModel"),
+        "table": mapper._table_dataset_urn("SalesModel", "Sales"),
+        "semantic_model": mapper._semantic_model_urn("SalesModel"),
+    }
+    complete = _aspects_by_urn(list(mapper.map_model(model(set()))))
+    partial = _aspects_by_urn(list(mapper.map_model(model({read}))))
+    metric_urns = [u for u in complete if u.startswith("urn:li:metric:")]
+    assert len(metric_urns) == 1
+    urns["metric"] = metric_urns[0]
+
+    for entity, urn in urns.items():
+        expected_missing = {a for e, a in withheld if e == entity}
+        assert expected_missing <= complete[urn]
+        assert partial[urn] == complete[urn] - expected_missing
+    assert mapper.report.aspects_withheld_after_partial_read == len(withheld)

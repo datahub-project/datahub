@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Set, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -311,6 +311,10 @@ class AasTabularModel(BaseModel):
     # Full TMSL/TMDL model definition (DISCOVER_XML_METADATA), attached to the
     # semantic model's native definition when extraction is enabled.
     definition: Optional[str] = None
+    # Optional reads (DMV names, or DISCOVER_XML_METADATA) that failed or
+    # dropped rows. The mapper leaves out the aspects each one feeds, so a
+    # partial read never overwrites what an earlier complete run wrote.
+    incomplete_reads: Set[str] = Field(default_factory=set)
 
 
 class AasCatalog(BaseModel):

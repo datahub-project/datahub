@@ -279,6 +279,9 @@ MESSAGE_DMV_QUERY_FAILED = (
 )
 TITLE_MALFORMED_DMV_ROW = "Malformed DMV row"
 MESSAGE_MALFORMED_DMV_ROW = "Skipped a metadata row that failed validation."
+MESSAGE_REQUIRED_DMV_ROWS_MALFORMED = (
+    "A required metadata view returned rows that failed validation"
+)
 TITLE_DATA_SOURCE_INCOMPLETE = "Data source is missing a catalog or schema"
 MESSAGE_DATA_SOURCE_INCOMPLETE = (
     "A Databricks or Trino data source connection string did not include both "

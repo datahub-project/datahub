@@ -38,6 +38,8 @@ class AzureAnalysisServicesReport(StaleEntityRemovalSourceReport, MQueryLineageR
     dmv_rows_skipped: int = 0
     empty_models: int = 0
     model_definition_failures: int = 0
+    # Whole aspects left out because a read that feeds them was incomplete.
+    aspects_withheld_after_partial_read: int = 0
     sql_partitions_without_lineage: int = 0
 
     filtered_databases: LossyList[str] = field(default_factory=LossyList)

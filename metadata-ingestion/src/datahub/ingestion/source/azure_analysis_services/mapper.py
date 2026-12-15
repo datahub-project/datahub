@@ -1,6 +1,6 @@
 import logging
 import re
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from datahub.emitter import mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -31,8 +31,10 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.metadata.schema_classes import (
+    ContainerPropertiesClass,
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
+    DatasetPropertiesClass,
     DateTypeClass,
     DialectClass,
     DialectExpressionClass,
@@ -40,7 +42,9 @@ from datahub.metadata.schema_classes import (
     ERModelRelationshipCardinalityClass,
     FineGrainedLineageClass,
     ForeignKeyConstraintClass,
+    MetadataChangeProposalClass,
     MetricExpressionClass,
+    MetricUpstreamsClass,
     NumberTypeClass,
     OtherSchemaClass,
     SchemaFieldClass,
@@ -70,6 +74,43 @@ from datahub.sdk.metric import Metric
 logger = logging.getLogger(__name__)
 
 _MEASURE_OBJECT_TYPE = "MEASURE"
+
+_TABLE = "table"
+_CUBE = "cube"
+_MODEL_CONTAINER = "model_container"
+_SEMANTIC_MODEL = "semantic_model"
+_METRIC = "metric"
+
+# The whole aspects each optional read feeds, by the entity that carries them.
+# When a read is incomplete these aspects are left out of the run: written from
+# partial rows they would replace the complete values of an earlier run.
+_ASPECTS_FED_BY_READ: Dict[str, Dict[str, FrozenSet[str]]] = {
+    constants.DMV_MODEL: {
+        _MODEL_CONTAINER: frozenset({ContainerPropertiesClass.ASPECT_NAME}),
+        _CUBE: frozenset({DatasetPropertiesClass.ASPECT_NAME}),
+        _SEMANTIC_MODEL: frozenset({SemanticModelInfoClass.ASPECT_NAME}),
+    },
+    constants.DMV_RELATIONSHIPS: {
+        _TABLE: frozenset({SchemaMetadataClass.ASPECT_NAME}),
+        _SEMANTIC_MODEL: frozenset({SemanticModelInfoClass.ASPECT_NAME}),
+    },
+    constants.DMV_ROLES: {
+        _MODEL_CONTAINER: frozenset({ContainerPropertiesClass.ASPECT_NAME}),
+        _CUBE: frozenset({DatasetPropertiesClass.ASPECT_NAME}),
+    },
+    constants.DMV_DATA_SOURCES: {
+        _TABLE: frozenset({UpstreamLineageClass.ASPECT_NAME}),
+        _CUBE: frozenset({UpstreamLineageClass.ASPECT_NAME}),
+    },
+    constants.DMV_CALC_DEPENDENCY: {
+        _TABLE: frozenset({UpstreamLineageClass.ASPECT_NAME}),
+        _METRIC: frozenset({MetricUpstreamsClass.ASPECT_NAME}),
+    },
+    constants.DISCOVER_XML_METADATA_REQUEST_TYPE: {
+        _CUBE: frozenset({ViewPropertiesClass.ASPECT_NAME}),
+        _SEMANTIC_MODEL: frozenset({SemanticModelInfoClass.ASPECT_NAME}),
+    },
+}
 
 # A DAX table name may go unquoted only when it is a plain identifier that is
 # not a keyword; quoting is always valid, so any doubt quotes it.
@@ -314,6 +355,31 @@ class AasMapper:
 
     # Top-level entry
 
+    def _withheld_aspects(self, model: AasTabularModel, entity: str) -> FrozenSet[str]:
+        withheld: Set[str] = set()
+        for read in model.incomplete_reads:
+            withheld |= _ASPECTS_FED_BY_READ.get(read, {}).get(entity, frozenset())
+        return frozenset(withheld)
+
+    def _without_withheld(
+        self,
+        model: AasTabularModel,
+        entity: str,
+        workunits: Iterable[MetadataWorkUnit],
+    ) -> Iterable[MetadataWorkUnit]:
+        withheld = self._withheld_aspects(model, entity)
+        for wu in workunits:
+            if (
+                isinstance(
+                    wu.metadata,
+                    (MetadataChangeProposalWrapper, MetadataChangeProposalClass),
+                )
+                and wu.metadata.aspectName in withheld
+            ):
+                self.report.aspects_withheld_after_partial_read += 1
+                continue
+            yield wu
+
     def map_model(self, model: AasTabularModel) -> Iterable[MetadataWorkUnit]:
         server_key = self._server_key()
         yield from Container(
@@ -337,14 +403,18 @@ class AasMapper:
         model_key = self._model_key(model.catalog)
         # TMSCHEMA_MODEL.Name is "Model" in almost every tabular database, so the
         # catalog is the name users know the model by.
-        yield from Container(
-            model_key,
-            display_name=model.catalog,
-            subtype=DatasetSubTypes.SEMANTIC_MODEL,
-            description=model.description,
-            extra_properties=self._model_container_properties(model),
-            extra_aspects=[StatusClass(removed=False)],
-        ).as_workunits()
+        yield from self._without_withheld(
+            model,
+            _MODEL_CONTAINER,
+            Container(
+                model_key,
+                display_name=model.catalog,
+                subtype=DatasetSubTypes.SEMANTIC_MODEL,
+                description=model.description,
+                extra_properties=self._model_container_properties(model),
+                extra_aspects=[StatusClass(removed=False)],
+            ).as_workunits(),
+        )
 
         # Index only tables that pass table_pattern so intra-model FK/DAX lineage
         # never points at a filtered-out dataset that is not emitted.
@@ -391,13 +461,17 @@ class AasMapper:
                 # misreporting them as a table-mapping failure and dropping the
                 # remaining work units for this table.
                 workunits = list(
-                    self._map_table(
+                    self._without_withheld(
                         model,
-                        table,
-                        model_key,
-                        dataset_urn_by_table,
-                        intra_model_fgl,
-                        physical_upstreams,
+                        _TABLE,
+                        self._map_table(
+                            model,
+                            table,
+                            model_key,
+                            dataset_urn_by_table,
+                            intra_model_fgl,
+                            physical_upstreams,
+                        ),
                     )
                 )
             except Exception as e:
@@ -415,9 +489,17 @@ class AasMapper:
 
         # The cube is always emitted. The semantic model and its metrics are opt-in.
         if self.config.emit_semantic_model.enabled:
-            yield from self._map_semantic_model(model)
-            yield from self._map_metrics(model, dataset_urn_by_table)
-        yield from self._map_cube_dataset(model, model_key, physical_upstreams)
+            yield from self._without_withheld(
+                model, _SEMANTIC_MODEL, self._map_semantic_model(model)
+            )
+            yield from self._without_withheld(
+                model, _METRIC, self._map_metrics(model, dataset_urn_by_table)
+            )
+        yield from self._without_withheld(
+            model,
+            _CUBE,
+            self._map_cube_dataset(model, model_key, physical_upstreams),
+        )
 
     # Model container properties
 

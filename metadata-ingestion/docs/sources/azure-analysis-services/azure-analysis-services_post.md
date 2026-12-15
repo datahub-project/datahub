@@ -105,3 +105,13 @@ Power BI must name the home tenant in place of `myorg`.
 
 A `SQL partition has no known source platform` warning means the data source's connection string
 names no product, usually because it only carries a `DSN`. Add the DSN to `dsn_to_platform_name`.
+
+#### Metadata view failures
+
+If the tables, columns, measures or partitions view fails, or returns a row that fails validation,
+the source skips that model and reports a failure. If another view fails (model, relationships,
+roles, data sources, calculation dependencies) or the model definition cannot be read, the model is
+still ingested, but the aspects that view feeds are not written. For example, a failed relationships
+read leaves each table's schema as the last complete run wrote it, so its foreign keys stay. The
+`aspects_withheld_after_partial_read` counter in the ingestion report shows how many aspects were
+held back.

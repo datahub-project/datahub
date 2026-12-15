@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 from unittest import mock
 
 import pytest
@@ -243,16 +243,20 @@ def test_fetch_tabular_model_assembly(client: XmlaClient) -> None:
     assert "connection_string" not in model.data_sources[0].model_dump()
 
 
-def test_fetch_rows_required_malformed_row_is_a_failure(client: XmlaClient) -> None:
-    # A malformed row in a required DMV drops that table. It must end in a
-    # failure, so stale removal does not soft-delete the table, while the rest
-    # of the model is still read.
+def test_fetch_rows_required_malformed_row_skips_the_catalog(
+    client: XmlaClient,
+) -> None:
+    # A dropped row in a required DMV would leave a table, column, measure or
+    # partition out of whole aspects written from the rest. The catalog is
+    # skipped instead, like a failed query, and the row is reported.
     client._query_dmv = lambda dmv, catalog=None: [  # type: ignore[method-assign,assignment]
         {"ID": "1", "Name": "Good"},
         {"garbage": "x"},
     ]
-    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", required=True)
-    assert [r.name for r in rows] == ["Good"]
+    with pytest.raises(XmlaClientError):
+        client._fetch_rows(
+            constants.DMV_TABLES, AasTableRow, "cat", set(), required=True
+        )
     assert [f.title for f in client.report.failures] == [
         constants.TITLE_MALFORMED_DMV_ROW
     ]
@@ -262,7 +266,9 @@ def test_fetch_rows_required_malformed_row_is_a_failure(client: XmlaClient) -> N
 def test_fetch_rows_required_empty_is_an_empty_model(client: XmlaClient) -> None:
     # An empty model is legitimate and must not fail the run.
     client._query_dmv = lambda dmv, catalog=None: []  # type: ignore[method-assign,assignment]
-    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", required=True)
+    rows = client._fetch_rows(
+        constants.DMV_TABLES, AasTableRow, "cat", set(), required=True
+    )
     assert rows == []
     assert not client.report.failures
 
@@ -309,20 +315,24 @@ def test_optional_dmv_failure_still_emits_but_blocks_stale_removal(
         return []
 
     client._query_dmv = query  # type: ignore[method-assign]
+    client.get_model_definition = lambda catalog: "{}"  # type: ignore[method-assign]
     model = client.fetch_tabular_model(AasCatalog(name="cat", database_id="cat"))
     assert [t.name for t in model.tables] == ["Sales"]
     assert [f.title for f in client.report.failures] == [
         constants.TITLE_DMV_QUERY_FAILED
     ]
+    assert model.incomplete_reads == {failing_dmv}
 
 
 def test_fetch_rows_optional_all_invalid_returns_empty(client: XmlaClient) -> None:
     # An optional DMV yields an empty list so the rest of the model still
     # emits, but as a failure: the partial read must keep stale removal off.
     client._query_dmv = lambda dmv, catalog=None: [{"garbage": "x"}]  # type: ignore[method-assign,assignment]
-    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat")
+    incomplete: Set[str] = set()
+    rows = client._fetch_rows(constants.DMV_ROLES, AasTableRow, "cat", incomplete)
     assert rows == []
     assert client.report.failures
+    assert incomplete == {constants.DMV_ROLES}
 
 
 # --- Endpoint resolution --------------------------------------------------
@@ -515,7 +525,7 @@ def test_fetch_rows_dmv_failure_degrades(client: XmlaClient) -> None:
         raise XmlaClientError("boom")
 
     client._query_dmv = raising  # type: ignore[method-assign]
-    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat")
+    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", set())
     assert rows == []
     assert len(client.report.failures) == 1
 
@@ -528,7 +538,9 @@ def test_fetch_rows_required_dmv_failure_propagates(client: XmlaClient) -> None:
 
     client._query_dmv = raising  # type: ignore[method-assign]
     with pytest.raises(XmlaClientError):
-        client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat", required=True)
+        client._fetch_rows(
+            constants.DMV_TABLES, AasTableRow, "cat", set(), required=True
+        )
 
 
 def test_fetch_rows_skips_malformed_row(client: XmlaClient) -> None:
@@ -537,9 +549,29 @@ def test_fetch_rows_skips_malformed_row(client: XmlaClient) -> None:
         return [{"ID": "1", "Name": "Good"}, {"Name": "NoId"}]
 
     client._query_dmv = rows_fn  # type: ignore[method-assign]
-    rows = client._fetch_rows(constants.DMV_TABLES, AasTableRow, "cat")
+    incomplete: Set[str] = set()
+    rows = client._fetch_rows(
+        constants.DMV_RELATIONSHIPS, AasTableRow, "cat", incomplete
+    )
     assert [r.name for r in rows] == ["Good"]
     assert len(client.report.failures) == 1
+    assert incomplete == {constants.DMV_RELATIONSHIPS}
+
+
+def test_failed_model_definition_is_recorded_as_incomplete(
+    client: XmlaClient,
+) -> None:
+    def failing_definition(catalog: AasCatalog) -> Optional[str]:
+        raise XmlaClientError("boom")
+
+    def query(dmv: str, catalog: Optional[str] = None) -> List[Dict[str, str]]:
+        return [{"ID": "1", "Name": "Sales"}] if dmv == constants.DMV_TABLES else []
+
+    client._query_dmv = query  # type: ignore[method-assign]
+    client.get_model_definition = failing_definition  # type: ignore[method-assign]
+    model = client.fetch_tabular_model(AasCatalog(name="cat", database_id="cat"))
+    assert model.definition is None
+    assert model.incomplete_reads == {constants.DISCOVER_XML_METADATA_REQUEST_TYPE}
 
 
 # --- Relationship resolution failure --------------------------------------
