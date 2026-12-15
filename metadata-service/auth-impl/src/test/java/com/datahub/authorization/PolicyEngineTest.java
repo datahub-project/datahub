@@ -3473,7 +3473,7 @@ public class PolicyEngineTest {
   public static ResolvedEntitySpec buildEntityResolversWithStructuredProperties(
       String entityType,
       String entityUrn,
-      Set<String> owners,
+      Set<Owner> owners,
       Set<String> domains,
       Set<String> containers,
       Set<String> groups,
