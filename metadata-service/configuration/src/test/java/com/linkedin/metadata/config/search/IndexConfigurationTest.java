@@ -125,6 +125,10 @@ public class IndexConfigurationTest {
 
     assertEquals(config.batchSizeFor("prod_dataset_v2", 1000), 50);
     assertEquals(config.batchSizeFor("prod_dataset_v3", 1000), 1000);
+    assertEquals(config.batchSizeFor("prod_dataset_v2_semantic_1765000000000", 1000), 1000);
+    assertEquals(
+        config.batchSizeFor("prod_dataset_v2_semantic_v2_5_0-1_1765000000000", 1000), 1000);
+    assertEquals(config.batchSizeFor("prod_dataset_v2_v2_5_0-1_1765000000000", 1000), 50);
   }
 
   @Test

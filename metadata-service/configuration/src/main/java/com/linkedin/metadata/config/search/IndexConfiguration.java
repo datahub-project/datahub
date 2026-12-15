@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -22,6 +23,13 @@ public class IndexConfiguration {
 
   /** The trailing {@code _<epoch millis>} that a rebuilt index name carries. */
   private static final String REBUILD_TIMESTAMP_SUFFIX = "_\\d+$";
+
+  /**
+   * The sanitized upgrade version appended by incremental rebuilds (e.g. {@code 0_13_1-0} or {@code
+   * v2_5_0-1}). Requiring major and minor digits avoids matching sibling indices like {@code
+   * datasetindex_v2_semantic}.
+   */
+  private static final Pattern REBUILD_VERSION_SUFFIX = Pattern.compile("^v?\\d+_\\d+[0-9a-z_-]*$");
 
   /**
    * IndexConvention naming prefix (e.g. {@code prod} -> {@code prod_datasetindex_v2}). Unrelated to
@@ -172,7 +180,11 @@ public class IndexConfiguration {
     int bestLength = -1;
     for (Map.Entry<String, Integer> entry : overrides.entrySet()) {
       final String key = entry.getKey();
-      if (withoutTimestamp.startsWith(key + "_") && key.length() > bestLength) {
+      if (withoutTimestamp.startsWith(key + "_")
+          && key.length() > bestLength
+          && REBUILD_VERSION_SUFFIX
+              .matcher(withoutTimestamp.substring(key.length() + 1))
+              .matches()) {
         best = entry.getValue();
         bestLength = key.length();
       }
