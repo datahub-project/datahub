@@ -1,8 +1,19 @@
-import pytest
+from typing import Dict, Iterable, List
 
+import pytest
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    NoCredentialsError,
+    ParamValidationError,
+)
+
+from datahub.ingestion.source.aws.s3_listing import S3FolderLister
 from datahub.ingestion.source.data_lake_common.path_listing import (
+    FolderLister,
     ListingPrefix,
     listing_prefix,
+    resolve_templated_folders,
     table_marker_prefix,
 )
 
@@ -28,3 +39,52 @@ def test_listing_prefix_splits_at_the_first_wildcard() -> None:
     assert listing_prefix("s3://my-bucket/data/ev*/*.csv") == ListingPrefix(
         prefix="s3://my-bucket/data/", startswith="ev"
     )
+
+
+@pytest.mark.parametrize(
+    "error, skippable",
+    [
+        (ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"), True),
+        (ConnectionClosedError(endpoint_url="https://bkt.example"), True),
+        (
+            ClientError({"Error": {"Code": "InvalidAccessKeyId"}}, "ListObjectsV2"),
+            False,
+        ),
+        (NoCredentialsError(), False),
+        (ParamValidationError(report="bad bucket name"), False),
+    ],
+)
+def test_only_one_requests_own_errors_are_skippable(
+    error: Exception, skippable: bool
+) -> None:
+    assert S3FolderLister(None).is_listing_error(error) is skippable
+
+
+class _TreeLister(FolderLister):
+    def __init__(self, tree: Dict[str, List[str]]) -> None:
+        self.tree = tree
+
+    def list_folders(self, dirname: str, startswith: str) -> Iterable[str]:
+        return [
+            f
+            for f in self.tree.get(dirname, [])
+            if f.rsplit("/", 1)[-1].startswith(startswith)
+        ]
+
+    def is_listing_error(self, exc: Exception) -> bool:
+        return False
+
+
+def test_double_star_resolves_two_folder_levels() -> None:
+    lister = _TreeLister(
+        {
+            "s3://b/": ["s3://b/a", "s3://b/c"],
+            "s3://b/a/": ["s3://b/a/x", "s3://b/a/y"],
+            "s3://b/c/": ["s3://b/c/z"],
+        }
+    )
+    assert list(resolve_templated_folders("s3://b/**/", lister)) == [
+        "s3://b/a/x/",
+        "s3://b/a/y/",
+        "s3://b/c/z/",
+    ]

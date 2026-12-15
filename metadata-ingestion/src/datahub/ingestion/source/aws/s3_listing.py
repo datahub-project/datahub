@@ -1,8 +1,9 @@
 from typing import Iterable, Optional
 
-from botocore.exceptions import BotoCoreError, ClientError
-
-from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
+from datahub.ingestion.source.aws.aws_common import (
+    AwsConnectionConfig,
+    is_skippable_aws_request_error,
+)
 from datahub.ingestion.source.aws.s3_boto_utils import list_buckets, list_folders_path
 from datahub.ingestion.source.aws.s3_util import get_bucket_name
 from datahub.ingestion.source.data_lake_common.path_listing import (
@@ -24,7 +25,7 @@ class S3FolderLister(FolderLister):
             yield entry.path
 
     def is_listing_error(self, exc: Exception) -> bool:
-        return isinstance(exc, (BotoCoreError, ClientError))
+        return is_skippable_aws_request_error(exc)
 
 
 def simple_listing_roots(

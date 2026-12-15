@@ -113,7 +113,9 @@ def _walk(
         on_listing_error(dirname, e)
         return
     rest = folder_split[1]
-    if rest.startswith("/") or not rest:
+    # In `**`, the first `*` takes a whole folder and the second is walked next, so
+    # `**` still resolves two folder levels as it always has.
+    if rest.startswith(("/", "*")) or not rest:
         name_pattern = None
         remaining_pattern = rest.removeprefix("/")
     else:
