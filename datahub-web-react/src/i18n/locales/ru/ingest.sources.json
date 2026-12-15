@@ -70,6 +70,7 @@
     "sources.neo4j.description": "Импорт узлов и связей из Neo4j.",
     "sources.nifi.description": "Импорт групп процессов, процессоров и lineage из Apache NiFi.",
     "sources.notion.description": "Импорт страниц из Notion как документов.",
+    "sources.oceanbase.description": "Импорт таблиц, представлений, баз данных, схем и статистики из OceanBase.",
     "sources.okta.description": "Импорт пользователей и групп из Okta.",
     "sources.omni.description": "Импорт дашбордов, графиков и lineage из Omni.",
     "sources.openapi.description": "Импорт конечных точек API и их схем из спецификации OpenAPI (Swagger).",

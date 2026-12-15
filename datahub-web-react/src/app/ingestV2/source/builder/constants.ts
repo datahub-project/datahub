@@ -64,6 +64,7 @@ import mysqlLogo from '@images/mysqllogo-2.png';
 import neo4j from '@images/neo4j.svg';
 import nifiLogo from '@images/nifilogo.svg';
 import notionLogo from '@images/notionlogo.png';
+import oceanbaseLogo from '@images/oceanbaselogo.svg';
 import odcsLogo from '@images/odcslogo.png';
 import oktaLogo from '@images/oktalogo.png';
 import openapiLogo from '@images/openapilogo.png';
@@ -190,6 +191,8 @@ const GITLAB = 'gitlab';
 export const GITLAB_DOCUMENTS = 'gitlab-documents';
 const GITLAB_URN = `urn:li:dataPlatform:${GITLAB}`;
 const NOTION_URN = `urn:li:dataPlatform:${NOTION}`;
+const OCEANBASE = 'oceanbase';
+const OCEANBASE_URN = `urn:li:dataPlatform:${OCEANBASE}`;
 export const OKTA = 'okta';
 const OKTA_URN = `urn:li:dataPlatform:${OKTA}`;
 const ORACLE = 'oracle';
@@ -372,6 +375,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [GITHUB_URN]: githubLogo,
     [GITLAB_URN]: gitlabLogo,
     [NOTION_URN]: notionLogo,
+    [OCEANBASE_URN]: oceanbaseLogo,
     [OKTA_URN]: oktaLogo,
     [ORACLE_URN]: oracleLogo,
     [POSTGRES_URN]: postgresLogo,

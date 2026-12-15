@@ -70,6 +70,7 @@
     "sources.neo4j.description": "Nodes és Relationships importálása a Neo4j-ből.",
     "sources.nifi.description": "Process Groupok, Processorok és Lineage importálása az Apache NiFi-ből.",
     "sources.notion.description": "Oldalak importálása a Notion-ból Dokumentumként.",
+    "sources.oceanbase.description": "Táblák, nézetek, adatbázisok, sémák és statisztikák importálása a OceanBase-ből.",
     "sources.okta.description": "Felhasználók és csoportok importálása az Okta-ból.",
     "sources.omni.description": "Irányítópultok, diagramok és Lineage importálása az Omni-ból.",
     "sources.openapi.description": "API-végpontok és sémáik importálása egy OpenAPI (Swagger) specifikációból.",

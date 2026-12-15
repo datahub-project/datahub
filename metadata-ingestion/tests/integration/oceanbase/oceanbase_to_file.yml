@@ -1,0 +1,14 @@
+run_id: oceanbase-test
+
+source:
+  type: oceanbase
+  config:
+    username: root@test
+    password: datahub
+    host_port: "localhost:${OCEANBASE_PORT}"
+    database: datahub_test
+
+sink:
+  type: file
+  config:
+    filename: "./oceanbase_mces.json"

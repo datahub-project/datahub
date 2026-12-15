@@ -393,13 +393,15 @@ def test_a_platform_parsed_with_another_engines_grammar_is_refused(
         check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
 
 
-@pytest.mark.parametrize("platform", ["timescaledb", "mariadb", "tidb", "mssql"])
+@pytest.mark.parametrize(
+    "platform", ["timescaledb", "mariadb", "tidb", "oceanbase", "mssql"]
+)
 def test_a_platform_that_speaks_its_parse_dialect_still_resolves(
     platform: str,
 ) -> None:
     # These map to another sqlglot name because they speak that language, not
-    # because sqlglot lacks one: TimescaleDB is Postgres, MariaDB and TiDB are
-    # MySQL, and "mssql" is sqlglot's "tsql".
+    # because sqlglot lacks one: TimescaleDB is Postgres, MariaDB, TiDB and
+    # OceanBase are MySQL, and "mssql" is sqlglot's "tsql".
     check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
 
 
@@ -459,6 +461,10 @@ _DEFAULT_SCOPE_REVIEWED = frozenset(
         "hive-metastore",
         "mariadb",
         "mysql",
+        # MySQL mode presents the MySQL 5.7 information_schema relation set
+        # (checked against 4.3): shape only. Query text lives in
+        # oceanbase.GV$OB_SQL_AUDIT, outside this scope.
+        "oceanbase",
         "presto",
         "presto-on-hive",
         "sqlalchemy",

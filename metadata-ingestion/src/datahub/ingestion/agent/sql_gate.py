@@ -637,7 +637,8 @@ def _with_dialect_folding(
 
 
 # Platforms get_dialect_str maps to another sqlglot name because they speak that
-# language (TimescaleDB is Postgres, TiDB is MySQL, "mssql" is sqlglot's "tsql").
+# language (TimescaleDB is Postgres, TiDB and OceanBase are MySQL, "mssql" is
+# sqlglot's "tsql").
 # Any other remapped platform borrows a near-enough grammar because sqlglot has
 # none of its own (HANA as Postgres): good enough for lineage, but the gate would
 # fold names the way the borrowed engine does and trust an information_schema
@@ -650,6 +651,7 @@ _SAME_LANGUAGE_ALIASES: FrozenSet[str] = frozenset(
         "glue",
         "mariadb",
         "mssql",
+        "oceanbase",
         "presto-on-hive",
         "tidb",
         "timescaledb",

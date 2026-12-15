@@ -270,7 +270,8 @@ class MySQLProfilingConfig(ProfilingConfig):
     # Redeclared with Annotated[...] (not plain Optional[int]) so schema_extra.supported_sources
     # is preserved on the subclass field — a plain redeclaration drops it.
     profile_table_row_limit: Annotated[
-        Optional[int], SupportedSources(["mysql", "mariadb", "doris", "tidb"])
+        Optional[int],
+        SupportedSources(["mysql", "mariadb", "doris", "tidb", "oceanbase"]),
     ] = Field(
         default=None,
         description="MySQL: profile tables only if their estimated row count is less than this. "
@@ -279,7 +280,8 @@ class MySQLProfilingConfig(ProfilingConfig):
         "storage-engine stat that can be stale.",
     )
     profile_table_size_limit: Annotated[
-        Optional[int], SupportedSources(["mysql", "mariadb", "doris", "tidb"])
+        Optional[int],
+        SupportedSources(["mysql", "mariadb", "doris", "tidb", "oceanbase"]),
     ] = Field(
         default=None,
         description="MySQL: profile tables only if their size is less than specified GBs. "

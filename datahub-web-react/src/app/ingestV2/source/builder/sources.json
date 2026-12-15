@@ -189,6 +189,16 @@
         "isPopular": false
     },
     {
+        "urn": "urn:li:dataPlatform:oceanbase",
+        "name": "oceanbase",
+        "displayName": "OceanBase",
+        "description": "Import Tables, Views, Databases, Schemas, and statistics from OceanBase.",
+        "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/oceanbase/",
+        "recipe": "source: \n    type: oceanbase\n    config: \n        # Coordinates\n        host_port: # Your OceanBase host and port, e.g. oceanbase:2881\n        database: # Your OceanBase database name, e.g. datahub\n    \n        # Credentials\n        # Add secret in Secrets Tab with relevant names for each variable\n        username: null # Your OceanBase username, e.g. admin@my_tenant\n\n        # Options\n        include_tables: true\n        include_views: true\n\n        # Profiling\n        profiling:\n            enabled: true\n            profile_table_level_only: true\n        stateful_ingestion:\n            enabled: true",
+        "category": "Database",
+        "isPopular": false
+    },
+    {
         "urn": "urn:li:dataPlatform:postgres",
         "name": "postgres",
         "displayName": "Postgres",

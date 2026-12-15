@@ -1,0 +1,15 @@
+services:
+  testoceanbase:
+    # Single-node OceanBase Community Edition. `slim` mode needs the least memory
+    # of the deploy modes and is enough for metadata tests. The image publishes
+    # linux/amd64 and linux/arm64. The default `test` tenant (MySQL mode) is
+    # created by the image's own bootstrap.
+    image: oceanbase/oceanbase-ce:4.3.5-lts
+    container_name: "testoceanbase"
+    environment:
+      MODE: slim
+      OB_TENANT_PASSWORD: datahub
+    ports:
+      # Ephemeral: only the SQL port is needed from the host; letting Docker pick
+      # a free port avoids colliding with a leaked container from a prior run.
+      - "2881"

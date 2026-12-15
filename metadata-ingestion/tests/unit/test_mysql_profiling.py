@@ -12,6 +12,7 @@ from datahub.ingestion.source.sql.mysql import (
     MySQLProfilingConfig,
     MySQLSource,
 )
+from datahub.ingestion.source.sql.oceanbase import OceanBaseConfig, OceanBaseSource
 from datahub.ingestion.source.sql.tidb import TiDBConfig, TiDBSource
 
 
@@ -749,15 +750,16 @@ def test_close_advice_names_only_slow_tables_with_real_times() -> None:
     [
         (DorisSource, DorisConfig, "localhost:9030"),
         (TiDBSource, TiDBConfig, "localhost:4000"),
+        (OceanBaseSource, OceanBaseConfig, "localhost:2881"),
     ],
 )
-def test_close_does_not_emit_advice_for_doris_or_tidb(
+def test_close_does_not_emit_advice_for_mysql_compatible_sources(
     source_cls: Type[MySQLSource],
     config_cls: Type[MySQLConfig],
     host_port: str,
 ) -> None:
-    # Doris and TiDB inherit MySQLSource.close() but must not receive the
-    # MySQL-worded expensive-tables advice. super().close() still runs.
+    # Doris, TiDB and OceanBase inherit MySQLSource.close() but must not receive
+    # the MySQL-worded expensive-tables advice. super().close() still runs.
     config = config_cls(host_port=host_port, profiling={"enabled": True})
     source = source_cls(config, PipelineContext(run_id="platform-scope-test"))
     source.state_provider = MagicMock()  # type: ignore[assignment]

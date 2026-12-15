@@ -70,6 +70,7 @@
     "sources.neo4j.description": "Tuo solmut ja suhteet Neo4jista.",
     "sources.nifi.description": "Tuo prosessiryhmät, prosessorit ja lineage Apache NiFistä.",
     "sources.notion.description": "Tuo sivut Notionista asiakirjoina.",
+    "sources.oceanbase.description": "Tuo taulut, näkymät, tietokannat, skeemat ja tilastot OceanBasestä.",
     "sources.okta.description": "Tuo käyttäjät ja ryhmät Oktasta.",
     "sources.omni.description": "Tuo koontinäytöt, kaaviot ja lineage Omnista.",
     "sources.openapi.description": "Tuo API-päätepisteet ja niiden skeemat OpenAPI (Swagger) -määrittelystä.",

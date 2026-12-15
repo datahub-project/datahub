@@ -399,6 +399,16 @@
     displayName: TiDB
     type: RELATIONAL_DB
     logoUrl: "assets/platforms/tidblogo.svg"
+- entityUrn: urn:li:dataPlatform:oceanbase
+  entityType: dataPlatform
+  aspectName: dataPlatformInfo
+  changeType: UPSERT
+  aspect:
+    datasetNameDelimiter: "."
+    name: oceanbase
+    displayName: OceanBase
+    type: RELATIONAL_DB
+    logoUrl: "assets/platforms/oceanbaselogo.svg"
 - entityUrn: urn:li:dataPlatform:matillion
   entityType: dataPlatform
   aspectName: dataPlatformInfo
