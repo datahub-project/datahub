@@ -8,11 +8,20 @@ from typing import Any, Deque
 
 logger = logging.getLogger(__name__)
 
+# A waiter that has slept this many periods with every slot held by a running call,
+# and no finished call left in the window, logs the stall warning.
+_STALLED_PERIODS = 3
+
 
 # Modified version of https://github.com/RazerM/ratelimiter/blob/master/ratelimiter/_sync.py
 class RateLimiter(AbstractContextManager):
     """Provides rate limiting for an operation with a configurable number of
     requests for a time period.
+
+    A call takes a slot when it starts and keeps it until one period after it
+    ends, so no more than max_calls calls start inside any period. Enter the
+    limiter once around each request: a nested enter on the same thread takes
+    another slot, and waits forever once the nested holders reach max_calls.
     """
 
     def __init__(self, max_calls: int, period: float = 1.0) -> None:
@@ -24,36 +33,64 @@ class RateLimiter(AbstractContextManager):
         if max_calls <= 0:
             raise ValueError("Rate limiting number of calls should be > 0")
 
-        # We're using a deque to store the last execution timestamps, not for
-        # its maxlen attribute, but to allow constant time front removal.
-        self.calls: Deque = collections.deque()
+        # End stamps of finished calls, oldest first. A deque gives constant
+        # time removal from the front.
+        self.calls: Deque[float] = collections.deque()
 
         self.period = period
         self.max_calls = max_calls
         self._lock = threading.Lock()
+        # Calls still running hold a slot however long they last.
+        self._running = 0
+        # The stall warning is logged once per limiter, not once per waiter.
+        self._stall_warned = False
 
     def __enter__(self) -> "RateLimiter":
-        with self._lock:
-            if len(self.calls) >= self.max_calls:
-                until = time.time() + self.period - self._timespan
-                sleeptime = until - time.time()
-                if sleeptime > 0:
-                    time.sleep(sleeptime)
-        return self
+        stalled_sleeps = 0
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                while self.calls and now - self.calls[0] >= self.period:
+                    self.calls.popleft()
+                if len(self.calls) + self._running < self.max_calls:
+                    self._running += 1
+                    return self
+                if self.calls:
+                    stalled_sleeps = 0
+                    sleeptime = self.calls[0] + self.period - now
+                else:
+                    # With every slot still running there is no end time to wait
+                    # for. Check again after one period: a call that ends meanwhile
+                    # frees its slot no sooner than that.
+                    if stalled_sleeps == _STALLED_PERIODS and not self._stall_warned:
+                        self._stall_warned = True
+                        self._warn_stalled(stalled_sleeps * self.period / 60)
+                    stalled_sleeps += 1
+                    sleeptime = self.period
+            # Sleep without the lock so other callers are not queued behind
+            # this one, then re-check: another caller may take the freed slot.
+            time.sleep(sleeptime)
+
+    def _warn_stalled(self, minutes: float) -> None:
+        logger.warning(
+            "Rate limiter: all %d slots have been held for %.1f minutes by calls that "
+            "are still running, so no new call can start. Either code entered the "
+            "limiter again on a thread that already holds a slot (that call waits "
+            "forever), or the limit of %d calls per %.0f seconds is no higher than the "
+            "number of calls running in parallel, each for minutes. Enter the limiter "
+            "once per request, or raise the limit above the number of parallel calls.",
+            self.max_calls,
+            minutes,
+            self.max_calls,
+            self.period,
+        )
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
         with self._lock:
-            # Store the last operation timestamp.
-            self.calls.append(time.time())
-
-            # Pop the timestamp list front (ie: the older calls) until the sum goes
-            # back below the period. This is our 'sliding period' window.
-            while self._timespan >= self.period:
-                self.calls.popleft()
-
-    @property
-    def _timespan(self) -> float:
-        return self.calls[-1] - self.calls[0]
+            # The server sees the request somewhere inside the call, so the
+            # slot is held until one period after the call ends.
+            self._running -= 1
+            self.calls.append(time.monotonic())
 
 
 class TokenBucket:

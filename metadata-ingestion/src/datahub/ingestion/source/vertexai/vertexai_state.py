@@ -2,8 +2,10 @@ import threading
 from functools import lru_cache
 from typing import Any, Dict, Optional
 
+import requests
 from pydantic import Field
 
+from datahub.configuration.common import OperationalError
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.source.state.checkpoint import Checkpoint, CheckpointStateBase
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -12,6 +14,7 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.use_case_handler import (
     StatefulIngestionUsecaseHandlerBase,
 )
+from datahub.ingestion.source.vertexai.vertexai_scope import CheckpointReadError
 
 
 class VertexAICheckpointState(CheckpointStateBase):
@@ -53,6 +56,7 @@ class VertexAIStateHandler(
         if self.is_checkpointing_enabled():
             self.state_provider.register_stateful_ingestion_usecase_handler(self)
         self._prior_state: Optional[VertexAICheckpointState] = None
+        self._prior_error: Optional[Exception] = None
         self._running_state: Optional[VertexAICheckpointState] = None
         # Phase-1 worker threads can make the first read or update together.
         self._lock = threading.RLock()
@@ -75,8 +79,19 @@ class VertexAIStateHandler(
 
     def _prior(self) -> VertexAICheckpointState:
         with self._lock:
-            if self._prior_state is None:
-                self._prior_state = self.get_last_checkpoint_state()
+            # One failed read is about 28 s of client retries, or minutes on
+            # timeouts, so the run does not read again.
+            if self._prior_state is None and self._prior_error is None:
+                try:
+                    self._prior_state = self.get_last_checkpoint_state()
+                # What the DataHub client raises: HTTP statuses arrive wrapped in
+                # OperationalError, a lost connection as the requests error.
+                except (requests.exceptions.RequestException, OperationalError) as e:
+                    self._prior_error = e
+            if self._prior_error is not None:
+                error = self._prior_error
+                raise CheckpointReadError(f"{type(error).__name__}: {error}") from error
+            assert self._prior_state is not None
             return self._prior_state
 
     def _running(self) -> VertexAICheckpointState:

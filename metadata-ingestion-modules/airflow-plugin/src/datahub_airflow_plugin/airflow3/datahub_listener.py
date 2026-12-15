@@ -27,6 +27,7 @@ from openlineage.client.serde import Serde
 import datahub.emitter.mce_builder as builder
 from datahub.api.entities.datajob import DataJob
 from datahub.api.entities.dataprocess.dataprocess_instance import InstanceRunResult
+from datahub.configuration.common import ConfigurationError
 from datahub.emitter.composite_emitter import CompositeEmitter
 from datahub.emitter.generic_emitter import Emitter
 from datahub.emitter.mce_builder import (
@@ -624,6 +625,11 @@ class DataHubListener:
                     default_emit_mode=self.config.emit_mode,
                     **extra_args,
                 )
+        except ConfigurationError as e:
+            # A config mistake (e.g. a malformed DATAHUB_AUTH_TYPE) does not fix itself
+            # on retry, and would otherwise stop lineage emission silently.
+            logger.warning(f"Failed to create DataHub emitter for '{conn_id}': {e}")
+            return None
         except Exception as e:
             logger.debug(
                 f"Failed to create emitter from connection: {e}", exc_info=True
