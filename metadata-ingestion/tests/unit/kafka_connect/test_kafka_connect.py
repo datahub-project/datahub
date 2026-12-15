@@ -1,23 +1,31 @@
+import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple, cast
 from unittest.mock import Mock, patch
 
-import jpype
-import jpype.imports
 import pytest
 
-# Import the classes we're testing
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.kafka_connect.common import (
     CLOUD_JDBC_SOURCE_CLASSES,
     POSTGRES_CDC_SOURCE_CLOUD,
+    S3_SINK_CLOUD,
     ConnectorManifest,
     KafkaConnectLineage,
     KafkaConnectSourceConfig,
     KafkaConnectSourceReport,
+    get_connector_external_url,
     get_dataset_name,
     has_three_level_hierarchy,
 )
+from datahub.ingestion.source.kafka_connect.connector_registry import ConnectorRegistry
+
+# Import the classes we're testing
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
+from datahub.ingestion.source.kafka_connect.kafka_connect import KafkaConnectSource
 from datahub.ingestion.source.kafka_connect.sink_connectors import (
+    S3_SINK_CONNECTOR_CLASS,
     BigQuerySinkConnector,
     ClickHouseSinkConnector,
     ConfluentS3SinkConnector,
@@ -31,8 +39,11 @@ from datahub.ingestion.source.kafka_connect.source_connectors import (
     MongoSourceConnector,
 )
 from datahub.ingestion.source.kafka_connect.transform_plugins import (
+    RegexRouterPlugin,
+    TransformConfig,
     get_transform_pipeline,
 )
+from datahub.metadata.schema_classes import DataFlowInfoClass
 from datahub.sql_parsing.schema_resolver import SchemaResolverInterface
 
 logger = logging.getLogger(__name__)
@@ -46,15 +57,6 @@ def create_mock_kafka_connect_config() -> Mock:
     config.schema_resolver_finegrained_lineage = True
     config.env = "PROD"
     return config
-
-
-@pytest.fixture(scope="session", autouse=True)
-def ensure_jvm_started():
-    """Ensure JVM is started for all tests requiring Java regex."""
-    if not jpype.isJVMStarted():
-        jpype.startJVM(jpype.getDefaultJVMPath())
-    yield
-    # Note: JVM shutdown is problematic, so we don't shutdown here
 
 
 class TestTransformPipelineBasic:
@@ -334,6 +336,53 @@ class TestS3SinkConnector:
         assert lineage.source_dataset == "user-events"
         assert lineage.source_platform == "kafka"
         assert lineage.target_dataset == "my-data-lake/kafka-data/processed-events"
+        assert lineage.target_platform == "s3"
+
+    @pytest.mark.parametrize(
+        "connector_class", [S3_SINK_CONNECTOR_CLASS, S3_SINK_CLOUD]
+    )
+    def test_s3_sink_lineage_via_registry(self, connector_class: str) -> None:
+        """Both the self-managed and Cloud-managed S3 sink classes get lineage.
+
+        The config shape is the one a Confluent Cloud managed S3 sink reports,
+        which uses the same 's3.bucket.name' and 'topics.dir' keys as the
+        self-managed connector.
+        """
+        connector_config: Dict[str, str] = {
+            "connector.class": connector_class,
+            "topics": "user-events",
+            "s3.bucket.name": "my-data-lake",
+            "topics.dir": "kafka-data",
+            "input.data.format": "AVRO",
+            "output.data.format": "JSON",
+            "path.format": "'year'=YYYY/'month'=MM/'day'=dd/'hour'=HH",
+            "time.interval": "HOURLY",
+            "flush.size": "1000",
+            "tasks.max": "1",
+        }
+
+        manifest: ConnectorManifest = self.create_mock_manifest(connector_config)
+        config: Mock = create_mock_kafka_connect_config()
+        # The registry checks explicit generic_connectors overrides before
+        # dispatching on connector.class, so the mock has to expose the field.
+        config.generic_connectors = []
+        report: Mock = Mock(spec=KafkaConnectSourceReport)
+
+        connector = ConnectorRegistry.get_connector_for_manifest(
+            manifest, config, report
+        )
+
+        assert isinstance(connector, ConfluentS3SinkConnector)
+        assert connector.get_platform() == "s3"
+        assert connector.get_topics_from_config() == ["user-events"]
+
+        lineages: List = connector.extract_lineages()
+
+        assert len(lineages) == 1
+        lineage = lineages[0]
+        assert lineage.source_dataset == "user-events"
+        assert lineage.source_platform == "kafka"
+        assert lineage.target_dataset == "my-data-lake/kafka-data/user-events"
         assert lineage.target_platform == "s3"
 
 
@@ -1076,6 +1125,23 @@ class TestMongoSourceConnector:
         assert lineages[0].source_dataset == "my-new-database.users"
         assert lineages[1].source_dataset == "-leading-hyphen._leading-underscore"
 
+    def test_mongo_source_without_runtime_topics_has_no_lineage(self) -> None:
+        manifest = ConnectorManifest(
+            name="mongo-source-connector",
+            type="source",
+            config={
+                "connector.class": "com.mongodb.kafka.connect.MongoSourceConnector",
+                "topic.prefix": "prod.mongo.avro",
+            },
+            tasks=[],
+            topic_names=[],
+        )
+        connector = MongoSourceConnector(
+            manifest, create_mock_kafka_connect_config(), KafkaConnectSourceReport()
+        )
+
+        assert connector.extract_lineages() == []
+
     def test_mongo_source_fine_grained_lineage(self) -> None:
         """Test MongoDB connector produces column-level lineage when schema resolver is available."""
         config = KafkaConnectSourceConfig(
@@ -1197,6 +1263,233 @@ class TestConfluentCloudConnectors:
         assert any(t.schema == "public" and t.table == "users" for t in table_names)
         # Check for TableId with schema='public' and table='orders'
         assert any(t.schema == "public" and t.table == "orders" for t in table_names)
+
+    @staticmethod
+    def _managed_postgres_source(
+        extra: Dict[str, str], cluster_topics: List[str]
+    ) -> Tuple[ConfluentJDBCSourceConnector, KafkaConnectSourceReport]:
+        # Shape of a real Confluent Cloud PostgresSource config: no connection.url.
+        connector_config: Dict[str, str] = {
+            "connector.class": "PostgresSource",
+            "connection.host": "db.example",
+            "connection.port": "5432",
+            "connection.user": "reader",
+            "connection.password": "secret",
+            "db.name": "testdb",
+            "topic.prefix": "pg-",
+            **extra,
+        }
+        manifest = ConnectorManifest(
+            name="pg-src",
+            type="source",
+            config=connector_config,
+            tasks=[],
+            topic_names=[],
+        )
+        report = KafkaConnectSourceReport()
+        connector = ConfluentJDBCSourceConnector(
+            manifest, create_mock_kafka_connect_config(), report
+        )
+        connector.all_cluster_topics = cluster_topics
+        return connector, report
+
+    def test_cloud_managed_postgres_source_maps_literal_tables_to_prefixed_topics(
+        self,
+    ) -> None:
+        connector, report = self._managed_postgres_source(
+            {"table.include.list": "public.users,sales.orders"},
+            ["pg-users", "pg-orders", "unrelated"],
+        )
+
+        lineages = connector.extract_lineages()
+
+        assert {
+            (lineage.source_dataset, lineage.target_dataset) for lineage in lineages
+        } == {
+            ("testdb.public.users", "pg-users"),
+            ("testdb.sales.orders", "pg-orders"),
+        }
+        assert all(lineage.source_platform == "postgres" for lineage in lineages)
+        bag = connector.extract_flow_property_bag()
+        assert "connection.password" not in bag
+        assert not report.warnings
+
+    def test_cloud_managed_postgres_source_pairs_tables_by_topic_name(
+        self,
+    ) -> None:
+        # Cluster order differs from include-list order; pairing must follow names.
+        connector, _ = self._managed_postgres_source(
+            {"table.include.list": "public.users,sales.orders,public.items"},
+            ["pg-items", "pg-orders", "other", "pg-users"],
+        )
+
+        assert {
+            lineage.target_dataset: lineage.source_dataset
+            for lineage in connector.extract_lineages()
+        } == {
+            "pg-users": "testdb.public.users",
+            "pg-orders": "testdb.sales.orders",
+            "pg-items": "testdb.public.items",
+        }
+
+    def test_cloud_managed_postgres_source_skips_regex_entries(self) -> None:
+        # `.*users` would derive the topic `pg-users`, which exists, but a regex names
+        # no single table, so only the literal entry is mapped.
+        connector, report = self._managed_postgres_source(
+            {"table.include.list": "sales.orders,public\\.users.*"},
+            ["pg-orders", "pg-users"],
+        )
+
+        assert [
+            (lineage.source_dataset, lineage.target_dataset)
+            for lineage in connector.extract_lineages()
+        ] == [("testdb.sales.orders", "pg-orders")]
+        assert report.warnings
+
+    def test_cloud_managed_postgres_source_never_claims_cluster_topics(
+        self,
+    ) -> None:
+        # A regex table list or a table whose topic is not on the cluster gives no
+        # config-derived topic, and the cluster's topics belong to other connectors.
+        for table_include_list in (".*users.*", "public.missing"):
+            connector, report = self._managed_postgres_source(
+                {"table.include.list": table_include_list},
+                ["pg-users", "unrelated"],
+            )
+
+            assert connector.extract_lineages() == []
+            assert report.warnings
+
+    def test_cloud_managed_postgres_source_needs_a_schema_and_one_table_per_topic(
+        self,
+    ) -> None:
+        # `orders` has no schema, and `users` exists in two schemas that would both
+        # write `pg-users`; none of them can be placed. Listing `sales.items` twice is
+        # not a collision.
+        connector, report = self._managed_postgres_source(
+            {
+                "table.include.list": (
+                    "orders,public.users,audit.users,sales.items,sales.items"
+                )
+            },
+            ["pg-orders", "pg-users", "pg-items"],
+        )
+
+        assert [
+            (lineage.source_dataset, lineage.target_dataset)
+            for lineage in connector.extract_lineages()
+        ] == [("testdb.sales.items", "pg-items")]
+        assert len(report.warnings) == 2
+
+    @staticmethod
+    def _python_regex_router(
+        topics: List[str], transform: TransformConfig
+    ) -> List[str]:
+        regex = transform.config["regex"]
+        replacement = transform.config["replacement"].replace("$", "\\")
+        return [re.sub(f"^{regex}$", replacement, topic) for topic in topics]
+
+    def test_cloud_managed_postgres_source_pairs_routed_topics_by_name(
+        self,
+    ) -> None:
+        routed = {
+            "transforms": "route",
+            "transforms.route.type": "io.confluent.connect.cloud.transforms.TopicRegexRouter",
+            "transforms.route.regex": "pg-(.*)",
+            "transforms.route.replacement": "cdc.$1",
+        }
+        with patch.object(
+            RegexRouterPlugin, "apply_forward", side_effect=self._python_regex_router
+        ):
+            connector, _ = self._managed_postgres_source(
+                {"table.include.list": "public.users,sales.orders", **routed},
+                ["cdc.orders", "pg-users", "cdc.users"],
+            )
+            lineages = connector.extract_lineages()
+
+            missing, report = self._managed_postgres_source(
+                {"table.include.list": "public.users", **routed}, ["pg-users"]
+            )
+            assert missing.extract_lineages() == []
+            assert report.warnings
+
+        assert {
+            lineage.target_dataset: lineage.source_dataset for lineage in lineages
+        } == {"cdc.users": "testdb.public.users", "cdc.orders": "testdb.sales.orders"}
+
+    def test_cloud_managed_postgres_source_flow_properties_are_allow_listed(
+        self,
+    ) -> None:
+        connector, _ = self._managed_postgres_source(
+            {"table.include.list": "public.users", "kafka.api.secret": "s"},
+            [],
+        )
+
+        bag = connector.extract_flow_property_bag()
+
+        assert "kafka.api.secret" not in bag
+        assert "connection.password" not in bag
+        assert "connection.user" not in bag
+        assert bag["db.name"] == "testdb"
+
+    @pytest.mark.parametrize(
+        "exclude", ["sales\\..*", "\\Qsales.\\E.*"], ids=["regex", "java-quoted"]
+    )
+    def test_cloud_managed_postgres_source_applies_the_exclude_list(
+        self, exclude: str
+    ) -> None:
+        connector, _ = self._managed_postgres_source(
+            {
+                "table.include.list": "public.users,sales.orders",
+                "table.exclude.list": exclude,
+            },
+            ["pg-users", "pg-orders"],
+        )
+
+        assert [lineage.target_dataset for lineage in connector.extract_lineages()] == [
+            "pg-users"
+        ]
+
+    def test_cloud_managed_postgres_source_unreadable_exclude_list(self) -> None:
+        connector, report = self._managed_postgres_source(
+            {"table.include.list": "public.users", "table.exclude.list": "sales(["},
+            ["pg-users"],
+        )
+
+        assert connector.extract_lineages() == []
+        assert report.warnings
+
+    def test_cloud_managed_postgres_source_missing_connection_fields(
+        self,
+    ) -> None:
+        connector, report = self._managed_postgres_source(
+            {"table.include.list": "public.users", "db.name": ""}, ["pg-users"]
+        )
+
+        assert connector.extract_lineages() == []
+        assert report.warnings
+
+    def test_get_job_id_prefixes_managed_postgres_source(self) -> None:
+        lineage = KafkaConnectLineage(
+            source_dataset="public.users",
+            source_platform="postgres",
+            target_dataset="pg-users",
+            target_platform="kafka",
+        )
+        connector = ConnectorManifest(
+            name="pg-src",
+            type="source",
+            config={"connector.class": "PostgresSource"},
+            tasks=[],
+            topic_names=[],
+            lineages=[lineage],
+        )
+        config: Mock = create_mock_kafka_connect_config()
+        config.connect_to_platform_map = {"pg-src": {"postgres": "prod-pg"}}
+
+        job_id = KafkaConnectSource.get_job_id(None, lineage, connector, config)  # type: ignore[arg-type]
+
+        assert job_id == "prod-pg.public.users"
 
     def test_cloud_postgres_source_connector(self) -> None:
         """Test Confluent Cloud PostgreSQL CDC source connector."""
@@ -1666,7 +1959,7 @@ class TestFullConnectorConfigValidation:
 
             # Apply regex transformation
             try:
-                from java.util.regex import Pattern
+                Pattern = java_pattern_class()
 
                 pattern = Pattern.compile(transform_regex)
                 matcher = pattern.matcher(original_topic)
@@ -5608,3 +5901,149 @@ class TestPlatformCloudEnvironmentDetection:
         assert "user_events" in target_datasets
         assert "order_events" in target_datasets
         assert "system_events" in target_datasets
+
+
+class TestConnectorExternalUrl:
+    """Test the Confluent Cloud console URL emitted on the connector DataFlow."""
+
+    CLOUD_ENV_ID = "env-xxxxx"
+    CLOUD_CLUSTER_ID = "lkc-xxxxx"
+
+    def cloud_config(self, **overrides: Any) -> KafkaConnectSourceConfig:
+        """Config for a Confluent Cloud deployment with both ids set."""
+        values: Dict[str, Any] = {
+            "confluent_cloud_environment_id": self.CLOUD_ENV_ID,
+            "confluent_cloud_cluster_id": self.CLOUD_CLUSTER_ID,
+            "username": "test-api-key",
+            "password": "test-api-secret",
+        }
+        values.update(overrides)
+        return KafkaConnectSourceConfig(**values)
+
+    def manifest(self, connector_type: str, name: str = "s3-sink") -> ConnectorManifest:
+        return ConnectorManifest(
+            name=name,
+            type=connector_type,
+            config={"connector.class": "S3_SINK"},
+            tasks=[],
+        )
+
+    def test_cloud_sink_connector_url(self) -> None:
+        """Sink connectors get a console URL under the /sinks/ path."""
+        url = get_connector_external_url(
+            self.cloud_config(), self.manifest("sink", "my-sink")
+        )
+
+        assert url == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def test_cloud_source_connector_has_no_url(self) -> None:
+        """Source connectors get no URL until the /sources/ console path is confirmed."""
+        assert (
+            get_connector_external_url(
+                self.cloud_config(), self.manifest("source", "my-source")
+            )
+            is None
+        )
+
+    def test_connector_name_is_url_encoded(self) -> None:
+        """Connector names are escaped so they cannot break out of the path."""
+        url = get_connector_external_url(
+            self.cloud_config(), self.manifest("sink", "sink with/space")
+        )
+
+        assert url is not None
+        assert url.endswith("/connectors/sinks/sink%20with%2Fspace")
+
+    def test_unknown_connector_type_has_no_url(self) -> None:
+        """An unrecognised connector type yields no URL rather than a guess."""
+        assert (
+            get_connector_external_url(self.cloud_config(), self.manifest("unknown"))
+            is None
+        )
+
+    def test_self_hosted_has_no_url(self) -> None:
+        """Self-hosted deployments emit nothing - connect_uri may hold secrets."""
+        config = KafkaConnectSourceConfig(connect_uri="http://localhost:8083")
+
+        assert get_connector_external_url(config, self.manifest("sink")) is None
+
+    def test_cloud_configured_by_uri_alone_gets_url(self) -> None:
+        """The ids are backfilled from a Confluent Cloud connect_uri."""
+        config = KafkaConnectSourceConfig(
+            connect_uri=(
+                "https://api.confluent.cloud/connect/v1"
+                f"/environments/{self.CLOUD_ENV_ID}/clusters/{self.CLOUD_CLUSTER_ID}"
+            ),
+            username="test-api-key",
+            password="test-api-secret",
+        )
+
+        assert get_connector_external_url(config, self.manifest("sink", "my-sink")) == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def test_uri_naming_no_cluster_uses_ids_for_url(self) -> None:
+        """A proxy connect_uri cannot contradict the ids, so they drive the URL."""
+        config = self.cloud_config(connect_uri="https://connect-proxy.example/v1")
+
+        assert get_connector_external_url(config, self.manifest("sink", "my-sink")) == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def _flow_info(self, config: KafkaConnectSourceConfig) -> DataFlowInfoClass:
+        from datahub.ingestion.source.kafka_connect.kafka_connect import (
+            KafkaConnectSource,
+        )
+
+        with patch("requests.Session.get") as mock_get:
+            mock_response = Mock()
+            mock_response.raise_for_status.return_value = None
+            mock_response.json.return_value = []
+            mock_get.return_value = mock_response
+            source = KafkaConnectSource(config, Mock())
+            workunit = source.construct_flow_workunit(self.manifest("sink", "my-sink"))
+
+        mcp = workunit.metadata
+        assert isinstance(mcp, MetadataChangeProposalWrapper)
+        aspect = mcp.aspect
+        assert isinstance(aspect, DataFlowInfoClass)
+        return aspect
+
+    def test_flow_workunit_carries_external_url(self) -> None:
+        """The DataFlow aspect for a Cloud connector carries the console URL."""
+        aspect = self._flow_info(self.cloud_config())
+
+        assert aspect.externalUrl == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def test_connect_uri_credentials_never_reach_the_flow(self) -> None:
+        """The ids behind the URL may come from connect_uri, but only from its
+        path, so userinfo embedded in the URI is never published."""
+        config = KafkaConnectSourceConfig(
+            connect_uri=(
+                "https://user:hunter2@api.confluent.cloud/connect/v1"
+                f"/environments/{self.CLOUD_ENV_ID}/clusters/{self.CLOUD_CLUSTER_ID}"
+            ),
+            username="test-api-key",
+            password="test-api-secret",
+        )
+
+        aspect = self._flow_info(config)
+
+        assert aspect.externalUrl is not None
+        assert "hunter2" not in json.dumps(aspect.to_obj())
+
+    def test_flow_workunit_has_no_external_url_when_self_hosted(self) -> None:
+        """Self-hosted DataFlows are unchanged - no externalUrl is set."""
+        aspect = self._flow_info(
+            KafkaConnectSourceConfig(connect_uri="http://localhost:8083")
+        )
+
+        assert aspect.externalUrl is None

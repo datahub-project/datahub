@@ -21,7 +21,7 @@ from datahub.ingestion.source.cube.constants import (
 )
 from datahub.ingestion.source.cube.cube_api import CubeAPIClient
 from datahub.testing import mce_helpers
-from tests.test_helpers.docker_helpers import cleanup_image, wait_for_port
+from tests.test_helpers.docker_helpers import wait_for_port
 
 pytestmark = pytest.mark.integration_batch_4
 
@@ -100,7 +100,6 @@ def loaded_cube(docker_compose_runner, test_resources_dir: Path, cube_token: str
         cube_port = docker_services.port_for("test-cube", 4000)
         _wait_for_cube_model(f"http://localhost:{cube_port}/cubejs-api", cube_token)
         yield cube_port
-    cleanup_image("cubejs/cube")
 
 
 def test_cube_core_ingest(
@@ -191,7 +190,7 @@ def _mocked_cloud_apis(test_resources_dir: Path) -> Iterator[None]:
         if endpoint == API_ENDPOINT_DATA_SOURCES:
             return data_sources_response
         if endpoint == API_ENDPOINT_ENTITIES:
-            return {"data": {"entities": []}}
+            return {"data": []}
         return {}
 
     def mock_platform_request(
@@ -207,6 +206,11 @@ def _mocked_cloud_apis(test_resources_dir: Path) -> Iterator[None]:
     with (
         patch.object(CubeAPIClient, "_request", mock_request),
         patch.object(CubeAPIClient, "_platform_request", mock_platform_request),
+        # The Metadata API token is minted before the first /v1/entities/all
+        # request, outside the mocked _request.
+        patch.object(
+            CubeAPIClient, "_mint_meta_sync_token", return_value="test-meta-token"
+        ),
     ):
         yield
 

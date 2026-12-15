@@ -1,19 +1,129 @@
+# Download as CSV fetches every row of a result set, so these fragments select only the
+# fields the CSV writes. The shared display fragments resolve ownership types, attribution,
+# term hierarchies and parent domains for every row, none of which the CSV uses. For the same
+# reason downloadSearchResults leaves out entityDataProduct (a relationships lookup per row)
+# and the download queries leave out facets (recomputed for the whole result set on every page).
+fragment downloadOwnershipFields on Ownership {
+    owners {
+        owner {
+            ... on CorpUser {
+                urn
+                type
+                properties {
+                    displayName
+                    fullName
+                    email
+                }
+                editableProperties {
+                    displayName
+                    email
+                }
+            }
+            ... on CorpGroup {
+                urn
+                type
+                name
+                properties {
+                    email
+                }
+            }
+        }
+    }
+}
+
+fragment downloadGlobalTagsFields on GlobalTags {
+    tags {
+        tag {
+            urn
+            name
+        }
+    }
+}
+
+fragment downloadGlossaryTermsFields on GlossaryTerms {
+    terms {
+        term {
+            urn
+            name
+        }
+    }
+}
+
+fragment downloadDomainFields on DomainAssociation {
+    domain {
+        urn
+        type
+        properties {
+            name
+        }
+    }
+}
+
+fragment downloadContainerFields on Container {
+    urn
+    properties {
+        name
+    }
+}
+
 fragment downloadSearchResults on Entity {
     urn
     type
-    ... on Dataset {
+    ... on HasName {
         name
-        origin
-        uri
+    }
+    ... on HasPlatform {
         platform {
             ...platformFields
         }
+    }
+    ... on HasDataPlatformInstance {
         dataPlatformInstance {
             ...dataPlatformInstanceFields
         }
+    }
+    ... on HasEditableProperties {
         editableProperties {
             description
         }
+    }
+    ... on HasOwnership {
+        ownership {
+            ...downloadOwnershipFields
+        }
+    }
+    ... on HasGlossaryTerms {
+        glossaryTerms {
+            ...downloadGlossaryTermsFields
+        }
+    }
+    ... on HasSubTypes {
+        subTypes {
+            typeNames
+        }
+    }
+    ... on HasDomain {
+        domain {
+            ...downloadDomainFields
+        }
+    }
+    ... on HasDeprecation {
+        deprecation {
+            ...deprecationFields
+        }
+    }
+    ... on HasTags {
+        tags {
+            ...downloadGlobalTagsFields
+        }
+    }
+    ... on HasDescription {
+        description
+    }
+    ... on Dataset {
+        origin
+        env
+        uri
         platformNativeType
         properties {
             name
@@ -25,24 +135,11 @@ fragment downloadSearchResults on Entity {
             }
             externalUrl
         }
-        ownership {
-            ...ownershipFields
-        }
         globalTags {
-            ...globalTagsFields
+            ...downloadGlobalTagsFields
         }
-        glossaryTerms {
-            ...glossaryTerms
-        }
-        subTypes {
-            typeNames
-        }
-        domain {
-            ...entityDomain
-        }
-        ...entityDataProduct
-        deprecation {
-            ...deprecationFields
+        container {
+            ...downloadContainerFields
         }
     }
     ... on CorpUser {
@@ -72,7 +169,6 @@ fragment downloadSearchResults on Entity {
         }
     }
     ... on CorpGroup {
-        name
         info {
             displayName
             description
@@ -89,33 +185,11 @@ fragment downloadSearchResults on Entity {
                 time
             }
         }
-        ownership {
-            ...ownershipFields
-        }
         globalTags {
-            ...globalTagsFields
+            ...downloadGlobalTagsFields
         }
-        glossaryTerms {
-            ...glossaryTerms
-        }
-        editableProperties {
-            description
-        }
-        platform {
-            ...platformFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
-        domain {
-            ...entityDomain
-        }
-        ...entityDataProduct
-        deprecation {
-            ...deprecationFields
-        }
-        subTypes {
-            typeNames
+        container {
+            ...downloadContainerFields
         }
     }
     ... on Chart {
@@ -133,33 +207,11 @@ fragment downloadSearchResults on Entity {
                 time
             }
         }
-        ownership {
-            ...ownershipFields
-        }
         globalTags {
-            ...globalTagsFields
+            ...downloadGlobalTagsFields
         }
-        glossaryTerms {
-            ...glossaryTerms
-        }
-        editableProperties {
-            description
-        }
-        platform {
-            ...platformFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
-        domain {
-            ...entityDomain
-        }
-        ...entityDataProduct
-        deprecation {
-            ...deprecationFields
-        }
-        subTypes {
-            typeNames
+        container {
+            ...downloadContainerFields
         }
     }
     ... on DataFlow {
@@ -171,30 +223,11 @@ fragment downloadSearchResults on Entity {
             project
             externalUrl
         }
-        ownership {
-            ...ownershipFields
-        }
         globalTags {
-            ...globalTagsFields
+            ...downloadGlobalTagsFields
         }
-        glossaryTerms {
-            ...glossaryTerms
-        }
-        editableProperties {
-            description
-        }
-        platform {
-            ...platformFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
-        domain {
-            ...entityDomain
-        }
-        ...entityDataProduct
-        deprecation {
-            ...deprecationFields
+        container {
+            ...downloadContainerFields
         }
     }
     ... on DataJob {
@@ -202,35 +235,16 @@ fragment downloadSearchResults on Entity {
             ...nonRecursiveDataFlowFields
         }
         jobId
-        ownership {
-            ...ownershipFields
-        }
         properties {
             name
             description
             externalUrl
         }
         globalTags {
-            ...globalTagsFields
+            ...downloadGlobalTagsFields
         }
-        glossaryTerms {
-            ...glossaryTerms
-        }
-        editableProperties {
-            description
-        }
-        domain {
-            ...entityDomain
-        }
-        ...entityDataProduct
-        deprecation {
-            ...deprecationFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
-        subTypes {
-            typeNames
+        container {
+            ...downloadContainerFields
         }
     }
     ... on GlossaryTerm {
@@ -248,14 +262,9 @@ fragment downloadSearchResults on Entity {
                 value
             }
         }
-        deprecation {
-            ...deprecationFields
-        }
+        ...glossaryTermLifecycleFields
         parentNodes {
             ...parentNodesFields
-        }
-        domain {
-            ...entityDomain
         }
     }
     ... on GlossaryNode {
@@ -269,9 +278,6 @@ fragment downloadSearchResults on Entity {
             name
             description
         }
-        ownership {
-            ...ownershipFields
-        }
     }
     ... on Container {
         properties {
@@ -279,34 +285,11 @@ fragment downloadSearchResults on Entity {
             description
             externalUrl
         }
-        platform {
-            ...platformFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
-        editableProperties {
-            description
-        }
-        ownership {
-            ...ownershipFields
-        }
-        tags {
-            ...globalTagsFields
-        }
-        glossaryTerms {
-            ...glossaryTerms
-        }
-        subTypes {
-            typeNames
-        }
-        deprecation {
-            ...deprecationFields
+        container {
+            ...downloadContainerFields
         }
     }
     ... on MLFeatureTable {
-        name
-        description
         featureTableProperties {
             description
             mlFeatures {
@@ -316,18 +299,6 @@ fragment downloadSearchResults on Entity {
                 urn
             }
         }
-        ownership {
-            ...ownershipFields
-        }
-        platform {
-            ...platformFields
-        }
-        deprecation {
-            ...deprecationFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
     }
     ... on MLFeature {
         ...nonRecursiveMLFeature
@@ -336,38 +307,12 @@ fragment downloadSearchResults on Entity {
         ...nonRecursiveMLPrimaryKey
     }
     ... on MLModel {
-        name
-        description
         origin
-        ownership {
-            ...ownershipFields
-        }
-        platform {
-            ...platformFields
-        }
-        deprecation {
-            ...deprecationFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
+        env
     }
     ... on MLModelGroup {
-        name
         origin
-        description
-        ownership {
-            ...ownershipFields
-        }
-        platform {
-            ...platformFields
-        }
-        deprecation {
-            ...deprecationFields
-        }
-        dataPlatformInstance {
-            ...dataPlatformInstanceFields
-        }
+        env
     }
     ... on Tag {
         name
@@ -378,6 +323,13 @@ fragment downloadSearchResults on Entity {
     }
     ... on DataPlatform {
         ...nonConflictingPlatformFields
+    }
+    ... on DataProduct {
+        properties {
+            name
+            description
+            externalUrl
+        }
     }
 }
 
@@ -397,9 +349,6 @@ fragment downloadScrollResult on ScrollResults {
             text
             icon
         }
-    }
-    facets {
-        ...facetFields
     }
 }
 
@@ -426,9 +375,6 @@ fragment downloadScrollAcrossLineageResult on ScrollAcrossLineageResults {
             text
             icon
         }
-    }
-    facets {
-        ...facetFields
     }
 }
 

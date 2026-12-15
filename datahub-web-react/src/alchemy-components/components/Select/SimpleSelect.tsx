@@ -1,9 +1,10 @@
-import { Dropdown, Text } from '@components';
-import { isEqual } from 'lodash';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import isEqual from 'lodash/isEqual';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Dropdown } from '@components/components/Dropdown';
 import { Loader } from '@components/components/Loader/Loader';
+import { NoResultsFound } from '@components/components/Select/NoResultsFound';
 import {
     ActionButtonsContainer,
     Container,
@@ -25,8 +26,7 @@ import SelectActionButtons from '@components/components/Select/private/SelectAct
 import SelectLabelRenderer from '@components/components/Select/private/SelectLabelRenderer/SelectLabelRenderer';
 import useSelectDropdown from '@components/components/Select/private/hooks/useSelectDropdown';
 import { SelectOption, SelectProps } from '@components/components/Select/types';
-
-import NoResultsFoundPlaceholder from '@app/searchV2/searchBarV2/components/NoResultsFoundPlaceholder';
+import { Text } from '@components/components/Text';
 
 const selectDefaults: Partial<SelectProps> = {
     label: '',
@@ -53,6 +53,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
     onClear,
     onOpenChange,
     showSearch = selectDefaults.showSearch,
+    autoFocusSearch = false,
     isDisabled = selectDefaults.isDisabled,
     isReadOnly = selectDefaults.isReadOnly,
     isRequired = selectDefaults.isRequired,
@@ -66,6 +67,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
     selectAllLabel,
     showDescriptions = selectDefaults.showDescriptions,
     optionListTestId,
+    optionDataTestId,
     renderCustomOptionText,
     renderCustomSelectedValue,
     filterResultsByQuery = selectDefaults.filterResultsByQuery,
@@ -96,6 +98,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
     const [selectedValues, setSelectedValues] = useState<string[]>(initialValues || values || []);
     const selectRef = useRef<HTMLDivElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const triggerRef = useRef<HTMLDivElement>(null);
     const {
         isOpen,
         isVisible,
@@ -103,6 +106,20 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
         toggle: toggleDropdown,
     } = useSelectDropdown(defaultOpen, selectRef, dropdownRef, visibilityDeps);
     const [areAllSelected, setAreAllSelected] = useState(false);
+    // The popup would copy the field's on-screen width when it opens, which is too narrow if that
+    // happens mid-animation (a modal zooming in, say). Measure the bordered trigger's layout width,
+    // unaffected by transforms, once it has mounted: on defaultOpen it mounts in the same render.
+    const [triggerWidth, setTriggerWidth] = useState<number>();
+    // While open, keep following it: a multi-select's trigger grows as pills are added.
+    useLayoutEffect(() => {
+        const trigger = triggerRef.current;
+        if (!isOpen || !isVisible || !trigger) return undefined;
+        setTriggerWidth(trigger.offsetWidth);
+        if (typeof ResizeObserver === 'undefined') return undefined;
+        const observer = new ResizeObserver(() => setTriggerWidth(trigger.offsetWidth));
+        observer.observe(trigger);
+        return () => observer.disconnect();
+    }, [isOpen, isVisible]);
     const [openSelectedValues, setOpenSelectedValues] = useState<string[]>([]);
 
     useEffect(() => {
@@ -118,6 +135,15 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
     useEffect(() => {
         onOpenChange?.(isOpen);
     }, [isOpen, onOpenChange]);
+
+    // The dropdown stays mounted between opens, so the input's own autoFocus only fires once.
+    useEffect(() => {
+        if (!isOpen || !showSearch || !autoFocusSearch) {
+            return undefined;
+        }
+        const frame = requestAnimationFrame(() => dropdownRef.current?.querySelector('input')?.focus());
+        return () => cancelAnimationFrame(frame);
+    }, [isOpen, showSearch, autoFocusSearch]);
 
     useEffect(() => {
         if (isOpen) {
@@ -211,6 +237,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                     dropdownRender={() => (
                         <DropdownContainer
                             ref={dropdownRef}
+                            style={{ minWidth: triggerWidth }}
                             ignoreMaxHeight={ignoreMaxHeight}
                             data-testid={dataTestId ? `${dataTestId}-dropdown` : undefined}
                         >
@@ -220,6 +247,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                                     value={searchQuery}
                                     onChange={(value) => handleSearchChange(value)}
                                     size={size}
+                                    autoFocus={autoFocusSearch}
                                 />
                             )}
                             <OptionList style={optionListStyle} data-testid={optionListTestId}>
@@ -234,12 +262,12 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                                 {isLoading ? (
                                     <Loader size="sm" />
                                 ) : (
-                                    !filteredOptions.length && (emptyState ?? <NoResultsFoundPlaceholder />)
+                                    !filteredOptions.length && (emptyState ?? <NoResultsFound />)
                                 )}
                                 {filteredOptions.map((option) => (
                                     <OptionLabel
                                         key={option.value}
-                                        data-testid={`option-${option.value}`}
+                                        data-testid={optionDataTestId?.(option) ?? `option-${option.value}`}
                                         onClick={() => {
                                             const isOptionDisabled = !!disabledValues?.includes(option.value);
                                             if (!isOptionDisabled && !isMultiSelect) {
@@ -305,6 +333,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                         })
                     ) : (
                         <SelectBase
+                            ref={triggerRef}
                             isDisabled={isDisabled}
                             isReadOnly={isReadOnly}
                             isRequired={isRequired}

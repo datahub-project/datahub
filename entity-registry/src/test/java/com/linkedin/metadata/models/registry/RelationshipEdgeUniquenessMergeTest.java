@@ -94,11 +94,12 @@ public class RelationshipEdgeUniquenessMergeTest {
           e.getCause() instanceof RelationshipEdgeUniquenessException,
           "Expected uniqueness cause, got: " + e.getCause());
     }
+    UrnFieldReferenceMergeTest.assertAllLoadsFailed(pluginEntityRegistryLoader);
   }
 
   private static AspectSpec keyAspect() {
     return new AspectSpec(
-        new AspectAnnotation("datasetKey", false, false, null, 1L),
+        new AspectAnnotation("datasetKey", false, false, null, 1L, false),
         Collections.emptyList(),
         Collections.emptyList(),
         Collections.emptyList(),
@@ -116,10 +117,20 @@ public class RelationshipEdgeUniquenessMergeTest {
         new RelationshipFieldSpec(
             new PathSpec("field"),
             new RelationshipAnnotation(
-                relationshipName, destTypes, true, false, null, null, null, null, null, null),
+                relationshipName,
+                destTypes,
+                true,
+                false,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false),
             new StringDataSchema());
     return new AspectSpec(
-        new AspectAnnotation(aspectName, false, false, null, 1L),
+        new AspectAnnotation(aspectName, false, false, null, 1L, false),
         Collections.emptyList(),
         Collections.emptyList(),
         ImmutableList.of(field),

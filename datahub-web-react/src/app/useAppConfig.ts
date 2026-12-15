@@ -21,6 +21,12 @@ export function useIsNestedDomainsEnabled() {
     return appConfig.config.featureFlags.nestedDomainsEnabled;
 }
 
+/** Whether DataHub's built-in MCP server is on (MCP_SERVER_ENABLED). Off hides every MCP screen. */
+export function useIsMcpServerEnabled() {
+    const appConfig = useAppConfig();
+    return appConfig.config.featureFlags.mcpServerEnabled;
+}
+
 export function useBusinessAttributesFlag() {
     const appConfig = useAppConfig();
     return appConfig.config.featureFlags.businessAttributeEntityEnabled;
@@ -47,6 +53,15 @@ export function useShowIntroducePage() {
 export function useIsContextDocumentsEnabled(): boolean {
     const appConfig = useAppConfig();
     return appConfig.config.featureFlags.contextDocumentsEnabled;
+}
+
+/**
+ * When true, document body edits stay local until the user saves.
+ * When false, the editor auto-saves.
+ */
+export function useIsDocumentExplicitSaveEnabled(): boolean {
+    const appConfig = useAppConfig();
+    return appConfig.config.featureFlags.documentExplicitSaveEnabled;
 }
 
 function useFlagWithLocalStorageSync(key: string, f: (appConfig: AppConfigWithoutPolicyPrivileges) => boolean) {

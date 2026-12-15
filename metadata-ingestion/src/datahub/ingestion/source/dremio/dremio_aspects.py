@@ -1,7 +1,7 @@
 import logging
 import time
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional, Tuple, Type, Union
+from typing import Dict, Iterable, List, Optional, Type, Union
 
 from datahub._codegen.aspect import _Aspect
 from datahub.emitter.mce_builder import (
@@ -23,11 +23,11 @@ from datahub.ingestion.source.dremio.dremio_entities import (
 )
 from datahub.ingestion.source.dremio.dremio_models import (
     DremioEntityContainerType,
+    DremioFieldType,
     DremioOwnerType,
 )
 from datahub.metadata.schema_classes import (
     ArrayTypeClass,
-    AuditStampClass,
     BooleanTypeClass,
     BrowsePathEntryClass,
     BrowsePathsV2Class,
@@ -40,9 +40,7 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DateTypeClass,
     DomainsClass,
-    GlossaryTermAssociationClass,
     GlossaryTermInfoClass,
-    GlossaryTermsClass,
     MySqlDDLClass,
     NullTypeClass,
     NumberTypeClass,
@@ -61,6 +59,7 @@ from datahub.metadata.schema_classes import (
     TimeTypeClass,
     ViewPropertiesClass,
 )
+from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
@@ -97,14 +96,7 @@ class SchemaFieldTypeMapper:
     @classmethod
     def get_field_type(
         cls, data_type: str, data_size: Optional[int] = None
-    ) -> Tuple["SchemaFieldDataTypeClass", str]:
-        """
-        Maps a Dremio data type and size to a DataHub SchemaFieldDataTypeClass and native data type string.
-
-        :param data_type: The data type string from Dremio.
-        :param data_size: The size of the data type, if applicable.
-        :return: A tuple containing a SchemaFieldDataTypeClass instance and the native data type string.
-        """
+    ) -> DremioFieldType:
         if not data_type:
             logger.warning("Empty data_type provided, defaulting to NullTypeClass.")
             type_class = NullTypeClass
@@ -127,7 +119,9 @@ class SchemaFieldTypeMapper:
             )
             schema_field_type = SchemaFieldDataTypeClass(type=NullTypeClass())
 
-        return schema_field_type, native_data_type
+        return DremioFieldType(
+            schema_field_type=schema_field_type, native_data_type=native_data_type
+        )
 
 
 class DremioAspects:
@@ -294,12 +288,15 @@ class DremioAspects:
                 yield mcp.as_workunit()
 
         if dataset.glossary_terms:
-            glossary_terms = self._create_glossary_terms(dataset)
-            mcp = MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=glossary_terms,
+            terms_patch = DatasetPatchBuilder(dataset_urn).set_terms_for_source(
+                [term.urn for term in dataset.glossary_terms],
+                make_data_platform_urn(self.platform),
+                remove_unattributed=True,
             )
-            yield mcp.as_workunit()
+            for mcp_raw in terms_patch.build():
+                yield MetadataWorkUnit(
+                    id=MetadataWorkUnit.generate_workunit_id(mcp_raw), mcp_raw=mcp_raw
+                )
 
         if dataset.columns:
             schema_metadata = self._create_schema_metadata(dataset)
@@ -394,8 +391,13 @@ class DremioAspects:
     def _create_container_class(
         self, entity: Union[DremioContainer, DremioDataset]
     ) -> Optional[ContainerClass]:
-        if entity.path:
-            return ContainerClass(container=self.get_container_urn(path=entity.path))
+        path = entity.path
+        if isinstance(entity, DremioDataset):
+            path = (
+                entity.path if entity.container_path is None else entity.container_path
+            )
+        if path:
+            return ContainerClass(container=self.get_container_urn(path=path))
         return None
 
     def _create_data_platform_instance(self) -> DataPlatformInstanceClass:
@@ -475,18 +477,6 @@ class DremioAspects:
 
         return None
 
-    def _create_glossary_terms(self, entity: DremioDataset) -> GlossaryTermsClass:
-        return GlossaryTermsClass(
-            terms=[
-                GlossaryTermAssociationClass(urn=term.urn)
-                for term in entity.glossary_terms
-            ],
-            auditStamp=AuditStampClass(
-                time=round(time.time() * 1000),
-                actor="urn:li:corpuser:admin",
-            ),
-        )
-
     def _create_schema_metadata(self, dataset: DremioDataset) -> SchemaMetadataClass:
         return SchemaMetadataClass(
             schemaName=f"{'.'.join(dataset.path)}.{dataset.resource_name}",
@@ -498,14 +488,14 @@ class DremioAspects:
         )
 
     def _create_schema_field(self, column: DremioDatasetColumn) -> SchemaFieldClass:
-        type_class, native_data_type = SchemaFieldTypeMapper.get_field_type(
+        field_type = SchemaFieldTypeMapper.get_field_type(
             column.data_type,
             column.column_size,
         )
         return SchemaFieldClass(
             fieldPath=column.name,
-            type=type_class,
-            nativeDataType=native_data_type,
+            type=field_type.schema_field_type,
+            nativeDataType=field_type.native_data_type,
             nullable=column.is_nullable == "YES",
         )
 

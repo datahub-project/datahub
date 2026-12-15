@@ -168,6 +168,12 @@ class BigQueryV2Report(
     profiling_skipped_partition_profiling_disabled: LossyList[str] = field(
         default_factory=LossyList
     )
+    # profiling.copy_partition_field_profiles_to_full_table_profile: copies
+    # emitted, and partition profiles not copied (dataset urn -> reason).
+    num_full_table_profiles_copied_from_partition: int = 0
+    full_table_profile_copy_skipped: LossyDict[str, str] = field(
+        default_factory=LossyDict
+    )
     allow_pattern: Optional[str] = None
     deny_pattern: Optional[str] = None
     num_usage_workunits_emitted: int = 0
@@ -186,6 +192,9 @@ class BigQueryV2Report(
     snapshots_scanned: int = 0
     num_sharded_tables_scanned: int = 0
     num_sharded_tables_deduped: int = 0
+    # Date-suffixed tables dropped because an un-suffixed table of the same name
+    # exists, which means they are copies rather than shards.
+    num_sharded_tables_shadowed_by_base_table: int = 0
 
     # Materialized view statistics
     num_mv_stats_fetched: int = 0

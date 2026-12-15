@@ -1,7 +1,7 @@
-import { renderHook } from '@testing-library/react-hooks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useGetEntities } from '@app/sharedV2/useGetEntities';
+import { renderHook } from '@utils/test-utils/renderHook';
 
 import { useGetEntitiesQuery } from '@graphql/entity.generated';
 import { type Entity, EntityType } from '@types';
@@ -55,6 +55,21 @@ describe('useGetEntities', () => {
             skip: true,
             fetchPolicy: 'cache-first',
         });
+    });
+
+    it('should forward skipLineage and skipSiblingsSearch only when given', () => {
+        useGetEntitiesQueryMock.mockReturnValue({ data: { entities: MOCK_ENTITIES }, loading: false });
+        renderHook(() => useGetEntities([...VALID_URNS], undefined, { skipLineage: true, skipSiblingsSearch: true }));
+        expect(useGetEntitiesQueryMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                variables: {
+                    urns: VALID_URNS,
+                    checkForExistence: undefined,
+                    skipLineage: true,
+                    skipSiblingsSearch: true,
+                },
+            }),
+        );
     });
 
     it('should skip query if urns array is empty', () => {

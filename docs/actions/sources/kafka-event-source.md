@@ -9,7 +9,8 @@ description: "Configure the Kafka event source to consume DataHub metadata chang
 The Kafka Event Source is the default Event Source used within the DataHub Actions Framework.
 
 Under the hood, the Kafka Event Source uses a Kafka Consumer to subscribe to the topics streaming
-out of DataHub (MetadataChangeLog_v1, PlatformEvent_v1). Each Action is automatically placed into a unique
+out of DataHub (by default MetadataChangeLog_Versioned_v1, MetadataChangeLog_Timeseries_v1 and
+PlatformEvent_v1). Each Action is automatically placed into a unique
 [consumer group](https://docs.confluent.io/platform/current/clients/consumer.html#consumer-groups) based on
 the unique `name` provided inside the Action configuration file.
 
@@ -33,6 +34,12 @@ fail to be processed will simply be logged to a `failed_events.log` file for fur
 
 If you've configured your Action pipeline `failure_mode` to be `THROW`, then events which fail to be processed result in an Action Pipeline error. This in turn terminates the pipeline before committing offsets back to Kafka. Thus the message will not be marked as "processed" by the Action consumer.
 
+### Connection Failures
+
+When a pipeline starts, the Kafka Event Source waits until the cluster answers a metadata request before it subscribes, and logs `Kafka event source for pipeline '<name>' connected to Kafka at <bootstrap>.` once it has. If the cluster cannot be reached or the client cannot authenticate (for example a client configured for `PLAINTEXT` against a `SASL_SSL` listener, or wrong SASL credentials), the source keeps retrying for 60 seconds, logging the client error at ERROR, and then fails the pipeline. When no pipeline in the process is running any more and at least one of them failed, the `datahub-actions` process exits with code 1, so a container runtime restarts it instead of leaving it up without consuming anything. If every pipeline finished cleanly, it exits with code 0.
+
+After a pipeline has connected, Kafka client errors are logged (at ERROR for authentication failures and all brokers being down, otherwise at WARNING) and the client keeps reconnecting on its own.
+
 ## Supported Events
 
 The Kafka Event Source produces
@@ -53,17 +60,20 @@ source:
     connection:
       bootstrap: ${KAFKA_BOOTSTRAP_SERVER:-localhost:9092}
       schema_registry_url: ${SCHEMA_REGISTRY_URL:-http://localhost:8081}
-      # Dictionary of freeform consumer configs propagated to underlying Kafka Consumer
-      consumer_config:
-        #security.protocol: ${KAFKA_PROPERTIES_SECURITY_PROTOCOL:-PLAINTEXT}
-        #ssl.keystore.location: ${KAFKA_PROPERTIES_SSL_KEYSTORE_LOCATION:-/mnt/certs/keystore}
-        #ssl.truststore.location: ${KAFKA_PROPERTIES_SSL_TRUSTSTORE_LOCATION:-/mnt/certs/truststore}
-        #ssl.keystore.password: ${KAFKA_PROPERTIES_SSL_KEYSTORE_PASSWORD:-keystore_password}
-        #ssl.key.password: ${KAFKA_PROPERTIES_SSL_KEY_PASSWORD:-keystore_password}
-        #ssl.truststore.password: ${KAFKA_PROPERTIES_SSL_TRUSTSTORE_PASSWORD:-truststore_password}
-    # Topic Routing - which topics to read from.
+      # Dictionary of freeform consumer configs propagated to underlying Kafka Consumer.
+      # Replace {} with the keys you need, for example:
+      #   security.protocol: ${KAFKA_PROPERTIES_SECURITY_PROTOCOL:-PLAINTEXT}
+      #   ssl.keystore.location: ${KAFKA_PROPERTIES_SSL_KEYSTORE_LOCATION:-/mnt/certs/keystore}
+      #   ssl.truststore.location: ${KAFKA_PROPERTIES_SSL_TRUSTSTORE_LOCATION:-/mnt/certs/truststore}
+      #   ssl.keystore.password: ${KAFKA_PROPERTIES_SSL_KEYSTORE_PASSWORD:-keystore_password}
+      #   ssl.key.password: ${KAFKA_PROPERTIES_SSL_KEY_PASSWORD:-keystore_password}
+      #   ssl.truststore.password: ${KAFKA_PROPERTIES_SSL_TRUSTSTORE_PASSWORD:-truststore_password}
+      consumer_config: {}
+    # Topic Routing - which topics to read from. Setting topic_routes replaces the default
+    # routes, so list every route the pipeline needs.
     topic_routes:
       mcl: ${METADATA_CHANGE_LOG_VERSIONED_TOPIC_NAME:-MetadataChangeLog_Versioned_v1} # Topic name for MetadataChangeLogEvent_v1 events.
+      mcl_timeseries: ${METADATA_CHANGE_LOG_TIMESERIES_TOPIC_NAME:-MetadataChangeLog_Timeseries_v1} # Topic name for MetadataChangeLogEvent_v1 events of timeseries aspects.
       pe: ${PLATFORM_EVENT_TOPIC_NAME:-PlatformEvent_v1} # Topic name for PlatformEvent_v1 events.
 action:
   # action configs
@@ -77,13 +87,30 @@ action:
   | `connection.bootstrap` | ✅ | N/A | The Kafka bootstrap URI, e.g. `localhost:9092`. |
   | `connection.schema_registry_url` | ✅ | N/A | The URL for the Kafka schema registry, e.g. `http://localhost:8081` |
   | `connection.consumer_config` | ❌ | {} | A set of key-value pairs that represents arbitrary Kafka Consumer configs |
-  | `topic_routes.mcl` | ❌  | `MetadataChangeLog_v1` | The name of the topic containing MetadataChangeLog events |
+  | `topic_routes` | ❌ | `mcl`, `mcl_timeseries` and `pe` below | The topics to read. A value replaces the default routes as a whole: the source reads only the topics listed. A recipe that sets only `mcl` receives no PlatformEvent events and logs no warning. |
+  | `topic_routes.mcl` | ❌ | `MetadataChangeLog_Versioned_v1` | The name of the topic containing MetadataChangeLog events |
+  | `topic_routes.mcl_timeseries` | ❌ | `MetadataChangeLog_Timeseries_v1` | The name of the topic containing MetadataChangeLog events for timeseries aspects |
   | `topic_routes.pe` | ❌ | `PlatformEvent_v1` | The name of the topic containing PlatformEvent events |
   | `async_commit_enabled` | ❌ | `true` | Use async (periodic background) offset commits. Set to `false` for batch-processing actions. |
   | `async_commit_interval` | ❌ | `10000` | Milliseconds between background offset commits (only used when `async_commit_enabled` is `true`) |
   | `commit_retry_count` | ❌ | `5` | Number of retries on synchronous commit failure (only used when `async_commit_enabled` is `false`) |
   | `commit_retry_backoff` | ❌ | `10.0` | Seconds between synchronous commit retries (only used when `async_commit_enabled` is `false`) |
 </details>
+
+### Consumer Properties from Environment Variables
+
+The Kafka Event Source also reads Kafka client properties from `KAFKA_PROPERTIES_*` environment variables, which is how
+the DataHub Helm chart passes Kafka settings to the actions pod. The part of the name after the prefix is lowercased and
+its underscores become dots, so `KAFKA_PROPERTIES_SASL_MECHANISM=PLAIN` sets `sasl.mechanism: PLAIN`.
+`KAFKA_PROPERTIES_OAUTH_CB` sets `oauth_cb` (for example `datahub_actions.utils.kafka_msk_iam:oauth_cb` for AWS MSK IAM),
+which is resolved to a function the same way as `oauth_cb` in `consumer_config`. Empty values are ignored.
+
+- Values in `connection.consumer_config` take precedence over environment variables.
+- Properties that librdkafka does not accept are skipped: Java-only settings (`sasl.jaas.config`, `ssl.truststore.*`,
+  `ssl.keystore.*`, `ssl.protocol`, `ssl.enabled.protocols`, the `sasl.*.class` settings, `kafkastore.*`), schema registry
+  settings (`basic.auth.*`, `schema.registry.*`) and `partition.assignment.strategy`. `group.id` is skipped too, because
+  each pipeline consumes under its own name. Set any of these in `consumer_config` if you need them.
+- Set `DATAHUB_ACTIONS_KAFKA_ENV_PROPERTIES_ENABLED=false` to turn this off and use only `consumer_config`.
 
 ## Schema Registry Configuration
 

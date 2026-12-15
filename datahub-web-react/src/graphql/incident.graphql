@@ -2,13 +2,27 @@
 fragment incidentLinkedAssetPreview on Entity {
     urn
     type
-    ... on Dataset {
+    ...entityDisplayNameFields
+    ... on HasName {
         name
-        origin
-        uri
+    }
+    ... on HasPlatform {
         platform {
             ...platformFields
         }
+    }
+    ... on HasDescription {
+        description
+    }
+    ... on HasDeprecation {
+        deprecation {
+            ...deprecationFields
+        }
+    }
+    ... on Dataset {
+        origin
+        env
+        uri
         editableProperties {
             name
             description
@@ -37,9 +51,6 @@ fragment incidentLinkedAssetPreview on Entity {
                 time
             }
         }
-        platform {
-            ...platformFields
-        }
     }
     ... on Chart {
         urn
@@ -56,9 +67,6 @@ fragment incidentLinkedAssetPreview on Entity {
                 time
             }
         }
-        platform {
-            ...platformFields
-        }
     }
     ... on DataFlow {
         urn
@@ -71,20 +79,13 @@ fragment incidentLinkedAssetPreview on Entity {
             description
             project
         }
-        platform {
-            ...platformFields
-        }
     }
     ... on MLFeature {
-        name
         featureNamespace
-        description
     }
     ... on MLFeatureTable {
         urn
         type
-        name
-        description
         featureTableProperties {
             description
             mlFeatures {
@@ -94,31 +95,14 @@ fragment incidentLinkedAssetPreview on Entity {
                 urn
             }
         }
-        platform {
-            ...platformFields
-        }
     }
     ... on MLModel {
-        name
-        description
         origin
-        platform {
-            ...platformFields
-        }
-        deprecation {
-            ...deprecationFields
-        }
+        env
     }
     ... on MLModelGroup {
-        name
         origin
-        description
-        platform {
-            ...platformFields
-        }
-        deprecation {
-            ...deprecationFields
-        }
+        env
     }
     ... on DataPlatform {
         ...nonConflictingPlatformFields
@@ -164,6 +148,17 @@ fragment incidentFields on Incident {
                 displayName
             }
         }
+        ... on CorpGroup {
+            urn
+            type
+            name
+            properties {
+                displayName
+            }
+            info {
+                displayName
+            }
+        }
     }
     entity {
         ...incidentLinkedAssetPreview
@@ -203,15 +198,6 @@ fragment incidentResultFields on EntityIncidentsResult {
 fragment datasetSiblingIncidents on Dataset {
     siblings {
         isPrimary
-        siblings {
-            urn
-            type
-            ... on Dataset {
-                incidents(start: $start, count: $count, state: $state) {
-                    ...incidentResultFields
-                }
-            }
-        }
     }
     siblingsSearch(input: { query: "*", count: 5 }) @skip(if: $skipSiblingsSearch) {
         count
@@ -238,70 +224,18 @@ query getEntityIncidents(
     $skipSiblingsSearch: Boolean = false
 ) {
     entity(urn: $urn) {
+        ... on HasIncidents {
+            incidents(start: $start, count: $count, state: $state) {
+                ...incidentResultFields
+            }
+        }
+        ... on HasPrivileges {
+            privileges {
+                canEditIncidents
+            }
+        }
         ... on Dataset {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
             ...datasetSiblingIncidents
-            privileges {
-                canEditIncidents
-            }
-        }
-        ... on DataJob {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
-            privileges {
-                canEditIncidents
-            }
-        }
-        ... on DataFlow {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
-            privileges {
-                canEditIncidents
-            }
-        }
-        ... on Dashboard {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
-            privileges {
-                canEditIncidents
-            }
-        }
-        ... on Chart {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
-            privileges {
-                canEditIncidents
-            }
-        }
-        ... on MLModel {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
-            privileges {
-                canEditIncidents
-            }
-        }
-        ... on MLFeature {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
-            privileges {
-                canEditIncidents
-            }
-        }
-        ... on MLFeatureTable {
-            incidents(start: $start, count: $count, state: $state) {
-                ...incidentResultFields
-            }
-            privileges {
-                canEditIncidents
-            }
         }
     }
 }

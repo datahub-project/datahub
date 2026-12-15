@@ -11,7 +11,7 @@ Prefer run-unique ingest (`_ingest_cleanup_unique_dataset_impl` /
 is the fallback when fixture keys are already unique to the module: pre-delete,
 ingest, yield, cleanup.
 
-**Source:** `_ingest_cleanup_data_impl` in `smoke-test/conftest.py`
+**Source:** `_ingest_cleanup_data_impl` in `smoke-test/tests/e2e/conftest.py`
 
 ```python
 def _ingest_cleanup_data_impl(
@@ -30,13 +30,13 @@ def _ingest_cleanup_data_impl(
     wait_for_writes_to_sync()
 ```
 
-**Usage in test modules** (`smoke-test/tests/incidents/incidents_test.py:10-14`):
+**Usage in test modules** (`smoke-test/tests/e2e/incidents/incidents_test.py`):
 
 ```python
 @pytest.fixture(scope="module", autouse=True)
 def ingest_cleanup_data(auth_session, graph_client):
     yield from _ingest_cleanup_data_impl(
-        auth_session, graph_client, "tests/incidents/data.json", "incidents"
+        auth_session, graph_client, "tests/e2e/incidents/data.json", "incidents"
     )
 ```
 
@@ -44,7 +44,7 @@ def ingest_cleanup_data(auth_session, graph_client):
 
 ## Authentication Pattern
 
-**Source:** `smoke-test/tests/utils.py:363-478`
+**Source:** `smoke-test/tests/e2e/utils.py`
 
 Session creation chain:
 
@@ -77,7 +77,7 @@ kwargs["headers"].update({"Authorization": f"Bearer {self._gms_token}"})
 
 ## Retry Pattern: `@with_test_retry()`
 
-**Source:** `smoke-test/tests/utils.py:126-156`
+**Source:** `with_test_retry` in `smoke-test/tests/e2e/utils.py`
 
 ```python
 def with_test_retry(max_attempts=None):
@@ -90,7 +90,7 @@ def with_test_retry(max_attempts=None):
     )
 ```
 
-Usage for read-after-write (`smoke-test/test_e2e.py:38-53`):
+Usage for read-after-write (`smoke-test/tests/e2e/test_e2e.py`):
 
 ```python
 @with_test_retry()
@@ -108,7 +108,7 @@ def _ensure_user_present(auth_session, urn):
 
 ## GraphQL Test Pattern
 
-**Source:** `smoke-test/tests/utils.py:188-224`
+**Source:** `execute_graphql` in `smoke-test/tests/e2e/utils.py`
 
 ```python
 def execute_graphql(auth_session, query, variables=None, expect_errors=False):
@@ -126,7 +126,7 @@ def execute_graphql(auth_session, query, variables=None, expect_errors=False):
     return res_data
 ```
 
-Typical test function (`smoke-test/test_e2e.py:323-345`):
+Typical test function (`smoke-test/tests/e2e/test_e2e.py`):
 
 ```python
 def test_frontend_browse_datasets(auth_session):
@@ -147,13 +147,13 @@ def test_frontend_browse_datasets(auth_session):
 
 ## REST API Pattern
 
-**Source:** `smoke-test/test_e2e.py:32-34`
+**Source:** `smoke-test/tests/e2e/test_e2e.py`
 
 ```python
 restli_default_headers = {"X-RestLi-Protocol-Version": "2.0.0"}
 ```
 
-File ingestion via REST (`smoke-test/tests/utils.py:243-265`):
+File ingestion via REST (`ingest_file_via_rest` in `smoke-test/tests/e2e/utils.py`):
 
 ```python
 def ingest_file_via_rest(auth_session, filename, mode="ASYNC_BATCH"):
@@ -177,9 +177,9 @@ def ingest_file_via_rest(auth_session, filename, mode="ASYNC_BATCH"):
 
 ## Consistency: `wait_for_writes_to_sync()`
 
-**Source:** `smoke-test/tests/consistency_utils.py:31-119`
+**Source:** `smoke-test/utilities/consistency_utils.py`
 
-Polls Kafka consumer group lag via `docker exec` until lag reaches zero, with configurable timeout.
+Polls consumer lag through the GMS messaging operations API (Kafka and pgQueue) until lag reaches zero, with configurable timeout. Falls back to `kafka-consumer-groups` only for a `consumer_group` the API does not expose.
 
 ```python
 def wait_for_writes_to_sync(
@@ -189,7 +189,7 @@ def wait_for_writes_to_sync(
     if USE_STATIC_SLEEP:
         time.sleep(ELASTICSEARCH_REFRESH_INTERVAL_SECONDS)
         return
-    # ... polls kafka-consumer-groups --describe via docker exec
+    # ... polls the GMS consumer lag API
     # After lag=0, adds ELASTICSEARCH_REFRESH_INTERVAL_SECONDS sleep
 ```
 
@@ -215,8 +215,6 @@ wait_for_writes_to_sync(consumer_group="myConsumerGroup")
 
 Use `max_timeout_in_sec` for tighter waits in focused assertions:
 
-**Source:** `smoke-test/tests/assertions/sdk/helpers.py`
-
 ```python
 def wait_for_assertion_sync():
     """Scoped wait for assertion tests -- 30s instead of default 120s."""
@@ -229,7 +227,7 @@ def wait_for_assertion_sync():
 
 The most precise wait mechanism: confirms a specific async write was fully processed across all storage layers.
 
-**Source:** `smoke-test/tests/trace/test_api_trace.py`
+**Source:** `smoke-test/tests/e2e/trace/test_api_trace.py`
 
 **Endpoint:** `POST /openapi/v1/trace/write/{trace_id}`
 
@@ -241,7 +239,7 @@ response = auth_session.post(
     f"{auth_session.gms_url()}/openapi/v1/entities",
     json=entity_payload,
 )
-trace_id = response.headers.get("X-DataHub-Trace-Id")
+trace_id = response.headers["traceparent"].split("-")[1]  # W3C traceparent
 
 # 2. Query the trace endpoint to confirm processing
 trace_resp = auth_session.post(
@@ -263,7 +261,7 @@ assert trace_data["searchStorage"]["writeStatus"] == "ACTIVE_STATE"
 
 Polls for events on a Kafka topic using offset tracking. Useful for tests that need to verify specific events were produced.
 
-**Source:** `smoke-test/tests/semantic/test_current_offset_api.py`
+**Source:** `smoke-test/tests/e2e/semantic/test_current_offset_api.py`
 
 **Endpoint:** `GET /openapi/v1/events/poll`
 
@@ -288,61 +286,9 @@ assert any(e["entityUrn"] == expected_urn for e in events)
 
 ---
 
-## Integration Service Status Polling
-
-For tests involving DataHub actions/integrations, poll the action status API instead of sleeping.
-
-**Source:** `smoke-test/tests/integrations_service_utils.py`
-
-```python
-def wait_until_action_has_processed_event(action_urn, integrations_url, event_time, timeout=120):
-    """Poll action stats endpoint until at least one event has been processed."""
-    url = f"{integrations_url}/private/actions/{action_urn}/stats"
-    start_time = time.time()
-    while time.time() - start_time < timeout:
-        response = requests.get(url)
-        if response.status_code == 200:
-            stats = response.json()
-            last_processed = stats.get("live", {}).get(
-                "customProperties", {}
-            ).get("event_processing_stats.last_event_processed_time")
-            if last_processed:
-                return
-        time.sleep(1)
-    raise TimeoutError(...)
-
-def wait_for_reload_completion(action_urn, integrations_url, timeout=120):
-    """Poll action status until it transitions back to 'running' after a config reload."""
-    # Polls until status == "running" or timeout
-```
-
-**When to use:** In tests that configure and trigger DataHub actions/integrations, and need to confirm the action has finished initializing or processing events.
-
----
-
-## GraphQL with Exponential Backoff
-
-For GraphQL calls that may fail under server load, use the retry-aware wrapper.
-
-**Source:** `smoke-test/tests/utils.py` (`execute_gql_with_retry`)
-
-```python
-# Standard GraphQL call (no retry)
-res_data = execute_graphql(auth_session, query, variables)
-
-# With exponential backoff for server overload scenarios
-res_data = execute_gql_with_retry(auth_session, query, variables)
-# Retries with exponential backoff (2^attempt + jitter) on ConnectionError/Timeout
-# CI: 5 retries, base_delay=2s; local: 3 retries, base_delay=1s
-```
-
-**When to use:** When tests hit GraphQL endpoints that may return 429 or 503 under heavy load (e.g., during parallel test execution). Prefer `execute_graphql()` for normal cases.
-
----
-
 ## Bulk Deletion Pattern
 
-**Source:** `smoke-test/tests/utils.py:277-300`
+**Source:** `delete_urns_from_file` in `smoke-test/tests/e2e/utils.py`
 
 Uses `joblib.Parallel` for parallel bulk deletion (10 workers):
 
@@ -363,7 +309,7 @@ def delete_urns_from_file(graph_client, filename, shared_data=False):
 
 ## Concurrent Test Runner
 
-**Source:** `smoke-test/tests/utilities/concurrent_test_runner.py`
+**Source:** `smoke-test/utilities/concurrent_test_runner.py`
 
 ```python
 def run_concurrent_tests(test_cases, test_fn, num_workers=5, test_name="test"):
@@ -383,7 +329,7 @@ def run_concurrent_tests(test_cases, test_fn, num_workers=5, test_name="test"):
 
 ## Batch Distribution
 
-**Source:** `smoke-test/conftest.py:125-322`
+**Source:** `smoke-test/shard_pack.py` (called from `pytest_collection_modifyitems` in `smoke-test/tests/e2e/conftest.py`)
 
 Bin-packing algorithm distributes test modules across CI batches:
 

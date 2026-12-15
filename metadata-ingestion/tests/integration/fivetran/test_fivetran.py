@@ -1,4 +1,5 @@
 import datetime
+import threading
 from functools import partial
 from typing import Callable, Dict, List
 from unittest import mock
@@ -38,6 +39,7 @@ from datahub.ingestion.source.fivetran.response_models import (
     FivetranTable,
 )
 from datahub.testing import mce_helpers
+from tests.test_helpers.sa2_engine_mock import wire_sa2_engine_mock
 
 FROZEN_TIME = "2022-06-07 17:00:00"
 
@@ -120,6 +122,7 @@ def _build_query_results_handler(database: str, schema: str) -> Callable[..., Li
                     "destination_table_id": "7779",
                     "destination_table_name": "employee",
                     "destination_schema_name": "postgres_public",
+                    "total_table_lineage_rows": 2,
                 },
                 {
                     "connection_id": "calendar_elected",
@@ -129,6 +132,7 @@ def _build_query_results_handler(database: str, schema: str) -> Callable[..., Li
                     "destination_table_id": "7780",
                     "destination_table_name": "company",
                     "destination_schema_name": "postgres_public",
+                    "total_table_lineage_rows": 2,
                 },
                 {
                     "connection_id": "my_confluent_cloud_connector_id",
@@ -138,6 +142,7 @@ def _build_query_results_handler(database: str, schema: str) -> Callable[..., Li
                     "destination_table_id": "7781",
                     "destination_table_name": "my-destination-topic",
                     "destination_schema_name": "confluent_cloud",
+                    "total_table_lineage_rows": 1,
                 },
             ]
         if query == fivetran_log_query.get_column_lineage_query(
@@ -145,28 +150,36 @@ def _build_query_results_handler(database: str, schema: str) -> Callable[..., Li
         ):
             return [
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10040",
                     "destination_table_id": "7779",
                     "source_column_name": "id",
                     "destination_column_name": "id",
+                    "total_column_lineage_rows": 4,
                 },
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10040",
                     "destination_table_id": "7779",
                     "source_column_name": "name",
                     "destination_column_name": "name",
+                    "total_column_lineage_rows": 4,
                 },
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10041",
                     "destination_table_id": "7780",
                     "source_column_name": "id",
                     "destination_column_name": "id",
+                    "total_column_lineage_rows": 4,
                 },
                 {
+                    "connection_id": "calendar_elected",
                     "source_table_id": "10041",
                     "destination_table_id": "7780",
                     "source_column_name": "name",
                     "destination_column_name": "name",
+                    "total_column_lineage_rows": 4,
                 },
             ]
         if query == fivetran_log_query.get_users_query():
@@ -308,13 +321,13 @@ def test_quoted_query_transpilation(schema):
 
         # Create FivetranLogDbReader instance
         snowflake_fivetran_log_api = FivetranLogDbReader(
-            snowflake_dest_config, FivetranSourceReport()
+            snowflake_dest_config, FivetranSourceReport(), report_lock=threading.Lock()
         )
         bigquery_fivetran_log_api = FivetranLogDbReader(
-            bigquery_dest_config, FivetranSourceReport()
+            bigquery_dest_config, FivetranSourceReport(), report_lock=threading.Lock()
         )
         databricks_fivetran_log_api = FivetranLogDbReader(
-            databricks_dest_config, FivetranSourceReport()
+            databricks_dest_config, FivetranSourceReport(), report_lock=threading.Lock()
         )
 
         # Test with default (always quote)
@@ -459,13 +472,13 @@ def test_quoted_database_identifiers(db_name):
 
         # Create FivetranLogDbReader instance
         snowflake_fivetran_log_api = FivetranLogDbReader(
-            snowflake_dest_config, FivetranSourceReport()
+            snowflake_dest_config, FivetranSourceReport(), report_lock=threading.Lock()
         )
         bigquery_fivetran_log_api = FivetranLogDbReader(
-            bigquery_dest_config, FivetranSourceReport()
+            bigquery_dest_config, FivetranSourceReport(), report_lock=threading.Lock()
         )
         databricks_fivetran_log_api = FivetranLogDbReader(
-            databricks_dest_config, FivetranSourceReport()
+            databricks_dest_config, FivetranSourceReport(), report_lock=threading.Lock()
         )
 
         # Test with default (always quote)
@@ -610,7 +623,7 @@ def test_fivetran_with_snowflake_dest(pytestconfig, tmp_path):
         ),
     ):
         connection_magic_mock = MagicMock()
-        connection_magic_mock.execute.side_effect = default_query_results
+        wire_sa2_engine_mock(connection_magic_mock, default_query_results)
 
         mock_create_engine.return_value = connection_magic_mock
 
@@ -722,8 +735,12 @@ def test_fivetran_with_snowflake_dest_and_null_connector_user(pytestconfig, tmp_
             },
         ]
 
-        connection_magic_mock.execute.side_effect = partial(
-            default_query_results, connector_query_results=connector_query_results
+        wire_sa2_engine_mock(
+            connection_magic_mock,
+            partial(
+                default_query_results,
+                connector_query_results=connector_query_results,
+            ),
         )
 
         mock_create_engine.return_value = connection_magic_mock
@@ -865,9 +882,12 @@ def test_fivetran_with_hybrid_destination_discovery(pytestconfig, tmp_path):
         ),
     ):
         connection_magic_mock = MagicMock()
-        connection_magic_mock.execute.side_effect = partial(
-            default_query_results,
-            connector_query_results=connector_query_results,
+        wire_sa2_engine_mock(
+            connection_magic_mock,
+            partial(
+                default_query_results,
+                connector_query_results=connector_query_results,
+            ),
         )
         mock_create_engine.return_value = connection_magic_mock
 

@@ -41,6 +41,10 @@ def metric_view_supported() -> bool:
     return _TABLE_TYPE_METRIC_VIEW is not None
 
 
+def is_metric_view_type(table_type: object) -> bool:
+    return _TABLE_TYPE_METRIC_VIEW is not None and table_type == _TABLE_TYPE_METRIC_VIEW
+
+
 # TODO: (maybe) Replace with standardized types in sql_types.py
 DATA_TYPE_REGISTRY: dict = {
     ColumnTypeName.BOOLEAN: BooleanTypeClass,
@@ -151,6 +155,40 @@ class Schema(CommonProperty):
     owner: Optional[str]
 
 
+def make_schema(
+    catalog: Catalog,
+    name: str,
+    comment: Optional[str] = None,
+    owner: Optional[str] = None,
+) -> Schema:
+    """The Schema UnityCatalogApiProxy builds for one schema of `catalog`,
+    with the id schema_pattern is matched against."""
+    return Schema(
+        id=f"{catalog.id}.{escape_unity_name(name)}",
+        name=name,
+        catalog=catalog,
+        comment=comment,
+        owner=owner,
+    )
+
+
+@dataclass
+class Volume(CommonProperty):
+    schema: Schema
+    volume_type: Optional[str]
+    storage_location: Optional[str]
+    owner: Optional[str]
+    created_at: Optional[datetime]
+    created_by: Optional[str]
+    updated_at: Optional[datetime]
+    updated_by: Optional[str]
+    volume_id: Optional[str]
+    metastore_id: Optional[str]
+    browse_only: Optional[bool]
+    access_point: Optional[str]
+    encryption_algorithm: Optional[str]
+
+
 @dataclass
 class Column(CommonProperty):
     type_text: str
@@ -161,6 +199,10 @@ class Column(CommonProperty):
     nullable: Optional[bool]
     comment: Optional[str]
     partition_index: Optional[int] = None
+    # For a metric view, Unity Catalog moves a field's comment, display_name,
+    # synonyms, format and window out of the YAML it returns and into this
+    # JSON's `metadata`.
+    type_json: Optional[str] = None
 
 
 @dataclass
@@ -175,6 +217,27 @@ class ServicePrincipal:
     application_id: str  # uuid used to reference the service principal
     display_name: str
     active: Optional[bool]
+
+
+def escape_unity_name(value: str) -> str:
+    """A metastore, catalog or schema name as it appears in the ids that
+    catalog_pattern and schema_pattern are matched against.
+
+    Shared by UnityCatalogApiProxy, which builds those ids, and by the recipe
+    probe's UnityCatalogSourceConfig.probe_match_target, so both sides filter
+    on the same string.
+    """
+    return value.replace(" ", "_")
+
+
+def qualified_table_name(catalog: str, schema: str, table: str) -> str:
+    """The identifier table_pattern/view_pattern is matched against.
+
+    Shared by TableReference.qualified_table_name below and by the recipe
+    probe's UnityCatalogSourceConfig.probe_filter_target override (see
+    unity/config.py), so both sides filter on the same string.
+    """
+    return f"{catalog}.{schema}.{table}"
 
 
 @dataclass(frozen=True, order=True)
@@ -222,7 +285,7 @@ class TableReference:
 
     @property
     def qualified_table_name(self) -> str:
-        return f"{self.catalog}.{self.schema}.{self.table}"
+        return qualified_table_name(self.catalog, self.schema, self.table)
 
     @property
     def external_path(self) -> str:
@@ -249,7 +312,7 @@ class ExternalTableReference:
 
             return cls(
                 path=d["path"],
-                has_permission=d.get("has_permission") or True,
+                has_permission=bool(d.get("has_permission", True)),
                 name=d.get("securable_name"),
                 type=securable_type,
                 storage_location=d.get("storage_location"),
@@ -296,10 +359,7 @@ class Table(CommonProperty):
             TableType.MATERIALIZED_VIEW,
             HiveTableType.HIVE_VIEW,
         ]
-        self.is_metric_view = (
-            _TABLE_TYPE_METRIC_VIEW is not None
-            and self.table_type == _TABLE_TYPE_METRIC_VIEW
-        )
+        self.is_metric_view = is_metric_view_type(self.table_type)
 
 
 # Databricks masks statement_text / query_text as this placeholder for principals

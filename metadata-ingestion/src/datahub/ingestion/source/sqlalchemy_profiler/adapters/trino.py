@@ -7,7 +7,7 @@ from typing import Any, List, Optional
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import ColumnElement, Label
 from trino import exceptions as trino_exceptions
 
 from datahub.ingestion.source.sqlalchemy_profiler.base_adapter import (
@@ -53,6 +53,10 @@ class TrinoAdapter(PlatformAdapter):
         # Step 1: Handle custom SQL via temp view
         if context.custom_sql:
             context = self._create_temp_view_for_custom_sql(context)
+            # The rows profiled are the source's query, not the whole table.
+            # No Trino source builds one today, so this covers a path that is
+            # reachable rather than one taken every run.
+            context.applied.source_scoped = True
 
         # Step 2: Create SQLAlchemy table object
         if context.temp_view:
@@ -247,10 +251,10 @@ class TrinoAdapter(PlatformAdapter):
         quoted_column = self.quote_identifier(column)
         # Trino: approx_percentile(col, ARRAY[0.05, 0.25, ...])
         array_str = f"ARRAY[{', '.join(str(q) for q in quantiles)}]"
-        trino_expr = sa.literal_column(
+        trino_expr: Label = sa.literal_column(
             f"approx_percentile({quoted_column}, {array_str})"
         ).label("quantiles")
-        query = sa.select([trino_expr]).select_from(table)
+        query = sa.select(trino_expr).select_from(table)
         result = conn.execute_rows(query).scalar()
         logger.debug(
             f"Trino quantiles for {column}: result type={type(result)}, "

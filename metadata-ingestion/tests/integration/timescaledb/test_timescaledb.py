@@ -9,7 +9,9 @@ from tests.test_helpers.click_helpers import run_datahub_cmd
 from tests.test_helpers.docker_helpers import wait_for_port
 
 FROZEN_TIME = "2024-01-15 10:00:00"
-TIMESCALEDB_PORT = 55432
+# Host side of the port mapping in docker-compose.yml. Kept below 32768, outside the
+# runner's ephemeral port range, so an outgoing connection can't already hold it.
+TIMESCALEDB_PORT = 25432
 
 
 @pytest.fixture(scope="module")
@@ -68,7 +70,7 @@ def timescaledb_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         wait_for_port(
             docker_services,
             "test-timescaledb",
-            TIMESCALEDB_PORT,
+            5432,
             timeout=300,
             checker=lambda: is_timescaledb_up("test-timescaledb"),
         )
@@ -86,8 +88,9 @@ def test_timescaledb_ingest_with_db(
 
     mce_helpers.check_golden_file(
         pytestconfig,
+        fail_on_output_mces=True,
         output_path=tmp_path / "timescaledb_mces.json",
-        golden_path=test_resources_dir / "timescaledb_mces_golden.json",
+        golden_path=test_resources_dir / "timescaledb_golden.json",
     )
 
 
@@ -102,8 +105,9 @@ def test_timescaledb_ingest_with_jobs(
 
     mce_helpers.check_golden_file(
         pytestconfig,
+        fail_on_output_mces=True,
         output_path=tmp_path / "timescaledb_jobs_mces.json",
-        golden_path=test_resources_dir / "timescaledb_jobs_mces_golden.json",
+        golden_path=test_resources_dir / "timescaledb_jobs_golden.json",
     )
 
 
@@ -118,8 +122,9 @@ def test_timescaledb_lineage(
 
     mce_helpers.check_golden_file(
         pytestconfig,
+        fail_on_output_mces=True,
         output_path=tmp_path / "timescaledb_lineage_mces.json",
-        golden_path=test_resources_dir / "timescaledb_lineage_mces_golden.json",
+        golden_path=test_resources_dir / "timescaledb_lineage_golden.json",
     )
 
 
@@ -134,6 +139,7 @@ def test_timescaledb_all_databases(
 
     mce_helpers.check_golden_file(
         pytestconfig,
+        fail_on_output_mces=True,
         output_path=tmp_path / "timescaledb_all_db_mces.json",
-        golden_path=test_resources_dir / "timescaledb_all_db_mces_golden.json",
+        golden_path=test_resources_dir / "timescaledb_all_db_golden.json",
     )

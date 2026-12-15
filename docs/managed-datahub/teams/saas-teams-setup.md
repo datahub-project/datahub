@@ -6,7 +6,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Microsoft Teams App Setup
 
-<FeatureAvailability saasOnly />
+<FeatureAvailability saasOnly stage="private-beta" />
 
 ## Required Permissions
 

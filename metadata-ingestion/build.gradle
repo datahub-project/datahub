@@ -11,7 +11,7 @@ ext {
   uv_constraints = '--constraint constraints.txt'
 }
 
-ext.venv_activate_command = "set +x && source ${venv_name}/bin/activate && set -x && "
+ext.venv_activate_command = "set +x && source ${venv_name}/bin/activate && ${uv_retry_on_crash}set -x && "
 
 if (!project.hasProperty("extra_pip_requirements")) {
     ext.extra_pip_requirements = ""
@@ -29,9 +29,9 @@ task environmentSetup(type: Exec, dependsOn: checkPythonVersion) {
   def venv_copies_flag = System.getenv('DATAHUB_VENV_USE_COPIES') == 'true' ? '--copies' : ''
   commandLine 'bash', '-c',
     "if [ ! -d ${venv_name} ] || [ ! -f ${venv_name}/bin/python ]; then ${python_executable} -m venv ${venv_copies_flag} ${venv_name}; fi && " +
-    "set -x && " +
+    "set -x && " + uv_retry_on_crash +
     // If we already have uv available, use it to upgrade uv. Otherwise, install it with pip.
-    "if [ ! -f ${venv_name}/bin/uv ]; then ${venv_name}/bin/python -m pip install --upgrade uv; else ${venv_name}/bin/python -m uv pip install --upgrade uv; fi && " +
+    "if [ ! -f ${venv_name}/bin/uv ]; then ${venv_name}/bin/python -m pip install --upgrade uv; else retry_on_segfault ${venv_name}/bin/python -m uv pip install --upgrade uv; fi && " +
     "touch ${sentinel_file}"
 }
 
@@ -114,12 +114,17 @@ task checkLockFile(type: Exec, dependsOn: installPackageOnly) {
   inputs.file file('uv.lock')
   inputs.file file('constraints.txt')
   outputs.file(sentinel_file)
+  // Compare pins only (name==version, markers dropped). uv releases write the
+  // same environment markers in different forms (uv 0.13.9 simplified several),
+  // so a text diff fails for whoever runs a different uv than the one that
+  // generated the file. `uv lock --check` above already validates the markers.
+  def pinsOnly = { String path -> "<(grep -E '^[A-Za-z0-9]' ${path} | sed 's/ ;.*//')" }
   commandLine 'bash', '-c',
     venv_activate_command +
     "python scripts/verify_pyproject_equivalence.py && " +
     "uv lock --check && " +
     "uv export --format requirements-txt --no-hashes --all-extras --no-emit-project -o /tmp/constraints-check.txt && " +
-    "diff <(grep -v '^#' constraints.txt) <(grep -v '^#' /tmp/constraints-check.txt) && " +
+    "diff ${pinsOnly('constraints.txt')} ${pinsOnly('/tmp/constraints-check.txt')} && " +
     "python scripts/check_wheel_coverage.py && " +
     "touch ${sentinel_file}"
 }

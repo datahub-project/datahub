@@ -11,6 +11,13 @@ You need to install [docker](https://docs.docker.com/install/) and
 [docker-compose](https://docs.docker.com/compose/install/) (if using Linux; on Windows and Mac compose is included with
 Docker Desktop).
 
+The compose files under `docker/profiles/` need Docker Compose 2.24.0 or later: their `env_file` lists use optional
+entries (`required: false`), which Compose added in 2.24.0
+([Compose docs](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)). The
+flattened `docker/quickstart/docker-compose.quickstart-profile.yml` used by `datahub docker quickstart` has no
+`env_file` entries and does not need it. The env layers those lists read are described in
+[`env/README.md`](../env/README.md#docker-stack).
+
 Make sure to allocate enough hardware resources for Docker engine. Tested & confirmed config: 2 CPUs, 8GB RAM, 2GB Swap
 area.
 
@@ -55,7 +62,7 @@ Do not use `latest` or `debug` tags for any of the image as those are not suppor
 
 `datahub-ingestion` and `datahub-actions` are available as **full**, **slim**, and **locked**. **`datahub-ingestion`** is Ubuntu 24.04–based. **`datahub-actions`** uses the **default base image** set in its Dockerfile; override with Docker build arg **`BASE_IMAGE`** when needed.
 
-Java runtime images (**`datahub-gms`**, **`datahub-mce-consumer`**, **`datahub-mae-consumer`**, **`datahub-upgrade`**, **`datahub-frontend-react`**) follow the same pattern: each Dockerfile declares a default **base image**; override with **`BASE_IMAGE`**. Optional **`APK_REPOSITORY_URL`** overrides the apk repository line used at image build time (see each Dockerfile for the default). When building with Gradle, use **`-PdockerBaseImage=...`** and **`-PapkRepositoryUrl=...`** instead of any legacy mirror property you may have used for older image builds. Those five images share **`docker/snippets/setup_java_runtime.sh`**, which ensures **`java`** is on **`PATH`** for entrypoints (apk OpenJDK JRE packages here do not add **`/usr/bin/java`** by default). All Java service images run **Java 25 LTS** at runtime (set via **`JAVA_MAJOR=25`** in the setup script); the script’s **`JAVA_MAJOR=…`** assignment is the single bump point for the apk JRE major. **`datahub-actions`** reads that line when installing OpenJDK for the full variant. **`datahub-ingestion`** images also use **`openjdk-25-jre-headless`**.
+Java runtime images (**`datahub-gms`**, **`datahub-mce-consumer`**, **`datahub-mae-consumer`**, **`datahub-upgrade`**, **`datahub-frontend-react`**) follow the same pattern: each Dockerfile declares a default **base image**; override with **`BASE_IMAGE`**. Optional **`APK_REPOSITORY_URL`** overrides the apk repository line used at image build time (see each Dockerfile for the default). When building with Gradle, use **`-PdockerBaseImage=...`** and **`-PapkRepositoryUrl=...`** instead of any legacy mirror property you may have used for older image builds. Those five images share **`docker/snippets/setup_java_runtime.sh`**, which ensures **`java`** is on **`PATH`** for entrypoints (apk OpenJDK headless JRE packages here do not add **`/usr/bin/java`** by default). All Java service images run **Java 25 LTS** at runtime (set via **`JAVA_MAJOR=25`** in the setup script); the script’s **`JAVA_MAJOR=…`** assignment is the single bump point for the apk JRE major. **`datahub-actions`** reads that line when installing OpenJDK for the full variant. All images install a headless JRE: the Wolfi images use the apk **`openjdk-25-jre-headless`**, and the Ubuntu-based **`datahub-ingestion`** images use the apt package of the same name. The full JRE only adds X11 AWT, sound and splash-screen libraries, with alsa-lib, the X11 client libraries and fonts, which no service uses.
 
 | Variant          | Image size | Use case                                |
 | ---------------- | ---------- | --------------------------------------- |

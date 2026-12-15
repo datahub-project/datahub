@@ -32,6 +32,7 @@ The `dataContractProperties` aspect defines the core characteristics of a contra
 - **Freshness Contracts**: Assertions that define operational SLAs for data freshness. These contracts specify how up-to-date the data should be, helping consumers understand the recency guarantees they can rely on.
 - **Data Quality Contracts**: Assertions that define quality expectations at the table or column level. These include constraints on data completeness, accuracy, validity, and custom quality checks.
 - **Raw Contract**: An optional YAML-formatted string representation of the contract definition, useful for storing the original contract specification.
+- **External URL**: An optional link to where the contract is defined, such as its file in a git repository.
 
 Each contract type (schema, freshness, data quality) contains references to assertion entities, which define the actual validation logic and evaluation criteria.
 
@@ -114,6 +115,16 @@ The `dataContractStatus` aspect tracks the current state of the contract. A cont
 - **PENDING**: The contract is pending implementation. It may be used for visibility or planning purposes but is not yet enforced.
 
 The contract status can also include custom properties for additional metadata about the contract's state.
+
+### Lifecycle Stage
+
+Like documents and glossary terms, a contract can have a lifecycle stage in its `status` aspect. The built-in Draft, In Review, Deprecated and Archived stages apply to data contracts:
+
+- A **Draft** or **In Review** contract is being written or reviewed. Like other entities in those stages, it's hidden from default search.
+- A **Deprecated** contract is still in force, but due to be replaced.
+- An **Archived** contract is retired. It's hidden from default search and browse, and never the contract a dataset is shown with, but it's kept. Clearing its stage restores it, unless it's also soft-deleted.
+
+When a dataset has several contracts, it's shown with the most current one: an active contract before a pending one, and within each, no stage (or Published) before Deprecated before any other stage. Soft-deleted and archived contracts are skipped. The `upsertDataContract` GraphQL mutation edits that same contract; when there is none, it writes the contract with the given id, or a new one.
 
 <details>
 <summary>Python SDK: Update the status of a Data Contract</summary>
