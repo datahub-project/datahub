@@ -15,18 +15,88 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### dbt: runs that fail to read part of the project no longer soft-delete what they missed ([#21994](https://github.com/datahub-project/datahub/pull/21994))
+### dbt: `node_name_pattern` also filters metrics and exposures ([#22220](https://github.com/datahub-project/datahub/pull/22220))
 
-**Affected:** dbt Core and dbt Cloud recipes with stateful ingestion (`remove_stale_metadata`) enabled.
+**Before:** `node_name_pattern` did not apply to dbt metrics or exposures, so they were ingested
+whatever the pattern said.
 
-**Before:** several partial reads were reported as warnings, so the run reported success and stale-entity removal soft-deleted the entities it had failed to read: every entity of a dbt Cloud node type whose query failed, every model of a single-project recipe with `only_include_if_in_catalog` and no `catalog_path`, and any node that failed to parse or emit.
+**Now:** metrics and exposures are filtered by their dbt unique id, such as
+`metric.my_project.revenue` or `exposure.my_project.my_dashboard`, like every other dbt node. A
+pattern that allows only some node types now leaves out the metrics and exposures it does not
+allow: `allow: ["model\\..*"]` now leaves out exposures, and
+`allow: ["model\\..*", "semantic_model\\..*"]` also leaves out metrics. With stateful ingestion's
+stale metadata removal on, the metrics and exposures an earlier run ingested are then
+soft-deleted. Filtering a node still never removes what depends on it: a metric built on a
+filtered semantic model is kept, with its lineage to that semantic model. The one exception, as
+before, is that no metric is ingested when every semantic model is filtered, since metrics belong
+to the project's semantic model.
 
-**Now:**
+**Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
+example `metric\\..*` and `exposure\\..*`.
 
-- A failed dbt Cloud node-type query, a missing catalog when `only_include_if_in_catalog` is set, and a failure to emit a model's data contract are reported as failures. The run exits non-zero and nothing is soft-deleted in that run. The next complete run deletes as normal.
-- Other per-node parse and emission failures stay warnings, as does a dbt metric skipped because its tags, owners or meta_mapping metadata can't be built or merged. That node's or metric's entities from the previous run are kept, and other stale entities are still removed. If they can't be matched to the previous run, the failure is reported as a failure instead.
+### Vertex AI: `rate_limit` paces every request ([#22173](https://github.com/datahub-project/datahub/pull/22173))
 
-**After upgrading:** runs that reported success with these warnings before may now report failure. Check the run report for the failed node type, catalog or node.
+**Affected config:** Vertex AI recipes with `rate_limit: true`.
+
+**Before:** `requests_per_min` paced list pages and some reads. Pipeline run details, experiment run details, some model reads and retry attempts were sent without waiting.
+
+**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. Until your `acryl-datahub` version also has the rate limiter fix in [#22163](https://github.com/datahub-project/datahub/pull/22163), requests sent at the same time can still go over `requests_per_min` by up to two in a minute, or by more if the system clock jumps forward during the run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
+
+When a request hits the Vertex AI quota (a 429 error), it waits one minute and is tried once more, with `rate_limit` on or off. That wait happens at most once per kind of call, project and region in a run. If the same kind of call hits the quota again later in the run, in the same project and region, it is not retried. It is handled like any temporary error: what it reads keeps its previous version, and the report lists that read under `lost_reads`. The report lists the waits in `quota_retry_waits`.
+
+When a request meets a server error, a timeout, a dropped connection or a failed token refresh, it is tried again, list requests included. New tries start within two minutes of the first one, and that time includes any wait for a `requests_per_min` slot, so a try that starts near the end can still wait for a slot and then run for up to 60 seconds. A quota wait starts a new two minutes. Each attempt waits at most 60 seconds for a reply. The report shows the largest counts of these retries in `temporary_error_retries`.
+
+**Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
+
+### dbt sources are named by their `identifier` ([#19522](https://github.com/datahub-project/datahub/pull/19522))
+
+- **(Ingestion / dbt)** A dbt **source** whose physical table name differs from its logical name (its `identifier` is set to something other than the source `name`) is now modeled on the target platform using that `identifier`, so its warehouse dataset URN — and therefore its lineage and warehouse siblings — points at the real table. Previously the connector ignored a source's `identifier` unless the deprecated `use_identifiers` flag was enabled, building the URN from the logical `name` instead. Models, seeds, and snapshots are unchanged (their physical name comes from `alias`, which was already resolved). **Action:** none for the common case where `identifier` matches `name`. If you ingest renamed sources, their source datasets will be re-created under the corrected `identifier`-based URN on the next run and the old logical-name URN will be soft-deleted by stateful ingestion — a one-time migration; update any hardcoded references to those source URNs. The `identifier` is used as written, so a source declared with an upper-case `identifier` now shows that case as its dataset name, and in its URNs when `convert_urns_to_lowercase` is `false`.
+
+### Python SDK emitters reject unreadable entity URNs ([#19374](https://github.com/datahub-project/datahub/pull/19374))
+
+- **(Python SDK / Ingestion)** The REST and Kafka emitters now reject an `entityUrn` that `Urn.from_string` cannot parse, raising `InvalidUrnError` before the write is sent. Previously such a URN was accepted by GMS — which only rejects reserved characters inside URN components when `STRICT_URN_VALIDATION_ENABLED` is enabled, and that defaults to false — then persisted, after which every typed-URN read of that entity failed forever with nothing surfaced at write time. The guard parses with `Urn.from_string`, so it accepts exactly what a reader accepts and can only reject URNs that were already unreadable. Two shapes are affected in practice: reserved characters (`(`, `)`, `,`, `␟`) left unencoded inside an id, and structurally malformed URNs such as a dataset URN whose platform component is not a `dataPlatform` URN. Reading an already-persisted bad URN, constructing a `MetadataChangeProposalWrapper` from it, and soft-deleting it (a `Status(removed=True)` write) are deliberately unaffected, so migration tooling, `datahub delete` and stateful ingestion's stale-entity removal can still handle existing entities. The pgQueue emitter applies the same check. **Action:** build URNs with the typed classes (`DatasetUrn(...)`, `DashboardUrn(...)`) or the `make_*_urn` builders, which URL-encode reserved characters for you, rather than assembling URN strings by hand.
+
+### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
+
+**Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
+
+**Before:** SDKs from v1.6.0 up to this release key these writes on the property urn plus the attribution source. If the property already has a value from a different source, including one set in the UI or by an action, the write adds a second value assignment and GMS rejects the whole patch, so the other properties in it are not written either. Sent asynchronously, the failure appears only in the GMS or MCE consumer logs, not to the caller. SDKs older than v1.6.0 key these writes on the property urn alone and are not affected.
+
+**Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. If an aspect still holds two values for one property, written before GMS rejected that, any structured property patch to it now merges them into one entry instead of being rejected; the merged entry can take its values from one and its attribution or creation stamp from the other. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. The source-scoped remove keeps the source in its key, so a builder given it along with writes sends them in separate requests: two, or more if the same property alternates between them. See the next entry for how a builder orders requests. The Java `setStringProperty(urn, value, attributionSource)` overload is deprecated; the source was never stored.
+
+**Action:** if you use an SDK from v1.6.0 up to this release, upgrade it; SDK writes need no server change. If you use forms, upgrade GMS. In Java, a builder given a source-scoped `removeProperty` along with other operations needs `buildAll()` instead of `build()`: `build()` on such a builder now throws `IllegalStateException` at run time, which the compiler does not catch. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
+
+### SDK: patch builders send requests in call order ([#20253](https://github.com/datahub-project/datahub/pull/20253))
+
+**Affected code:** Python patch builders (`DatasetPatchBuilder` and the other entity builders) that, in one builder, mix operations on one aspect that use different array keys:
+
+- tags: `add_tag` with a `remove_tag` that has no `attribution_source`, which removes the tag from every source;
+- terms: `add_term` with `set_terms_for_source`;
+- structured properties: writes with a source-scoped `remove_structured_property`.
+
+Links are affected the same way, without attribution: `add_institutional_memory` with the `_by_url_and_label` methods.
+
+**Before:** a builder sent one request per aspect unless its operations on that aspect used more than one set of array keys. In that case `build()` sent one request per set, in the order each set first appeared, so an operation could reach GMS before an earlier one on the same entry. For example, `add_tag(t)`, `remove_tag(t)`, `add_tag(t)` sent two requests, both adds and then the remove, and the tag ended up removed.
+
+**Now:** builders that use one set of keys still send one request per aspect. A builder that mixes keys starts another request only when an operation would otherwise be sent before an earlier operation on the same entry, so the result matches call order. Such a builder can send more requests than before: the example above sends three, and the tag is kept.
+
+**Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
+
+### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
+
+**Before:** a QVD path whose folders or file name hold variables set at reload, such as
+`ItemsAggr_$(vYearMonth).qvd`, or a `LOAD` wildcard got no lineage and was listed in
+`unresolved_qvd_paths`.
+
+**Now:** such a path is linked as one QVD dataset named by the path with a `*` for each such part,
+such as `.../dw/*/itemsaggr_*.qvd`, so the app that stores it and the apps that load it are linked
+through it. On the first on-prem run after upgrading, these datasets appear in the catalog.
+
+**Action:** nothing, to get the new lineage. To keep the old behavior and create no datasets with
+`*` in their names, set `on_prem.link_qvd_path_patterns: false` in your Qlik Sense ingestion recipe.
+Pattern datasets an earlier run created are then soft-deleted only with stateful ingestion's stale
+metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
+unresolved `STORE` path leaves the QVDs the app writes unknown.
 
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
@@ -36,6 +106,27 @@ schema history.
 
 **Action:** No change is needed to ingest the current schema. To keep the old behavior, set
 `include_non_current_iceberg_columns: true` in your Glue ingestion recipe.
+
+### Kafka: JSON Schema and Protobuf topics now carry their schema's annotations ([#21814](https://github.com/datahub-project/datahub/pull/21814))
+
+**Affected config:** Kafka recipes that ingest topics whose value schema in the schema registry is JSON Schema or
+Protobuf.
+
+**Now:** those topics are read the way Avro topics already were.
+
+- The schema's description (JSON Schema `description`, Protobuf comments) becomes the topic and field descriptions.
+- Keywords outside the JSON Schema vocabulary (for example `x-owner` or `tags`), and Protobuf custom options, are kept
+  in each field's JSON properties. A `tags` keyword now adds tags with no recipe change, since `schema_tags_field`
+  defaults to `tags`. With `meta_mapping` or `field_meta_mapping` set, they also add owners, tags, glossary terms and
+  structured properties, as they do for Avro.
+- Keywords written next to a JSON Schema `$ref` are kept, so a `description` beside a `$ref` now replaces the
+  referenced schema's.
+- Non-Avro topics get a `Schema Record Name` custom property naming the value message or title.
+
+**Action:** none for most recipes. Expect new descriptions and, where your mappings match these annotations, new
+owners, tags, terms and structured properties on JSON Schema and Protobuf topics. The new `write_semantics: PATCH`
+option merges them with values already in DataHub instead of replacing them; it needs a DataHub connection (the
+`datahub-rest` sink or `datahub_api`).
 
 ### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
 
@@ -431,6 +522,25 @@ schema_pattern:
     - ".*MY_INFORMATION_SCHEMA$"
 ```
 
+### OpenLineage endpoint accepts JobEvent and DatasetEvent, and exposes the remaining converter options ([#19736](https://github.com/datahub-project/datahub/pull/19736))
+
+- **(OpenLineage endpoint)** The endpoint now accepts all three OpenLineage event types and exposes the converter's remaining configuration. **(1) `JobEvent` and `DatasetEvent` are supported.** Previously every payload was parsed as a `RunEvent`, so the spec's static-lineage events — a producer describing a job or a table it did not just execute or write — deserialized with a null run and returned `500`. A `JobEvent` now creates the DataFlow, DataJob and lineage edges without a DataProcessInstance, and a `DatasetEvent` creates dataset aspects alone. The event type is taken from `schemaURL`, falling back to the event's shape when a producer omits it. A `JobEvent` patches the job's and flow's info aspects rather than replacing them, so it does not erase what a `RunEvent` stored for the same job. A `DatasetEvent`'s facets are written even when `materialize-dataset` is `false`. **(2) Nine configuration options that the converter supported but the endpoint never passed through are now settable**: `path-specs`, `connections` (per-connection platform instance and env), `lower-case-dataset-urns`, `hive-platform-alias`, `disable-symlink-resolution`, `remove-legacy-lineage`, `include-indirect-column-lineage`, `enhanced-merge-into-extraction`, and `pipeline-name`. `pipeline-name` was previously declared but never wired, so `DATAHUB_OPENLINEAGE_PIPELINE_NAME` silently did nothing. `path-specs` and `connections` take structured values and must be set in `application.yml` rather than through environment variables, because their keys contain characters environment variable names cannot express. **(3) Error handling now covers every event type.** A missing required field (`run.runId`, `job.namespace`, `job.name`, `dataset.namespace`, `dataset.name`) returns `422`, and so does an event that produces no metadata at all, rather than a `201` with nothing stored. **(4) A path spec's `env` now takes effect (endpoint and Spark agent).** It is matched case-insensitively, and the env of the path spec a storage path matches is applied to that dataset's URN; previously a lower-case value was ignored and a matched path spec's env never reached the dataset URN, which always used the global env. **Action:** none — every new option keeps its previous effective default. If you set `env` on a path spec, the matching datasets' URNs now use that env. Deployments spanning multiple accounts, regions or hosts should set `connections` so OpenLineage URNs match what each platform's own connector stamps.
+
+- **(OpenLineage / Spark lineage)** Column-level lineage now records each source column's **own** transformation rather than a transformation shared across every column feeding the same output field. OpenLineage states transformations per (output column, input column) pair, but the converter built one `fineGrainedLineages` entry per output field and gave every input column in it the union of them all. A column that only appeared in a `GROUP BY` was therefore recorded as `DIRECT:IDENTITY` whenever a sibling column produced the value, which reads in the UI as though the output came from that column. The same set of column-to-column edges is emitted as before — only the transformation recorded against each one narrows to what the producer actually declared for it. Note that `transformOperation` is part of the key identifying a fine-grained lineage entry, so entries written by earlier versions are keyed on the old combined value and are **not** updated in place by new events; they remain alongside the new ones, so an edge written before the upgrade shows twice, until the aspect is rewritten. When the job facet carries SQL, each entry's `transformOperation` also holds that SQL, and there is now one entry per input column of an output field rather than one per output field, so a wide job with long SQL stores its SQL more times than before. `include-indirect-column-lineage` is unaffected: when indirect-only columns are excluded there is no entry left to carry their role, so those transformations continue to be folded into the columns that remain. **Action:** none for new lineage. To remove the duplicates on a dataset, rewrite its `upstreamLineage` once: delete the aspect and let the next run rebuild it, or send the job's next events with patching off (`DATAHUB_OPENLINEAGE_USE_PATCH=false` for the endpoint) so the aspect is replaced rather than patched. Re-sending events with patching on does not remove them, because a patch only adds entries.
+
+### OpenLineage facet coverage extended to ten more facets ([#19734](https://github.com/datahub-project/datahub/pull/19734))
+
+- **(OpenLineage)** The converter now reads ten OpenLineage facets it previously discarded, so more metadata arrives from the same events with no recipe change. On **output datasets**, `outputStatistics` and `lifecycleStateChange` become an `Operation` aspect carrying row counts and the operation type, which gives datasets a write history and a freshness signal from OpenLineage alone. On **any dataset**, `dataQualityMetrics` becomes a `DatasetProfile` (row count, size, per-column null and distinct counts), `tags` and `ownership` become the dataset's `GlobalTags` and `Ownership`, `storage`, `datasetType` and `version` become `DatasetProperties` custom properties, and `documentation` becomes an entry in the dataset's `Documentation` aspect, attributed to `urn:li:dataPlatform:openlineage`. The documentation is not written as the dataset's description, so it never replaces the description a connector or a user wrote; each run replaces only its own entry. The dataset page does not show this entry yet, but it is searchable. The documentation patch needs a GMS that includes [#16906](https://github.com/datahub-project/datahub/pull/16906). On the **run**, `nominalTime` (which distinguishes a backfill from a scheduled run), `externalQuery` (the warehouse-side query id, which joins an OpenLineage run to the warehouse's own query history) and `extractionError` become `DataProcessInstance` custom properties; an `extractionError` also logs a warning, because it is the producer reporting that its own lineage is incomplete. On the **job**, `jobType` becomes custom properties (so `BATCH` vs `STREAMING` is finally recorded) and `sourceCodeLocation` becomes an `InstitutionalMemory` link. With patching on (the default for the `/openapi/openlineage` endpoint, opt-in for the Spark agent through `spark.datahub.patch.enabled`), a run's inputs, outputs, parent run link and properties are now written as patches, so they accumulate across the run's events instead of showing only what the last event reported. **Action:** upgrade GMS before or together with any client that sends these patches. An older GMS has no patch support for these run aspects and rejects them, and then the run loses its inputs, outputs and properties. The `sourceCodeLocation` link is always a patch and needs a GMS that includes [#18869](https://github.com/datahub-project/datahub/pull/18869). Clients with patching off are otherwise unaffected. Dataset-level aspects follow the existing schema gating, so they are emitted only when dataset materialization is enabled.
+
+### OpenLineage endpoint enforces authorization and changes its response contract ([#19733](https://github.com/datahub-project/datahub/pull/19733))
+
+- **(OpenLineage endpoint)** The `/openapi/openlineage/api/v1/lineage` endpoint now enforces authorization, changes its success status code, and applies lineage additively. **(1) Authorization is enforced.** The endpoint previously accepted any authenticated token and wrote lineage without checking privileges. It now requires the same privilege as regular ingestion, `Edit Entity`, on the entity types an event touches (DataFlow, DataJob, DataProcessInstance, Dataset) and returns `403` otherwise. `Create Entity` also allows writing an entity that does not exist yet; `Edit Lineage` alone is not enough. **Action:** if your OpenLineage producer authenticates with a non-admin personal access token, grant that user a policy with `Edit Entity` on those entity types, or it will start receiving `403`. **(2) Status codes changed.** Success is now `201` instead of `200`, a malformed payload returns `400` instead of `500`, and an event that is well-formed but cannot be converted returns `422` instead of `500`. Error responses now carry a JSON body with an `error` field. The OpenLineage HTTP transport and Marquez-compatible clients already treat `201` as success. **Action:** none unless you assert on an exact `200`. **(3) Lineage is applied additively.** OpenLineage producers split a run's metadata across `START`, `RUNNING` and a terminal event; the endpoint previously let the last event overwrite the earlier ones, so a producer declaring inputs at `START` and outputs at `COMPLETE` kept only the outputs. Both are now retained. As a consequence job lineage is append-only: an input a job no longer reads keeps its edge until removed by hand. **Action:** set `DATAHUB_OPENLINEAGE_USE_PATCH=false` to restore the previous last-event-wins behaviour. **(4) Event payloads are no longer logged at INFO.** Request bodies, deserialized events and generated proposals moved to `DEBUG`, so table names, column names and SQL text no longer reach shipped logs by default.
+
+### OpenLineage converter correctness fixes ([#18175](https://github.com/datahub-project/datahub/pull/18175))
+
+- **(Spark lineage / OpenLineage endpoint)** Several fixes to the shared OpenLineage→DataHub converter (used by both the Spark agent and the `/openapi/openlineage/api/v1/lineage` REST endpoint). **New metadata now captured:** the standard `TagsJobFacet` and `OwnershipJobFacet` are emitted on the DataJob (#14458 — previously tags were read only from the Airflow run facet and ownership was computed but never emitted); nested schema struct fields are now emitted (as dotted `fieldPath`s, or v2 `[version=2.0]…` fieldPaths when the schema contains `array`/`union` types, matching DataHub's convention); uppercase OpenLineage column types (e.g. `STRING`, `INT` from Trino/JDBC producers) now resolve to the correct DataHub type instead of `NullType`; and `ErrorMessageRunFacet` diagnostics (message / programmingLanguage / stackTrace) are captured as `DataProcessInstance` custom properties on failed runs. **Behavior changes:** (1) the job's `DocumentationJobFacet` description is now written only to the DataJob, not also to the parent DataFlow — a job-level description does not describe the flow, and multi-job flows previously overwrote each other. For Airflow, the DataFlow (DAG) description is instead sourced from the DAG's own description in the Airflow run facet (`run.facets.airflow.dag.description`); non-Airflow producers carry no flow-level description, so their DataFlow entities no longer receive one from a (mis-placed) job facet. (2) a `RunEvent` with `eventType=OTHER` (or no `eventType`) no longer emits a `dataProcessInstanceRunEvent` — it previously produced a `RunResultType.$UNKNOWN` aspect that failed validation and was silently dropped. **Known limitation:** schema extraction is opt-in in the Spark agent (both `spark.datahub.metadata.dataset.materialize` and `spark.datahub.metadata.dataset.include_schema_metadata` must be enabled — off by default), so default users are unaffected by the schema changes. For users who do enable it, a dataset that contains an `array` or `union` column now emits its schema with v2 (`[version=2.0]…`) `fieldPath`s while column-level lineage still references flat field paths, so column-level lineage on those specific datasets may not line up with the schema until CLL is migrated to v2 `fieldPath`s (planned follow-up); flat and struct-only schemas are unaffected. **Action:** none required for most users — the new metadata is additive and recipes need no changes; only note that if you relied on the OpenLineage job description appearing on the parent DataFlow entity, it now appears only on the DataJob.
+- **(Spark lineage / OpenLineage endpoint)** Two more output changes from the same converter. (1) A Hive or Glue table read through its storage location (for example an `hdfs://` or `s3://` path) already got a `hive` or `glue` dataset, but its schema was labelled with the storage platform (`hdfs`, `s3`, `file`). The schema now carries the same platform as the dataset. (2) A run whose event names a parent run (the OpenLineage `ParentRunFacet`, for example an Airflow task inside a DAG run) is now linked to that parent run, so the run page shows the run it belongs to. **Action:** none required.
+
 ### `gitlab-documents` takes its projects from `repositories`; `repository` is deprecated
 
 The `gitlab-documents` source now reads a list of projects from `repositories` ([PR #21683](https://github.com/datahub-project/datahub/pull/21683)), and can read every project in a `group`. The single-project `repository` option still works and logs a deprecation warning, but it is no longer documented and will be removed.
@@ -700,6 +810,27 @@ repeat it with the returned `scrollId` until none is returned.
 
 Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
 
+### Sigma custom SQL lineage no longer uses the Sigma recipe's `platform_instance` ([#21454](https://github.com/datahub-project/datahub/pull/21454))
+
+Warehouse tables read by Sigma custom SQL (Data Model elements and workbook charts) now get the
+connection's `platform_instance` from `connection_to_platform_map`, and none when the connection
+has no entry. Before, they took the Sigma recipe's own `platform_instance`, unlike every other
+Sigma lineage path. If your warehouse connector uses the same instance name as your Sigma recipe
+and custom SQL lineage disappears, set `platform_instance` on that connection in
+`connection_to_platform_map`.
+
+### Sigma Data Model custom SQL column lineage needs upstream schemas in DataHub ([#21454](https://github.com/datahub-project/datahub/pull/21454))
+
+Column lineage for Sigma Data Model elements built from custom SQL now uses the upstream tables'
+schemas from DataHub. Custom SQL that reads more than one table, or uses `SELECT *`, gets column
+lineage only when every table it reads is already ingested in DataHub; before, some of its columns
+got lineage without them. Lineage from these elements to their warehouse tables is now labelled
+`TRANSFORMED` instead of `VIEW`. In the ingestion report, `dm_customsql_columns_resolved` and
+`dm_customsql_columns_unresolved` replace `dm_customsql_aggregator_invocations`,
+`dm_customsql_aggregator_invocation_errors`, `dm_customsql_fgl_downstream_unmapped`,
+`dm_customsql_col_mapping_via_columnid` and `dm_customsql_col_mapping_columnid_rejected`.
+**Action:** ingest your warehouse before Sigma, with a Sigma recipe that can reach DataHub.
+
 <!--
 
 ## <version number>
@@ -827,8 +958,9 @@ Requirements:
 **Now:** `MCP_SERVER_ENABLED` defaults to `true` on GMS, so the UI shows the MCP settings page under
 Settings and the Connect AI Tools home page module, and `datahub-ai-service` serves `/mcp`. Quickstart
 runs `datahub-ai-service`, so MCP works there with no extra steps. The Helm chart sets the variable
-itself, from `global.datahub.ai.enabled` and `global.datahub.ai.mcpServer.enabled`, so this default
-does not change a Helm install.
+itself, from `global.datahub.ai.enabled` and `global.datahub.ai.mcpServer.enabled`. Both default to
+`true` from chart 1.1.14, so upgrading the chart deploys `datahub-ai-service` and serves `/mcp`. To
+keep it off, or to run images older than v1.10.0 on that chart, set `global.datahub.ai.enabled: false`.
 
 **What to do:** if you deploy GMS yourself and don't run `datahub-ai-service`, either run it or set
 `MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
@@ -1311,6 +1443,19 @@ parent is one of the product's own descendants, as it already did in the UI and 
 the write succeeded and left a loop of Data Products with no root. Move the descendant elsewhere
 first, in the same request or an earlier one. Existing products are unaffected unless their parent is
 changed. The same setting as above turns this check off.
+
+### Glue storage lineage: S3 and Iceberg datasets are no longer owned by the Glue recipe ([#21520](https://github.com/datahub-project/datahub/pull/21520))
+
+With `emit_storage_lineage: true` and `glue_storage_lineage_direction: downstream`, the Glue source writes
+the lineage edge on the S3 or Iceberg dataset. Glue's stale-metadata removal no longer records those
+datasets, so a changed table Location or path spec cannot soft-delete a dataset that the S3 or Iceberg
+recipe owns. Nothing is soft-deleted on upgrade; datasets Glue recorded on earlier runs simply stop
+being tracked by it.
+
+Also in this change: an `env` under `target_platform_configs` or `catalog_to_platform_instance` is now
+upper-cased like every connector's `env`, and a value outside the known environments fails config
+load instead of producing a URN no connector emits. The new `datalake_lineage_config.path_specs`
+option only accepts `s3://` path specs.
 
 ### Breaking Changes
 
@@ -3232,10 +3377,6 @@ Patch release focused on security and dependency updates (Play frontend and Java
 - #11518 - DataHub Garbage Collection: Various entities that are soft-deleted (after 10d) or are timeseries _entities_ (dataprocess, execution requests) will be removed automatically using logic in the `datahub-gc` ingestion source.
 - #12020 - Removed `sql_parser` configuration from the Redash source, as Redash now exclusively uses the sqlglot-based parser for lineage extraction.
 - #12020 - Removed `datahub.utilities.sql_parser`, `datahub.utilities.sql_parser_base` and `datahub.utilities.sql_lineage_parser_impl` module along with `SqlLineageSQLParser` and `DefaultSQLParser`. Use `create_lineage_sql_parsed_result` from `datahub.sql_parsing.sqlglot_lineage` module instead.
-- #11518 - DataHub Garbage Collection: Various entities that are soft-deleted
-  (after 10d) or are timeseries _entities_ (dataprocess, execution requests)
-  will be removed automatically using logic in the `datahub-gc` ingestion
-  source.
 - #12067 - Default behavior of DataJobPatchBuilder in Python sdk has been
   changed to NOT fill out `created` and `lastModified` auditstamps by default
   for input and output dataset edges. This should not have any user-observable

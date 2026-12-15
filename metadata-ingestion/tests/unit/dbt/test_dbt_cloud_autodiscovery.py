@@ -8,7 +8,6 @@ Tests focus on:
 - Auto-discovery orchestration
 """
 
-import re
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
@@ -17,7 +16,6 @@ import requests
 from pydantic import ValidationError
 
 from datahub.configuration.common import AllowDenyPattern
-from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.dbt.dbt_cloud import (
     AutoDiscoveryConfig,
@@ -30,10 +28,6 @@ from datahub.ingestion.source.dbt.dbt_cloud_models import (
     DBTCloudJob,
 )
 from datahub.ingestion.source.dbt.dbt_common import DBTMetric, extract_dbt_metrics
-from tests.unit.dbt.test_helpers import (  # type: ignore[import-untyped]
-    run_stateful_dbt_source,
-    soft_deleted_urns,
-)
 
 
 class TestAutoDiscoveryConfig:
@@ -1225,106 +1219,6 @@ def _failure_titles(source: DBTCloudSource) -> List[Optional[str]]:
     return [failure.title for failure in source.report.failures]
 
 
-def test_failed_node_type_fetch_does_not_remove_stale_entities(
-    mock_datahub_graph: mock.MagicMock,
-) -> None:
-    def node(name: str, resource_type: str) -> Dict[str, Any]:
-        return {
-            "uniqueId": f"{resource_type}.project.{name}",
-            "resourceType": resource_type,
-            "name": name,
-            "database": "db",
-            "schema": "schema",
-            "meta": {},
-            "tags": [],
-            "description": "",
-            "runId": 123,
-            "jobId": 456,
-            "accountId": 789,
-            "projectId": 111,
-            "environmentId": 222,
-            "dbtVersion": "1.8.0",
-            "materializedType": "table",
-            "maxLoadedAt": None,
-            "dependsOn": [],
-            "rawCode": "SELECT 1",
-            "compiledCode": "SELECT 1",
-            "status": "success",
-            "error": None,
-            "skip": False,
-            "columns": [],
-            "type": "BASE TABLE",
-        }
-
-    model_nodes = [node(name, "model") for name in ("orders", "customers")]
-    source_node = node("raw_orders", "source")
-    response_nodes = {"models": model_nodes, "sources": [source_node]}
-
-    def post(*args: Any, **kwargs: Any) -> mock.Mock:
-        match = re.search(r"DatahubMetadataQuery_(\w+)", kwargs["json"]["query"])
-        assert match is not None
-        node_type = match.group(1)
-        return mock.Mock(
-            json=mock.Mock(
-                return_value={
-                    "data": {"job": {node_type: response_nodes.get(node_type, [])}}
-                }
-            )
-        )
-
-    config = DBTCloudConfig(
-        access_url="https://test.getdbt.com",
-        token="dummy_token",
-        account_id=789,
-        project_id=111,
-        job_id=456,
-        run_id=123,
-        target_platform="snowflake",
-        enable_meta_mapping=False,
-        entities_enabled={"semantic_models": "NO"},
-        write_semantics="OVERRIDE",
-        stateful_ingestion={"enabled": True, "fail_safe_threshold": 100.0},
-    )
-
-    def new_source(run_id: str) -> DBTCloudSource:
-        return DBTCloudSource(
-            config,
-            PipelineContext(
-                run_id=run_id, pipeline_name="dbt-cloud", graph=mock_datahub_graph
-            ),
-        )
-
-    first_source = new_source("first")
-    with mock.patch(
-        "datahub.ingestion.source.dbt.dbt_cloud.requests.post", side_effect=post
-    ):
-        _, previous = run_stateful_dbt_source(first_source, None)
-    assert not first_source.report.failures
-    source_urn = make_dataset_urn("dbt", "db.schema.raw_orders", "PROD")
-    model_urn = make_dataset_urn("dbt", "db.schema.orders", "PROD")
-    assert {source_urn, model_urn} <= set(previous.state.urns)
-
-    def fail_sources(*args: Any, **kwargs: Any) -> mock.Mock:
-        if "DatahubMetadataQuery_sources" in kwargs["json"]["query"]:
-            return mock.Mock(
-                json=mock.Mock(return_value={"errors": [{"message": "Unavailable"}]})
-            )
-        return post(*args, **kwargs)
-
-    second_source = new_source("second")
-    with mock.patch(
-        "datahub.ingestion.source.dbt.dbt_cloud.requests.post", side_effect=fail_sources
-    ):
-        workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
-
-    assert not soft_deleted_urns(workunits)
-    assert set(previous.state.urns) <= set(checkpoint.state.urns)
-    assert _failure_titles(second_source) == ["Failed to fetch dbt Cloud nodes"]
-    emitted_urns = {wu.get_urn() for wu in workunits}
-    assert model_urn in emitted_urns
-    assert source_urn not in emitted_urns
-
-
 class TestDiscoverySemanticModelFetch:
     """Semantic models are read from environment.definition.semanticModels."""
 
@@ -1817,3 +1711,41 @@ class TestSemanticLayerInNodeFetch:
 
         (raw_nodes,) = mock_metrics.call_args.args
         assert orders in raw_nodes
+
+
+class TestParseIntoDBTNodeName:
+    """Tests for physical-name resolution in _parse_into_dbt_node."""
+
+    def _create_source(self) -> DBTCloudSource:
+        config = DBTCloudConfig(
+            access_url="https://test.getdbt.com",
+            token="dummy_token",
+            account_id=123456,
+            project_id=1234567,
+            job_id=12345678,
+            target_platform="snowflake",
+        )
+        ctx = PipelineContext(run_id="test-run-id", pipeline_name="test-pipeline")
+        return DBTCloudSource(config, ctx)
+
+    def test_source_resolves_identifier(self) -> None:
+        """A dbt source's physical table name lives in `identifier` (sources have no
+        `alias`); it must resolve to it even with the default use_identifiers=False,
+        matching the dbt-core path. Regression for renamed sources."""
+        source = self._create_source()
+        node = {
+            "uniqueId": "source.my_project.my_source.orders",
+            "name": "orders",
+            "identifier": "orders_v2",
+            "resourceType": "source",
+            "database": "my_db",
+            "schema": "my_schema",
+            "meta": {},
+            "tags": [],
+            "description": "",
+            "maxLoadedAt": "",
+        }
+
+        dbt_node = source._parse_into_dbt_node(node)
+
+        assert dbt_node.name == "orders_v2"
