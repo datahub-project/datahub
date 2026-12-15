@@ -34,20 +34,26 @@ import javax.annotation.Nullable;
  * it has one). Everything else stays as it is.
  *
  * <p>Columns are the special case: a column reference points into its dataset, so it follows the
- * dataset's pin and is rewritten to the matching column copy ({@link SnapshotColumns}). A snapshot
- * copies only the columns named by its dataset's {@code schemaMetadata}, so a reference to a column
- * that has no copy keeps pointing at the live column (and is reported LIVE) rather than at a copy
- * that does not exist.
+ * dataset's pin and is rewritten to the matching column of the snapshot ({@link SnapshotColumns}).
+ * A column of HEAD that its {@code schemaMetadata} names (by its path or its v1 alias) belongs to
+ * the new snapshot whether or not it has a copied entity, so references to it are always rewritten.
+ * A column of another pinned dataset is rewritten only when that dataset's latest snapshot holds a
+ * copy of it. Any other column reference keeps pointing at the live column and is reported LIVE.
  */
 final class ReferencePinner {
 
   /**
    * @param rewrites old URN string to new URN string, for every reference to rewrite
    * @param liveVersionable referenced entities of versionable types that stay live: HEAD of a set
-   *     with no snapshot yet, an unversioned entity, or a column of a pinned dataset that has no
-   *     copy. They are reported as LIVE.
+   *     with no snapshot yet, an unversioned entity, or a column that isn't rewritten. They are
+   *     reported as LIVE.
+   * @param urnValuedProperties structured properties whose values are URNs, which the rewrite
+   *     treats as references
    */
-  record Plan(@Nonnull Map<String, String> rewrites, @Nonnull Set<Urn> liveVersionable) {}
+  record Plan(
+      @Nonnull Map<String, String> rewrites,
+      @Nonnull Set<Urn> liveVersionable,
+      @Nonnull Set<String> urnValuedProperties) {}
 
   private ReferencePinner() {}
 
@@ -57,7 +63,8 @@ final class ReferencePinner {
    * @param primary system context reading primary storage
    * @param liveUrn HEAD being snapshotted
    * @param snapshotUrn the new snapshot
-   * @param copiedColumns HEAD's columns that the new snapshot copies
+   * @param headColumns HEAD's columns that its schemaMetadata names, v1 aliases included
+   * @param urnValuedProperties structured properties whose values are URNs
    * @param referenced every URN string referenced by the copied aspects
    * @return the rewrites and the referenced entities that stay live
    */
@@ -66,7 +73,8 @@ final class ReferencePinner {
       @Nonnull OperationContext primary,
       @Nonnull Urn liveUrn,
       @Nonnull Urn snapshotUrn,
-      @Nonnull Set<Urn> copiedColumns,
+      @Nonnull Set<Urn> headColumns,
+      @Nonnull Set<String> urnValuedProperties,
       @Nonnull Set<String> referenced) {
     final Map<String, Urn> parsed = new HashMap<>();
     for (String s : referenced) {
@@ -83,8 +91,7 @@ final class ReferencePinner {
     final Set<Urn> live = new HashSet<>();
     pinOtherHeads(primary, versionable(primary, owners, liveUrn), pinned, live);
 
-    final Set<Urn> existingCopies =
-        existingColumnCopies(primary, parsed.values(), pinned, liveUrn, snapshotUrn, copiedColumns);
+    final Set<Urn> otherCopies = copiesInOtherSnapshots(primary, parsed.values(), pinned, liveUrn);
     final Map<String, String> rewrites = new HashMap<>();
     parsed.forEach(
         (reference, urn) -> {
@@ -92,30 +99,50 @@ final class ReferencePinner {
           if (rewritten == null) {
             return;
           }
-          if (SnapshotColumns.parentOf(urn) != null && !existingCopies.contains(rewritten)) {
+          if (isColumnMissingFromSnapshot(urn, rewritten, liveUrn, headColumns, otherCopies)) {
             live.add(urn);
             return;
           }
           rewrites.put(reference, rewritten.toString());
         });
-    return new Plan(rewrites, live);
+    return new Plan(rewrites, live, urnValuedProperties);
   }
 
   /**
-   * The column copies that column references would be rewritten to and that exist: for HEAD being
-   * snapshotted, the columns this snapshot copies; for another pinned dataset, the copies its
-   * latest snapshot holds (one batched existence check).
+   * True when {@code reference} is a column with no counterpart in the snapshot it would be
+   * rewritten into: a column of HEAD that HEAD's schemaMetadata doesn't name, or a column of
+   * another pinned dataset whose latest snapshot holds no copy of it. False for anything but a
+   * column.
+   *
+   * @param target where the reference would be rewritten to
+   */
+  private static boolean isColumnMissingFromSnapshot(
+      @Nonnull Urn reference,
+      @Nonnull Urn target,
+      @Nonnull Urn liveUrn,
+      @Nonnull Set<Urn> headColumns,
+      @Nonnull Set<Urn> copiesInOtherSnapshots) {
+    final Urn dataset = SnapshotColumns.parentOf(reference);
+    if (dataset == null) {
+      return false;
+    }
+    if (dataset.equals(liveUrn)) {
+      return !headColumns.contains(reference);
+    }
+    return !copiesInOtherSnapshots.contains(target);
+  }
+
+  /**
+   * The column copies that references to columns of other pinned datasets would be rewritten to and
+   * that exist in those datasets' latest snapshots (one batched existence check).
    */
   @Nonnull
-  private static Set<Urn> existingColumnCopies(
+  private static Set<Urn> copiesInOtherSnapshots(
       @Nonnull OperationContext primary,
       @Nonnull Collection<Urn> references,
       @Nonnull Map<Urn, Urn> pinned,
-      @Nonnull Urn liveUrn,
-      @Nonnull Urn snapshotUrn,
-      @Nonnull Set<Urn> copiedColumns) {
+      @Nonnull Urn liveUrn) {
     final Set<Urn> existing = new HashSet<>();
-    copiedColumns.forEach(column -> existing.add(SnapshotColumns.copyUrn(snapshotUrn, column)));
     final Set<Urn> toCheck = new HashSet<>();
     for (Urn urn : references) {
       final Urn dataset = SnapshotColumns.parentOf(urn);
@@ -253,10 +280,11 @@ final class ReferencePinner {
   }
 
   /**
-   * The pin report entries of one aspect, read from its data before it is rewritten. References to
-   * the snapshotted entity itself (or its columns) are not reported, as they are internal;
-   * references to versionable entities are PINNED (rewritten) or LIVE. References to entities that
-   * can't be versioned (users, tags, platforms) are not reported, since pinning never changes them.
+   * The pin report entries of one aspect, read from its data before it is rewritten. A reference to
+   * the snapshotted entity itself, or to one of its columns, is internal and not reported once it
+   * is rewritten; a column of HEAD that stays live is reported LIVE. References to versionable
+   * entities are PINNED (rewritten) or LIVE. References to entities that can't be versioned (users,
+   * tags, platforms) are not reported, since pinning never changes them.
    *
    * @param aspectName the aspect the references are in
    * @param data the aspect's data, not yet rewritten
@@ -273,7 +301,7 @@ final class ReferencePinner {
       @Nonnull Urn liveUrn,
       @Nonnull Plan plan) {
     final Set<String> refs = new LinkedHashSet<>();
-    UrnReferenceRewriter.collect(data, schema, refs);
+    UrnReferenceRewriter.collect(data, schema, plan.urnValuedProperties(), refs);
     final List<PinnedReference> report = new ArrayList<>();
     for (String ref : refs) {
       final Urn from = parseUrnOrNull(ref);
@@ -281,10 +309,11 @@ final class ReferencePinner {
         continue;
       }
       final Urn owner = ownerOf(from);
-      if (owner.equals(liveUrn)) {
+      final String rewritten = plan.rewrites().get(ref);
+      final boolean internal = owner.equals(liveUrn) && rewritten != null;
+      if (internal) {
         continue;
       }
-      final String rewritten = plan.rewrites().get(ref);
       if (rewritten != null) {
         report.add(
             new PinnedReference(

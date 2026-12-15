@@ -197,7 +197,12 @@ public class ReferencePinnerTest {
 
   private ReferencePinner.Plan plan(String... references) {
     return ReferencePinner.plan(
-        primary, LIVE, SNAPSHOT, Set.of(LIVE_ID_COLUMN), new HashSet<>(List.of(references)));
+        primary,
+        LIVE,
+        SNAPSHOT,
+        Set.of(LIVE_ID_COLUMN),
+        Set.of(),
+        new HashSet<>(List.of(references)));
   }
 
   @Test
@@ -246,22 +251,24 @@ public class ReferencePinnerTest {
   }
 
   @Test
-  public void testColumnsWithoutACopyKeepPointingAtTheLiveColumn() {
+  public void testColumnsOutsideTheSnapshotStayLiveAndAreReported() {
+    // HEAD's schemaMetadata doesn't name "dropped"; the other dataset's snapshot has no copy of
+    // "other". Both stay live and both are reported.
     final String otherColumn = "urn:li:schemaField:(" + PINNABLE + ",other)";
-    final String ownUncopied = "urn:li:schemaField:(" + LIVE + ",dropped)";
+    final String ownUnnamed = "urn:li:schemaField:(" + LIVE + ",dropped)";
 
-    final ReferencePinner.Plan plan = plan(otherColumn, ownUncopied);
+    final ReferencePinner.Plan plan = plan(otherColumn, ownUnnamed);
 
     assertTrue(plan.rewrites().isEmpty(), plan.rewrites().toString());
     final DataMap data = new DataMap();
-    final DataList upstreams = new DataList();
-    data.put("fineGrainedLineages", upstreams);
+    final DataList fineGrained = new DataList();
+    data.put("fineGrainedLineages", fineGrained);
     final DataMap fine = new DataMap();
     fine.put("upstreamType", "FIELD_SET");
     fine.put("downstreamType", "FIELD");
     fine.put("upstreams", new DataList(List.of(otherColumn)));
-    fine.put("downstreams", new DataList(List.of(ownUncopied)));
-    upstreams.add(fine);
+    fine.put("downstreams", new DataList(List.of(ownUnnamed)));
+    fineGrained.add(fine);
     data.put("upstreams", new DataList());
 
     assertEquals(
@@ -271,6 +278,11 @@ public class ReferencePinnerTest {
                 "upstreamLineage",
                 UrnUtils.getUrn(otherColumn),
                 UrnUtils.getUrn(otherColumn),
+                Status.LIVE),
+            new PinnedReference(
+                "upstreamLineage",
+                UrnUtils.getUrn(ownUnnamed),
+                UrnUtils.getUrn(ownUnnamed),
                 Status.LIVE)));
   }
 

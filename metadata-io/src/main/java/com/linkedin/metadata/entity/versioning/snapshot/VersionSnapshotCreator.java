@@ -91,7 +91,10 @@ final class VersionSnapshotCreator {
   /** Server labels already taken (squatted) that a create skips before giving up. */
   private static final int MAX_LABEL_SKIPS = 100;
 
-  private static final String WRITER_NAME = "createVersionSnapshot";
+  /**
+   * Rows a create writes besides HEAD's aspects and columns: HEAD's versionProperties, key, own.
+   */
+  private static final int FIXED_ROWS = 3;
 
   /**
    * System metadata property on a new snapshot's versionProperties row: a random id per create
@@ -151,9 +154,16 @@ final class VersionSnapshotCreator {
       @Nonnull Urn snapshotUrn,
       @Nonnull String requestId) {}
 
-  /** HEAD's copied aspects, and each copied column with its aspects. */
+  /**
+   * HEAD's copied aspects, and its columns.
+   *
+   * @param namedColumns every column HEAD's schemaMetadata names, with the v1 alias of each v2 path
+   * @param columns the columns copied (those with metadata to copy), with their aspects
+   */
   private record HeadCopy(
-      @Nonnull EntityResponse entity, @Nonnull Map<Urn, EntityResponse> columns) {}
+      @Nonnull EntityResponse entity,
+      @Nonnull Set<Urn> namedColumns,
+      @Nonnull Map<Urn, EntityResponse> columns) {}
 
   /** The built proposals and what the result reports. */
   private record Prepared(
@@ -192,9 +202,12 @@ final class VersionSnapshotCreator {
     checkAgainstLatest(target, request.expectedLatest());
 
     final AuditStamp userStamp = userContext.getAuditStamp();
-    final Prepared prepared =
-        prepare(primary, liveUrn, spec, rule, live, target, request, userStamp);
-    return ingest(userContext, primary, liveUrn, target, prepared, userStamp, start);
+    try (WritePermits permits = new WritePermits()) {
+      final Prepared prepared =
+          prepare(primary, liveUrn, spec, rule, live, target, request, userStamp, permits);
+      permits.trimTo(prepared.writes().proposals().size());
+      return ingest(userContext, primary, liveUrn, target, prepared, userStamp, start);
+    }
   }
 
   private void requireSupportedCall(@Nonnull OperationContext userContext) {
@@ -463,13 +476,12 @@ final class VersionSnapshotCreator {
       @Nonnull LiveState live,
       @Nonnull Target target,
       @Nonnull VersionSnapshotRequest request,
-      @Nonnull AuditStamp userStamp) {
-    final HeadCopy head = readHead(primary, liveUrn, spec, rule);
+      @Nonnull AuditStamp userStamp,
+      @Nonnull WritePermits permits) {
+    final HeadCopy head = readHead(primary, liveUrn, spec, rule, permits);
     checkUnmodifiedSince(liveUrn, head, request.ifUnmodifiedSince());
+    // Column copies are exempt, as core exempts schemaField URNs: their search ids are hashed.
     checkUrnLength(target.snapshotUrn());
-    for (Urn column : head.columns().keySet()) {
-      checkUrnLength(SnapshotColumns.copyUrn(target.snapshotUrn(), column));
-    }
     final ReferencePinner.Plan plan = planReferences(primary, liveUrn, spec, target, head);
     final Set<PinnedReference> pins = new LinkedHashSet<>();
     final SnapshotWrites writes = new SnapshotWrites(liveUrn, limits.maxAspects());
@@ -488,15 +500,17 @@ final class VersionSnapshotCreator {
   }
 
   /**
-   * HEAD's copied aspects, then its columns: the column count is checked before the columns are
-   * read, so an oversized HEAD is refused cheaply.
+   * HEAD's copied aspects, then its columns. Write permits for an upper bound of the create's rows
+   * are reserved between the two, so a create waiting in the queue holds HEAD's own aspects but
+   * none of its columns or proposals.
    */
   @Nonnull
   private HeadCopy readHead(
       @Nonnull OperationContext primary,
       @Nonnull Urn liveUrn,
       @Nonnull EntitySpec spec,
-      @Nonnull SnapshotRule rule) {
+      @Nonnull SnapshotRule rule,
+      @Nonnull WritePermits permits) {
     final EntityResponse entity;
     try {
       entity =
@@ -512,21 +526,27 @@ final class VersionSnapshotCreator {
     if (entity == null) {
       throw new VersionSnapshotException(Code.NOT_FOUND, liveUrn + " does not exist");
     }
+    final int entityRows = FIXED_ROWS + entity.getAspects().size();
     if (!rule.copiesColumns()) {
-      return new HeadCopy(entity, Map.of());
+      permits.reserve(Math.min(entityRows, limits.maxAspects()));
+      return new HeadCopy(entity, Set.of(), Map.of());
     }
-    final Set<Urn> columns = SnapshotColumns.namedBy(liveUrn, entity);
+    final Set<Urn> named = SnapshotColumns.namedBy(liveUrn, entity);
+    final Set<String> columnAspects =
+        copiedAspectNames(SnapshotColumns.spec(support), rule.columnExcludedAspects());
+    // Each copied column writes its key, its aspects and the snapshot flags.
+    final long columnRows = (long) named.size() * (columnAspects.size() + 2);
+    permits.reserve((int) Math.min(entityRows + columnRows, limits.maxAspects()));
+    final Map<Urn, EntityResponse> columns =
+        SnapshotColumns.read(entityService, primary, named, columnAspects);
     if (columns.size() > limits.maxColumns()) {
       throw new VersionSnapshotException(
           Code.SNAPSHOT_TOO_LARGE,
           String.format(
-              "%s has %d columns; at most %d can be snapshotted",
+              "%s has %d columns with metadata to copy; at most %d can be snapshotted",
               liveUrn, columns.size(), limits.maxColumns()));
     }
-    final Set<String> columnAspects =
-        copiedAspectNames(SnapshotColumns.spec(support), rule.columnExcludedAspects());
-    return new HeadCopy(
-        entity, SnapshotColumns.read(entityService, primary, columns, columnAspects));
+    return new HeadCopy(entity, named, columns);
   }
 
   /**
@@ -572,20 +592,35 @@ final class VersionSnapshotCreator {
       @Nonnull EntitySpec spec,
       @Nonnull Target target,
       @Nonnull HeadCopy head) {
+    final List<EntityResponse> copied = new ArrayList<>();
+    copied.add(head.entity());
+    copied.addAll(head.columns().values());
+    final Set<String> urnValuedProperties = StructuredPropertyReferences.urnValued(primary, copied);
     final Set<String> referenced = new HashSet<>();
-    collectReferences(spec, head.entity(), referenced);
+    collectReferences(spec, head.entity(), urnValuedProperties, referenced);
     final EntitySpec columnSpec = SnapshotColumns.spec(support);
-    head.columns().values().forEach(column -> collectReferences(columnSpec, column, referenced));
+    head.columns()
+        .values()
+        .forEach(column -> collectReferences(columnSpec, column, urnValuedProperties, referenced));
     return ReferencePinner.plan(
-        primary, liveUrn, target.snapshotUrn(), head.columns().keySet(), referenced);
+        primary,
+        liveUrn,
+        target.snapshotUrn(),
+        head.namedColumns(),
+        urnValuedProperties,
+        referenced);
   }
 
   private static void collectReferences(
-      @Nonnull EntitySpec spec, @Nonnull EntityResponse response, @Nonnull Set<String> out) {
+      @Nonnull EntitySpec spec,
+      @Nonnull EntityResponse response,
+      @Nonnull Set<String> urnValuedProperties,
+      @Nonnull Set<String> out) {
     for (Map.Entry<String, EnvelopedAspect> entry : response.getAspects().entrySet()) {
       if (!entry.getKey().equals(spec.getKeyAspectName())) {
         final DataSchema schema = spec.getAspectSpec(entry.getKey()).getPegasusSchema();
-        UrnReferenceRewriter.collect(entry.getValue().getValue().data(), schema, out);
+        UrnReferenceRewriter.collect(
+            entry.getValue().getValue().data(), schema, urnValuedProperties, out);
       }
     }
   }
@@ -613,7 +648,7 @@ final class VersionSnapshotCreator {
       final DataSchema schema = spec.getAspectSpec(aspectName).getPegasusSchema();
       final DataMap copy = VersionSnapshotSupport.copyOf(entry.getValue().getValue().data());
       pins.addAll(ReferencePinner.report(aspectName, copy, schema, liveUrn, plan));
-      UrnReferenceRewriter.rewrite(copy, schema, plan.rewrites());
+      UrnReferenceRewriter.rewrite(copy, schema, plan.urnValuedProperties(), plan.rewrites());
       writes.add(snapshotMcp(targetUrn, aspectName, copy, ChangeType.UPSERT));
       final AuditStamp created = entry.getValue().getCreated();
       newest = newer(newest, entry.getValue().getCreated());
@@ -678,8 +713,8 @@ final class VersionSnapshotCreator {
   }
 
   /**
-   * Writes the proposals as one batch, holding one write permit per row, and turns a failure into
-   * the right outcome (see {@link #recoverFromFailure}).
+   * Writes the proposals as one batch (the caller holds one write permit per row) and turns a
+   * failure into the right outcome (see {@link #recoverFromFailure}).
    */
   @Nonnull
   private VersionSnapshotResult ingest(
@@ -697,8 +732,8 @@ final class VersionSnapshotCreator {
             .setTime(userStamp.getTime())
             .setImpersonator(support.system().getActorContext().getActorUrn());
     final OperationContext writeContext =
-        VersionSnapshotWriters.markExempt(writeContext(userContext), WRITER_NAME);
-    acquireWritePermits(proposals.size());
+        VersionSnapshotWriters.markExempt(
+            writeContext(userContext), VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER);
     try {
       final AspectsBatchImpl batch =
           AspectsBatchImpl.builder()
@@ -721,8 +756,6 @@ final class VersionSnapshotCreator {
           proposals.size(),
           e.toString());
       return recoverFromFailure(e, primary, liveUrn, target, prepared);
-    } finally {
-      writePermits.release(proposals.size());
     }
     return created(liveUrn, target, prepared);
   }
@@ -992,6 +1025,34 @@ final class VersionSnapshotCreator {
         .setVersionTag(label)
         .setMetadataAttribution(
             new MetadataAttribution().setActor(stamp.getActor()).setTime(stamp.getTime()));
+  }
+
+  /**
+   * The write permits one create holds, released when it ends. Reserved as an upper bound before
+   * HEAD's columns are read, then trimmed to the rows actually written.
+   */
+  private final class WritePermits implements AutoCloseable {
+    private int held;
+
+    private void reserve(int rows) {
+      acquireWritePermits(rows);
+      held += rows;
+    }
+
+    private void trimTo(int rows) {
+      if (rows < held) {
+        writePermits.release(held - rows);
+        held = rows;
+      } else if (rows > held) {
+        reserve(rows - held);
+      }
+    }
+
+    @Override
+    public void close() {
+      writePermits.release(held);
+      held = 0;
+    }
   }
 
   /**

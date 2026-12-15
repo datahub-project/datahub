@@ -8,6 +8,7 @@ import com.linkedin.data.DataMap;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
+import com.linkedin.structured.StructuredProperties;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,9 @@ public class UrnReferenceRewriterTest {
   private static final String LIVE = "urn:li:dataset:(urn:li:dataPlatform:hive,db.a,PROD)";
   private static final String SNAPSHOT = "urn:li:dataset:(urn:li:dataPlatform:hive,db.a~1,PROD)";
   private static final String OTHER = "urn:li:dataset:(urn:li:dataPlatform:hive,db.b,PROD)";
+  private static final Set<String> NO_URN_PROPERTIES = Set.of();
+  private static final String BASE_DATASETS = "urn:li:structuredProperty:etl.baseDatasets";
+  private static final String NOTE = "urn:li:structuredProperty:note";
 
   private static DataSchema schema(Class<?> aspect) throws Exception {
     return ((com.linkedin.data.template.RecordTemplate)
@@ -57,10 +61,10 @@ public class UrnReferenceRewriterTest {
     data.getDataList("upstreams").getDataMap(0).put("properties", properties);
 
     final Set<String> found = new HashSet<>();
-    UrnReferenceRewriter.collect(data, schema, found);
+    UrnReferenceRewriter.collect(data, schema, NO_URN_PROPERTIES, found);
     assertEquals(found, Set.of(LIVE, OTHER, "urn:li:corpuser:a"));
 
-    UrnReferenceRewriter.rewrite(data, schema, Map.of(LIVE, SNAPSHOT));
+    UrnReferenceRewriter.rewrite(data, schema, NO_URN_PROPERTIES, Map.of(LIVE, SNAPSHOT));
 
     assertEquals(data.getDataList("upstreams").getDataMap(0).getString("dataset"), SNAPSHOT);
     assertEquals(
@@ -78,7 +82,8 @@ public class UrnReferenceRewriterTest {
     final DataMap data = new DataMap();
     data.put("domains", domains);
 
-    UrnReferenceRewriter.rewrite(data, schema, Map.of("urn:li:domain:a", "urn:li:domain:b"));
+    UrnReferenceRewriter.rewrite(
+        data, schema, NO_URN_PROPERTIES, Map.of("urn:li:domain:a", "urn:li:domain:b"));
 
     assertEquals(
         data.getDataList("domains"), new DataList(List.of("urn:li:domain:b", "urn:li:domain:c")));
@@ -92,7 +97,8 @@ public class UrnReferenceRewriterTest {
     final DataMap data = new DataMap();
     data.put("domains", domains);
 
-    UrnReferenceRewriter.rewrite(data, schema, Map.of("urn:li:domain:a", "urn:li:domain:b"));
+    UrnReferenceRewriter.rewrite(
+        data, schema, NO_URN_PROPERTIES, Map.of("urn:li:domain:a", "urn:li:domain:b"));
 
     assertEquals(
         data.getDataList("domains"),
@@ -107,7 +113,10 @@ public class UrnReferenceRewriterTest {
     data.put("domains", domains);
 
     UrnReferenceRewriter.rewrite(
-        data, schema(Domains.class), Map.of("urn:li:domain:a", "urn:li:domain:b"));
+        data,
+        schema(Domains.class),
+        NO_URN_PROPERTIES,
+        Map.of("urn:li:domain:a", "urn:li:domain:b"));
 
     assertEquals(
         data.getDataList("domains"), new DataList(List.of("urn:li:domain:b", "urn:li:domain:b")));
@@ -124,6 +133,7 @@ public class UrnReferenceRewriterTest {
     UrnReferenceRewriter.rewrite(
         data,
         schema(Domains.class),
+        NO_URN_PROPERTIES,
         Map.of("urn:li:domain:a", "urn:li:domain:b", "urn:li:domain:c", "urn:li:domain:b"));
 
     assertEquals(data.getDataList("domains"), new DataList(List.of("urn:li:domain:b")));
@@ -144,8 +154,40 @@ public class UrnReferenceRewriterTest {
     data.put("lastModified", audit);
 
     final Set<String> found = new HashSet<>();
-    UrnReferenceRewriter.collect(data, schema(Ownership.class), found);
+    UrnReferenceRewriter.collect(data, schema(Ownership.class), NO_URN_PROPERTIES, found);
 
     assertEquals(found, Set.of("urn:li:corpuser:a", "urn:li:corpuser:auditor"));
+  }
+
+  private static DataMap assignment(String property, String... values) {
+    final DataList list = new DataList();
+    for (String value : values) {
+      list.add(new DataMap(Map.of("string", value)));
+    }
+    final DataMap assignment = new DataMap();
+    assignment.put("propertyUrn", property);
+    assignment.put("values", list);
+    return assignment;
+  }
+
+  @Test
+  public void testValuesOfUrnValuedStructuredPropertiesAreReferences() throws Exception {
+    final DataMap data = new DataMap();
+    data.put(
+        "properties",
+        new DataList(
+            List.of(assignment(BASE_DATASETS, LIVE, SNAPSHOT, OTHER), assignment(NOTE, LIVE))));
+    final DataSchema schema = schema(StructuredProperties.class);
+
+    final Set<String> found = new HashSet<>();
+    UrnReferenceRewriter.collect(data, schema, Set.of(BASE_DATASETS), found);
+    assertEquals(found, Set.of(BASE_DATASETS, NOTE, LIVE, SNAPSHOT, OTHER));
+
+    UrnReferenceRewriter.rewrite(data, schema, Set.of(BASE_DATASETS), Map.of(LIVE, SNAPSHOT));
+
+    // LIVE becomes SNAPSHOT, which the list already holds, so it collapses; the string property's
+    // value that looks like a URN is left alone.
+    assertEquals(data.getDataList("properties").get(0), assignment(BASE_DATASETS, SNAPSHOT, OTHER));
+    assertEquals(data.getDataList("properties").get(1), assignment(NOTE, LIVE));
   }
 }

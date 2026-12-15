@@ -12,6 +12,7 @@ import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
+import com.linkedin.schema.SchemaField;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
@@ -25,8 +26,9 @@ import javax.annotation.Nullable;
 /**
  * Everything about columns, the one special case of snapshot copying. A dataset's columns are
  * separate schemaField entities whose URNs embed the dataset's URN, so a snapshot copies the ones
- * that have schemaField metadata to copy (see {@link #read}), and a reference to a column is a
- * reference into its dataset. Generic snapshot code calls this class wherever it meets a column.
+ * that have schemaField metadata to copy (see {@link #read}), under the same field path (a v1 alias
+ * stays a v1 alias), and a reference to a column is a reference into its dataset. Generic snapshot
+ * code calls this class wherever it meets a column.
  */
 final class SnapshotColumns {
 
@@ -43,7 +45,10 @@ final class SnapshotColumns {
   }
 
   /**
-   * The live columns HEAD's schemaMetadata names, as schemaField URNs.
+   * The live columns HEAD's schemaMetadata names, as schemaField URNs. A v2 field path (nested
+   * schemas, {@code [version=2.0].[type=...]...}) also names its v1 alias, the plain dotted path
+   * that lineage and some writers use, so metadata stored on either URN is found. For a v1 path the
+   * alias is the path itself.
    *
    * @param liveUrn HEAD
    * @param liveEntity HEAD's copied aspects
@@ -59,7 +64,11 @@ final class SnapshotColumns {
     final Set<Urn> urns = new HashSet<>();
     for (Object field : list) {
       if (field instanceof DataMap map && map.getString("fieldPath") != null) {
-        urns.add(SchemaFieldUtils.generateSchemaFieldUrn(liveUrn, map.getString("fieldPath")));
+        final SchemaField schemaField = new SchemaField(map);
+        urns.add(SchemaFieldUtils.generateSchemaFieldUrn(liveUrn, schemaField.getFieldPath()));
+        urns.add(
+            SchemaFieldUtils.generateSchemaFieldUrn(
+                liveUrn, SchemaFieldUtils.downgradeFieldPath(schemaField)));
       }
     }
     return urns;
