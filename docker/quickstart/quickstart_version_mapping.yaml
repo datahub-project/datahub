@@ -90,12 +90,6 @@ quickstart_version_map:
     docker_tag: v1.3.0.1
     mysql_tag: "8.2"
 
-  # v0.9.6 images contain security vulnerabilities
-  v0.9.6:
-    composefile_git_ref: v0.9.6.1
-    docker_tag: v0.9.6.1
-    mysql_tag: "5.7"
-
   # If stable is not defined the latest released version will be used.
   # stable:
   #   composefile_git_ref: master
