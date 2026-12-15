@@ -11,6 +11,7 @@ import confluenceLogo from '@images/confluencelogo.svg';
 import githubLogo from '@images/githublogo.png';
 import gitlabLogo from '@images/gitlablogo.png';
 import notionLogo from '@images/notionlogo.png';
+import sharepointLogo from '@images/sharepointlogo.svg';
 
 const ICON_SIZE = 24;
 const LOGO_STYLE: React.CSSProperties = { width: ICON_SIZE, height: ICON_SIZE, objectFit: 'contain' };
@@ -61,6 +62,12 @@ export default function ImportDocumentsSourceGrid({
                         subTitle={t('context.import.confluenceDescription')}
                         icon={<img src={confluenceLogo} alt={t('context.import.confluenceAlt')} style={LOGO_STYLE} />}
                         onClick={() => onSelectSource(ImportSourceType.CONFLUENCE)}
+                    />
+                    <Card
+                        title={t('context.import.sharepointTitle')}
+                        subTitle={t('context.import.sharepointDescription')}
+                        icon={<img src={sharepointLogo} alt={t('context.import.sharepointAlt')} style={LOGO_STYLE} />}
+                        onClick={() => onSelectSource(ImportSourceType.SHAREPOINT)}
                     />
                 </>
             )}
