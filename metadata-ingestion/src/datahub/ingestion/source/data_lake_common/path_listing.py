@@ -125,7 +125,8 @@ def _walk(
         name_pattern = re.compile(
             re.escape(basename_startswith)
             + ".*"
-            + ".*".join(re.escape(part) for part in name_suffix.split("*"))
+            + ".*".join(re.escape(part) for part in name_suffix.split("*")),
+            re.DOTALL,
         )
     for folder in folders:
         if name_pattern and not name_pattern.fullmatch(folder.rsplit("/", 1)[-1]):
