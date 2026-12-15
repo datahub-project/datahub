@@ -97,6 +97,7 @@ public class FabricTypeValidatorTest {
             "container.containerProperties.env.false.env",
             "dataFlow.dataFlowInfo.env.false.env",
             "dataJob.dataJobInfo.env.false.env",
+            "dataPlatformConnection.dataPlatformConnectionInfo.env.false.null",
             "dataPlatformInstance.icebergWarehouseInfo.env.false.null",
             "dataProcess.dataProcessKey.origin.true.origin",
             "dataset.datasetKey.origin.true.origin",

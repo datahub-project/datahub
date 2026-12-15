@@ -26,6 +26,9 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    claim_platform_instance_connections,
+)
 from datahub.ingestion.source.common.semantic_model_gate import (
     resolve_and_report_emission,
 )
@@ -45,6 +48,9 @@ from datahub.ingestion.source.snowflake.snowflake_connection import (
     SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_URL,
     SnowflakeConnection,
     SnowflakeConnectionConfig,
+)
+from datahub.ingestion.source.snowflake.snowflake_connection_claims import (
+    build_snowflake_connection_claims,
 )
 from datahub.ingestion.source.snowflake.snowflake_lineage_v2 import (
     SnowflakeLineageExtractor,
@@ -641,6 +647,8 @@ class SnowflakeV2Source(
 
         self.inspect_session_metadata(self.connection)
 
+        self._claim_platform_instance_connections()
+
         snowsight_url_builder = None
         if self.config.include_external_url:
             snowsight_url_builder = self.get_snowsight_url_builder()
@@ -976,6 +984,17 @@ class SnowflakeV2Source(
         self.report.window_start_time, self.report.window_end_time = (
             self.config.start_time,
             self.config.end_time,
+        )
+
+    def _claim_platform_instance_connections(self) -> None:
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            lambda: build_snowflake_connection_claims(
+                self.config, self.connection, self.report.platform_instance_claims
+            ),
+            "Snowflake account",
+            enabled=self.config.claim_platform_instance_connections,
         )
 
     def inspect_session_metadata(self, connection: SnowflakeConnection) -> None:

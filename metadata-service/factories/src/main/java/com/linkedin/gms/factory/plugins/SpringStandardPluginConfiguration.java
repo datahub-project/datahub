@@ -31,6 +31,7 @@ import com.linkedin.metadata.aspect.validation.CorpUserPrivilegedFlagsValidator;
 import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
 import com.linkedin.metadata.aspect.validation.CustomFabricTypeDeleteValidator;
 import com.linkedin.metadata.aspect.validation.CustomFabricTypeKeyValidator;
+import com.linkedin.metadata.aspect.validation.DataPlatformConnectionClaimValidator;
 import com.linkedin.metadata.aspect.validation.DataPlatformInstanceWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.DataProductDeleteValidator;
 import com.linkedin.metadata.aspect.validation.DataProductMembershipAuthorizationValidator;
@@ -460,6 +461,24 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(EXECUTION_REQUEST_ENTITY_NAME)
                             .aspectName(EXECUTION_REQUEST_RESULT_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator dataPlatformConnectionClaimValidator() {
+    return new DataPlatformConnectionClaimValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(DataPlatformConnectionClaimValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of("CREATE", "CREATE_ENTITY", "UPSERT", "UPDATE", "RESTATE", "PATCH"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(DATA_PLATFORM_CONNECTION_ENTITY_NAME)
+                            .aspectName(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME)
                             .build()))
                 .build());
   }

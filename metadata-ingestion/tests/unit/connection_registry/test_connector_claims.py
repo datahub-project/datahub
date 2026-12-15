@@ -1,0 +1,59 @@
+from typing import Dict
+from unittest import mock
+
+from sqlalchemy import create_engine
+from sqlalchemy.engine.url import make_url
+
+from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.sql.cockroachdb import (
+    CockroachDBConfig,
+    CockroachDBSource,
+)
+from datahub.ingestion.source.sql.mariadb import MariaDBSource
+from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
+from datahub.ingestion.source.sql.sql_connection_claims import (
+    FingerprintQuery,
+    read_fingerprint,
+)
+from datahub.metadata.schema_classes import DataPlatformConnectionInfoClass
+from tests.unit.connection_registry.test_claims import _FakeGraph
+
+
+def _stored(graph: _FakeGraph) -> Dict[str, DataPlatformConnectionInfoClass]:
+    return {info.connectionNamespace: info for info, _ in graph.store.values()}
+
+
+def test_fingerprint_is_read_on_its_own_connection() -> None:
+    engine = create_engine("sqlite://")
+    query = FingerprintQuery(kind="test:id", sql="SELECT 'AbC-1'", hint="")
+
+    assert read_fingerprint(engine, query) == "test:id:abc-1"
+
+
+def test_failed_fingerprint_query_claims_without_it() -> None:
+    source = MySQLSource(
+        MySQLConfig(host_port="db.internal:3306", platform_instance="core"),
+        PipelineContext(run_id="t", pipeline_name="mysql-core"),
+    )
+    graph = _FakeGraph()
+    source.ctx.graph = graph  # type: ignore[assignment]
+    # SQLite has no @@server_uuid, so the query fails like a missing grant would. The
+    # engine stands in for a connection to the recipe's server, whose host the claim
+    # is taken from.
+    engine = create_engine("sqlite://")
+    engine.url = make_url("mysql+pymysql://db.internal:3306")
+    inspector = mock.MagicMock(engine=engine)
+
+    source._claim_platform_instance_connections(inspector)
+
+    assert _stored(graph)["mysql://db.internal:3306"].fingerprints == []
+    assert source.report.platform_instance_claims.fingerprint_unavailable is not None
+
+
+def test_protocol_compatible_servers_have_no_fingerprint_query() -> None:
+    ctx = PipelineContext(run_id="t")
+    mariadb = MariaDBSource(MySQLConfig(host_port="db.internal:3306"), ctx)
+    cockroach = CockroachDBSource(CockroachDBConfig(host_port="crdb.internal"), ctx)
+
+    assert mariadb.get_connection_fingerprint_query() is None
+    assert cockroach.get_connection_fingerprint_query() is None

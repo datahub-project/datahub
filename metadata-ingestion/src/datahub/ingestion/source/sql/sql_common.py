@@ -51,6 +51,11 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_protocols import MetadataWorkUnitIterable
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    claim_platform_instance_connections,
+    read_fingerprint_or_report,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     SAMPLE_SIZE_MULTIPLIER,
     ClassificationHandler,
@@ -62,7 +67,15 @@ from datahub.ingestion.source.common.subtypes import (
     FlowContainerSubTypes,
     SourceCapabilityModifier,
 )
-from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
+from datahub.ingestion.source.sql.sql_config import (
+    BasicSQLAlchemyConfig,
+    SQLCommonConfig,
+)
+from datahub.ingestion.source.sql.sql_connection_claims import (
+    FingerprintQuery,
+    build_sql_connection_claims,
+    read_fingerprint,
+)
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
@@ -623,6 +636,45 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     exc=e,
                 )
 
+    def get_connection_fingerprint_query(self) -> Optional[FingerprintQuery]:
+        """A query for the server's own identity, recorded on the claim. None, the
+        default, records no fingerprint."""
+        return None
+
+    def _claim_platform_instance_connections(
+        self, inspector: Optional[Inspector] = None
+    ) -> None:
+        config = self.config
+        if not isinstance(config, BasicSQLAlchemyConfig):
+            return
+
+        def build_claims() -> Sequence[ConnectionClaim]:
+            query = self.get_connection_fingerprint_query()
+            fingerprints: Sequence[str] = ()
+            if inspector is not None and query is not None:
+                engine = inspector.engine
+                fingerprints = read_fingerprint_or_report(
+                    self.report.platform_instance_claims,
+                    query.kind,
+                    lambda: read_fingerprint(engine, query),
+                    hint=query.hint,
+                )
+            return build_sql_connection_claims(
+                config,
+                self.platform,
+                self.report.platform_instance_claims,
+                fingerprints,
+                connected_url=inspector.engine.url if inspector is not None else None,
+            )
+
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            build_claims,
+            self.platform,
+            enabled=config.claim_platform_instance_connections,
+        )
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         sql_config = self.config
         if logger.isEnabledFor(logging.DEBUG):
@@ -634,7 +686,12 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
 
         self._add_default_options(sql_config)
 
+        claimed = False
         for inspector in self.get_inspectors():
+            if not claimed:
+                # Once per run: every inspector reaches the same server.
+                claimed = True
+                self._claim_platform_instance_connections(inspector)
             self._sql_object_in_progress = None
             db_name = self.get_db_name(inspector)
             yield from self.get_database_level_workunits(

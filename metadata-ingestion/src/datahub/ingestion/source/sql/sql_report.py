@@ -1,6 +1,9 @@
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaimsReportMixin,
+)
 from datahub.ingestion.glossary.classification_mixin import ClassificationReportMixin
 from datahub.ingestion.source.sqlalchemy_profiler.query_combiner import (
     SQLAlchemyQueryCombinerReport,
@@ -55,6 +58,7 @@ class SQLSourceReport(
     StaleEntityRemovalSourceReport,
     ClassificationReportMixin,
     DetailedProfilerReportMixin,
+    ConnectionClaimsReportMixin,
 ):
     tables_scanned: int = 0
     # Tables, views and procedures skipped one by one because the database

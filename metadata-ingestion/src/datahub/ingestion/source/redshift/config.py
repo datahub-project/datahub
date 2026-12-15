@@ -17,6 +17,7 @@ from datahub.ingestion.agent.verdicts import Verdict, VerdictContext, pattern_ve
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
+from datahub.ingestion.connection_registry.config import NoConnectionClaimsConfigMixin
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationSourceConfigMixin,
 )
@@ -70,6 +71,7 @@ class RedshiftUsageConfig(BaseUsageConfig, StatefulUsageConfigMixin):
 
 
 class RedshiftConfig(
+    NoConnectionClaimsConfigMixin,
     BasicSQLAlchemyConfig,
     DatasetLineageProviderConfigBase,
     S3DatasetLineageProviderConfigBase,

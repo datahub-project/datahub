@@ -1,0 +1,19 @@
+namespace com.linkedin.dataplatformconnection
+
+import com.linkedin.common.Urn
+
+/**
+ * An ingestion pipeline that reaches a claimed connection with a different platform instance
+ * than the claim, or with none.
+ */
+record DataPlatformConnectionConflict {
+  /**
+   * The pipeline name of the recipe that disagrees.
+   */
+  pipeline: string
+
+  /**
+   * The instance that pipeline uses. Absent when its recipe sets no platform instance.
+   */
+  instance: optional Urn
+}

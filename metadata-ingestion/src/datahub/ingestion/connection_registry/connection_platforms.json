@@ -1,0 +1,64 @@
+{
+  "description": "Platform data for connection keys, read by the Python normalizer (namespace.py) and the Java one. Each language keeps only the algorithms in code; any per-platform fact goes here, so both stay in step. A change that alters the key built for some input must bump normalizerVersion and update namespace_test_vectors.json. A released version may only give a key to an input that had none: changing an existing key leaves every claim built before it unmatched until its producer runs the new rules, so such a change needs producers to claim both forms for a release.",
+  "normalizerVersion": 1,
+  "schemeAliases": {
+    "description": "OpenLineage and URL schemes that are not DataHub platform ids. Every Azure storage scheme is abs, as in the Java converter's HdfsPlatform.",
+    "values": {
+      "awsathena": "athena",
+      "sqlserver": "mssql",
+      "jtds:sqlserver": "mssql",
+      "postgresql": "postgres",
+      "unitycatalog": "databricks",
+      "gs": "gcs",
+      "s3a": "s3",
+      "s3n": "s3",
+      "mariadb": "mysql",
+      "abfs": "abs",
+      "abfss": "abs",
+      "wasb": "abs",
+      "wasbs": "abs"
+    }
+  },
+  "transportSchemes": {
+    "description": "Schemes that say how to reach a host but not what platform it is; the caller's platform decides.",
+    "values": ["http", "https", "tcp", "jdbc"]
+  },
+  "defaultPorts": {
+    "description": "The port a key gets when the address has none, so host and host:defaultport build one key. crate is CrateDB's HTTP client scheme; its PostgreSQL wire port comes as postgres.",
+    "values": {
+      "postgres": 5432,
+      "mysql": 3306,
+      "oracle": 1521,
+      "mssql": 1433,
+      "redshift": 5439,
+      "kafka": 9092,
+      "hive": 10000,
+      "trino": 8080,
+      "presto": 8080,
+      "clickhouse": 8123,
+      "teradata": 1025,
+      "vertica": 5433,
+      "db2": 50000,
+      "cassandra": 9042,
+      "milvus": 19530,
+      "oceanbase": 2881,
+      "hdfs": 8020,
+      "fabric-warehouse": 1433,
+      "cockroachdb": 26257,
+      "timescaledb": 5432,
+      "tidb": 4000,
+      "starrocks": 9030,
+      "doris": 9030,
+      "druid": 8082,
+      "crate": 4200
+    }
+  },
+  "hostOnlyPlatforms": {
+    "description": "Platforms keyed by host alone: the port is not part of their identity.",
+    "values": ["snowflake", "databricks", "athena", "s3", "gcs"]
+  },
+  "noKeyPlatforms": {
+    "description": "Platforms that get no key. BigQuery and Pub/Sub put the project in the dataset name and in-memory datasets have no connection, so none of them needs an instance. Box, FileNet and SharePoint name the tenant in the path of a shared host: a host-only key would map every tenant to one instance.",
+    "values": ["bigquery", "pubsub", "inmemory", "box", "filenet", "mssharepoint"]
+  }
+}
