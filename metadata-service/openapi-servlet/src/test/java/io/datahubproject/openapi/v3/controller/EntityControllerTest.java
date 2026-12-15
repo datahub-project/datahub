@@ -83,6 +83,7 @@ import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -197,6 +198,9 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   @MockitoBean private SearchService mockSearchService;
   @MockitoBean private TimeseriesAspectService mockTimeseriesAspectService;
   @MockitoBean private SystemTelemetryContext systemTelemetryContext;
+
+  @MockitoBean(name = "versionSnapshotRules")
+  private VersionSnapshotRules versionSnapshotRules;
 
   @Captor private ArgumentCaptor<AspectsBatch> batchCaptor;
 

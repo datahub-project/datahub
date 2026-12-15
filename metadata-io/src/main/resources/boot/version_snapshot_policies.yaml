@@ -25,7 +25,8 @@ entities:
       - testResults
       - usageFeatures
       - storageFeatures
-    # A dataset snapshot also copies each schemaField entity its schemaMetadata names.
+    # A dataset snapshot also copies each column its schemaMetadata names that has a schemaField
+    # aspect to copy; a column with none gets no copy.
     columns:
       excludedAspects:
         - forms
