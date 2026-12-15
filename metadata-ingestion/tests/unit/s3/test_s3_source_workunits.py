@@ -474,17 +474,16 @@ def test_table_folder_without_matching_files_emits_nothing(
     assert dataset_urns(aspects_by_urn(source.get_workunits_internal())) == []
 
 
-def test_missing_bucket_in_templated_path_is_warned_and_the_empty_run_fails() -> None:
+def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
     source = make_s3_source(
         {"include": "s3://missing/data/{table}/*.csv", "table_name": "{table}"},
         aws_config=AWS_CONFIG,
     )
 
     assert list(source.get_workunits_internal()) == []
-    # The only path spec was skipped, so the run as a whole fails and nothing is
-    # soft-deleted; the bucket itself is still only a warning.
-    assert [f.title for f in source.report.failures] == ["No S3 path could be listed"]
-    assert "Missing bucket" in [w.title for w in source.report.warnings]
+    # A mistyped bucket stays a warning even when it was the only thing to read.
+    assert not source.report.failures
+    assert [w.title for w in source.report.warnings] == ["Missing bucket"]
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:s3,missing/data/t1,PROD)"
     )
@@ -656,8 +655,9 @@ def test_a_failed_bucket_listing_is_a_failure_and_keeps_nothing() -> None:
     ):
         assert list(source.get_workunits_internal()) == []
 
-    assert "Failed to list S3 buckets" in [f.title for f in source.report.failures]
+    assert [f.title for f in source.report.failures] == ["Failed to list S3 buckets"]
     assert not source.report.stale_removal_keeps
+    assert source.report.paths_skipped_on_listing_error == 0
 
 
 def test_a_run_where_every_listing_failed_is_a_failure(s3_client: S3Client) -> None:
@@ -675,4 +675,4 @@ def test_a_run_where_every_listing_failed_is_a_failure(s3_client: S3Client) -> N
         assert list(source.get_workunits_internal()) == []
 
     assert [f.title for f in source.report.failures] == ["No S3 path could be listed"]
-    assert "Failed to list S3 path" in [w.title for w in source.report.warnings]
+    assert [w.title for w in source.report.warnings] == ["Failed to list S3 path"]
