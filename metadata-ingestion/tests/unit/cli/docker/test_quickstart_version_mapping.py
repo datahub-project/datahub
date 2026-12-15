@@ -70,6 +70,11 @@ def test_quickstart_version_config_stable():
     assert execution_plan == expected
 
 
+def test_quickstart_rejects_version_below_minimum_when_unmapped():
+    with pytest.raises(ClickException, match="Minimum supported version not met"):
+        example_version_mapper.get_quickstart_execution_plan("v0.13.0")
+
+
 def test_quickstart_no_version_does_not_prompt():
     with mock.patch("datahub.cli.quickstart_versioning.click.confirm") as mock_confirm:
         example_version_mapper.get_quickstart_execution_plan(None)
