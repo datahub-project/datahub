@@ -578,14 +578,17 @@ def test_chart_set_input_datasets_rejects_bad_input_atomically() -> None:
 
 
 def test_chart_add_remove_keep_unparseable_stored_urn() -> None:
-    # Stored URNs are not parsed on add/remove, so one that does not parse
-    # neither breaks the write nor loses its edge's stamp.
+    # A stored edge URN that does not parse counts as "not a dataset": reads
+    # skip it, and writes keep its edge and stamp instead of failing.
     stamp = models.AuditStampClass(time=1, actor="urn:li:corpuser:alice")
     odd = "urn:li:dataset:not-a-tuple"
     c = _chart_from_info(
         input_edges=[models.EdgeClass(destinationUrn=odd, created=stamp)]
     )
+    assert c.input_datasets == []
     c.add_input_dataset(_ITEMS)
+    assert c.input_datasets == [_ITEMS]
+    assert _edge_urns(c) == [str(_ITEMS), odd]
     c.remove_input_dataset(_ITEMS)
     edges = c._ensure_chart_props().inputEdges or []
     assert [e.destinationUrn for e in edges] == [odd]

@@ -32,19 +32,10 @@ from datahub.sdk._shared import (
     parse_dataset_urn_input,
 )
 from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
-from datahub.sdk._utils import replace_edges
+from datahub.sdk._utils import is_dataset_urn, replace_edges
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
-from datahub.utilities.urns.urn import guess_entity_type
-
-
-def _is_dataset_urn(urn: str) -> bool:
-    # A string check, not a parse, so one malformed stored edge cannot break
-    # writes that do not touch it.
-    return (
-        urn.startswith("urn:li:") and guess_entity_type(urn) == DatasetUrn.ENTITY_TYPE
-    )
 
 
 class Chart(
@@ -373,7 +364,7 @@ class Chart(
         urns = [
             edge.destinationUrn
             for edge in props.inputEdges or []
-            if _is_dataset_urn(edge.destinationUrn)
+            if is_dataset_urn(edge.destinationUrn)
         ]
         urns.extend(props.inputs or [])
         return list(dict.fromkeys(urns))
@@ -384,7 +375,7 @@ class Chart(
         # Dataset edges first, then the other edges (charts) in their stored
         # order, so re-emitting a chart does not reorder its edges.
         other_urns = [
-            e.destinationUrn for e in current if not _is_dataset_urn(e.destinationUrn)
+            e.destinationUrn for e in current if not is_dataset_urn(e.destinationUrn)
         ]
         props.inputEdges = replace_edges(current, [*urns, *other_urns])
         # Clear the deprecated field so it cannot keep lineage to datasets

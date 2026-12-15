@@ -635,3 +635,12 @@ def test_dashboard_add_migrates_legacy_field_and_keeps_stamps(
     assert getattr(d._ensure_dashboard_props(), legacy_field) == []
     assert _edge_urns(d, edges_field) == [str(b), str(a)]
     assert getattr(d._ensure_dashboard_props(), edges_field)[0].created == stamp
+
+
+def test_dashboard_input_datasets_skip_non_dataset_legacy_urns() -> None:
+    # `datasets` is typed array[Urn], so it can hold other entity types.
+    d = _dashboard_from_info("datasetEdges", "datasets", edges=[], legacy=[_C_A])
+    assert d.input_datasets == []
+    d.add_input_dataset(_D_A)
+    assert _edge_urns(d, "datasetEdges") == [str(_D_A)]
+    assert d._ensure_dashboard_props().datasets == []

@@ -33,7 +33,7 @@ from datahub.sdk._shared import (
     parse_dataset_urn_input,
 )
 from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
-from datahub.sdk._utils import replace_edges
+from datahub.sdk._utils import is_dataset_urn, replace_edges
 from datahub.sdk.chart import Chart
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
@@ -347,7 +347,11 @@ class Dashboard(
 
     def _input_dataset_urn_strs(self) -> List[str]:
         props = self._ensure_dashboard_props()
-        return _merged_urn_strs(props.datasetEdges, props.datasets)
+        # `datasets` is typed array[Urn], not array[DatasetUrn], so an older
+        # emitter could have stored another entity type there. Keep those out of
+        # reads and out of `datasetEdges`; the next write drops them with the field.
+        legacy = [urn for urn in props.datasets or [] if is_dataset_urn(urn)]
+        return _merged_urn_strs(props.datasetEdges, legacy)
 
     def _set_input_dataset_urns(self, urns: Sequence[str]) -> None:
         props = self._ensure_dashboard_props()
