@@ -124,6 +124,42 @@ class Architectures(Enum):
     m2 = "m2"
 
 
+_QUICKSTART_AI_SERVICE = "datahub-ai-service-quickstart"
+# GMS's and the AI service's MCP switches. The quickstart compose file defaults both to
+# true and passes the CLI's environment through, so either one turned off leaves /mcp
+# unserved.
+_QUICKSTART_MCP_FLAGS = ("MCP_SERVER_ENABLED", "DATAHUB_AI_MCP_ENABLED")
+_FLAG_OFF_VALUES = {"false", "0", "no", "off"}
+
+
+def _quickstart_mcp_url(services: Set[str], env: Mapping[str, str]) -> Optional[str]:
+    """The /mcp address of a running quickstart, or None when it serves none.
+
+    Compose files before v1.10.0 run no AI service, so a quickstart on one of
+    them has no /mcp to point a client at.
+    """
+    if _QUICKSTART_AI_SERVICE not in services:
+        return None
+    if any(
+        env.get(flag, "").strip().lower() in _FLAG_OFF_VALUES
+        for flag in _QUICKSTART_MCP_FLAGS
+    ):
+        return None
+    port = env.get("DATAHUB_MAPPED_FRONTEND_PORT") or "9002"
+    return f"http://localhost:{port}/mcp"
+
+
+def _echo_quickstart_mcp_hint(services: Set[str]) -> None:
+    mcp_url = _quickstart_mcp_url(services, os.environ)
+    if mcp_url:
+        click.secho(
+            f"Connect an AI assistant over MCP at {mcp_url}, for example:\n"
+            f"  claude mcp add --transport http datahub {mcp_url}\n"
+            "Authentication is off, so anyone who can reach this port can read and change your metadata.",
+            fg="green",
+        )
+
+
 @functools.lru_cache
 def _docker_subprocess_env() -> Dict[str, str]:
     # platform.machine() is equivalent to `uname -m`, as per https://stackoverflow.com/a/45124927/5004662
@@ -1042,6 +1078,7 @@ def quickstart(
         "or head to http://localhost:9002 (username: datahub, password: datahub) to play around with the frontend.",
         fg="green",
     )
+    _echo_quickstart_mcp_hint(status.get_containers())
     click.secho(
         "Need support? Get in touch on Slack: https://datahub.com/slack/",
         fg="magenta",
