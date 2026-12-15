@@ -15,8 +15,8 @@ from datahub.testing import mce_helpers
 from tests.integration.vertexai.mock_vertexai import run_model_links_world
 
 # The calls the model links world made before model links were added, so the links add
-# no call. The mock stands in for each RPC: list calls by SDK class, a task detail read,
-# a model get and version lists.
+# no call. A List key counts the SDK class built from a listing, so classes that share
+# one RPC (training jobs, datasets) count once each; the other keys count RPCs.
 HEAD_API_CALLS: Dict[str, int] = {
     "ListCustomJob": 1,
     "ListCustomTrainingJob": 1,
@@ -37,8 +37,7 @@ HEAD_API_CALLS: Dict[str, int] = {
     "ListEndpoint": 1,
     "GetPipelineJob": 1,
     "GetModel": 1,
-    "ListModelVersions": 1,
-    "ListVersions": 1,
+    "ListModelVersions": 2,
 }
 
 # Task run properties that name a job record whenever custom jobs are listed, written or not.

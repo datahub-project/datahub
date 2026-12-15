@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -284,6 +285,9 @@ public class UpdateNameResolver implements DataFetcher<CompletableFuture<Boolean
 
   private Boolean updateDataProductName(
       Urn targetUrn, UpdateNameInput input, QueryContext context) {
+    if (StringUtils.isBlank(input.getName())) {
+      throw new IllegalArgumentException("Data Product name must not be blank");
+    }
     try {
       DataProductProperties dataProductProperties =
           (DataProductProperties)

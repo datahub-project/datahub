@@ -1,6 +1,6 @@
 import logging
-from contextlib import AbstractContextManager, nullcontext
-from typing import Dict, Iterable, List, Literal, Optional, Tuple, Union
+from contextlib import nullcontext
+from typing import Dict, Iterable, List, Literal, Optional, Tuple
 
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import aiplatform, aiplatform_v1
@@ -54,6 +54,9 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     MODEL_LINKS_NOT_WRITTEN,
     MODEL_LINKS_NOT_WRITTEN_TITLE,
     PLATFORM,
+    QUOTA_WAITS_RATE_LIMIT_OFF,
+    QUOTA_WAITS_RATE_LIMIT_ON,
+    QUOTA_WAITS_TITLE,
     REGION_DISCOVERY_FAILED,
     REGION_UNCHECKED,
     REGION_UNCHECKED_AFTER_DISCOVERY,
@@ -64,6 +67,8 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     SKIPPED_MULTI_REGIONS,
     SKIPPED_NEWER_REGIONS,
     SKIPPED_UNSUPPORTED,
+    TEMPORARY_RETRIES_MESSAGE,
+    TEMPORARY_RETRIES_TITLE,
     UNMATCHED_SAMPLE_SIZE,
     DetailCalls,
     ExternalURLs,
@@ -111,10 +116,12 @@ from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
     VertexAITrainingExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    create_vertex_retry_without_429,
+    QuotaKey,
+    QuotaRetryBudget,
+    VertexCaller,
+    call_vertex,
     get_project_container,
     get_resource_category_container,
-    patch_vertex_sdk_retry,
 )
 from datahub.metadata.schema_classes import (
     ContainerClass,
@@ -122,6 +129,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
 )
 from datahub.metadata.urns import DataPlatformUrn, VersionSetUrn
+from datahub.utilities.guarded_collections import GuardedSet
 from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.threaded_iterator_executor import ThreadedIteratorExecutor
 
@@ -133,6 +141,10 @@ _MODEL_STEP_KINDS = [
     ResourceKinds.ENDPOINT,
     ResourceKinds.MODEL_EVALUATION,
 ]
+
+
+def _quota_context(key: QuotaKey) -> str:
+    return Scope(project=key.project_id, region=key.region, kind=key.kind).context()
 
 
 def _sdk_reads(region: str) -> bool:
@@ -230,14 +242,16 @@ class VertexAISource(StatefulIngestionSourceBase):
         self._metadata_client: Optional[MetadataServiceClient] = None
         self._ml_metadata_helper: Optional[MLMetadataHelper] = None
 
-        self._rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = (
-            RateLimiter(max_calls=config.requests_per_min, period=60)
+        self._quota_budget = QuotaRetryBudget()
+        self._retried_kinds: GuardedSet[str] = GuardedSet()
+        self._caller = VertexCaller(
+            rate_limiter=RateLimiter(max_calls=config.requests_per_min, period=60)
             if config.rate_limit
-            else nullcontext()
+            else nullcontext(),
+            budget=self._quota_budget,
+            quota_key=lambda kind: self._current_scope().quota_key(kind),
+            on_retry=self._count_temporary_error_retries,
         )
-
-        self._custom_retry = create_vertex_retry_without_429()
-        patch_vertex_sdk_retry(self._custom_retry)
 
         self._initialize_builders_and_extractors()
 
@@ -415,7 +429,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
         )
         self.experiment_extractor = VertexAIExperimentExtractor(
             config=self.config,
@@ -432,7 +446,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
         )
         self.training_extractor = VertexAITrainingExtractor(
             config=self.config,
@@ -452,7 +466,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             model_usage_tracker=self.model_usage_tracker,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
         )
         self.model_extractor = VertexAIModelExtractor(
             config=self.config,
@@ -469,7 +483,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
         )
 
     def get_report(self) -> VertexAISourceReport:
@@ -617,20 +631,51 @@ class VertexAISource(StatefulIngestionSourceBase):
         self._keep_unscoped_entities(lost, cause=cause, flows=False, experiments=False)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        self._project_to_regions = self._resolve_project_regions()
-        for project_id in self._projects:
-            if not self._project_to_regions.get(project_id):
-                continue
-            self._current_project_id = project_id
-            try:
-                yield from self._gen_workunits_for_project(project_id)
-            except Exception as e:
-                self.model_usage_tracker.end_scope()
-                self._handle_project_error(project_id, e)
-                self._ledger.record_lost_reads(project_id)
-        # Flushing runs on this thread and a pass costs every earlier URN, so it
-        # runs once, before the stale-removal diff that follows the stream.
-        self._carry.flush()
+        # The waits are reported even when the run raises or is closed early.
+        try:
+            self._project_to_regions = self._resolve_project_regions()
+            for project_id in self._projects:
+                if not self._project_to_regions.get(project_id):
+                    continue
+                self._current_project_id = project_id
+                try:
+                    yield from self._gen_workunits_for_project(project_id)
+                except Exception as e:
+                    self.model_usage_tracker.end_scope()
+                    self._handle_project_error(project_id, e)
+                    self._ledger.record_lost_reads(project_id)
+            # Flushing runs on this thread and a pass costs every earlier URN, so it
+            # runs once, before the stale-removal diff that follows the stream.
+            self._carry.flush()
+        finally:
+            self._report_quota_waits()
+            self._report_temporary_error_retries()
+
+    def _report_quota_waits(self) -> None:
+        waited = sorted(self._quota_budget)
+        if not waited:
+            return
+        self.report.quota_retry_waits = [_quota_context(key) for key in waited]
+        self.report.info(
+            title=QUOTA_WAITS_TITLE,
+            message=QUOTA_WAITS_RATE_LIMIT_ON
+            if self.config.rate_limit
+            else QUOTA_WAITS_RATE_LIMIT_OFF,
+            context=f"call kinds: {', '.join(sorted({key.kind for key in waited}))}",
+        )
+
+    def _count_temporary_error_retries(self, quota: QuotaKey, count: int) -> None:
+        self._retried_kinds.add(quota.kind)
+        self.report.report_temporary_error_retries(_quota_context(quota), count)
+
+    def _report_temporary_error_retries(self) -> None:
+        if not self._retried_kinds:
+            return
+        self.report.info(
+            title=TEMPORARY_RETRIES_TITLE,
+            message=TEMPORARY_RETRIES_MESSAGE,
+            context=f"call kinds: {', '.join(sorted(self._retried_kinds))}",
+        )
 
     def _gen_workunits_for_project(self, project_id: str) -> Iterable[MetadataWorkUnit]:
         """Emit all workunits for a single project across its configured regions.
@@ -709,7 +754,7 @@ class VertexAISource(StatefulIngestionSourceBase):
                         report=self.report,
                         stopped_scopes=self._stopped,
                         scope=self._current_scope,
-                        rate_limiter=self._rate_limiter,
+                        caller=self._caller,
                     )
                 except (GoogleAPICallError, ValueError) as e:
                     ml_scope = Scope(
@@ -1038,7 +1083,13 @@ class VertexAISource(StatefulIngestionSourceBase):
             client_options={"api_endpoint": "aiplatform.googleapis.com"},
             credentials=self._credentials,
         )
-        response = client.list_locations(request={"name": f"projects/{project_id}"})
+        response = call_vertex(
+            client.list_locations,
+            self._caller,
+            kind=DetailCalls.REGION_DISCOVERY,
+            quota=QuotaKey(DetailCalls.REGION_DISCOVERY, project_id, ""),
+            request={"name": f"projects/{project_id}"},
+        )
         locations: List[str] = []
         for loc in response.locations:
             # loc.name like projects/{project}/locations/{region}

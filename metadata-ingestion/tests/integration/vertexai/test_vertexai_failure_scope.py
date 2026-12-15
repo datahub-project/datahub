@@ -45,6 +45,7 @@ from datahub.metadata.schema_classes import (
     MLModelPropertiesClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    OnePagePager,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
@@ -59,6 +60,9 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
+    run_read_patches,
+    sdk_model_class,
+    serve_listings,
 )
 
 REGION = "us-west2"
@@ -118,12 +122,12 @@ def enter_world(
     def gapic_list(cls: Type, _rate_limiter: Any, **_kw: Any) -> Any:
         return resources(current["project"], cls)
 
+    for run_patch in run_read_patches():
+        stack.enter_context(run_patch)
     stack.enter_context(patch("google.auth.default", return_value=(None, None)))
     stack.enter_context(patch("google.cloud.aiplatform.init", side_effect=init))
     for module in _EXTRACTOR_MODULES:
-        stack.enter_context(
-            patch(f"{module}.rate_limited_gapic_list", side_effect=gapic_list)
-        )
+        stack.enter_context(serve_listings(module, side_effect=gapic_list))
     stack.enter_context(
         patch(
             f"{_EXPERIMENT_EXTRACTOR}._list_experiments_rate_limited",
@@ -142,7 +146,7 @@ def enter_world(
     stack.enter_context(
         patch(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-            return_value=gen_mock_model(1),
+            new=sdk_model_class(model=gen_mock_model(1)),
         )
     )
 
@@ -484,7 +488,7 @@ def _training_world(
             execution = Mock()
             execution.name = "mock-execution"
             execution.metadata = {"learning_rate": Mock(string_value="0.001")}
-            metadata_client.list_executions.return_value = [execution]
+            metadata_client.list_executions.return_value = OnePagePager([execution])
         stack.enter_context(
             patch(
                 "datahub.ingestion.source.vertexai.vertexai.MetadataServiceClient",
@@ -495,7 +499,7 @@ def _training_world(
             stack.enter_context(
                 patch(
                     "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-                    side_effect=NotFound("output model gone"),
+                    new=sdk_model_class(error=NotFound("output model gone")),
                 )
             )
 
@@ -607,8 +611,7 @@ def _model_world(
         ].versioning_registry.client.list_model_versions.side_effect = RetryError(
             "retries exhausted", cause=ServiceUnavailable("busy")
         )
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [Mock(model=models[0].resource_name)]
+    endpoint = gen_mock_endpoint([models[0].resource_name])
 
     def resources(project: str, cls: Type) -> Any:
         region = current["region"]
@@ -680,8 +683,7 @@ def _served_model_world(versions_throttled: bool) -> Callable[[ExitStack], None]
         ].versioning_registry.client.list_model_versions.side_effect = RetryError(
             "retries exhausted", cause=ServiceUnavailable("busy")
         )
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [Mock(model=models[0].resource_name)]
+    endpoint = gen_mock_endpoint([models[0].resource_name])
 
     def resources(project: str, cls: Type) -> Any:
         if cls is aiplatform.Model:
@@ -719,8 +721,7 @@ def _model_list_world(not_found_once: bool) -> Callable[[ExitStack], None]:
     """Models 1 and 2, each with an evaluation, and an endpoint serving model 1.
     When `not_found_once`, the first model list answers 404."""
     models = gen_mock_models(2)
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [Mock(model=models[0].resource_name)]
+    endpoint = gen_mock_endpoint([models[0].resource_name])
     pending = [NotFound("models not found")] if not_found_once else []
 
     def resources(project: str, cls: Type) -> Any:

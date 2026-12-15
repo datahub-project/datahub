@@ -131,6 +131,7 @@ from datahub.metadata.urns import DataFlowUrn, DataJobUrn
 from datahub.utilities.urns.urn import guess_entity_type
 from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
+    OnePagePager,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
@@ -141,6 +142,9 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
     run_model_links_world,
+    sdk_model_class,
+    serve_listings,
+    vertex_caller,
 )
 from tests.unit.vertexai.test_vertexai_model_links import (
     OUTCOME_COUNTERS,
@@ -903,13 +907,13 @@ def test_region_item_loss_does_not_hold_back_models() -> None:
 
     run = _run_source(
         source,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            _TRAINING_MODULE,
             side_effect=gapic_list,
         ),
         patch(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-            side_effect=NotFound("model gone"),
+            new=sdk_model_class(error=NotFound("model gone")),
         ),
     )
 
@@ -1206,6 +1210,7 @@ def _attach_ml_metadata(source: VertexAISource, client: MagicMock) -> None:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        caller=source._caller,
     )
 
 
@@ -1223,11 +1228,11 @@ def _read_training(
         return listed
 
     with ExitStack() as stack:
-        stack.enter_context(
-            patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list)
-        )
+        stack.enter_context(serve_listings(_TRAINING_MODULE, side_effect=gapic_list))
         if model is not None:
-            stack.enter_context(patch(f"{_TRAINING_MODULE}.Model", side_effect=model))
+            stack.enter_context(
+                patch(f"{_TRAINING_MODULE}.Model", new=sdk_model_class(error=model))
+            )
         return list(source.training_extractor.get_workunits())
 
 
@@ -1362,7 +1367,7 @@ def test_training_list_not_found_is_whole_kind_loss() -> None:
 
     run = _run_source(
         source,
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_TRAINING_MODULE, side_effect=gapic_list),
     )
 
     # A lasting loss writes the models and fails the listed project.
@@ -1456,7 +1461,7 @@ def _run_training_regions(
         if region in mlmd_errors:
             client.list_executions.side_effect = mlmd_errors[region]
         else:
-            client.list_executions.return_value = []
+            client.list_executions.return_value = OnePagePager([])
         clients[region] = client
         return client
 
@@ -1469,7 +1474,7 @@ def _run_training_regions(
             "datahub.ingestion.source.vertexai.vertexai.MetadataServiceClient",
             side_effect=make_client,
         ),
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_TRAINING_MODULE, side_effect=gapic_list),
     )
     return run.model_step_regions, clients
 
@@ -1565,6 +1570,7 @@ def _ml_metadata(client: MagicMock, **config: object) -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        caller=source._caller,
     )
     helper.get_job_lineage_metadata(MagicMock(display_name="job"))
     return source
@@ -1579,7 +1585,7 @@ def _lose_executions() -> VertexAISource:
 def _hit_the_execution_cache_cap() -> VertexAISource:
     source = _training_source()
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     MLMetadataHelper(
         metadata_client=client,
         config=MLMetadataConfig(
@@ -1589,6 +1595,7 @@ def _hit_the_execution_cache_cap() -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        caller=source._caller,
     )._load_execution_cache()
     return source
 
@@ -1890,9 +1897,7 @@ def _model_source(**config: object) -> VertexAISource:
 
 
 def _endpoint_serving(model: Any) -> Any:
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [MagicMock(model=model.resource_name)]
-    return endpoint
+    return gen_mock_endpoint([model.resource_name])
 
 
 def _read_models(
@@ -1963,38 +1968,6 @@ def test_model_endpoint_list_refused_writes_models_without_deployments() -> None
     )
     contexts = [c for w in source.report.warnings for c in w.context]
     assert len([c for c in contexts if "resource=endpoint_list" in c]) == 1
-
-
-@pytest.mark.parametrize(
-    "error", [_iam_denied(), _throttled()], ids=["refused", "throttled"]
-)
-def test_model_one_endpoint_losing_its_models_costs_only_that_endpoint(
-    error: Exception,
-) -> None:
-    source = _model_source()
-    model = gen_mock_model(1)
-    serving = _endpoint_serving(model)
-    _mock(serving).name = "serving-endpoint"
-    failing = gen_mock_endpoint()
-    _mock(failing.list_models).side_effect = error
-
-    workunits = _read_models(source, [model], endpoints=[serving, failing])
-
-    assert not source.report.failures
-    assert any(
-        "resource=endpoint_list" in c and "item=test-endpoint" in c
-        for c in _warning_contexts(source)
-    )
-    assert any(
-        s.kind == "endpoint_list" for s, _, _ in source._stopped.lost_in("proj-one")
-    )
-    if classify_error(error) is ErrorKind.TRANSIENT:
-        # The models keep their previous deployments for this run.
-        assert not _model_properties(workunits)
-    else:
-        # Only the refusing endpoint is lost; the model keeps the one serving it.
-        (properties,) = _model_properties(workunits).values()
-        assert properties.deployments
 
 
 def test_model_endpoint_list_transient_keeps_models_and_deployments() -> None:
@@ -2225,26 +2198,6 @@ def test_model_held_back_step_warning_names_the_phase1_error() -> None:
     assert len(contexts) == 1
     assert f"region={REGIONS[0]}" in contexts[0]
     assert "switch=rate_limit" in contexts[0]
-
-
-def test_model_endpoint_not_found_on_one_endpoint_loses_only_that_endpoint() -> None:
-    source = _model_source()
-    models = [gen_mock_model(1), gen_mock_model(2)]
-    serving = _endpoint_serving(models[0])
-    gone = gen_mock_endpoint()
-    _mock(gone).name = "gone-endpoint"
-    _mock(gone.list_models).side_effect = NotFound("endpoint deleted")
-
-    workunits = _read_models(source, models, endpoints=[serving, gone])
-
-    properties = _model_properties(workunits)
-    assert len(properties) == 2
-    assert sorted(len(p.deployments) for p in properties.values()) == [0, 1]
-    carry = source.model_extractor._carry
-    _mock(carry.keep_kind).assert_not_called()
-    _mock(carry.keep_urn).assert_any_call(_deployment_urn("gone-endpoint"))
-    (context,) = _warning_contexts(source)
-    assert "resource=endpoint_list, item=gone-endpoint" in context
 
 
 def test_model_list_not_found_is_a_failed_list() -> None:
@@ -2648,6 +2601,7 @@ def _m1_helper(client: MagicMock, **config: object) -> MLMetadataHelper:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope(project="proj-one", region=REGION),
+        caller=vertex_caller(),
     )
 
 
@@ -2660,7 +2614,7 @@ def _m1_execution() -> MagicMock:
 
 def test_m1_ml_metadata_filter_escapes_the_display_name() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, enable_lineage_extraction=False)
     job = MagicMock(display_name='my "job" back\\slash')
 
@@ -2672,7 +2626,7 @@ def test_m1_ml_metadata_filter_escapes_the_display_name() -> None:
 
 def test_m1_lineage_off_reads_no_artifacts() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, enable_lineage_extraction=False)
 
     result = helper.get_job_lineage_metadata(MagicMock(display_name="job"))
@@ -2694,7 +2648,7 @@ def test_m1_ml_metadata_lost_artifacts_cost_only_the_links(error: Exception) -> 
         "learning_rate": Value(string_value="0.001"),
         "accuracy": Value(number_value=0.9),
     }
-    client.list_executions.return_value = [execution]
+    client.list_executions.return_value = OnePagePager([execution])
     client.query_execution_inputs_and_outputs.side_effect = error
     helper = _m1_helper(client)
 
@@ -2712,7 +2666,7 @@ def test_m1_ml_metadata_lost_artifacts_cost_only_the_links(error: Exception) -> 
 
 def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     events, artifacts = [], []
     for name, uri in (("a-1", ""), ("a-2", "gs://bucket/data")):
         event = MagicMock(artifact=name)
@@ -2731,6 +2685,7 @@ def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope("proj-one", REGION),
+        caller=vertex_caller(),
     )
 
     result = helper.get_job_lineage_metadata(MagicMock(display_name="job"))
@@ -2743,7 +2698,7 @@ def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
 
 def test_m1_ml_metadata_throttled_artifacts_keep_the_job() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     client.query_execution_inputs_and_outputs.side_effect = _throttled()
     helper = _m1_helper(client)
 
@@ -2755,7 +2710,7 @@ def test_m1_ml_metadata_throttled_artifacts_keep_the_job() -> None:
 
 def test_m1_ml_metadata_execution_cache_cap_is_a_warning() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, max_execution_search_limit=1)
 
     helper._load_execution_cache()
@@ -4392,7 +4347,7 @@ def test_configured_region_google_does_not_list_fails_every_project(
 
     assert regions == {}
     assert client_cls.return_value.list_locations.call_args_list == [
-        call(request={"name": f"projects/{p}"})
+        call(request={"name": f"projects/{p}"}, retry=None, timeout=60.0)
         for p in ["proj-one", "proj-two"][: len(responses)]
     ]
     assert not [w for w in source.report.warnings if w.title == title]

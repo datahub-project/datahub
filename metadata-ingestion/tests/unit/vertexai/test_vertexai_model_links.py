@@ -27,6 +27,8 @@ from google.api_core.exceptions import (
     RetryError,
     ServiceUnavailable,
 )
+from google.auth.credentials import AnonymousCredentials
+from google.cloud.aiplatform_v1.types import Artifact, Event, LineageSubgraph
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import Source
@@ -70,6 +72,7 @@ from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
     MOCK_EXECUTION_CREATE_TIME,
     PIPELINE_TASKS_FIXTURE_DIR,
+    OnePagePager,
     gen_mock_dataset,
     gen_mock_experiment,
     gen_mock_experiment_execution,
@@ -80,6 +83,8 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     run_model_links_world,
+    sdk_model_class,
+    serve_listings,
 )
 
 _TRAINING_MODULE = "datahub.ingestion.source.vertexai.vertexai_training_extractor"
@@ -182,13 +187,13 @@ def _run(case: str, lookup_stopped: bool) -> Tuple[Dict[str, Any], Set[str]]:
 
     stop = _throttled()
     with (
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=training_list),
+        serve_listings(_TRAINING_MODULE, side_effect=training_list),
         patch(
             f"{_TRAINING_MODULE}.Model",
-            **(
-                {"return_value": gen_mock_model(output)}
+            new=(
+                sdk_model_class(model=gen_mock_model(output))
                 if output
-                else {"side_effect": NotFound("deleted")}
+                else sdk_model_class(error=NotFound("deleted"))
             ),
         ),
         patch(
@@ -513,9 +518,9 @@ def _links_model(version_ids: List[str]) -> Any:
     model = gen_mock_links_model()
     registry = model.versioning_registry
     listed = registry.client.list_model_versions.return_value
-    registry.client.list_model_versions.return_value = [
+    registry.client.list_model_versions.return_value = OnePagePager(
         proto for proto in listed if proto.version_id in version_ids
-    ]
+    )
     return model
 
 
@@ -1887,12 +1892,13 @@ def test_held_run_aspects_written_empty_when_model_edge_disappears(
 
 
 def test_kept_model_leaves_referencing_runs_unwritten(kept_model: LinksWorld) -> None:
-    for run in (USE_RUN, UPLOAD_RUN, IMPORTER_RUN):
+    # The throttled version list also stops the AutoML output-model lookup, which
+    # lists the same versions, so the job's dataset is not written either.
+    for run in (USE_RUN, UPLOAD_RUN, IMPORTER_RUN, TRAIN_RUN):
         assert not _indexes(kept_model, run, INPUT_ASPECT)
         assert not _indexes(kept_model, run, OUTPUT_ASPECT)
-    assert DATASET_URN in _inputs(kept_model, TRAIN_RUN)
     assert kept_model.report.model_refs_not_written_this_run == MODEL_REFS
-    assert kept_model.report.vertex_dataset_refs_not_written_this_run == 0
+    assert kept_model.report.vertex_dataset_refs_not_written_this_run == 1
 
 
 def test_model_list_lasting_error_writes_held_aspects_without_model_edges(
@@ -3240,6 +3246,46 @@ def test_execution_artifact_is_read_by_its_uri_or_resource_name(
     joined = _join_execution(execution)
 
     assert joined.edges("outputEdges") == linked
+
+
+class TestExecutionLinksThroughTheLineageQuery:
+    """The other execution tests read artifacts through the mock's getters (the
+    conftest fixture); this one reads them as the connector does, from the
+    execution's one lineage query."""
+
+    @pytest.fixture(autouse=True)
+    def run_reads_served_by_mocks(self) -> None:
+        """Overrides the conftest fixture."""
+
+    def test_versions_named_by_uri_or_resource_name_are_linked(self) -> None:
+        execution: Any = gen_mock_experiment_execution("logs-model")
+        execution.project = "my-project"
+        execution.location = "us-central1"
+        execution.credentials = AnonymousCredentials()
+        execution.api_client = MagicMock()
+        store = "projects/123456789012/locations/us-central1/metadataStores/default/artifacts"
+        execution.api_client.query_execution_inputs_and_outputs.return_value = (
+            LineageSubgraph(
+                artifacts=[
+                    Artifact(
+                        name=f"{store}/by-name",
+                        metadata={"resourceName": f"{MODELS}@champion"},
+                    ),
+                    Artifact(name=f"{store}/data", uri="gs://my-bucket/data/prepared"),
+                    Artifact(name=f"{store}/by-uri", uri=f"{REST}/{MODELS}@2"),
+                ],
+                events=[
+                    Event(artifact=f"{store}/by-name", type_=Event.Type.INPUT),
+                    Event(artifact=f"{store}/data", type_=Event.Type.INPUT),
+                    Event(artifact=f"{store}/by-uri", type_=Event.Type.OUTPUT),
+                ],
+            )
+        )
+
+        joined = _join_execution(execution)
+
+        assert joined.edges("inputEdges") == sorted([GCS_PREPARED, _version_urn("2")])
+        assert joined.edges("outputEdges") == [_version_urn("2")]
 
 
 def test_execution_unpinned_output_with_no_model_listed_is_counted_unpinned() -> None:

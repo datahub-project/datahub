@@ -75,6 +75,7 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_pipeline_job_from_fixture,
     run_pipeline_fixtures,
+    serve_listings,
 )
 
 NESTED = "nested-pipe-20261104161316"
@@ -1255,14 +1256,14 @@ def test_job_record_run_event_times(removed: str, state: int) -> None:
 def test_training_job_run_event_is_stamped_at_create_time() -> None:
     automl: object = gen_mock_training_automl_job()
     assert isinstance(automl, MagicMock)
-    automl.state = PipelineState.PIPELINE_STATE_SUCCEEDED
-    automl.end_time = automl.create_time + timedelta(minutes=5)
+    automl.gca_resource.state = PipelineState.PIPELINE_STATE_SUCCEEDED
+    automl.gca_resource.end_time = automl.create_time + timedelta(minutes=5)
     automl.to_dict.return_value = {}
     source = bare_source(
         use_ml_metadata_for_lineage=False, extract_execution_metrics=False
     )
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+    with serve_listings(
+        "datahub.ingestion.source.vertexai.vertexai_training_extractor",
         side_effect=lambda cls, *_a, **_k: (
             [automl] if cls.__name__ == "AutoMLTabularTrainingJob" else []
         ),
@@ -1493,8 +1494,8 @@ def test_held_jobs_do_not_advance_checkpoint() -> None:
     with (
         patch.object(handler, "get_last_update_time", return_value=1),
         patch.object(handler, "update_resource_timestamp") as update,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
             side_effect=lambda cls, *_a, **_k: (
                 jobs if cls.__name__ == "CustomJob" else []
             ),
@@ -1544,8 +1545,8 @@ def test_kept_job_is_neither_linked_nor_checkpointed(path: str) -> None:
     with (
         patch.object(extractor.state_handler, "get_last_update_time", return_value=1),
         patch.object(extractor.state_handler, "update_resource_timestamp") as update,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
             side_effect=lambda cls, *_a, **_k: (
                 jobs if cls.__name__ == "CustomJob" else []
             ),
@@ -1569,8 +1570,8 @@ def test_held_jobs_are_joined_only_in_their_own_region() -> None:
     parents = {"1000000000000000001": {"1000000000000000005": run(f"{CACHE1}_flaky")}}
     listings = iter([jobs, []])
     skipped: List[List[str]] = []
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+    with serve_listings(
+        "datahub.ingestion.source.vertexai.vertexai_training_extractor",
         side_effect=lambda cls, *_a, **_k: (
             next(listings) if cls.__name__ == "CustomJob" else []
         ),
@@ -1598,8 +1599,8 @@ def test_join_records_no_checkpoint_time_without_an_earlier_one() -> None:
     with (
         patch.object(handler, "get_last_update_time", return_value=None),
         patch.object(handler, "update_resource_timestamp") as update,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
             side_effect=lambda cls, *_a, **_k: (
                 jobs if cls.__name__ == "CustomJob" else []
             ),

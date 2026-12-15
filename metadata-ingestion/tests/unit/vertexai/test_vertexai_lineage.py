@@ -57,7 +57,9 @@ def test_gen_run_execution_edges() -> None:
     class _Exec:
         def __init__(self):
             self.create_time = datetime.utcnow()
-            self.update_time = self.create_time + timedelta(seconds=5)
+            self.gca_resource = MagicMock(
+                update_time=self.create_time + timedelta(seconds=5)
+            )
             self.state = "COMPLETE"
             self.name = "exec1"
 
