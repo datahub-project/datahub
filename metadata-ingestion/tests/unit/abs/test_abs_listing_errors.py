@@ -9,6 +9,7 @@ from azure.core.exceptions import (
     ClientAuthenticationError,
     HttpResponseError,
     ResourceNotFoundError,
+    ServiceRequestError,
     ServiceResponseError,
 )
 
@@ -168,8 +169,9 @@ def _http_error(status: int, error_code: str) -> HttpResponseError:
         ClientAuthenticationError("Server failed to authenticate the request."),
         _http_error(401, "InvalidAuthenticationInfo"),
         _http_error(403, "AuthorizationFailure"),
+        ServiceRequestError("Failed to resolve the account host."),
     ],
-    ids=["client_authentication", "http_401", "firewall_or_sas"],
+    ids=["client_authentication", "http_401", "firewall_or_sas", "unreachable_host"],
 )
 def test_account_wide_error_still_ends_the_run(error: AzureError) -> None:
     source = _source(_TEMPLATED)
