@@ -959,6 +959,23 @@ public class EntityAuthorizationUtilsTest {
   }
 
   @Test
+  public void testUpsertEntities_doesNotSeedUrnInSeveralSnapshots() throws Exception {
+    AuthorizationContext authorizationContext = stubStoredInstanceWithoutInstance();
+    DatasetAspectArray withInstance = new DatasetAspectArray();
+    withInstance.add(DatasetAspect.create(ownInstance()));
+    DatasetAspectArray withoutInstance = new DatasetAspectArray();
+    withoutInstance.add(DatasetAspect.create(new Status().setRemoved(false)));
+    DatasetUrn urn = DatasetUrn.createFromUrn(DATASET_URN);
+    // Each snapshot commits on its own, so the other one could land without the instance.
+    Snapshot first = Snapshot.create(new DatasetSnapshot().setUrn(urn).setAspects(withoutInstance));
+    Snapshot second = Snapshot.create(new DatasetSnapshot().setUrn(urn).setAspects(withInstance));
+
+    EntityAuthorizationUtils.isAPIAuthorizedUpsertEntities(opContext, List.of(first, second));
+
+    assertTrue(authorizationContext.getSessionResourceFieldOverrides().isEmpty());
+  }
+
+  @Test
   public void testIngestAuthorization_restApiDisabledDoesNotSeed() {
     AuthorizationContext authorizationContext =
         AuthorizationContext.builder().authorizer(Authorizer.EMPTY).build();

@@ -47,6 +47,7 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -353,8 +354,17 @@ public final class EntityAuthorizationUtils {
     List<Urn> urns =
         snapshots.stream().map(ModelUtils::getUrnFromSnapshotUnion).collect(Collectors.toList());
     if (AuthUtil.isRestApiAuthorizationEnabled()) {
+      // Each snapshot is ingested in its own transaction. A URN that appears in several snapshots
+      // is not seeded: another snapshot for it could commit without the instance.
+      Set<Urn> repeated =
+          urns.stream()
+              .filter(urn -> Collections.frequency(urns, urn) > 1)
+              .collect(Collectors.toSet());
       Map<Urn, DataPlatformInstance> proposed = new HashMap<>();
       for (Snapshot snapshot : snapshots) {
+        if (repeated.contains(ModelUtils.getUrnFromSnapshotUnion(snapshot))) {
+          continue;
+        }
         ModelUtils.getAspectsFromSnapshot(RecordUtils.getSelectedRecordTemplateFromUnion(snapshot))
             .stream()
             .filter(DataPlatformInstance.class::isInstance)
