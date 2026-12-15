@@ -300,7 +300,7 @@ def test_a_missing_container_alone_does_not_fail_the_run() -> None:
 
     with (
         patch(
-            "datahub.ingestion.source.abs.source.list_folders",
+            "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
             side_effect=_list_folders({"data/": missing}),
         ),
         patch(

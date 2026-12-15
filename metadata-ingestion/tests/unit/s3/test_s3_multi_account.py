@@ -371,7 +371,7 @@ def test_account_whose_bucket_list_fails_is_failed(s3: Session) -> None:
     )
 
     with patch(
-        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        "datahub.ingestion.source.aws.s3_listing.list_folders_path",
         side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, "ListBuckets"),
     ):
         list(source.get_workunits_internal())
