@@ -23,11 +23,13 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.models.EntitySpec;
@@ -841,6 +843,74 @@ public class VersionPropertiesSideEffectTest {
         results.stream().filter(i -> i.getUrn().equals(SNAPSHOT_1_URN)).findFirst().get();
     assertEquals(written.getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
     assertTrue(results.stream().noneMatch(i -> i.getUrn().equals(SNAPSHOT_SET_URN)));
+  }
+
+  /** Data where snapshot 2 (sortId AAAAAAAB) is the set's latest. */
+  private static Map<Urn, List<RecordTemplate>> latestIsSnapshot2() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(SNAPSHOT_SET_URN, List.of(storedSnapshotSet(SNAPSHOT_2_URN)));
+    data.put(SNAPSHOT_2_URN, List.of(snapshotProperties("2", "AAAAAAAB").setIsLatest(true)));
+    return data;
+  }
+
+  /** The create service's write of a new snapshot's versionProperties (no stored row). */
+  private ChangeItemImpl newSnapshotRow(Urn snapshot, String sortId) {
+    final ChangeItemImpl item =
+        versionPropertiesItem(snapshot, snapshotProperties("1", sortId), markedFor(snapshot));
+    item.setPreviousSystemAspect(null);
+    return item;
+  }
+
+  private static OperationFingerprint writer(String name) {
+    return VersionSnapshotWriters.markExempt(
+        TestOperationContexts.systemContextNoSearchAuthorization(), name);
+  }
+
+  @Test
+  public void testCreateOvertakenByAHigherOrEqualSortIdFailsAsPrecondition() {
+    // The create checked its sortId against latest before copying HEAD; another create committed
+    // snapshot 2 since. Below or equal to it, this create must fail instead of committing.
+    for (String sortId : List.of("AAAAAAAA", "AAAAAAAB")) {
+      final ValidationException e =
+          expectThrows(
+              ValidationException.class,
+              () ->
+                  applyTo(
+                      writer(VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER),
+                      latestIsSnapshot2(),
+                      List.of(newSnapshotRow(SNAPSHOT_1_URN, sortId))));
+      assertTrue(
+          e.getValidationExceptionCollection()
+              .getSubTypes()
+              .contains(ValidationSubType.PRECONDITION),
+          sortId);
+    }
+  }
+
+  private static void assertWrittenNotLatest(List<MCPItem> results) {
+    final MCPItem written =
+        results.stream().filter(i -> i.getUrn().equals(SNAPSHOT_1_URN)).findFirst().orElseThrow();
+    assertEquals(written.getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+  }
+
+  @Test
+  public void testOtherSnapshotWritesBelowLatestStillCommitNotLatest() {
+    // Another exempt writer's new row is not a create.
+    assertWrittenNotLatest(
+        applyTo(
+            writer("test-writer"),
+            latestIsSnapshot2(),
+            List.of(newSnapshotRow(SNAPSHOT_1_URN, "AAAAAAAA"))));
+    // Nor is the create writer's write to a snapshot row that already exists.
+    assertWrittenNotLatest(
+        applyTo(
+            writer(VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER),
+            latestIsSnapshot2(),
+            List.of(
+                versionPropertiesItem(
+                    SNAPSHOT_1_URN,
+                    snapshotProperties("1", "AAAAAAAA"),
+                    markedFor(SNAPSHOT_1_URN)))));
   }
 
   @Test
