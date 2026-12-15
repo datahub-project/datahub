@@ -102,6 +102,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.tmdl_parser import (
     PARTITION_MODE_DUAL,
     PARTITION_MODE_IMPORT,
     PARTITION_MODE_PUSH,
+    TMDL_SUFFIX,
     TMDL_TABLES_PREFIX,
     ParsedColumn,
     ParsedMeasure,
@@ -1467,13 +1468,13 @@ class PowerBiAPI:
         self.reporter.warning(
             title=Constant.ITEM_DEFINITION_NOT_FETCHED,
             message=(
-                f"getDefinition failed for this {item_kind} item; the scan "
-                "metadata is kept but the definition-derived enrichment "
-                "(sourceColumn, DAX references, relationships, model properties, "
-                f"report field usage) is skipped. {permission_hint} If the "
-                "long-running operation timed out, increase scan_timeout."
+                "getDefinition failed for this item; the scan metadata is kept "
+                "but the definition-derived enrichment (sourceColumn, DAX "
+                "references, relationships, model properties, report field "
+                "usage) is skipped. Check the permissions in the context; if "
+                "the long-running operation timed out, increase scan_timeout."
             ),
-            context=context,
+            context=f"{context}, item_kind={item_kind}, hint={permission_hint}",
             exc=e,
         )
 
@@ -2098,10 +2099,13 @@ class PowerBiAPI:
             try:
                 self._enrich_dataset_from_definition(workspace, dataset, context)
             except Exception as e:
+                # The overlay may have stopped half way; lineage from these
+                # tables would replace what an earlier enriched run stored.
+                dataset.definition_fetch_failed = True
                 self.reporter.scan_datasets_not_enriched += 1
                 self.reporter.warning(
                     title=Constant.SEMANTIC_MODEL_NOT_ENRICHED,
-                    message="Unexpected error while overlaying this semantic model's definition; its scan metadata is kept without enrichment.",
+                    message="Unexpected error while overlaying this semantic model's definition; its scan metadata is kept without enrichment and its lineage is not emitted this run.",
                     context=context,
                     exc=e,
                 )
@@ -2114,12 +2118,21 @@ class PowerBiAPI:
             self.reporter.scan_datasets_not_enriched += 1
             return
         parsed_model = self._parse_semantic_model_definition(definition, context)
-        self._overlay_tables(parsed_model, dataset, context)
+        unparsed_tables = {
+            part[len(TMDL_TABLES_PREFIX) : -len(TMDL_SUFFIX)].casefold()
+            for part in definition.failed_parts + parsed_model.failed_parts
+            if part.startswith(TMDL_TABLES_PREFIX) and part.endswith(TMDL_SUFFIX)
+        }
+        self._overlay_tables(parsed_model, dataset, context, unparsed_tables)
         self._apply_definition_enrichment(parsed_model, dataset, context)
         self.reporter.scan_datasets_enriched += 1
 
     def _overlay_tables(
-        self, parsed_model: ParsedModel, dataset: PowerBIDataset, context: str
+        self,
+        parsed_model: ParsedModel,
+        dataset: PowerBIDataset,
+        context: str,
+        unparsed_tables: Set[str],
     ) -> None:
         """The scan is the source of truth for the table set: tables are
         matched by name (case-insensitively, as TMDL and DAX names are),
@@ -2136,8 +2149,11 @@ class PowerBiAPI:
             parsed_table = parsed_by_name.get(name)
             if parsed_table is not None:
                 self._overlay_table(table, parsed_table, analysis_services, context)
+        # A table whose part did not parse is in the definition; it was
+        # already reported as TMDL_TABLE_NOT_PARSED.
         scan_only = sorted(
-            scan_by_name[key].name for key in set(scan_by_name) - set(parsed_by_name)
+            scan_by_name[key].name
+            for key in set(scan_by_name) - set(parsed_by_name) - unparsed_tables
         )
         if scan_only:
             self.reporter.scan_tables_not_in_definition += len(scan_only)
@@ -2503,17 +2519,20 @@ class PowerBiAPI:
             "Check the Contributor role, the 'Service principals can use Fabric "
             "APIs' tenant setting and scan_timeout."
         )
-        context = f"failed={self.reporter.semantic_model_definitions_failed}"
+        context = (
+            f"failed={self.reporter.semantic_model_definitions_failed}, "
+            f"hint={permission_hint}"
+        )
         if self.__config.enrich_from_item_definitions:
             self.reporter.warning(
                 title=Constant.NO_ITEM_DEFINITIONS_FETCHED,
-                message=f"Every semantic model getDefinition call failed; the scan metadata is ingested without definition-derived enrichment. {permission_hint}",
+                message="Every semantic model getDefinition call failed; the scan metadata is ingested without definition-derived enrichment. Check the permissions in the context.",
                 context=context,
             )
             return
         self.reporter.failure(
             title=Constant.NO_ITEM_DEFINITIONS_FETCHED,
-            message=f"Every semantic model getDefinition call failed; no semantic-model schema or lineage has been ingested. {permission_hint}",
+            message="Every semantic model getDefinition call failed; no semantic-model schema or lineage has been ingested. Check the permissions in the context.",
             context=context,
         )
 
