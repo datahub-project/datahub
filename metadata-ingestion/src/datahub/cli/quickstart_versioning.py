@@ -272,8 +272,13 @@ class QuickstartVersionMappingConfig(BaseModel):
         if config.quickstart_version_map.get("stable") is None:
             try:
                 release = cls._fetch_latest_version()
-                config.quickstart_version_map["stable"] = QuickstartExecutionPlan(
-                    composefile_git_ref=release, docker_tag=release, mysql_tag="8.2"
+                # A release with its own mapping entry keeps it, so stable gets the same compose and
+                # images as that entry instead of the release tag's compose.
+                config.quickstart_version_map["stable"] = (
+                    config.quickstart_version_map.get(release)
+                    or QuickstartExecutionPlan(
+                        composefile_git_ref=release, docker_tag=release, mysql_tag="8.2"
+                    )
                 )
             except Exception:
                 click.echo(
