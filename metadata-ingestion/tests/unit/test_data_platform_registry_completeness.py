@@ -62,6 +62,7 @@ _NON_DATA_PLATFORM_SOURCES: Set[str] = {
     "datahubapply",
     "datahubdebug",
     "datahubgc",
+    "datahublineageghosts",  # read-only report over existing lineage
     "demo-data",  # sample-data generator
     "business-glossary",  # emits glossary terms, not platform-scoped assets
     "csv-enricher",  # enrichment, no platform
