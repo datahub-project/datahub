@@ -54,7 +54,7 @@ import { dropExpiringGmsToken, readGmsToken, gmsTokenPath } from './login';
 import { apiLoginEnabled, writeApiGmsToken } from './api-login';
 import type { UserCredentials } from '../data/users';
 import { LoginPage } from '../pages/login.page';
-import { DATAHUB_GRAPHQL_PATH, gmsUrl } from '../utils/constants';
+import { DATAHUB_GRAPHQL_PATH, REDUCED_MOTION, gmsUrl } from '../utils/constants';
 import {
   extractUrn,
   normalizeMcp,
@@ -78,7 +78,7 @@ async function bootstrapGmsToken(browser: Browser, user: UserCredentials): Promi
   const baseURL = process.env.BASE_URL ?? 'http://localhost:9002';
   if (apiLoginEnabled()) return writeApiGmsToken(request, baseURL, user, tokenFile);
 
-  const ctx = await browser.newContext({ baseURL });
+  const ctx = await browser.newContext({ baseURL, reducedMotion: REDUCED_MOTION });
   const page = await ctx.newPage();
   try {
     const loginPage = new LoginPage(page);
