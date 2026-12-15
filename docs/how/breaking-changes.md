@@ -46,13 +46,23 @@ to the project's semantic model.
 **Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
 example `metric\\..*` and `exposure\\..*`.
 
+### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
+
+**Affected config:** Mode recipes with `max_threads` above 1, Vertex AI recipes with `rate_limit: true`, and Slack recipes.
+
+**Before:** parallel Mode and Vertex AI requests could go over the per-minute limit, and Slack's public channel listing got at most half of `api_requests_per_min`.
+
+**Now:** parallel Mode and Vertex AI runs stay within the per-minute limit you set (`api_options.requests_per_minute` for Mode, `requests_per_min` for Vertex AI) and may take longer. Slack's public channel listing gets the full `api_requests_per_min`.
+
+**Action:** none.
+
 ### Vertex AI: `rate_limit` paces every request ([#22173](https://github.com/datahub-project/datahub/pull/22173))
 
 **Affected config:** Vertex AI recipes with `rate_limit: true`.
 
 **Before:** `requests_per_min` paced list pages and some reads. Pipeline run details, experiment run details, some model reads and retry attempts were sent without waiting.
 
-**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. Until your `acryl-datahub` version also has the rate limiter fix in [#22163](https://github.com/datahub-project/datahub/pull/22163), requests sent at the same time can still go over `requests_per_min` by up to two in a minute, or by more if the system clock jumps forward during the run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
+**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
 
 When a request hits the Vertex AI quota (a 429 error), it waits one minute and is tried once more, with `rate_limit` on or off. That wait happens at most once per kind of call, project and region in a run. If the same kind of call hits the quota again later in the run, in the same project and region, it is not retried. It is handled like any temporary error: what it reads keeps its previous version, and the report lists that read under `lost_reads`. The report lists the waits in `quota_retry_waits`.
 
