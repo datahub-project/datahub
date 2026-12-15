@@ -54,16 +54,16 @@ class EntityTypeDeletionSummary:
     soft_deleted_count: int = 0
 
 
-# TODO: Move StaleEntityRemovalSourceReport fields (soft_deleted_stale_entities,
-# last_state_non_deletable_entities, entity_type_deletion_summary) into a
-# WorkunitProcessorReport subclass on StaleEntityRemovalProcessor and register
-# it via source_report.workunit_processor_reports["stale_entity_removal"], so
-# stale-removal metrics are captured alongside other workunit processor metrics.
 class KeptFromStaleRemoval(pydantic.BaseModel):
     scope: str
     matches: Callable[[str], bool]
 
 
+# TODO: Move StaleEntityRemovalSourceReport fields (soft_deleted_stale_entities,
+# last_state_non_deletable_entities, entity_type_deletion_summary) into a
+# WorkunitProcessorReport subclass on StaleEntityRemovalProcessor and register
+# it via source_report.workunit_processor_reports["stale_entity_removal"], so
+# stale-removal metrics are captured alongside other workunit processor metrics.
 @dataclass
 class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     soft_deleted_stale_entities: LossyList[str] = field(default_factory=LossyList)
@@ -94,7 +94,21 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
         return self._stale_removal_keeps
 
     def is_kept_from_stale_removal(self, urn: str) -> bool:
-        return any(keep.matches(urn) for keep in self._stale_removal_keeps)
+        for keep in self._stale_removal_keeps:
+            try:
+                if keep.matches(urn):
+                    return True
+            except Exception as e:
+                # A broken matcher must not fail stale removal for the whole source;
+                # keeping the entity is the safe side.
+                self.warning(
+                    title="Could not check an entity against a skipped scope",
+                    message="The entity was kept from stale entity removal.",
+                    context=f"{keep.scope}: {urn}",
+                    exc=e,
+                )
+                return True
+        return False
 
     def report_stale_entity_soft_deleted(self, urn: str) -> None:
         self.soft_deleted_stale_entities.append(urn)
