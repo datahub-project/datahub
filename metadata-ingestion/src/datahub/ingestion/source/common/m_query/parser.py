@@ -122,11 +122,12 @@ def get_upstream_tables(
         # expression looks like it was intended to be M-Query.
         if not _M_QUERY_LET_KEYWORD.search(expression):
             reporter.m_query_non_mquery_expressions += 1
+            # The expression is not logged at INFO: a source's expression can
+            # carry an inline connection-string credential.
             logger.info(
                 "Non-M-Query expression in table %s — skipping lineage extraction "
-                "(no M-Query 'let' keyword). Expression: %s. Error: %s",
+                "(no M-Query 'let' keyword). Error: %s",
                 table.full_name,
-                expression,
                 e,
             )
         else:

@@ -1,5 +1,8 @@
+import logging
 from dataclasses import dataclass, field
 from typing import List, Mapping, Optional, Sequence, Union
+
+import pytest
 
 from datahub.configuration.source_common import PlatformDetail
 from datahub.ingestion.api.common import PipelineContext
@@ -145,3 +148,31 @@ def test_native_sql_entry_point_cleans_tsql_and_prefixes_metastore() -> None:
         "my_metastore.my_catalog.my_schema.events,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:databricks,my_schema.other,PROD)",
     ]
+
+
+def test_unparseable_expression_is_not_logged_at_info(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "PlaceholderSecretValue123"
+    config = _Config(server_to_platform_instance={})
+    table = _Table(
+        name="events",
+        full_name="my_model.events",
+        # No `let`, and an unbalanced bracket: skipped as non-M at INFO.
+        expression=f'Odbc.Query("dsn=my_dsn;PWD={secret}", "SELECT 1" [',
+    )
+    reporter = MQueryLineageReport()
+
+    with caplog.at_level(logging.INFO):
+        lineage = parser.get_upstream_tables(
+            table=table,
+            reporter=reporter,
+            platform_instance_resolver=ServerToPlatformInstanceResolver(config),
+            ctx=PipelineContext(run_id="m-query-engine-contract"),
+            config=config,
+        )
+
+    assert lineage == []
+    assert reporter.m_query_non_mquery_expressions == 1
+    assert "my_model.events" in caplog.text
+    assert secret not in caplog.text
