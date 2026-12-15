@@ -127,6 +127,17 @@ def test_dsn_connection_needs_a_platform_mapping() -> None:
             'Source = Odbc.Query("dsn=x;pwd={R}", "select 1")',
         ),
         (
+            # An unquoted secret holding a quote, serialized to JSON.
+            '{"connectionString": "Data Source=db;Password=ab\\"cd;User ID=u"}',
+            '{"connectionString": "Data Source=db;Password={R};User ID=u"}',
+        ),
+        (
+            # The same M expression serialized to JSON: the escaped quote
+            # closes the M string.
+            '{"expression": "Odbc.Query(\\"dsn=x;pwd=abc123\\", \\"select 1\\")"}',
+            '{"expression": "Odbc.Query(\\"dsn=x;pwd={R}\\", \\"select 1\\")"}',
+        ),
+        (
             "<ImpersonationInfo><Password>abc123</Password></ImpersonationInfo>",
             "<ImpersonationInfo><Password></Password></ImpersonationInfo>",
         ),

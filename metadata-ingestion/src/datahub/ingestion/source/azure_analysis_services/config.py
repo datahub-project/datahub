@@ -385,6 +385,15 @@ class AzureAnalysisServicesConfig(
         return self
 
     @staticmethod
+    def _is_blank(value: object) -> bool:
+        # A SecretStr is truthy even when empty, so unwrap it first.
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str):
+            return not value.strip()
+        return value is None
+
+    @staticmethod
     def _is_blank_secret(value: Optional[SecretStr]) -> bool:
         # The secret itself is passed on unchanged: a password may legitimately
         # start or end with a space. Only an all-whitespace value is missing.
@@ -399,7 +408,7 @@ class AzureAnalysisServicesConfig(
             conflicting = sorted(
                 name
                 for name in _AUTH_FIELDS & self.model_fields_set
-                if getattr(self, name)
+                if not self._is_blank(getattr(self, name))
                 and not (
                     name == "auth_type"
                     and self.auth_type == AasAuthType.SERVICE_PRINCIPAL

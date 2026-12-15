@@ -413,7 +413,8 @@ def test_shared_credential_ignores_blank_and_default_auth_fields():
             "credential": {"authentication_method": "managed_identity"},
             "auth_type": AasAuthType.SERVICE_PRINCIPAL,
             "tenant_id": None,
-            "client_secret": "",
+            "client_secret": "  ",
+            "password": "",
         }
     )
     assert config.credential is not None

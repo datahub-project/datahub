@@ -264,15 +264,24 @@ def _bare_value_end(text: str, start: int) -> int:
                 continue
         if char in ";<\r\n":
             return index
-        if text.startswith('\\"', index):
-            return index
-        if char == '"':
-            # A raw quote ends the value only where it closes the enclosing
+        # A JSON-escaped quote is a raw quote once the definition is
+        # serialized, so it follows the same rule; doubled, it is the M or
+        # connection-string escape for a literal quote inside the value.
+        for quote in ('\\"', '"'):
+            if not text.startswith(quote, index):
+                continue
+            if text.startswith(quote * 2, index):
+                index += 2 * len(quote)
+                break
+            # A quote ends the value only where it closes the enclosing
             # JSON/M string or XML attribute; inside a value it is literal.
-            following = text[index + 1 : index + 2]
+            following = text[index + len(quote) : index + len(quote) + 1]
             if not following or not (following.isalnum() or following in "_-"):
                 return index
-        index += 1
+            index += len(quote)
+            break
+        else:
+            index += 1
     return index
 
 
