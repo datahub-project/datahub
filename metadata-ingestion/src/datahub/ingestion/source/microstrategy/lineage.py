@@ -73,7 +73,10 @@ from datahub.ingestion.source.microstrategy.spill_cache import (
 )
 from datahub.metadata.schema_classes import SchemaMetadataClass
 from datahub.metadata.urns import DatasetUrn
+from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import (
+    CasingEntry,
+    CasingRule,
     SchemaInfo,
     SchemaResolver,
     SchemaResolverReport,
@@ -86,6 +89,7 @@ from datahub.sql_parsing.sqlglot_lineage import (
 )
 from datahub.utilities.sentinels import Unset
 from datahub.utilities.str_enum import StrEnum
+from datahub.utilities.urns.urn import lowercased_urn
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +259,8 @@ class _EvictingSchemaResolver(SchemaResolver):
             report=report,
         )
         self._failed_lookup_urns: Set[str] = set()
+        # Keys whose v2 casing search failed, searched again after eviction.
+        self._failed_search_keys: Set[str] = set()
         self._in_definitive_lookup = False
 
     @contextlib.contextmanager
@@ -278,9 +284,26 @@ class _EvictingSchemaResolver(SchemaResolver):
 
     def _search_key(self, key: str) -> None:
         # A successful search's None means "stored without a schema", not a failed
-        # lookup. A failed search caches nothing and is not retried in the run.
+        # lookup.
         with self._definitive_lookup():
             super()._search_key(key)
+
+    def _resolve_table_v2(
+        self, table: _TableName
+    ) -> Tuple[str, Optional[SchemaInfo], CasingRule]:
+        # A failed search caches nothing, so record it here as a failed lookup of
+        # the URN v2 answered. Shadow is left alone: v1 answered there.
+        failures = self.report.num_v2_search_failures
+        urn, schema_info, rule = super()._resolve_table_v2(table)
+        # shortcut: the report is shared, so a concurrent failure in another
+        # resolver can mark this lookup failed too; that only skips its columns
+        # and retries it. Return the search's outcome instead if that matters.
+        if self._version == "v2" and self.report.num_v2_search_failures > failures:
+            self._failed_lookup_urns.add(urn)
+            key = lowercased_urn(self.get_urn_for_table(table))
+            if key is not None:
+                self._failed_search_keys.add(key)
+        return urn, schema_info, rule
 
     def _save_to_cache(
         self,
@@ -298,6 +321,12 @@ class _EvictingSchemaResolver(SchemaResolver):
         for urn in failed:
             with contextlib.suppress(KeyError):
                 del self._schema_cache[urn]
+        casings = self._casings
+        for key in self._failed_search_keys:
+            entry = casings.get(key) if casings is not None else None
+            if casings is not None and entry is not None:
+                casings[key] = CasingEntry(urns=entry["urns"], searched=False)
+        self._failed_search_keys.clear()
         return failed
 
 

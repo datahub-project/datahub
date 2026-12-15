@@ -784,10 +784,10 @@ def test_graph_less_resolver_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -
 # --- MicroStrategy ---------------------------------------------------------
 
 
-def test_microstrategy_does_not_retry_a_failed_key_search(
+def test_microstrategy_retries_a_failed_key_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A failed search is not retried in the run, MicroStrategy's eviction included.
+    # A failed search is a failed lookup: evicted, then searched again.
     monkeypatch.setenv(_ENV_VAR, "true")
     gms = _gms_for({"ORDERS": "a"})
     gms.search_error = ConnectionError("GMS down")
@@ -799,11 +799,36 @@ def test_microstrategy_does_not_retry_a_failed_key_search(
         report=SchemaResolverReport(),
     )
     assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
-    assert resolver.evict_failed_lookups() == []
+    assert resolver.evict_failed_lookups() == [_urn("db.s.orders")]
     gms.search_error = None
 
-    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
-    assert gms.searched_keys == [_urn("db.s.orders")]
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.ORDERS"),
+        {"a": "INT"},
+    )
+    assert gms.searched_keys == [_urn("db.s.orders")] * 2
+    assert resolver.evict_failed_lookups() == []
+
+
+def test_microstrategy_shadow_search_failure_is_not_a_failed_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "shadow")
+    gms = _gms_for({"orders": "a"})
+    gms.search_error = ConnectionError("GMS down")
+    resolver = _EvictingSchemaResolver(
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        graph=gms.graph(),
+        report=SchemaResolverReport(),
+    )
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.orders"),
+        {"a": "INT"},
+    )
+    assert resolver.report.num_v2_search_failures == 1
+    assert resolver.evict_failed_lookups() == []
 
 
 def test_microstrategy_does_not_retry_a_schemaless_search_result(
