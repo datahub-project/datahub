@@ -231,10 +231,14 @@ def get_native_sql_lineage(
     schema: Optional[str],
 ) -> Lineage:
     """Return upstream lineage for native SQL a source holds outside an M
-    expression, such as an Analysis Services query partition, using the same SQL
-    handling as Value.NativeQuery and Odbc.Query in M.
+    expression, such as an Analysis Services query partition, using the SQL
+    handling Value.NativeQuery gets: #(lf) expansion, T-SQL cleanup, BigQuery
+    EXTERNAL_QUERY and the Databricks metastore prefix on three-part names.
+    The caller passes the database and schema to use; the per-DSN remapping
+    Odbc.Query applies is not repeated here.
 
-    Parse failures are reported on *reporter* and give an empty Lineage.
+    SQL that cannot be parsed is reported on *reporter* and gives an empty
+    Lineage; any other error propagates to the caller.
     """
     return pattern_handler.native_sql_lineage(
         ctx=ctx,
