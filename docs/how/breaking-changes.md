@@ -15,17 +15,9 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Python SDK: `Chart` writes input datasets as `inputEdges`; `Dashboard` reads and clears its deprecated fields ([#21896](https://github.com/datahub-project/datahub/pull/21896))
+### dbt sources are named by their `identifier` ([#19522](https://github.com/datahub-project/datahub/pull/19522))
 
-**Affected:** code and ingestion sources that build a chart with the Python SDK v2 `Chart` and set its input datasets (`input_datasets=`, `set_input_datasets`, `add_input_dataset`, `remove_input_dataset`), and anything that reads the emitted `chartInfo` aspect directly.
-
-**Now:** these write `chartInfo.inputEdges` and clear the deprecated `chartInfo.inputs`. `Chart.input_datasets` reads both fields, `inputEdges` first. Lineage in DataHub is the same: the server records both fields as the same `Consumes` relationship. Connectors built on the SDK `Chart` (Looker, QuickSight, Cube, ThoughtSpot, Omni) now emit `inputEdges` too.
-
-The deprecated GraphQL field `ChartInfo.inputs` is built only from `chartInfo.inputs`, so it is now empty for these charts; the UI does not use it.
-
-`Dashboard` already wrote `datasetEdges` and `chartEdges`. Now `Dashboard.input_datasets` and `Dashboard.charts` also read the deprecated `dashboardInfo.datasets` and `dashboardInfo.charts`, and the setters (`set_`, `add_`, `remove_`) move those entries into the edges and empty the deprecated fields. Before, a dashboard loaded from DataHub with only the deprecated fields read back empty, and removing an entry stored there did not remove its lineage.
-
-**Action:** none, unless you read `chartInfo.inputs` (or the GraphQL `ChartInfo.inputs` field) yourself; read `inputEdges`, or the chart's `Consumes` relationships, instead. Likewise, if you read `dashboardInfo.datasets` or `dashboardInfo.charts`, read `datasetEdges` or `chartEdges` instead.
+- **(Ingestion / dbt)** A dbt **source** whose physical table name differs from its logical name (its `identifier` is set to something other than the source `name`) is now modeled on the target platform using that `identifier`, so its warehouse dataset URN — and therefore its lineage and warehouse siblings — points at the real table. Previously the connector ignored a source's `identifier` unless the deprecated `use_identifiers` flag was enabled, building the URN from the logical `name` instead. Models, seeds, and snapshots are unchanged (their physical name comes from `alias`, which was already resolved). **Action:** none for the common case where `identifier` matches `name`. If you ingest renamed sources, their source datasets will be re-created under the corrected `identifier`-based URN on the next run and the old logical-name URN will be soft-deleted by stateful ingestion — a one-time migration; update any hardcoded references to those source URNs. The `identifier` is used as written, so a source declared with an upper-case `identifier` now shows that case as its dataset name, and in its URNs when `convert_urns_to_lowercase` is `false`.
 
 ### Python SDK emitters reject unreadable entity URNs ([#19374](https://github.com/datahub-project/datahub/pull/19374))
 
@@ -785,6 +777,18 @@ repeat it with the returned `scrollId` until none is returned.
 
 Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
 
+### Python SDK: `Chart` writes input datasets as `inputEdges`; `Dashboard` reads and clears its deprecated fields ([#21896](https://github.com/datahub-project/datahub/pull/21896))
+
+**Affected:** code and ingestion sources that build a chart with the Python SDK v2 `Chart` and set its input datasets (`input_datasets=`, `set_input_datasets`, `add_input_dataset`, `remove_input_dataset`), and anything that reads the emitted `chartInfo` aspect directly.
+
+**Now:** these write `chartInfo.inputEdges` and clear the deprecated `chartInfo.inputs`. `Chart.input_datasets` reads both fields, `inputEdges` first. Lineage in DataHub is the same: the server records both fields as the same `Consumes` relationship. Connectors built on the SDK `Chart` (Looker, QuickSight, Cube, ThoughtSpot, Omni) now emit `inputEdges` too.
+
+The deprecated GraphQL field `ChartInfo.inputs` is built only from `chartInfo.inputs`, so it is now empty for these charts; the UI does not use it.
+
+`Dashboard` already wrote `datasetEdges` and `chartEdges`. Now `Dashboard.input_datasets` and `Dashboard.charts` also read the deprecated `dashboardInfo.datasets` and `dashboardInfo.charts`, and the setters (`set_`, `add_`, `remove_`) move those entries into the edges and empty the deprecated fields. Before, a dashboard loaded from DataHub with only the deprecated fields read back empty, and removing an entry stored there did not remove its lineage.
+
+**Action:** none, unless you read `chartInfo.inputs` (or the GraphQL `ChartInfo.inputs` field) yourself; read `inputEdges`, or the chart's `Consumes` relationships, instead. Likewise, if you read `dashboardInfo.datasets` or `dashboardInfo.charts`, read `datasetEdges` or `chartEdges` instead.
+
 <!--
 
 ## <version number>
@@ -1397,6 +1401,19 @@ parent is one of the product's own descendants, as it already did in the UI and 
 the write succeeded and left a loop of Data Products with no root. Move the descendant elsewhere
 first, in the same request or an earlier one. Existing products are unaffected unless their parent is
 changed. The same setting as above turns this check off.
+
+### Glue storage lineage: S3 and Iceberg datasets are no longer owned by the Glue recipe ([#21520](https://github.com/datahub-project/datahub/pull/21520))
+
+With `emit_storage_lineage: true` and `glue_storage_lineage_direction: downstream`, the Glue source writes
+the lineage edge on the S3 or Iceberg dataset. Glue's stale-metadata removal no longer records those
+datasets, so a changed table Location or path spec cannot soft-delete a dataset that the S3 or Iceberg
+recipe owns. Nothing is soft-deleted on upgrade; datasets Glue recorded on earlier runs simply stop
+being tracked by it.
+
+Also in this change: an `env` under `target_platform_configs` or `catalog_to_platform_instance` is now
+upper-cased like every connector's `env`, and a value outside the known environments fails config
+load instead of producing a URN no connector emits. The new `datalake_lineage_config.path_specs`
+option only accepts `s3://` path specs.
 
 ### Breaking Changes
 
@@ -3318,10 +3335,6 @@ Patch release focused on security and dependency updates (Play frontend and Java
 - #11518 - DataHub Garbage Collection: Various entities that are soft-deleted (after 10d) or are timeseries _entities_ (dataprocess, execution requests) will be removed automatically using logic in the `datahub-gc` ingestion source.
 - #12020 - Removed `sql_parser` configuration from the Redash source, as Redash now exclusively uses the sqlglot-based parser for lineage extraction.
 - #12020 - Removed `datahub.utilities.sql_parser`, `datahub.utilities.sql_parser_base` and `datahub.utilities.sql_lineage_parser_impl` module along with `SqlLineageSQLParser` and `DefaultSQLParser`. Use `create_lineage_sql_parsed_result` from `datahub.sql_parsing.sqlglot_lineage` module instead.
-- #11518 - DataHub Garbage Collection: Various entities that are soft-deleted
-  (after 10d) or are timeseries _entities_ (dataprocess, execution requests)
-  will be removed automatically using logic in the `datahub-gc` ingestion
-  source.
 - #12067 - Default behavior of DataJobPatchBuilder in Python sdk has been
   changed to NOT fill out `created` and `lastModified` auditstamps by default
   for input and output dataset edges. This should not have any user-observable
