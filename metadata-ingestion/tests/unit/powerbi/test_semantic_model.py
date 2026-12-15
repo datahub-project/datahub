@@ -38,6 +38,7 @@ from datahub.metadata.schema_classes import (
     SemanticFieldTypeClass,
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
+    StatusClass,
     StringTypeClass,
     SubTypesClass,
     UpstreamLineageClass,
@@ -515,6 +516,9 @@ def test_same_named_datasets_in_two_workspaces_keep_one_model(
     # ...and only the model whose URN sorts first writes it, whatever the order.
     assert _model_links(shared) == [other_model]
     assert _urns_with(shared, ContainerClass) == {_DS_URN}
+    # A later workspace's stale-removal job may have soft-deleted a field the
+    # owner keeps, so the held aspects mark it live again.
+    assert field_urn in _urns_with(shared, StatusClass)
     # The other model keeps its own metrics on the shared table.
     assert test_metric == (
         "urn:li:metric:(urn:li:dataPlatform:powerbi,"
@@ -538,6 +542,10 @@ def test_shared_table_returns_its_tag_urns_while_mapping() -> None:
     inline = mapper.to_datahub_dataset(dataset, _workspace())
     assert "urn:li:tag:Certified" in {m.entityUrn for m in inline}
     assert not _aspects_of(inline, GlobalTagsClass)
+    # The owner's held aspects write the tag and mark it live again.
+    shared = list(mapper.emit_shared_semantic_model_tables())
+    assert _urns_with(shared, GlobalTagsClass) == {_DS_URN}
+    assert "urn:li:tag:Certified" in _urns_with(shared, StatusClass)
 
 
 def test_shared_table_mapped_by_one_model_this_run_goes_to_that_model() -> None:

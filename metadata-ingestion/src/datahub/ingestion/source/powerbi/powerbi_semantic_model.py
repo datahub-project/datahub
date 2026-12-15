@@ -182,16 +182,7 @@ class PowerBiSemanticModelMapper:
                 # stale-removal job records only what its stream carries. So the
                 # table, its field URNs and its tag URNs are still returned,
                 # with an aspect that overwrites nothing the owner writes.
-                mcps.extend(
-                    MetadataChangeProposalWrapper(
-                        entityUrn=urn, aspect=StatusClass(removed=False)
-                    )
-                    for urn in [
-                        ds_urn,
-                        *self._field_urns(table, ds_urn),
-                        *self._tag_urns(dataset, ds_urn),
-                    ]
-                )
+                mcps.extend(self._live_status_mcps(dataset, table, ds_urn))
             else:
                 mcps.extend(
                     self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
@@ -251,8 +242,37 @@ class PowerBiSemanticModelMapper:
                 self._held_tables[ds_urn] = held
                 return
         mcps = self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
+        # With modified_since, a later workspace's stale-removal job can
+        # soft-delete a field or tag an earlier workspace kept live, before the
+        # held aspects are written: mark the owner's fields and tags live
+        # again (the table's own status is already among its aspects).
+        mcps.extend(
+            mcp
+            for mcp in self._live_status_mcps(dataset, table, ds_urn)
+            if mcp.entityUrn != ds_urn
+        )
         models = held.models if held is not None else {model_urn}
         self._held_tables[ds_urn] = _HeldTable(model_urn, mcps, models)
+
+    def _live_status_mcps(
+        self,
+        dataset: data_classes.PowerBIDataset,
+        table: data_classes.Table,
+        ds_urn: str,
+    ) -> List[MetadataChangeProposalWrapper]:
+        return [
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=StatusClass(removed=False)
+            )
+            # A column and a measure can share a name, so one field URN.
+            for urn in dict.fromkeys(
+                [
+                    ds_urn,
+                    *self._field_urns(table, ds_urn),
+                    *self._tag_urns(dataset, ds_urn),
+                ]
+            )
+        ]
 
     def _field_urns(self, table: data_classes.Table, ds_urn: str) -> List[str]:
         # The schemaField entities _field_annotation_mcps writes.
