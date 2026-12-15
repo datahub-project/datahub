@@ -45,4 +45,5 @@ The connector talks to the server's XMLA endpoint over HTTPS using an Azure AD b
    ```
 
    `credential` cannot be combined with `auth_type` or the top-level `tenant_id`, `client_id`,
-   `client_secret`, `username` and `password`.
+   `client_secret`, `username` and `password`, unless they are blank or `auth_type` is left at
+   `service_principal`.

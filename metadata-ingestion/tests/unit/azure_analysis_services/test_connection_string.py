@@ -138,6 +138,19 @@ def test_dsn_connection_needs_a_platform_mapping() -> None:
             '{"expression": "Odbc.Query(\\"dsn=x;pwd={R}\\", \\"select 1\\")"}',
         ),
         (
+            "Data Source=db;Password=ab&quot;cd;User ID=u",
+            "Data Source=db;Password={R};User ID=u",
+        ),
+        (
+            "Data Source=db;Password=ab&quot;&quot;cd;User ID=u",
+            "Data Source=db;Password={R};User ID=u",
+        ),
+        (
+            # A quoted value inside an M string has doubled quotes.
+            'Source = Odbc.Query("dsn=x;pwd=""abc"";uid=u", "select 1")',
+            'Source = Odbc.Query("dsn=x;pwd={R};uid=u", "select 1")',
+        ),
+        (
             "<ImpersonationInfo><Password>abc123</Password></ImpersonationInfo>",
             "<ImpersonationInfo><Password></Password></ImpersonationInfo>",
         ),

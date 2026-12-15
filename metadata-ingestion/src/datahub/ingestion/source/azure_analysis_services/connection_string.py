@@ -223,6 +223,8 @@ _XML_ENTITY_RE: Pattern[str] = re.compile(r"&(?:[A-Za-z]+|#\d+|#x[0-9A-Fa-f]+);"
 # Quoted-value delimiters, longest first: a JSON-escaped or XML-escaped quote
 # is how a quoted value looks once the definition is serialized.
 _VALUE_QUOTES = ('\\"', "&quot;", "&apos;", '"', "'")
+# Double-quote forms, longest first: XML-escaped, JSON-escaped and raw.
+_DOUBLE_QUOTES = ("&quot;", '\\"', '"')
 
 
 def _quoted_value_end(text: str, start: int, quote: str) -> int:
@@ -255,19 +257,19 @@ def _bare_value_end(text: str, start: int) -> int:
     index = start
     while index < len(text):
         char = text[index]
-        if char == "&":
+        if char == "&" and not text.startswith("&quot;", index):
             entity = _XML_ENTITY_RE.match(text, index)
             if entity:
-                if entity.group(0) in ("&quot;", "&apos;"):
+                if entity.group(0) == "&apos;":
                     return index
                 index = entity.end()
                 continue
         if char in ";<\r\n":
             return index
-        # A JSON-escaped quote is a raw quote once the definition is
+        # A JSON- or XML-escaped quote is a raw quote once the definition is
         # serialized, so it follows the same rule; doubled, it is the M or
         # connection-string escape for a literal quote inside the value.
-        for quote in ('\\"', '"'):
+        for quote in _DOUBLE_QUOTES:
             if not text.startswith(quote, index):
                 continue
             if text.startswith(quote * 2, index):
@@ -288,6 +290,14 @@ def _bare_value_end(text: str, start: int) -> int:
 def _value_end(text: str, start: int) -> int:
     if text.startswith("{", start):
         return _braced_value_end(text, start)
+    # Inside an M string a quoted value's quotes are doubled (""abc""), so a
+    # doubled quote followed by more of the value is the delimiter itself;
+    # read as a quote pair it would end the value before the secret.
+    for quote in _DOUBLE_QUOTES:
+        doubled = quote * 2
+        after = text[start + len(doubled) : start + len(doubled) + 1]
+        if text.startswith(doubled, start) and after and after not in ";\r\n":
+            return _quoted_value_end(text, start, doubled)
     for quote in _VALUE_QUOTES:
         if text.startswith(quote, start):
             return _quoted_value_end(text, start, quote)

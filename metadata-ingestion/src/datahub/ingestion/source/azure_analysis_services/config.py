@@ -161,7 +161,7 @@ class AzureAnalysisServicesConfig(
             "where managed or workload identity avoids storing a client secret. "
             "When set, leave ``auth_type`` and the top-level ``tenant_id``, "
             "``client_id``, ``client_secret``, ``username`` and ``password`` "
-            "unset."
+            "unset or blank."
         ),
     )
     auth_type: AasAuthType = Field(
@@ -386,7 +386,8 @@ class AzureAnalysisServicesConfig(
 
     @staticmethod
     def _is_blank(value: object) -> bool:
-        # A SecretStr is truthy even when empty, so unwrap it first.
+        # Whitespace-only counts as blank; a SecretStr hides its value, so
+        # unwrap it first.
         if isinstance(value, SecretStr):
             value = value.get_secret_value()
         if isinstance(value, str):
