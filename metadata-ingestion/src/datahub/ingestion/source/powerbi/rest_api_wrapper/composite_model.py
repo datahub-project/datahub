@@ -1,3 +1,4 @@
+import json
 import re
 from typing import Dict, Optional
 from urllib.parse import unquote, urlparse
@@ -17,14 +18,16 @@ REMOTE_MODEL_EXPRESSION_PREFIX = "DirectQuery to AS - "
 POWERBI_XMLA_SCHEME = "powerbi"
 POWERBI_XMLA_HOSTS = ("api.powerbi.com", "analysis.windows.net")
 
+# The body of an M text literal, which escapes a quote by doubling it.
+M_TEXT_BODY = r'(?:[^"]|"")+'
 # `AnalysisServices.Database("<url>", "<database>"[, [Catalog="...", ...]])`.
 ANALYSIS_SERVICES_DATABASE_RE = re.compile(
     r"AnalysisServices\.Database\(\s*"
-    r'"(?P<url>[^"]+)"\s*,\s*'
-    r'"(?P<database>[^"]+)"'
-    r"(?:\s*,\s*\[(?P<options>[^\]]*)\])?"
+    rf'"(?P<url>{M_TEXT_BODY})"\s*,\s*'
+    rf'"(?P<database>{M_TEXT_BODY})"'
+    r'(?:\s*,\s*\[(?P<options>(?:"(?:[^"]|"")*"|[^\]"])*)\])?'
 )
-CATALOG_OPTION_RE = re.compile(r'Catalog\s*=\s*"([^"]+)"')
+CATALOG_OPTION_RE = re.compile(rf'Catalog\s*=\s*"({M_TEXT_BODY})"')
 # A dataset id as the XMLA endpoint exposes it: the bare GUID or the
 # `sobe_wowvirtualserver-<guid>` catalog name of a Power BI dataset.
 DATASET_ID_RE = re.compile(
@@ -49,6 +52,10 @@ def is_analysis_services_expression(expression: str) -> bool:
     return (
         ANALYSIS_SERVICES_DATABASE_RE.search(_without_comments(expression)) is not None
     )
+
+
+def _m_text(literal_body: str) -> str:
+    return literal_body.replace('""', '"')
 
 
 def _dataset_id(value: Optional[str]) -> Optional[str]:
@@ -87,17 +94,17 @@ def parse_remote_model_reference(
     match = ANALYSIS_SERVICES_DATABASE_RE.search(_without_comments(expression))
     if match is None:
         return None
-    url = match.group("url").strip()
+    url = _m_text(match.group("url")).strip()
     if not _is_powerbi_endpoint(url):
         return None
     workspace_name = _workspace_name(url)
     if workspace_name is None:
         return None
 
-    database = match.group("database").strip()
+    database = _m_text(match.group("database")).strip()
     options = match.group("options") or ""
     catalog_match = CATALOG_OPTION_RE.search(options)
-    catalog = catalog_match.group(1) if catalog_match else None
+    catalog = _m_text(catalog_match.group(1)) if catalog_match else None
     dataset_id = _dataset_id(catalog) or _dataset_id(database)
 
     model_name = database
@@ -130,5 +137,8 @@ def analysis_services_targets(
 
 def remote_model_key(workspace_name: str, model_name: str) -> str:
     """Case-folded (workspace, model) key of the run-wide name index; Power
-    BI compares both names case-insensitively."""
-    return f"{workspace_name.strip().casefold()}/{model_name.strip().casefold()}"
+    BI compares both names case-insensitively. JSON-encoded so a `/` (or any
+    other character) inside either name cannot make two pairs collide."""
+    return json.dumps(
+        [workspace_name.strip().casefold(), model_name.strip().casefold()]
+    )
