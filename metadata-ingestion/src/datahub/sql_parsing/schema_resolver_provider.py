@@ -6,7 +6,7 @@ from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRul
 from datahub.sql_parsing.schema_resolver import (
     SchemaResolver,
     SchemaResolverReport,
-    schema_resolver_v2_enabled,
+    schema_resolver_version,
 )
 from datahub.utilities.perf_timer import PerfTimer
 
@@ -76,14 +76,14 @@ class SchemaResolverProvider:
         """
         # v2 follows this provider's graph; its stored tables without a schema
         # are loaded too, as casings.
-        use_v2 = schema_resolver_v2_enabled(self._graph)
+        version = schema_resolver_version(self._graph)
         resolver = SchemaResolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
             graph=None,
             report=self._report,
-            use_v2=use_v2,
+            version=version,
         )
         extra_filters: Optional[List[RawSearchFilterRule]] = (
             [
@@ -101,7 +101,7 @@ class SchemaResolverProvider:
             # v2 also registers datasets without a schema, as casings.
             fetch = (
                 self._graph._bulk_fetch_dataset_schemas
-                if use_v2
+                if version != "v1"
                 else self._graph._bulk_fetch_schema_info_by_filter
             )
             for urn, schema_info in fetch(

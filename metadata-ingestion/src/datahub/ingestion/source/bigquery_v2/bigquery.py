@@ -65,7 +65,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 from datahub.ingestion.source_report.ingestion_stage import QUERIES_EXTRACTION
 from datahub.sql_parsing.schema_resolver import (
     SchemaResolver,
-    schema_resolver_v2_enabled,
+    schema_resolver_version,
 )
 from datahub.sql_parsing.schema_resolver_provider import provide_schema_resolver
 from datahub.utilities.registries.domain_registry import DomainRegistry
@@ -282,7 +282,7 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
         return SchemaResolver(
             platform=self.platform,
             env=self.config.env,
-            use_v2=schema_resolver_v2_enabled(self.ctx.graph),
+            version=schema_resolver_version(self.ctx.graph),
         )
 
     def _warn_deprecated_configs(self):

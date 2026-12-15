@@ -182,7 +182,7 @@ from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import (
     SchemaInfo,
     SchemaResolver,
-    schema_resolver_v2_enabled,
+    schema_resolver_version,
 )
 from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingDebugInfo,
@@ -4310,7 +4310,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             platform=self.config.target_platform,
             platform_instance=self.config.target_platform_instance,
             env=self.config.env,
-            use_v2=schema_resolver_v2_enabled(graph),
+            version=schema_resolver_version(graph),
         )
 
         target_platform_urn_to_dbt_name: Dict[str, str] = {}
