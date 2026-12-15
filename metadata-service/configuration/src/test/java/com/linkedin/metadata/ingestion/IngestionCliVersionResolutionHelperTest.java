@@ -98,7 +98,7 @@ public class IngestionCliVersionResolutionHelperTest {
   @Test
   public void testMatrixConnectorDefaultWinsOverApplicationDefault() {
     IngestionCliVersionMatrixService matrixService = matrixService();
-    Mockito.when(matrixService.resolveVersionWithSource("snowflake"))
+    Mockito.when(matrixService.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -115,7 +115,7 @@ public class IngestionCliVersionResolutionHelperTest {
   @Test
   public void testMatrixCohortWinsOverConnectorDefault() {
     IngestionCliVersionMatrixService matrixService = matrixService();
-    Mockito.when(matrixService.resolveVersionWithSource("snowflake"))
+    Mockito.when(matrixService.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -159,7 +159,7 @@ public class IngestionCliVersionResolutionHelperTest {
   @Test
   public void testIgnoredSourceVersionFallsThroughToMatrix() {
     IngestionCliVersionMatrixService matrixService = matrixService();
-    Mockito.when(matrixService.resolveVersionWithSource("snowflake"))
+    Mockito.when(matrixService.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -233,5 +233,30 @@ public class IngestionCliVersionResolutionHelperTest {
     assertTrue(
         IngestionCliVersionResolutionHelper.honorsSourceVersion(
             ingestionConfiguration(true), systemSource));
+  }
+
+  @Test
+  public void testIngestionSourceCohortIsStampedAsACohort() {
+    IngestionCliVersionMatrixService matrixService = matrixService();
+    Mockito.when(
+            matrixService.resolveVersionWithSource(
+                "snowflake", "urn:li:dataHubIngestionSource:recipe-a"))
+        .thenReturn(
+            Optional.of(
+                new IngestionCliVersionMatrixService.MatrixResolution(
+                    "1.7.0.5",
+                    IngestionCliVersionMatrixService.MatrixSourceLevel.INGESTION_SOURCE)));
+
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            null,
+            "snowflake",
+            "urn:li:dataHubIngestionSource:recipe-a",
+            matrixService,
+            DEFAULT_CLI,
+            true);
+
+    assertEquals(result.getVersion(), "1.7.0.5");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.MATRIX_COHORT);
   }
 }

@@ -54,7 +54,7 @@ public class CreateTestConnectionRequestResolverTest {
     ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
 
     IngestionCliVersionMatrixService matrix = Mockito.mock(IngestionCliVersionMatrixService.class);
-    Mockito.when(matrix.resolveVersionWithSource("snowflake"))
+    Mockito.when(matrix.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -78,7 +78,7 @@ public class CreateTestConnectionRequestResolverTest {
     ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
 
     IngestionCliVersionMatrixService matrix = Mockito.mock(IngestionCliVersionMatrixService.class);
-    Mockito.when(matrix.resolveVersionWithSource("snowflake"))
+    Mockito.when(matrix.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -152,7 +152,8 @@ public class CreateTestConnectionRequestResolverTest {
     ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
 
     IngestionCliVersionMatrixService matrix = Mockito.mock(IngestionCliVersionMatrixService.class);
-    Mockito.when(matrix.resolveVersionWithSource("snowflake")).thenReturn(Optional.empty());
+    Mockito.when(matrix.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
+        .thenReturn(Optional.empty());
 
     CreateTestConnectionRequestResolver resolver =
         new CreateTestConnectionRequestResolver(mockClient, ingestionConfiguration, matrix);
@@ -179,7 +180,8 @@ public class CreateTestConnectionRequestResolverTest {
     runAndVerifyVersion(resolver, mockClient, input, DEFAULT_VERSION);
 
     // We never attempt a matrix lookup because we cannot identify the connector type.
-    Mockito.verify(matrix, Mockito.never()).resolveVersionWithSource(Mockito.anyString());
+    Mockito.verify(matrix, Mockito.never())
+        .resolveVersionWithSource(Mockito.anyString(), Mockito.any());
   }
 
   @Test
@@ -213,7 +215,7 @@ public class CreateTestConnectionRequestResolverTest {
     ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
 
     IngestionCliVersionMatrixService matrix = Mockito.mock(IngestionCliVersionMatrixService.class);
-    Mockito.when(matrix.resolveVersionWithSource("snowflake"))
+    Mockito.when(matrix.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -261,7 +263,8 @@ public class CreateTestConnectionRequestResolverTest {
     ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
 
     IngestionCliVersionMatrixService matrix = Mockito.mock(IngestionCliVersionMatrixService.class);
-    Mockito.when(matrix.resolveVersionWithSource("snowflake")).thenReturn(Optional.empty());
+    Mockito.when(matrix.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
+        .thenReturn(Optional.empty());
     Mockito.when(matrix.getServerVersion()).thenReturn("1.3.1.4");
 
     CreateTestConnectionRequestResolver resolver =

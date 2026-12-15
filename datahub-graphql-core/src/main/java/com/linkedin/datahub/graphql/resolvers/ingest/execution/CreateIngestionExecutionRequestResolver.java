@@ -141,6 +141,7 @@ public class CreateIngestionExecutionRequestResolver
                   IngestionCliVersionResolutionHelper.resolve(
                       ingestionSourceInfo.getConfig().getVersion(),
                       ingestionSourceInfo.getType(),
+                      ingestionSourceUrn.toString(),
                       _versionMatrixService,
                       _ingestionConfiguration.getDefaultCliVersion(),
                       IngestionCliVersionResolutionHelper.honorsSourceVersion(
