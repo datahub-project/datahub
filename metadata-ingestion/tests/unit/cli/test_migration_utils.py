@@ -17,12 +17,9 @@ from datahub.cli.migration_utils import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.metadata.schema_classes import (
-    ENTITY_TYPE_TO_ASPECT_NAMES,
     AuditStampClass,
-    ChangeAuditStampsClass,
     ContainerClass,
     ContainerPropertiesClass,
-    CorpGroupInfoClass,
     DatasetPropertiesClass,
     DeprecationClass,
     DomainPropertiesClass,
@@ -30,8 +27,6 @@ from datahub.metadata.schema_classes import (
     GlossaryNodeInfoClass,
     GlossaryTermAssociationClass,
     GlossaryTermsClass,
-    MLModelPropertiesClass,
-    NotebookInfoClass,
     OtherSchemaClass,
     OwnerClass,
     OwnershipClass,
@@ -704,33 +699,64 @@ class TestMergeEntityNonDataset:
         assert result.skipped == 0
         assert "deprecation" in result.merged_aspects
 
-    def test_builder_backed_types_never_take_generic_path(self) -> None:
-        # Regression guard for the i2i default (patch): chart/dashboard/dataFlow/
-        # dataJob/dataProduct must overwrite so a migrated source's lineage reaches
-        # the target instead of being stranded by an additive keep-target merge.
-        assert (
-            frozenset({"chart", "dashboard", "dataFlow", "dataJob", "dataProduct"})
-            == migration_utils.NON_ADDITIVE_MERGE_ENTITY_TYPES
-        )
-        for entity_type in migration_utils.NON_ADDITIVE_MERGE_ENTITY_TYPES:
-            with (
-                patch(
-                    "datahub.cli.migration_utils._overwrite_entity"
-                ) as mock_overwrite,
-                patch(
-                    "datahub.cli.migration_utils._merge_generic_entity"
-                ) as mock_generic,
-            ):
-                mock_overwrite.return_value = MergeResult(merged=0, skipped=0)
-                merge_entity(
-                    f"urn:li:{entity_type}:(powerbi,old.x)",
-                    f"urn:li:{entity_type}:(powerbi,new.x)",
-                    ConflictStrategy.PATCH,
-                    MagicMock(),
-                    dry_run=True,
-                )
-                mock_overwrite.assert_called_once()
-                mock_generic.assert_not_called()
+    @pytest.mark.parametrize(
+        "entity_type",
+        [
+            "chart",
+            "dashboard",
+            "dataFlow",
+            "dataJob",
+            "dataProduct",
+            "mlFeature",
+            "mlPrimaryKey",
+            "mlModel",
+            "mlModelGroup",
+            "dataProcessInstance",
+            "semanticModel",
+            "aiAgent",
+        ],
+    )
+    def test_types_outside_allowlist_overwrite_under_patch(
+        self, entity_type: str
+    ) -> None:
+        # These keep lineage in an aspect the generic path cannot union, so a PATCH
+        # merge must overwrite rather than keep the target's copy and lose the
+        # source's lineage when the source is deleted.
+        assert entity_type not in migration_utils.ADDITIVE_MERGE_ENTITY_TYPES
+        with (
+            patch("datahub.cli.migration_utils._overwrite_entity") as mock_overwrite,
+            patch("datahub.cli.migration_utils._merge_generic_entity") as mock_generic,
+        ):
+            mock_overwrite.return_value = MergeResult(merged=0, skipped=0)
+            merge_entity(
+                f"urn:li:{entity_type}:old",
+                f"urn:li:{entity_type}:new",
+                ConflictStrategy.PATCH,
+                MagicMock(),
+                dry_run=True,
+            )
+            mock_overwrite.assert_called_once()
+            mock_generic.assert_not_called()
+
+    def test_allowlisted_types_carry_no_lineage_aspects(self) -> None:
+        # Guards the allowlist: if the registry gives one of these types a lineage
+        # aspect, keeping the target's copy on conflict would lose lineage.
+        lineage_aspects = {
+            "upstreamLineage",
+            "dataJobInputOutput",
+            "chartInfo",
+            "dashboardInfo",
+            "dataProcessInstanceInput",
+            "dataProcessInstanceOutput",
+            "mlFeatureProperties",
+            "mlPrimaryKeyProperties",
+            "mlModelProperties",
+            "mlModelGroupProperties",
+        }
+        for entity_type in migration_utils.ADDITIVE_MERGE_ENTITY_TYPES:
+            aspects = set(get_migratable_aspect_names(entity_type))
+            assert aspects, entity_type
+            assert not aspects & lineage_aspects, entity_type
 
     @patch("datahub.cli.migration_utils.clone_aspect")
     def test_overwrite_excludes_status_aspect(
@@ -841,24 +867,28 @@ class TestMergeGenericEntity:
         assert [name for name, _ in emitted] == ["structuredProperties"]
         assert "arrayPrimaryKeys" in emitted[0][1]
 
-    @patch("datahub.cli.migration_utils.cli_utils.get_aspects_for_entity")
-    def test_upstream_lineage_copied_not_dropped(
+    @patch("datahub.cli.migration_utils.clone_aspect")
+    def test_upstream_lineage_on_non_dataset_is_overwritten(
         self,
-        mock_get_aspects: MagicMock,
+        mock_clone: MagicMock,
     ) -> None:
-        """upstreamLineage on a non-dataset carrier is copied, not silently dropped.
+        """A semanticModel's upstreamLineage reaches the target under PATCH.
 
-        semanticModel is a real upstreamLineage carrier (dataset/semanticModel/aiAgent
-        are the only three), so guess_entity_type + the registry agree with the mock.
+        The generic path cannot union upstreamLineage, so semanticModel is outside
+        the additive allowlist and its source lineage overwrites the target.
         """
         upstream = UpstreamClass(
             dataset="urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.up,PROD)",
             type="TRANSFORMED",
         )
-        mock_get_aspects.side_effect = [
-            {"upstreamLineage": UpstreamLineageClass(upstreams=[upstream])},  # src
-            {},  # dst has no upstreamLineage yet
-        ]
+        mock_clone.return_value = iter(
+            [
+                MetadataChangeProposalWrapper(
+                    entityUrn="urn:li:semanticModel:(urn:li:dataPlatform:looker,new)",
+                    aspect=UpstreamLineageClass(upstreams=[upstream]),
+                )
+            ]
+        )
         graph = MagicMock()
 
         result = merge_entity(
@@ -988,12 +1018,7 @@ class TestMergeGenericEntity:
         assert reseated.isdisjoint(excluded)
 
         # Sanity: the loop below is only meaningful if the registry is populated.
-        generic_types = [
-            t
-            for t in ENTITY_TYPE_TO_ASPECT_NAMES
-            if t != "dataset"
-            and t not in migration_utils.NON_ADDITIVE_MERGE_ENTITY_TYPES
-        ]
+        generic_types = sorted(migration_utils.ADDITIVE_MERGE_ENTITY_TYPES)
         assert generic_types
         all_generic_aspects = {
             a for t in generic_types for a in get_migratable_aspect_names(t)
@@ -1062,32 +1087,10 @@ class TestMergeGenericEntity:
             lambda m: TagPropertiesClass(name=m),
         ),
         (
-            "urn:li:mlModel:(urn:li:dataPlatform:science,old,PROD)",
-            "urn:li:mlModel:(urn:li:dataPlatform:science,new,PROD)",
-            "mlModelProperties",
-            lambda m: MLModelPropertiesClass(description=m),
-        ),
-        (
-            "urn:li:corpGroup:old",
-            "urn:li:corpGroup:new",
-            "corpGroupInfo",
-            lambda m: CorpGroupInfoClass(
-                admins=[], members=[], groups=[], displayName=m
-            ),
-        ),
-        (
             "urn:li:glossaryNode:old",
             "urn:li:glossaryNode:new",
             "glossaryNodeInfo",
             lambda m: GlossaryNodeInfoClass(definition=m),
-        ),
-        (
-            "urn:li:notebook:(querybook,old)",
-            "urn:li:notebook:(querybook,new)",
-            "notebookInfo",
-            lambda m: NotebookInfoClass(
-                title=m, changeAuditStamps=ChangeAuditStampsClass()
-            ),
         ),
     ]
 

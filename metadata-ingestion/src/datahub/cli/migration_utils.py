@@ -66,23 +66,24 @@ ALL_ENTITY_TYPES = ["dataset", "chart", "dashboard", "dataFlow", "dataJob"]
 # Charts, dashboards, dataflows, and datajobs don't have env/origin fields.
 ENV_ENTITY_TYPES = {"dataset"}
 
-# Non-dataset types whose lineage and description live in a single non-additive
-# *Info aspect (chartInfo, dashboardInfo, dataFlowInfo, dataJobInputOutput,
-# dataProductProperties) that the entity-agnostic patch builder cannot union. An
-# additive merge would keep the target's copy and strand the source's lineage
-# before the source is deleted, so these keep the full overwrite under every
-# conflict strategy. Other non-dataset types (schemaField, glossaryTerm,
-# container, …) only carry union-able or safely-copyable aspects.
-NON_ADDITIVE_MERGE_ENTITY_TYPES = frozenset(
-    {"chart", "dashboard", "dataFlow", "dataJob", "dataProduct"}
+# Non-dataset types that get the additive merge when the target exists. Each was
+# checked to keep no lineage in an aspect the entity-agnostic patch builder cannot
+# union, so keeping the target's copy of a conflicting aspect loses no lineage when
+# the source is deleted. Every other non-dataset type (charts, dashboards, dataJobs,
+# ML entities, dataProcessInstance, semanticModel, ...) keeps the full overwrite
+# under every conflict strategy, because lineage in aspects like chartInfo,
+# mlFeatureProperties.sources or dataProcessInstanceInput would otherwise be lost.
+ADDITIVE_MERGE_ENTITY_TYPES = frozenset(
+    {"schemaField", "glossaryTerm", "glossaryNode", "container", "domain", "tag"}
 )
 
 
 # Aspects the dataset path unions rather than overwrites, so a target's existing
 # values survive the merge. ownership/tags/terms/structuredProperties union by key
 # on any entity; upstreamLineage unions too but only through DatasetPatchBuilder's
-# dataset-only lineage template, so it is dataset-path-only (non-dataset carriers
-# fall to conflict-aware copy — see _GENERIC_UNIONABLE_ASPECTS).
+# dataset-only lineage template, so it is dataset-path-only (its non-dataset
+# carriers, semanticModel and aiAgent, are outside ADDITIVE_MERGE_ENTITY_TYPES and
+# are fully overwritten).
 ADDITIVE_ASPECTS = {
     "ownership",
     "globalTags",
@@ -92,9 +93,7 @@ ADDITIVE_ASPECTS = {
 }
 
 # The additive aspects the entity-agnostic patch builder can union. upstreamLineage
-# is additive but only unionable through DatasetPatchBuilder's dataset-only lineage
-# template, so on non-dataset entities it falls into the conflict-aware complement
-# in _merge_generic_entity rather than being unioned here.
+# is left out: it only unions through DatasetPatchBuilder's dataset-only template.
 _GENERIC_UNIONABLE_ASPECTS = {
     "ownership",
     "globalTags",
@@ -847,8 +846,8 @@ def _merge_generic_entity(
 
     # Everything not handled above is copied conflict-aware. Taking the complement
     # (rather than enumerating buckets) means a NON_ADDITIVE/MIXED aspect that a
-    # non-dataset entity happens to carry — e.g. schemaMetadata on glossaryTerm, or
-    # upstreamLineage on a semanticModel — and any newly-modeled aspect can never
+    # non-dataset entity happens to carry — e.g. schemaMetadata on glossaryTerm —
+    # and any newly-modeled aspect can never
     # silently fall through and be lost when the source is deleted.
     handled_elsewhere = (
         _GENERIC_UNIONABLE_ASPECTS | ALWAYS_OVERWRITE_ASPECTS | MERGE_EXCLUDED_ASPECTS
@@ -923,11 +922,10 @@ def merge_entity(
 ) -> MergeResult:
     """Merge all aspects from source entity into existing target.
 
-    Datasets run the full Patch pipeline. Non-datasets whose lineage lives in a
-    non-unionable *Info aspect (NON_ADDITIVE_MERGE_ENTITY_TYPES) are fully
-    overwritten; the rest get an additive union of the union-able aspects plus
-    conflict-aware handling of the remainder. An explicit OVERWRITE always fully
-    replaces the target.
+    Datasets run the full Patch pipeline. Types in ADDITIVE_MERGE_ENTITY_TYPES get
+    an additive union of the union-able aspects plus conflict-aware handling of the
+    remainder; every other non-dataset type is fully overwritten. An explicit
+    OVERWRITE always fully replaces the target.
 
     When ``rewrite_urn`` is provided (batch migration), it is used instead of a
     single-pair rewriter so that cross-pair references are rewritten correctly.
@@ -938,14 +936,13 @@ def merge_entity(
     if on_conflict == ConflictStrategy.PRESERVE:
         return MergeResult(merged=0, skipped=1, skipped_aspects=["*"])
 
-    # NON_ADDITIVE_MERGE_ENTITY_TYPES (and any explicit OVERWRITE) fully overwrite
-    # the target; other non-datasets union the union-able aspects and copy the
-    # remainder conflict-aware.
+    # Only ADDITIVE_MERGE_ENTITY_TYPES take the additive path; any other non-dataset
+    # type (and any explicit OVERWRITE) fully overwrites the target.
     entity_type = guess_entity_type(dst_urn)
     if entity_type != "dataset":
         if (
             on_conflict == ConflictStrategy.OVERWRITE
-            or entity_type in NON_ADDITIVE_MERGE_ENTITY_TYPES
+            or entity_type not in ADDITIVE_MERGE_ENTITY_TYPES
         ):
             return _overwrite_entity(src_urn, dst_urn, graph, dry_run, rewrite_urn)
         return _merge_generic_entity(
