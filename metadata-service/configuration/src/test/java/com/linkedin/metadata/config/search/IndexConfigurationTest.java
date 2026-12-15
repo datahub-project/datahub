@@ -111,6 +111,8 @@ public class IndexConfigurationTest {
 
     assertEquals(config.batchSizeFor("prod_" + DATAJOB_CAPPED, 1000), 10);
     assertEquals(config.batchSizeFor("prod_" + DATAJOB_CAPPED + "_1765000000000", 1000), 10);
+    assertEquals(
+        config.batchSizeFor("prod_" + DATAJOB_CAPPED + "_0_13_1-0_1765000000000", 1000), 10);
   }
 
   @Test

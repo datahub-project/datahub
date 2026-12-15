@@ -159,7 +159,25 @@ public class IndexConfiguration {
     if (exact != null) {
       return exact;
     }
-    return overrides.get(logicalName.replaceFirst(REBUILD_TIMESTAMP_SUFFIX, ""));
+    final String withoutTimestamp = logicalName.replaceFirst(REBUILD_TIMESTAMP_SUFFIX, "");
+    if (withoutTimestamp.equals(logicalName)) {
+      return null;
+    }
+    final Integer rebuilt = overrides.get(withoutTimestamp);
+    if (rebuilt != null) {
+      return rebuilt;
+    }
+    // Incremental rebuilds append _<sanitizedVersion>_<timestamp> (e.g. _0_13_1-0_1765000000000).
+    Integer best = null;
+    int bestLength = -1;
+    for (Map.Entry<String, Integer> entry : overrides.entrySet()) {
+      final String key = entry.getKey();
+      if (withoutTimestamp.startsWith(key + "_") && key.length() > bestLength) {
+        best = entry.getValue();
+        bestLength = key.length();
+      }
+    }
+    return best;
   }
 
   private static boolean isUnsetOverride(String json) {
