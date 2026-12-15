@@ -1039,7 +1039,16 @@ pure-sasl==0.6.2 ; python_full_version >= '3.11' and python_full_version < '3.14
     #   thrift-sasl
 py-partiql-parser==0.6.3 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via moto
-pyarrow==18.0.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
+pyarrow==18.0.0 ; python_full_version >= '3.11' and python_full_version < '3.13'
+    # via
+    #   acryl-datahub
+    #   dask-expr
+    #   databricks-sqlalchemy
+    #   db-dtypes
+    #   deltalake
+    #   feast
+    #   pyiceberg
+pyarrow==26.0.1 ; python_full_version == '3.13.*'
     # via
     #   acryl-datahub
     #   dask-expr

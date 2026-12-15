@@ -193,9 +193,12 @@ cachetools_lib = {
 }
 
 # Skip pyarrow 0.14.0-14.0.0 due to CVE-2023-47248: https://avd.aquasec.com/nvd/cve-2023-47248
+# The cap allows pyarrow 26.0.1, the first release whose bundled Brotli has the decoder
+# out-of-bounds write fix (CVE-2026-111497). pyarrow 26 needs Python >=3.11 and NumPy >=2.0
+# at import time; its metadata does not declare the NumPy floor.
 # Note: feast<=0.47.0 (constrained by numpy<2) requires pyarrow<18.1.0, resolved automatically
 pyarrow_common = {
-    "pyarrow>14.0.0,<24.0.0",
+    "pyarrow>14.0.0,<27.0.0",
 }
 
 sqlalchemy_lib = {
@@ -723,13 +726,11 @@ plugins: Dict[str, Set[str]] = {
         # interpreter shutdown -- intermittently segfaulting the process (exit 139)
         # after ingestion had already succeeded.
         "cassandra-driver>=3.30.1,<4.0.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        # Scoped below 3.13: numpy 1.x has no 3.13 wheels and does not build there.
-        # On 3.13, cap at the next major for the same binary-compatibility reason.
-        'numpy<2; python_version < "3.13"',
-        'numpy<3; python_version >= "3.13"',
+        # The profiler uses only np.mean/std/median/percentile, which behave the same on
+        # NumPy 2. The earlier numpy<2 pin worked around a "numpy.dtype size changed"
+        # error from old compiled wheels; current wheels build against NumPy 2. It also
+        # held "all" on NumPy 1, which blocks pyarrow 26.
+        "numpy<3",
         *cachetools_lib,
     },
     "feast": {
