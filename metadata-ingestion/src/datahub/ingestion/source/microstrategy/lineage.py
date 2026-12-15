@@ -294,11 +294,11 @@ class _EvictingSchemaResolver(SchemaResolver):
 
     def _resolve_table_v2(
         self, table: _TableName
-    ) -> Tuple[str, Optional[SchemaInfo], CasingRule]:
-        urn, schema_info, rule = super()._resolve_table_v2(table)
+    ) -> Tuple[str, Optional[SchemaInfo], CasingRule, bool]:
+        urn, schema_info, rule, first_lookup = super()._resolve_table_v2(table)
         if lowercased_urn(self.get_urn_for_table(table)) in self._failed_search_keys:
             self._failed_lookup_urns.add(urn)
-        return urn, schema_info, rule
+        return urn, schema_info, rule, first_lookup
 
     def _save_to_cache(
         self,

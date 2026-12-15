@@ -34,6 +34,7 @@ from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
 from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE_TABLES
 from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
+from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.stats_collections import TopKDict
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import lowercased_urn
@@ -70,6 +71,8 @@ class _CasingChoice:
     urn: str
     schema: Optional[SchemaInfo]
     rule: CasingRule
+    # A stored casing without a schema, chosen while another casing has one.
+    passed_over_schema: bool = False
 
 
 @dataclass
@@ -88,6 +91,20 @@ class SchemaResolverReport(Report):
     num_v2_search_failures: int = 0
     # Shadow mode only: v2 errors, which v1's answer survives.
     num_v2_errors: int = 0
+
+    # Counted once per table as the SQL spells it, from its first lookup in a
+    # resolver; a resolver rebuilt for the same tables counts them again.
+    # Samples read "v1_urn -> v2_urn (rule)".
+    # Shadow mode only: where v2's answer differs from v1's.
+    num_v2_found_v1_missed: int = 0
+    v2_found_v1_missed: LossyList[str] = field(default_factory=LossyList)
+    num_v1_found_v2_missed: int = 0
+    v1_found_v2_missed: LossyList[str] = field(default_factory=LossyList)
+    num_v2_picked_other_dataset: int = 0
+    v2_picked_other_dataset: LossyList[str] = field(default_factory=LossyList)
+    # v2 picked a casing without a schema while another casing had one.
+    num_v2_picked_schemaless_over_schema: int = 0
+    v2_picked_schemaless_over_schema: LossyList[str] = field(default_factory=LossyList)
 
 
 class CasingEntry(TypedDict):
@@ -225,6 +242,18 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             if self._version == "shadow"
             else None
         )
+        # Tables already counted in the report's per-table v2 counters.
+        self._v2_reported: Optional[FileBackedDict[bool]] = (
+            FileBackedDict(
+                shared_connection=self._conn,
+                tablename="v2_reported",
+                cache_max_size=_CASINGS_CACHE_SIZE,
+            )
+            if self._version != "v1"
+            else None
+        )
+        # Keys whose last search failed; their tables stay out of those counters.
+        self._v2_failed_keys: Set[str] = set()
 
     @property
     def platform(self) -> str:
@@ -313,7 +342,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             return self._resolve_table_v1(table)
         if self._version == "shadow":
             return self._resolve_table_shadow(table)
-        urn, schema_info, _ = self._resolve_table_v2(table)
+        urn, schema_info, _, _ = self._resolve_table_v2(table)
         if schema_info is not None:
             self._track_cache_hit()
         else:
@@ -328,7 +357,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         # Broad on purpose: the SQL parser turns an exception here into a parse
         # error, which would drop v1's lineage.
         try:
-            self._resolve_table_v2(table)
+            v2_urn, _, rule, first_lookup = self._resolve_table_v2(table)
         except Exception as e:
             logger.warning(
                 f"SchemaResolver v2 failed for {v1_urn} in shadow mode "
@@ -336,7 +365,39 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                 exc_info=True,
             )
             self.report.num_v2_errors += 1
+        else:
+            if first_lookup:
+                self._report_shadow_difference(v1_urn, v1_schema, v2_urn, rule)
         return v1_urn, v1_schema
+
+    def _report_shadow_difference(
+        self,
+        v1_urn: str,
+        v1_schema: Optional[SchemaInfo],
+        v2_urn: str,
+        rule: CasingRule,
+    ) -> None:
+        sample = f"{v1_urn} -> {v2_urn} ({rule})"
+        v2_found = rule != "no_casing_chosen"
+        if v1_schema is None:
+            if v2_found and v2_urn != v1_urn:
+                self.report.num_v2_found_v1_missed += 1
+                self.report.v2_found_v1_missed.append(sample)
+        elif not v2_found:
+            self.report.num_v1_found_v2_missed += 1
+            self.report.v1_found_v2_missed.append(sample)
+        elif v2_urn != v1_urn:
+            self.report.num_v2_picked_other_dataset += 1
+            self.report.v2_picked_other_dataset.append(sample)
+
+    def _first_v2_lookup(self, exact: str) -> bool:
+        """Whether `exact` is counted in the per-table counters for the first time;
+        marks it counted."""
+        assert self._v2_reported is not None
+        if exact in self._v2_reported:
+            return False
+        self._v2_reported[exact] = True
+        return True
 
     def _resolve_table_v1(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
         urn = self.get_urn_for_table(table)
@@ -416,16 +477,28 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
     def _resolve_table_v2(
         self, table: _TableName
-    ) -> Tuple[str, Optional[SchemaInfo], CasingRule]:
-        """(urn, schema, deciding rule) for `table`, chosen by `_choose_casing`."""
+    ) -> Tuple[str, Optional[SchemaInfo], CasingRule, bool]:
+        """(urn, schema, deciding rule, first lookup of `table`), chosen by
+        `_choose_casing`."""
         exact = self.get_urn_for_table(table)
         key = lowercased_urn(exact)
         assert key is not None, exact
         if self.graph is not None and self._needs_search(key, exact):
-            self._search_key(key)
+            if self._search_key(key):
+                self._v2_failed_keys.discard(key)
+            else:
+                self._v2_failed_keys.add(key)
         choice = self._choose_casing(table, key, exact)
         self.report.v2_rule_counts[choice.rule] += 1
-        return choice.urn, choice.schema, choice.rule
+        # After a failed search v2 decides on this run's registrations only, so
+        # its answer is not counted until a search for the key succeeds.
+        first_lookup = key not in self._v2_failed_keys and self._first_v2_lookup(exact)
+        if first_lookup and choice.passed_over_schema:
+            self.report.num_v2_picked_schemaless_over_schema += 1
+            self.report.v2_picked_schemaless_over_schema.append(
+                f"{exact} -> {choice.urn} ({choice.rule})"
+            )
+        return choice.urn, choice.schema, choice.rule, first_lookup
 
     def _needs_search(self, key: str, exact: str) -> bool:
         """Whether to ask GMS for the casings of `key`: once per key, and not when
@@ -473,7 +546,12 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             if schemas[urn] is not None:
                 return _CasingChoice(urn, schemas[urn], "lowercase_casing")
         if case_insensitive and lowercase:
-            return _CasingChoice(lowercase[0], None, "lowercase_casing")
+            return _CasingChoice(
+                lowercase[0],
+                None,
+                "lowercase_casing",
+                passed_over_schema=bool(with_schema),
+            )
 
         return _CasingChoice(
             self.get_urn_for_unresolved_table(table), None, "no_casing_chosen"
