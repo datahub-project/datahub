@@ -413,7 +413,7 @@ def test_unparsed_table_part_is_a_warning_not_a_failure() -> None:
         definition=_definition(
             [
                 DefinitionPart("definition/tables/Policies.tmdl", TABLE_TMDL),
-                DefinitionPart("definition/tables/Broken.tmdl", "annotation X = 1\n"),
+                DefinitionPart("definition/tables/claims.tmdl", "annotation X = 1\n"),
             ]
         )
     )
@@ -423,7 +423,11 @@ def test_unparsed_table_part_is_a_warning_not_a_failure() -> None:
 
     assert api.reporter.tmdl_parts_failed == 1
     assert api.reporter.failures == []
-    assert "TMDL Table Not Parsed" in [w.title for w in api.reporter.warnings]
+    titles = [w.title for w in api.reporter.warnings]
+    assert "TMDL Table Not Parsed" in titles
+    # Claims is in the definition, it just did not parse.
+    assert api.reporter.scan_tables_not_in_definition == 0
+    assert Constant.SCAN_TABLE_NOT_IN_DEFINITION not in titles
     assert (_model(workspace).tables[0].columns or [])[0].source_column == "POLICY_ID"
 
 
@@ -436,6 +440,8 @@ def test_unexpected_overlay_error_is_isolated_per_model() -> None:
 
     assert MODEL_ID in workspace.datasets
     assert api.reporter.scan_datasets_not_enriched == 1
+    # A half-applied overlay must not replace lineage stored by an earlier run.
+    assert workspace.datasets[MODEL_ID].definition_fetch_failed
     assert api.reporter.failures == []
     assert [w.title for w in api.reporter.warnings] == [
         Constant.SEMANTIC_MODEL_NOT_ENRICHED
