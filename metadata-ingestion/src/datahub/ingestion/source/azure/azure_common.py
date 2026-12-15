@@ -165,8 +165,18 @@ class AzureConnectionConfig(ConfigModel):
         return self
 
 
+# 403 codes Azure returns for the whole account, not one folder. A folder ACL
+# (AuthorizationPermissionMismatch) is per folder, so it is left out.
 _ACCOUNT_WIDE_ERROR_CODES = frozenset(
-    {"AuthorizationFailure", "AuthenticationFailed", "InvalidAuthenticationInfo"}
+    {
+        "AuthorizationFailure",
+        "AuthenticationFailed",
+        "InvalidAuthenticationInfo",
+        "AuthorizationSourceIPMismatch",
+        "AuthorizationProtocolMismatch",
+        "AuthorizationServiceMismatch",
+        "AuthorizationResourceTypeMismatch",
+    }
 )
 
 

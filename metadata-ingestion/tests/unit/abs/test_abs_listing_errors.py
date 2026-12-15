@@ -167,9 +167,16 @@ def _http_error(status: int, error_code: str) -> HttpResponseError:
         ClientAuthenticationError("Server failed to authenticate the request."),
         _http_error(401, "InvalidAuthenticationInfo"),
         _http_error(403, "AuthorizationFailure"),
+        _http_error(403, "AuthorizationSourceIPMismatch"),
         ServiceRequestError("Failed to resolve the account host."),
     ],
-    ids=["client_authentication", "http_401", "firewall_or_sas", "unreachable_host"],
+    ids=[
+        "client_authentication",
+        "http_401",
+        "firewall_or_sas",
+        "ip_firewall",
+        "unreachable_host",
+    ],
 )
 def test_account_wide_error_still_ends_the_run(error: AzureError) -> None:
     source = _source(_TEMPLATED)
@@ -226,3 +233,23 @@ def test_a_run_where_every_listing_failed_is_a_failure() -> None:
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
     )
+
+
+def test_a_missing_container_alone_does_not_fail_the_run() -> None:
+    source = _source(_TEMPLATED)
+    missing = ResourceNotFoundError("The specified container does not exist.")
+    missing.error_code = "ContainerNotFound"  # type: ignore[attr-defined]
+
+    with (
+        patch(
+            "datahub.ingestion.source.abs.source.list_folders",
+            side_effect=_list_folders({"data/": missing}),
+        ),
+        patch(
+            "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
+            return_value=_blob_client(),
+        ),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert not source.report.failures
