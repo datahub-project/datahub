@@ -427,10 +427,10 @@ class StaleEntityRemovalHandler(
         if self.report.stale_removal_kept_entities:
             self.report.warning(
                 title="Kept entities the source skipped from stale entity removal",
-                message=f"{self.report.stale_removal_kept_entities} entities from the "
-                "previous run under parts of the source this run skipped were kept "
-                "instead of being soft-deleted.",
-                context=", ".join(self.report.stale_removal_kept_scopes),
+                message="Entities from the previous run under parts of the source "
+                "this run skipped were kept instead of being soft-deleted.",
+                context=f"{self.report.stale_removal_kept_entities} entities kept; "
+                f"skipped: {', '.join(self.report.stale_removal_kept_scopes)}",
                 log=False,
             )
 
