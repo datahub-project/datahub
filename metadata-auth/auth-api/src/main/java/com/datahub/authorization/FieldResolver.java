@@ -49,6 +49,7 @@ public class FieldResolver {
   public static class FieldValue {
     /** Canonical string representation, used for policy criterion matching. */
     Set<String> values;
+
     @Nullable Map<String, Set<String>> structuredPropertyValues;
 
     /**
