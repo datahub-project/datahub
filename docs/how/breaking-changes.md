@@ -61,18 +61,19 @@ unresolved `STORE` path leaves the QVDs the app writes unknown.
 
 ### S3, GCS and Azure Blob Storage: a wildcard inside a folder name matches whole folder names ([#22230](https://github.com/datahub-project/datahub/pull/22230))
 
-When a wildcard covers only part of a folder name in a path spec, such as `data/ev*ts/`
-or `data/{dept}_raw/`, it now matches the folder names that fit it: `data/*_raw/` matches
-`data/sales_raw/`, and `data/ev*/` matches `data/events/` and `data/evals/`.
+A wildcard that covers only part of a folder name, such as `data/*_raw/` or
+`data/{dept}_raw/`, now matches whole folder names on all three sources:
 
-Before, S3 and GCS treated the rest of the folder name as a nested folder, so
-`data/*_raw/` looked for `data/sales/_raw/`. Azure Blob Storage read `data/ev*/` as the
-single folder `data/ev/` and found nothing for `data/*_raw/`. A folder whose own name
-contains `*` is no longer expanded again.
+| Path spec     | S3 and GCS before          | Azure Blob Storage before     | Now                                                 |
+| ------------- | -------------------------- | ----------------------------- | --------------------------------------------------- |
+| `data/*_raw/` | `data/<any folder>/_raw/`  | usually nothing               | folders ending in `_raw`, such as `data/sales_raw/` |
+| `data/ev*/`   | folders starting with `ev` | the folders inside `data/ev/` | folders starting with `ev`, such as `data/events/`  |
 
-**Action:** None for most recipes. If a path spec relied on the old nesting, such as
-`data/*_raw/` to mean `data/<folder>/_raw/`, write it as `data/*/_raw/`. On Azure Blob
-Storage, if `name*` was meant as the single folder `name`, change it to `name/*`.
+A folder whose own name contains `*` is matched as a name and not expanded again.
+
+**Action:** None for most recipes. If a path spec relied on the old S3 and GCS reading of
+`data/*_raw/` as `data/<folder>/_raw/`, write it as `data/*/_raw/`. On Azure Blob Storage,
+if `data/ev*/` was meant as the folders inside `data/ev/`, write `data/ev/*/`.
 
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
