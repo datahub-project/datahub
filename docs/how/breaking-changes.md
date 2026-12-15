@@ -15,6 +15,25 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### dbt: `node_name_pattern` also filters metrics and exposures ([#22220](https://github.com/datahub-project/datahub/pull/22220))
+
+**Before:** `node_name_pattern` did not apply to dbt metrics or exposures, so they were ingested
+whatever the pattern said.
+
+**Now:** metrics and exposures are filtered by their dbt unique id, such as
+`metric.my_project.revenue` or `exposure.my_project.my_dashboard`, like every other dbt node. A
+pattern that allows only some node types now leaves out the metrics and exposures it does not
+allow: `allow: ["model\\..*"]` now leaves out exposures, and
+`allow: ["model\\..*", "semantic_model\\..*"]` also leaves out metrics. With stateful ingestion's
+stale metadata removal on, the metrics and exposures an earlier run ingested are then
+soft-deleted. Filtering a node still never removes what depends on it: a metric built on a
+filtered semantic model is kept, with its lineage to that semantic model. The one exception, as
+before, is that no metric is ingested when every semantic model is filtered, since metrics belong
+to the project's semantic model.
+
+**Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
+example `metric\\..*` and `exposure\\..*`.
+
 ### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
 
 **Affected config:** Mode recipes with `max_threads` above 1, Vertex AI recipes with `rate_limit: true`, and Slack recipes.
