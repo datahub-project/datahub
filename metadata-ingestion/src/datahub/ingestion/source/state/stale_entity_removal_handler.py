@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Type, cast
 
-import pydantic
+from pydantic import BaseModel, ConfigDict, Field
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import entity_supports_aspect
@@ -35,11 +35,11 @@ class StatefulStaleMetadataRemovalConfig(StatefulIngestionConfig):
     Base specialized config for Stateful Ingestion with stale metadata removal capability.
     """
 
-    remove_stale_metadata: bool = pydantic.Field(
+    remove_stale_metadata: bool = Field(
         default=True,
         description="Soft-deletes the entities present in the last successful run but missing in the current run with stateful_ingestion enabled.",
     )
-    fail_safe_threshold: float = pydantic.Field(
+    fail_safe_threshold: float = Field(
         default=75.0,
         description="Prevents large amount of soft deletes & the state from committing from accidental changes to the source configuration if the relative change percent in entities compared to the previous state is above the 'fail_safe_threshold'.",
         le=100.0,
@@ -54,8 +54,8 @@ class EntityTypeDeletionSummary:
     soft_deleted_count: int = 0
 
 
-class KeptFromStaleRemoval(pydantic.BaseModel):
-    model_config = pydantic.ConfigDict(frozen=True)
+class KeptFromStaleRemoval(BaseModel):
+    model_config = ConfigDict(frozen=True)
 
     scope: str
     matches: Callable[[str], bool]
