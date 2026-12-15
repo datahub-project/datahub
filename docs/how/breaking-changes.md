@@ -1386,6 +1386,19 @@ the write succeeded and left a loop of Data Products with no root. Move the desc
 first, in the same request or an earlier one. Existing products are unaffected unless their parent is
 changed. The same setting as above turns this check off.
 
+### Glue storage lineage: S3 and Iceberg datasets are no longer owned by the Glue recipe ([#21520](https://github.com/datahub-project/datahub/pull/21520))
+
+With `emit_storage_lineage: true` and `glue_storage_lineage_direction: downstream`, the Glue source writes
+the lineage edge on the S3 or Iceberg dataset. Glue's stale-metadata removal no longer records those
+datasets, so a changed table Location or path spec cannot soft-delete a dataset that the S3 or Iceberg
+recipe owns. Nothing is soft-deleted on upgrade; datasets Glue recorded on earlier runs simply stop
+being tracked by it.
+
+Also in this change: an `env` under `target_platform_configs` or `catalog_to_platform_instance` is now
+upper-cased like every connector's `env`, and a value outside the known environments fails config
+load instead of producing a URN no connector emits. The new `datalake_lineage_config.path_specs`
+option only accepts `s3://` path specs.
+
 ### Breaking Changes
 
 - [#21570](https://github.com/datahub-project/datahub/pull/21570) **(Ingestion / Qlik Sense)** On Qlik Cloud, a Qlik dataset that only an app's upstream lineage graph names, such as a QVD in a space the API key's user can't see, is now ingested only when the last reloads of the apps that load or store it give exactly one `lib://` path for it. It then gets that path, a browse path and containers under its space, connection and folders; its URN is unchanged. A dataset with no single path, for example a file name read through two connections, is no longer ingested: with stale metadata removal on, the first run after upgrading soft-deletes it, along with any tags, terms, owners or documentation added to it, and the tables that load it link to its URN without a dataset behind it. The run lists these under `graph_named_datasets_without_path`. **Action:** give the API key's user access to the spaces named in the "Qlik spaces the API key can't see" warning so these datasets are listed with their usual URNs, and move anything you attached to the soft-deleted datasets.
