@@ -1724,28 +1724,30 @@ class Mapper:
         # Return set of work_unit
         return deduplicate_list(work_units, lambda wu: wu.id)
 
-    def _page_input_fields_mcp(
+    def _resolve_field_references(
         self,
-        page: powerbi_data_classes.Page,
+        field_references: List[powerbi_data_classes.PageFieldReference],
         report: powerbi_data_classes.Report,
-        chart_urn: str,
-    ) -> Optional[MetadataChangeProposalWrapper]:
-        """Model columns and measures the page's visuals read, as inputFields
-        pointing at the semantic-model tables' schema fields."""
-        if not page.field_references or report.dataset is None:
-            return None
+        context_label: str,
+    ) -> Tuple[List[InputFieldClass], List[str]]:
+        """Resolve Power BI visual field references into DataHub InputFields and
+        the deduplicated dataset URNs they belong to."""
+        if not field_references or report.dataset is None:
+            return [], []
         # Power BI resolves visual field references case-insensitively.
         tables_by_name = {t.name.casefold(): t for t in report.dataset.tables}
         fields: List[InputFieldClass] = []
-        for reference in page.field_references:
+        dataset_urns: List[str] = []
+        seen_dataset_urns: Set[str] = set()
+        for reference in field_references:
             table = tables_by_name.get(reference.table.casefold())
             if table is None:
                 self.__reporter.report_field_references_unresolved += 1
                 logger.debug(
-                    "Visual field %s[%s] on page %s not found in dataset %s",
+                    "Visual field %s[%s] on %s not found in dataset %s",
                     reference.table,
                     reference.field,
-                    page.name,
+                    context_label,
                     report.dataset.id,
                 )
                 continue
@@ -1763,15 +1765,17 @@ class Mapper:
             if schema_field is None:
                 self.__reporter.report_field_references_unresolved += 1
                 logger.debug(
-                    "Visual field %s[%s] on page %s not found in table schema",
+                    "Visual field %s[%s] on %s not found in table schema",
                     reference.table,
                     reference.field,
-                    page.name,
+                    context_label,
                 )
                 continue
-            field_urn = builder.make_schema_field_urn(
-                self.make_dataset_urn_for_table(table), schema_field.name
-            )
+            dataset_urn = self.make_dataset_urn_for_table(table)
+            if dataset_urn not in seen_dataset_urns:
+                seen_dataset_urns.add(dataset_urn)
+                dataset_urns.append(dataset_urn)
+            field_urn = builder.make_schema_field_urn(dataset_urn, schema_field.name)
             fields.append(
                 InputFieldClass(
                     schemaFieldUrn=field_urn,
@@ -1779,11 +1783,117 @@ class Mapper:
                 )
             )
             self.__reporter.report_field_references_resolved += 1
+        return fields, dataset_urns
+
+    def _page_input_fields_mcp(
+        self,
+        page: powerbi_data_classes.Page,
+        report: powerbi_data_classes.Report,
+        chart_urn: str,
+    ) -> Optional[MetadataChangeProposalWrapper]:
+        """Model columns and measures the page's visuals read, as inputFields
+        pointing at the semantic-model tables' schema fields."""
+        if (
+            self.__config.extract_report_visual_charts
+            and not self.__config.extract_report_field_usage
+        ):
+            return None
+        fields, _ = self._resolve_field_references(
+            page.field_references, report, f"page {page.name}"
+        )
         if not fields:
             return None
         return MetadataChangeProposalWrapper(
             entityUrn=chart_urn, aspect=InputFieldsClass(fields=fields)
         )
+
+    def _visuals_to_charts(
+        self,
+        page: powerbi_data_classes.Page,
+        page_chart_urn: str,
+        workspace: powerbi_data_classes.Workspace,
+        report: powerbi_data_classes.Report,
+    ) -> Tuple[List[MetadataChangeProposalWrapper], List[str]]:
+        """Convert each visual on a report page into a DataHub Chart entity with
+        column-level inputFields pointing at the semantic-model tables."""
+        visual_mcps: List[MetadataChangeProposalWrapper] = []
+        visual_chart_urns: List[str] = []
+
+        for visual in page.visuals:
+            visual_chart_urn = builder.make_chart_urn(
+                platform=self.__config.platform_name,
+                platform_instance=self.__config.platform_instance,
+                name=visual.get_urn_part(page.id),
+            )
+            visual_chart_urns.append(visual_chart_urn)
+
+            fields, dataset_urns = self._resolve_field_references(
+                visual.field_references,
+                report,
+                f"page {page.name} visual {visual.id}",
+            )
+
+            custom_properties: Dict[str, str] = {Constant.VISUAL_ID: visual.id}
+            if visual.visual_type:
+                custom_properties[Constant.VISUAL_TYPE] = visual.visual_type
+
+            chart_info = ChartInfoClass(
+                title=visual.name,
+                description=visual.name,
+                lastModified=ChangeAuditStamps(),
+                inputs=dataset_urns or None,
+                customProperties=custom_properties,
+            )
+
+            mcps: List[MetadataChangeProposalWrapper] = [
+                MetadataChangeProposalWrapper(
+                    entityUrn=visual_chart_urn,
+                    aspect=chart_info,
+                ),
+                MetadataChangeProposalWrapper(
+                    entityUrn=visual_chart_urn,
+                    aspect=StatusClass(removed=False),
+                ),
+                MetadataChangeProposalWrapper(
+                    entityUrn=visual_chart_urn,
+                    aspect=SubTypesClass(typeNames=[BIAssetSubTypes.POWERBI_VISUAL]),
+                ),
+                MetadataChangeProposalWrapper(
+                    entityUrn=visual_chart_urn,
+                    aspect=BrowsePathsV2Class(
+                        path=[
+                            BrowsePathEntryClass(
+                                id=workspace.name,
+                                urn=self.make_container_urn_for_workspace(workspace),
+                            ),
+                            BrowsePathEntryClass(
+                                id=report.name,
+                                urn=self.make_dashboard_urn_for_report(report),
+                            ),
+                            BrowsePathEntryClass(
+                                id=page.displayName or page.name,
+                                urn=page_chart_urn,
+                            ),
+                        ]
+                    ),
+                ),
+                MetadataChangeProposalWrapper(
+                    entityUrn=visual_chart_urn,
+                    aspect=self._get_data_platform_instance_aspect(),
+                ),
+            ]
+            if fields:
+                mcps.append(
+                    MetadataChangeProposalWrapper(
+                        entityUrn=visual_chart_urn,
+                        aspect=InputFieldsClass(fields=fields),
+                    )
+                )
+
+            self.append_container_mcp(mcps, visual_chart_urn)
+            visual_mcps.extend(mcps)
+
+        return visual_mcps, visual_chart_urns
 
     def pages_to_chart(
         self,
@@ -1824,13 +1934,25 @@ class Mapper:
             if page.visual_types:
                 custom_properties[Constant.VISUAL_TYPES] = ", ".join(page.visual_types)
 
+            visual_mcps: List[MetadataChangeProposalWrapper] = []
+            visual_chart_urns: List[str] = []
+            if self.__config.extract_report_visual_charts and page.visuals:
+                visual_mcps, visual_chart_urns = self._visuals_to_charts(
+                    page=page,
+                    page_chart_urn=chart_urn,
+                    workspace=workspace,
+                    report=report,
+                )
+
             # Create chartInfo mcp
             # Set chartUrl only if tile is created from Report
             chart_info_instance = ChartInfoClass(
                 title=page.displayName or "",
                 description=page.displayName or "",
                 lastModified=ChangeAuditStamps(),
-                inputs=ds_input,
+                inputs=None if visual_chart_urns else ds_input,
+                inputEdges=[EdgeClass(destinationUrn=urn) for urn in visual_chart_urns]
+                or None,
                 customProperties=custom_properties,
             )
 
@@ -1879,6 +2001,7 @@ class Mapper:
             )
 
             list_of_mcps = [
+                *visual_mcps,
                 info_mcp,
                 status_mcp,
                 subtype_mcp,
@@ -1917,7 +2040,16 @@ class Mapper:
         """
 
         dashboard_urn = self.make_dashboard_urn_for_report(report)
-        chart_urn_list: List[str] = self.to_urn_set(chart_mcps)
+        visual_chart_urns: Set[str] = {
+            mcp.entityUrn
+            for mcp in chart_mcps
+            if mcp.entityUrn
+            and isinstance(mcp.aspect, SubTypesClass)
+            and BIAssetSubTypes.POWERBI_VISUAL in (mcp.aspect.typeNames or [])
+        }
+        chart_urn_list: List[str] = [
+            urn for urn in self.to_urn_set(chart_mcps) if urn not in visual_chart_urns
+        ]
         user_urn_list: List[str] = self._get_user_urns_for_ownership(
             report.users, user_mcps
         )

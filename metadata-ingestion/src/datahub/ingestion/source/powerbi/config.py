@@ -194,6 +194,8 @@ class Constant:
     CUSTOM_OPERATION_REFRESH = "REFRESH"
     VISUAL_COUNT = "visualCount"
     VISUAL_TYPES = "visualTypes"
+    VISUAL_ID = "visualId"
+    VISUAL_TYPE = "visualType"
     TOP = "$top"
     # Scan-API column types reproduced for TMDL-sourced columns
     COLUMN_TYPE_DATA = "Data"
@@ -956,6 +958,15 @@ class PowerBiDashboardSourceConfig(
         "Requires `metadata_api_mode: workspace_apis`, `extract_reports` and "
         "`extract_dataset_schema`.",
     )
+    extract_report_visual_charts: bool = pydantic.Field(
+        default=False,
+        description="Emit each visual on a report page as its own DataHub Chart entity "
+        "with column-level lineage (`inputFields`) to the semantic model tables and "
+        "lineage edges into the parent page chart (`Dataset -> Visual Chart -> Page Chart -> Report`). "
+        "Uses the Fabric getDefinition API per report (works in both `admin_scan` and "
+        "`workspace_apis` modes, shared with `extract_report_field_usage`). "
+        "Requires `extract_reports` and `extract_dataset_schema`.",
+    )
     extract_refresh_history: bool = pydantic.Field(
         default=False,
         description="Fetch each dataset's most recent refresh and emit it as an Operation "
@@ -1081,6 +1092,16 @@ class PowerBiDashboardSourceConfig(
             missing = [name for name in extra_requirements if not getattr(self, name)]
             if missing:
                 raise ValueError(f"{flag} requires these flags enabled: {missing}")
+        if self.extract_report_visual_charts:
+            missing = [
+                name
+                for name in ("extract_dataset_schema", "extract_reports")
+                if not getattr(self, name)
+            ]
+            if missing:
+                raise ValueError(
+                    f"extract_report_visual_charts requires these flags enabled: {missing}"
+                )
         return self
 
     @model_validator(mode="after")
