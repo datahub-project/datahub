@@ -636,7 +636,7 @@ def _members_hint(urn: str, entity: dict) -> Optional[str]:
         if has_children:
             steps.append(
                 "its child domains with "
-                + _search_call(f"entity_type = domain AND parentDomain = {quoted}")
+                + _search_call(f"entity_type = domain AND parent_domain = {quoted}")
             )
         if not steps:
             return None
@@ -657,7 +657,7 @@ def _members_hint(urn: str, entity: dict) -> Optional[str]:
             # also trail the count for a while. An empty search therefore has several
             # likely causes, and the hint names them rather than guess at one.
             return (
-                f"List its assets with {_search_call(f'dataProduct = {quoted}')}, "
+                f"List its assets with {_search_call(f'data_product = {quoted}')}, "
                 "paging with offset. Search results, not this count, are the "
                 "members you can see: search applies your View. If search finds "
                 "none, say search could not list its assets rather than that the "
