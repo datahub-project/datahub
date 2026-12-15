@@ -1,7 +1,6 @@
 import itertools
 import logging
 import types
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -14,7 +13,6 @@ from typing import (
     Optional,
     Set,
     Tuple,
-    Union,
 )
 
 from google.cloud.aiplatform import PipelineJob
@@ -55,6 +53,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     DurationUnit,
     LabelFormat,
     ResourceCategory,
+    ResourceReads,
     ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
@@ -89,6 +88,8 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    VertexCaller,
+    call_vertex,
     gen_resource_subfolder_container,
     get_actor_from_labels,
     log_checkpoint_time,
@@ -113,7 +114,6 @@ from datahub.metadata.urns import CorpUserUrn, DataFlowUrn, DataJobUrn
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
 from datahub.specific.datajob import DataJobPatchBuilder
-from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.time import datetime_to_ts_millis
 
 logger = logging.getLogger(__name__)
@@ -180,7 +180,7 @@ class VertexAIPipelineExtractor:
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        caller: VertexCaller,
     ):
         self.config = config
         self.client = client
@@ -198,7 +198,7 @@ class VertexAIPipelineExtractor:
         self._stopped = stopped_scopes
         self._carry = carry_forward
         self._read_detail = DetailReader(report, stopped_scopes, get_scope_fn)
-        self.rate_limiter = rate_limiter
+        self._caller = caller
         self._emitted_pipeline_urns: Set[str] = set()
         self._emitted_task_urns: Set[str] = set()
         # Billing id of a run whose task details were read -> task id -> task run
@@ -273,9 +273,18 @@ class VertexAIPipelineExtractor:
     def _read_pipeline_task_details(
         self, pipeline: PipelineJob
     ) -> DetailResult[List[PipelineTaskDetail]]:
-        # The list response lacks job_detail; task_details fetches the job.
+        # No job_detail in the listing: fetch the job here, not via task_details.
         def read() -> List[PipelineTaskDetail]:
-            return list(pipeline.task_details)
+            job = call_vertex(
+                pipeline.api_client.get_pipeline_job,
+                self._caller,
+                kind=DetailCalls.PIPELINE_LOOKUP,
+                name=pipeline.resource_name,
+            )
+            # The SDK's task_details did this sync: a run that finished after it was
+            # listed is then written with its final state and times.
+            pipeline._gca_resource = job
+            return list(job.job_detail.task_details)
 
         return self._read_detail(DetailCalls.PIPELINE_LOOKUP, read, item=pipeline.name)
 
@@ -335,7 +344,8 @@ class VertexAIPipelineExtractor:
 
         pipeline_jobs: List[PipelineJob] = rate_limited_gapic_list(
             self.client.PipelineJob,
-            self.rate_limiter,
+            self._caller,
+            kind=ResourceReads.PIPELINES,
             order_by=ORDER_BY_UPDATE_TIME_DESC,
         )
 
@@ -419,7 +429,7 @@ class VertexAIPipelineExtractor:
                 f"Skipping DataFlow (already emitted): {pipeline_job.display_name or pipeline_job.name}"
             )
 
-        # The SDK's start_time and end_time properties fetch the job again.
+        # Listed message, not the start_time and end_time properties, which fetch.
         resource = pipeline_job.gca_resource
         run_created = _first_set_millis(
             pipeline_job.create_time, resource.start_time, resource.end_time

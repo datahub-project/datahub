@@ -15,6 +15,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Vertex AI: `rate_limit` paces every request ([#22173](https://github.com/datahub-project/datahub/pull/22173))
+
+**Affected config:** Vertex AI recipes with `rate_limit: true`.
+
+**Before:** `requests_per_min` paced list pages and some reads. Pipeline run details, experiment run details, some model reads and retry attempts were sent without waiting.
+
+**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. Until your `acryl-datahub` version also has the rate limiter fix in [#22163](https://github.com/datahub-project/datahub/pull/22163), requests sent at the same time can still go over `requests_per_min` by up to two in a minute, or by more if the system clock jumps forward during the run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
+
+When a request hits the Vertex AI quota (a 429 error), it waits one minute and is tried once more, with `rate_limit` on or off. That wait happens at most once per kind of call, project and region in a run. If the same kind of call hits the quota again later in the run, in the same project and region, it is not retried. It is handled like any temporary error: what it reads keeps its previous version, and the report lists that read under `lost_reads`. The report lists the waits in `quota_retry_waits`.
+
+When a request meets a server error, a timeout, a dropped connection or a failed token refresh, it is tried again, list requests included. New tries start within two minutes of the first one, and that time includes any wait for a `requests_per_min` slot, so a try that starts near the end can still wait for a slot and then run for up to 60 seconds. A quota wait starts a new two minutes. Each attempt waits at most 60 seconds for a reply. The report shows the largest counts of these retries in `temporary_error_retries`.
+
+**Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
+
 ### dbt sources are named by their `identifier` ([#19522](https://github.com/datahub-project/datahub/pull/19522))
 
 - **(Ingestion / dbt)** A dbt **source** whose physical table name differs from its logical name (its `identifier` is set to something other than the source `name`) is now modeled on the target platform using that `identifier`, so its warehouse dataset URN — and therefore its lineage and warehouse siblings — points at the real table. Previously the connector ignored a source's `identifier` unless the deprecated `use_identifiers` flag was enabled, building the URN from the logical `name` instead. Models, seeds, and snapshots are unchanged (their physical name comes from `alias`, which was already resolved). **Action:** none for the common case where `identifier` matches `name`. If you ingest renamed sources, their source datasets will be re-created under the corrected `identifier`-based URN on the next run and the old logical-name URN will be soft-deleted by stateful ingestion — a one-time migration; update any hardcoded references to those source URNs. The `identifier` is used as written, so a source declared with an upper-case `identifier` now shows that case as its dataset name, and in its URNs when `convert_urns_to_lowercase` is `false`.
