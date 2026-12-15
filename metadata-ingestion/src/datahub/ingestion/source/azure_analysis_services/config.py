@@ -325,17 +325,6 @@ class AzureAnalysisServicesConfig(
         return reject_case_insensitive_duplicate_server_keys(value)
 
     @model_validator(mode="after")
-    def _lowercase_lineage_with_urns(self) -> "AzureAnalysisServicesConfig":
-        # The shared M-Query engine, the DSN key check and this connector's
-        # lineage all read convert_lineage_urns_to_lowercase. Forcing it here
-        # keeps upstream URNs folded like the datasets whenever
-        # convert_urns_to_lowercase is on. Declared before the DSN check, which
-        # depends on it.
-        if self.convert_urns_to_lowercase:
-            self.convert_lineage_urns_to_lowercase = True
-        return self
-
-    @model_validator(mode="after")
     def _validate_athena_table_platform_override(
         self,
     ) -> "AzureAnalysisServicesConfig":

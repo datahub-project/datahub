@@ -558,11 +558,15 @@ def test_fetch_rows_skips_malformed_row(client: XmlaClient) -> None:
     assert incomplete == {constants.DMV_RELATIONSHIPS}
 
 
+@pytest.mark.parametrize("raises", [True, False])
 def test_failed_model_definition_is_recorded_as_incomplete(
-    client: XmlaClient,
+    client: XmlaClient, raises: bool
 ) -> None:
+    # A raised error and an answer with no definition are both a miss.
     def failing_definition(catalog: AasCatalog) -> Optional[str]:
-        raise XmlaClientError("boom")
+        if raises:
+            raise XmlaClientError("boom")
+        return None
 
     def query(dmv: str, catalog: Optional[str] = None) -> List[Dict[str, str]]:
         return [{"ID": "1", "Name": "Sales"}] if dmv == constants.DMV_TABLES else []

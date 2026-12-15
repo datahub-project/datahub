@@ -784,21 +784,26 @@ class XmlaClient:
     ) -> Optional[str]:
         if not self.config.extract_model_definition:
             return None
+        # A warning, not a failure: no entity depends on the definition, so
+        # stale removal is safe. Recording the miss keeps the mapper from
+        # clearing the definition stored by an earlier run. Every database has
+        # a definition, so an answer without one is a miss as well.
+        error: Optional[XmlaClientError] = None
         try:
-            return self.get_model_definition(catalog)
+            definition = self.get_model_definition(catalog)
         except XmlaClientError as e:
-            # A warning, not a failure: no entity depends on the definition, so
-            # stale removal is safe. Recording the miss keeps the mapper from
-            # clearing the definition stored by an earlier run.
-            incomplete_reads.add(constants.DISCOVER_XML_METADATA_REQUEST_TYPE)
-            self.report.model_definition_failures += 1
-            self.report.warning(
-                title=constants.TITLE_MODEL_DEFINITION_UNAVAILABLE,
-                message=constants.MESSAGE_MODEL_DEFINITION_UNAVAILABLE,
-                context=f"catalog={catalog.name}",
-                exc=e,
-            )
-            return None
+            definition, error = None, e
+        if definition:
+            return definition
+        incomplete_reads.add(constants.DISCOVER_XML_METADATA_REQUEST_TYPE)
+        self.report.model_definition_failures += 1
+        self.report.warning(
+            title=constants.TITLE_MODEL_DEFINITION_UNAVAILABLE,
+            message=constants.MESSAGE_MODEL_DEFINITION_UNAVAILABLE,
+            context=f"catalog={catalog.name}",
+            exc=error,
+        )
+        return None
 
     def fetch_tabular_model(self, aas_catalog: AasCatalog) -> AasTabularModel:
         catalog = aas_catalog.name

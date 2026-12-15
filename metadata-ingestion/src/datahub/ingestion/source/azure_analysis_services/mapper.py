@@ -106,8 +106,9 @@ _ASPECTS_FED_BY_READ: Dict[str, Dict[str, FrozenSet[str]]] = {
         _TABLE: frozenset({UpstreamLineageClass.ASPECT_NAME}),
         _METRIC: frozenset({MetricUpstreamsClass.ASPECT_NAME}),
     },
+    # The cube writes viewProperties only when a definition was read, so a
+    # miss already leaves the stored one alone there.
     constants.DISCOVER_XML_METADATA_REQUEST_TYPE: {
-        _CUBE: frozenset({ViewPropertiesClass.ASPECT_NAME}),
         _SEMANTIC_MODEL: frozenset({SemanticModelInfoClass.ASPECT_NAME}),
     },
 }

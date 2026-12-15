@@ -1044,7 +1044,7 @@ def _aspects_by_urn(workunits: List[MetadataWorkUnit]) -> Dict[str, set]:
         ),
         (
             constants.DISCOVER_XML_METADATA_REQUEST_TYPE,
-            {("cube", "viewProperties"), ("semantic_model", "semanticModelInfo")},
+            {("semantic_model", "semanticModelInfo")},
         ),
     ],
 )
