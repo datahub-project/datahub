@@ -2037,26 +2037,3 @@ jobs:
             echo "Tagging $image as $quickstartImage"
             docker buildx imagetools create -t "$quickstartImage" "$image"
           done
-
-  deploy_datahub_head:
-    name: Deploy to Datahub HEAD
-    runs-on: ubuntu-24.04
-    needs:
-      [
-        setup,
-        java_integration_tests,
-        pytest_tests,
-        playwright_test,
-        publish_images,
-      ]
-    if: ${{ needs.publish_images.result == 'success' && github.repository_owner == 'datahub-project' && needs.setup.outputs.repository_name == 'datahub' }}
-    steps:
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          aws-access-key-id: ${{ secrets.AWS_SQS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SQS_ACCESS_KEY }}
-          aws-region: us-west-2
-      - uses: isbang/sqs-action@7cdb8b5d1328c6af489ef4614fbafb364bf096ea # v0.2.0
-        with:
-          sqs-url: ${{ secrets.DATAHUB_HEAD_SYNC_QUEUE }}
-          message: '{ "command": "git-sync", "args" : {"repoName": "${{ needs.setup.outputs.repository_name }}", "repoOrg": "${{ github.repository_owner }}", "repoBranch": "${{ needs.setup.outputs.branch_name }}", "repoShaShort": "${{ needs.setup.outputs.short_sha }}", "repoShaTag": "${{ needs.setup.outputs.tag }}" }}'
