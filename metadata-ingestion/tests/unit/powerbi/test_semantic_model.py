@@ -1,4 +1,4 @@
-from typing import Any, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 import pytest
 
@@ -409,3 +409,107 @@ def test_refresh_operation_emitted_for_logical_dataset() -> None:
         if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, OperationClass)
     ]
     assert len(operations) == 1
+
+
+def _model_and_metric_urns(mcps: Iterable[DatasetMcp]) -> List[Optional[str]]:
+    return [
+        next(m.entityUrn for m in mcps if isinstance(m.aspect, SemanticModelInfoClass)),
+        next(m.entityUrn for m in mcps if isinstance(m.aspect, MetricInfoClass)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "config_overrides, expected",
+    [
+        pytest.param(
+            {},
+            [
+                "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,testworkspace,ds-123)",
+                "urn:li:metric:(urn:li:dataPlatform:powerbi,testworkspace.ds-123.green_tripdata_2017,Total Trips)",
+            ],
+            id="default",
+        ),
+        pytest.param(
+            {"platform_instance": "my_instance"},
+            [
+                "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,my_instance.testworkspace,ds-123)",
+                "urn:li:metric:(urn:li:dataPlatform:powerbi,my_instance.testworkspace.ds-123.green_tripdata_2017,Total Trips)",
+            ],
+            id="platform_instance",
+        ),
+        pytest.param(
+            {"workspace_id_as_urn_part": True},
+            [
+                "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,ff23fbe3-7418-42f8-a675-9f10eb2b78cb,ds-123)",
+                "urn:li:metric:(urn:li:dataPlatform:powerbi,ff23fbe3-7418-42f8-a675-9f10eb2b78cb.ds-123.green_tripdata_2017,Total Trips)",
+            ],
+            id="workspace_id_as_urn_part",
+        ),
+    ],
+)
+def test_semantic_model_and_metric_urns_are_stable(
+    config_overrides: Dict[str, object], expected: List[str]
+) -> None:
+    # These URNs are public identities: a change to their format orphans the
+    # entities earlier runs emitted, so the full strings are pinned.
+    mapper = _build_mapper(**config_overrides)
+    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
+    assert _model_and_metric_urns(mcps) == expected
+
+
+def test_schema_and_annotations_emitted_when_extract_dataset_schema_enabled() -> None:
+    mapper = _build_mapper(extract_dataset_schema=True)
+    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
+    assert _urns_with(mcps, SchemaMetadataClass) == {_DS_URN}
+    assert _aspects_of(mcps, SemanticFieldAnnotationClass)
+
+
+def _same_named_dataset_in_other_workspace() -> PowerBIDataset:
+    # Same dataset and table names as _dataset(), so with
+    # include_workspace_name_in_dataset_urn off its table gets the same URN.
+    dataset = _dataset()
+    other = _other_workspace()
+    dataset.id = "ds-456"
+    dataset.workspace_id = other.id
+    dataset.workspace_name = other.name
+    return dataset
+
+
+def test_same_named_datasets_in_two_workspaces_keep_the_first_model() -> None:
+    mapper = _build_mapper()
+    first = mapper.to_datahub_dataset(_dataset(), _workspace())
+    other = _same_named_dataset_in_other_workspace()
+    second = mapper.to_datahub_dataset(other, _other_workspace())
+    # A second report or tile on the same model reports the collision again.
+    mapper.to_datahub_dataset(other, _other_workspace())
+
+    first_model, _ = _model_and_metric_urns(first)
+    second_model, second_metric = _model_and_metric_urns(second)
+    assert first_model != second_model
+    # The second model does not take over the table...
+    assert _DS_URN not in _urns_with(second, SemanticModelPropertiesClass)
+    assert _DS_URN not in _urns_with(second, ContainerClass)
+    assert [
+        p.semanticModel for p in _aspects_of(first, SemanticModelPropertiesClass)
+    ] == [first_model]
+    # ...but still returns its URN, which chart inputs and report lineage are
+    # built from, and keeps its own metrics on it.
+    assert _DS_URN in {m.entityUrn for m in second}
+    assert second_metric == (
+        "urn:li:metric:(urn:li:dataPlatform:powerbi,"
+        "otherworkspace.ds-456.green_tripdata_2017,Total Trips)"
+    )
+    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
+    assert report.semantic_model_tables_skipped == 1
+    assert [w.title for w in report.warnings] == ["Semantic Model Table URN Shared"]
+
+
+def test_same_dataset_mapped_twice_is_not_a_collision() -> None:
+    mapper = _build_mapper()
+    mapper.to_datahub_dataset(_dataset(), _workspace())
+    again = mapper.to_datahub_dataset(_dataset(), _other_workspace())
+    assert _DS_URN in _urns_with(again, SemanticModelPropertiesClass)
+    assert _aspects_of(again, MetricInfoClass)
+    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
+    assert report.semantic_model_tables_skipped == 0
+    assert not report.warnings

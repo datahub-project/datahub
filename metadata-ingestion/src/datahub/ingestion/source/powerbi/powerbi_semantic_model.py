@@ -1,5 +1,5 @@
 import logging
-from typing import AbstractSet, Callable, List, Optional, Set, Tuple, Union
+from typing import AbstractSet, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
@@ -44,6 +44,14 @@ _DAX_DIALECT = DialectClass.OTHER
 # Column dataType values (case-insensitive) that make a dimension a time
 # dimension. Power BI reports the TOM data type name here.
 _TIME_DIMENSION_TYPES = frozenset({"datetime", "date", "time"})
+
+_TABLE_CLAIMED_TITLE = "Semantic Model Table URN Shared"
+_TABLE_CLAIMED_MESSAGE = (
+    "Two semantic models map a table to the same dataset URN. The table stays "
+    "with the first model; the second model's metrics still point at it. "
+    "Setting include_workspace_name_in_dataset_urn: true gives tables of "
+    "same-named datasets in different workspaces their own URNs."
+)
 
 # Metrics need a JSON patch (MetadataChangeProposalClass) on top of their
 # aspects, which a MetadataChangeProposalWrapper can't carry.
@@ -111,6 +119,13 @@ class PowerBiSemanticModelMapper:
         # to_datahub_dataset runs once per report/tile that uses a dataset, so the
         # same model is mapped several times per run; count each URN once.
         self._seen_urns: Set[str] = set()
+        # Table URNs leave out the workspace unless
+        # include_workspace_name_in_dataset_urn is on, so same-named datasets in
+        # two workspaces map their tables to one URN. The first model to claim a
+        # URN keeps it; letting a later one overwrite semanticModelProperties,
+        # the container and the browse path would leave the first model empty.
+        self._model_by_table_urn: Dict[str, str] = {}
+        self._reported_claims: Set[Tuple[str, str]] = set()
         self._append_tag_mcp = append_tag_mcp
         self._owner_urn = owner_urn
         self._refresh_operation = refresh_operation
@@ -137,19 +152,19 @@ class PowerBiSemanticModelMapper:
 
         for table in dataset.tables:
             ds_urn = self._table_dataset_urn(table)
-            mcps.extend(
-                self._logical_dataset_mcps(dataset, table, ds_urn, model_urn, workspace)
-            )
-            # Profiling is anchored on the logical dataset URN (unchanged from the
-            # classic path), so honor an enabled `profiling` config here too.
-            profile_mcps: List[MetadataChangeProposalWrapper] = []
-            self._extract_profile(profile_mcps, workspace, dataset, table, ds_urn)
-            mcps.extend(profile_mcps)
-            operation_mcp = self._refresh_operation(dataset, ds_urn)
-            if operation_mcp is not None:
-                mcps.append(operation_mcp)
-            if self._first_seen(ds_urn):
-                self._report.semantic_model_datasets_emitted += 1
+            if self._claim_table(ds_urn, model_urn):
+                mcps.extend(
+                    self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
+                )
+            else:
+                # Callers build chart inputs and report lineage from the dataset
+                # URNs returned here, so a table owned by another model is still
+                # returned, with only an aspect that overwrites nothing of its.
+                mcps.append(
+                    MetadataChangeProposalWrapper(
+                        entityUrn=ds_urn, aspect=StatusClass(removed=False)
+                    )
+                )
             for measure in table.measures or []:
                 metric = self._metric(
                     dataset, table, measure, ds_urn, model_urn, workspace_part
@@ -166,6 +181,25 @@ class PowerBiSemanticModelMapper:
                 if self._first_seen(str(metric.urn)):
                     self._report.metrics_emitted += 1
 
+        return mcps
+
+    def _owned_table_mcps(
+        self,
+        dataset: data_classes.PowerBIDataset,
+        table: data_classes.Table,
+        ds_urn: str,
+        model_urn: str,
+        workspace: data_classes.Workspace,
+    ) -> List[MetadataChangeProposalWrapper]:
+        mcps = self._logical_dataset_mcps(dataset, table, ds_urn, model_urn, workspace)
+        # Profiling is anchored on the logical dataset URN (unchanged from the
+        # classic path), so honor an enabled `profiling` config here too.
+        self._extract_profile(mcps, workspace, dataset, table, ds_urn)
+        operation_mcp = self._refresh_operation(dataset, ds_urn)
+        if operation_mcp is not None:
+            mcps.append(operation_mcp)
+        if self._first_seen(ds_urn):
+            self._report.semantic_model_datasets_emitted += 1
         return mcps
 
     def _parent_workspace(
@@ -189,6 +223,23 @@ class PowerBiSemanticModelMapper:
                 dataset
             )
         return workspace.name, self._workspace_container_urn(workspace)
+
+    def _claim_table(self, ds_urn: str, model_urn: str) -> bool:
+        owner = self._model_by_table_urn.setdefault(ds_urn, model_urn)
+        if owner == model_urn:
+            return True
+        # A model is mapped once per report or tile that uses it: report each
+        # collision once.
+        if (ds_urn, model_urn) in self._reported_claims:
+            return False
+        self._reported_claims.add((ds_urn, model_urn))
+        self._report.semantic_model_tables_skipped += 1
+        self._report.warning(
+            title=_TABLE_CLAIMED_TITLE,
+            message=_TABLE_CLAIMED_MESSAGE,
+            context=f"table={ds_urn}, kept_model={owner}, skipped_model={model_urn}",
+        )
+        return False
 
     def _first_seen(self, urn: str) -> bool:
         if urn in self._seen_urns:

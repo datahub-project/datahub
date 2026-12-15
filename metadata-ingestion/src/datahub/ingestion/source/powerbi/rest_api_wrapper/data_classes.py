@@ -133,7 +133,11 @@ def workspace_dataset_identifier(
     workspace_id_as_urn_part: Optional[bool] = False,
 ) -> str:
     """Workspace prefix of table dataset URNs. Anything that has to line up with
-    those URNs (semanticModel and metric paths) must build it from here."""
+    those URNs (semanticModel and metric paths) must build it from here.
+
+    Table URNs carry this prefix only when include_workspace_name_in_dataset_urn
+    is on; with it off, same-named datasets in different workspaces share table
+    URNs even though their semanticModel paths differ."""
     if workspace_id_as_urn_part:
         return workspace_id
     return workspace_name.replace(" ", "_").lower()

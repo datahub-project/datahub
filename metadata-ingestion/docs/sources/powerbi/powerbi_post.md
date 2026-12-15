@@ -140,11 +140,14 @@ Lineage resolves end to end as `Metric -> Semantic Model Dataset -> physical tab
 
 This requires a DataHub server that registers the `semanticModel`/`metric` model (DataHub Cloud >= 2.1.0, or OSS with `METRICS_ENABLED=true`). Because the dataset's container is replaced by a `semanticModel`, re-ingest with stateful ingestion enabled so the previous container is cleaned up.
 
+Also set `include_workspace_name_in_dataset_urn: true`. Without it, table URNs leave out the workspace, so two datasets with the same name in different workspaces (a Dev and a Prod copy, for example) map their tables to the same URNs. When two semantic models map a table to the same URN, the first model ingested keeps the table: its semantic model link, container and browse path. The other model's metrics still point at the shared table, and the run reports `Semantic Model Table URN Shared`. Turning the option on changes existing table URNs: read the breaking-changes note linked from its description first.
+
 ```yaml
 source:
   type: powerbi
   config:
     emit_semantic_model_entities: true
+    include_workspace_name_in_dataset_urn: true
 ```
 
 #### ODBC Hierarchical Navigation
