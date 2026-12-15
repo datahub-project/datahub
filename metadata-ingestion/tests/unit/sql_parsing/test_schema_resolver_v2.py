@@ -57,7 +57,7 @@ class _FakeGms:
 
     def graph(self) -> MagicMock:
         graph = MagicMock(spec=DataHubGraph)
-        graph._bulk_fetch_schema_info_by_filter.side_effect = self.search
+        graph._bulk_fetch_dataset_schemas.side_effect = self.search
         graph.get_entities.side_effect = self.get_entities
         graph.get_aspect.side_effect = self.get_aspect
         graph.dataset_aliases_ready.return_value = True
@@ -67,9 +67,7 @@ class _FakeGms:
         self,
         *,
         extra_or_filters: RawSearchFilter,
-        include_schemaless: bool,
     ) -> Iterator[Tuple[str, Optional[GraphQLSchemaMetadata]]]:
-        assert include_schemaless
         conditions = [branch["and"][0] for branch in extra_or_filters]
         assert sorted(c["field"] for c in conditions) == ["lowercasedUrn", "urn"]
         values = conditions[0]["values"]

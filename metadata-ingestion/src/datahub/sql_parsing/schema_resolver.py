@@ -510,9 +510,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     if schema_metadata is not None
                     else (None, None),
                 )
-                for urn, schema_metadata in self.graph._bulk_fetch_schema_info_by_filter(
-                    extra_or_filters=dataset_key_filters(key),
-                    include_schemaless=True,
+                for urn, schema_metadata in self.graph._bulk_fetch_dataset_schemas(
+                    extra_or_filters=dataset_key_filters(key)
                 )
             ]
         except _GMS_LOOKUP_ERRORS as e:
