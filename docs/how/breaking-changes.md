@@ -41,8 +41,6 @@ Links are affected the same way, without attribution: `add_institutional_memory`
 
 **Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
 
-### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
-
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
@@ -898,8 +896,9 @@ Requirements:
 **Now:** `MCP_SERVER_ENABLED` defaults to `true` on GMS, so the UI shows the MCP settings page under
 Settings and the Connect AI Tools home page module, and `datahub-ai-service` serves `/mcp`. Quickstart
 runs `datahub-ai-service`, so MCP works there with no extra steps. The Helm chart sets the variable
-itself, from `global.datahub.ai.enabled` and `global.datahub.ai.mcpServer.enabled`, so this default
-does not change a Helm install.
+itself, from `global.datahub.ai.enabled` and `global.datahub.ai.mcpServer.enabled`. Both default to
+`true` from chart 1.1.14, so upgrading the chart deploys `datahub-ai-service` and serves `/mcp`. To
+keep it off, or to run images older than v1.10.0 on that chart, set `global.datahub.ai.enabled: false`.
 
 **What to do:** if you deploy GMS yourself and don't run `datahub-ai-service`, either run it or set
 `MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
