@@ -30,6 +30,10 @@ a filtered semantic model is kept, with its lineage to that semantic model.
 **Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
 example `metric\\..*` and `exposure\\..*`.
 
+### dbt sources are named by their `identifier` ([#19522](https://github.com/datahub-project/datahub/pull/19522))
+
+- **(Ingestion / dbt)** A dbt **source** whose physical table name differs from its logical name (its `identifier` is set to something other than the source `name`) is now modeled on the target platform using that `identifier`, so its warehouse dataset URN — and therefore its lineage and warehouse siblings — points at the real table. Previously the connector ignored a source's `identifier` unless the deprecated `use_identifiers` flag was enabled, building the URN from the logical `name` instead. Models, seeds, and snapshots are unchanged (their physical name comes from `alias`, which was already resolved). **Action:** none for the common case where `identifier` matches `name`. If you ingest renamed sources, their source datasets will be re-created under the corrected `identifier`-based URN on the next run and the old logical-name URN will be soft-deleted by stateful ingestion — a one-time migration; update any hardcoded references to those source URNs. The `identifier` is used as written, so a source declared with an upper-case `identifier` now shows that case as its dataset name, and in its URNs when `convert_urns_to_lowercase` is `false`.
+
 ### Python SDK emitters reject unreadable entity URNs ([#19374](https://github.com/datahub-project/datahub/pull/19374))
 
 - **(Python SDK / Ingestion)** The REST and Kafka emitters now reject an `entityUrn` that `Urn.from_string` cannot parse, raising `InvalidUrnError` before the write is sent. Previously such a URN was accepted by GMS — which only rejects reserved characters inside URN components when `STRICT_URN_VALIDATION_ENABLED` is enabled, and that defaults to false — then persisted, after which every typed-URN read of that entity failed forever with nothing surfaced at write time. The guard parses with `Urn.from_string`, so it accepts exactly what a reader accepts and can only reject URNs that were already unreadable. Two shapes are affected in practice: reserved characters (`(`, `)`, `,`, `␟`) left unencoded inside an id, and structurally malformed URNs such as a dataset URN whose platform component is not a `dataPlatform` URN. Reading an already-persisted bad URN, constructing a `MetadataChangeProposalWrapper` from it, and soft-deleting it (a `Status(removed=True)` write) are deliberately unaffected, so migration tooling, `datahub delete` and stateful ingestion's stale-entity removal can still handle existing entities. The pgQueue emitter applies the same check. **Action:** build URNs with the typed classes (`DatasetUrn(...)`, `DashboardUrn(...)`) or the `make_*_urn` builders, which URL-encode reserved characters for you, rather than assembling URN strings by hand.
@@ -1400,6 +1404,19 @@ parent is one of the product's own descendants, as it already did in the UI and 
 the write succeeded and left a loop of Data Products with no root. Move the descendant elsewhere
 first, in the same request or an earlier one. Existing products are unaffected unless their parent is
 changed. The same setting as above turns this check off.
+
+### Glue storage lineage: S3 and Iceberg datasets are no longer owned by the Glue recipe ([#21520](https://github.com/datahub-project/datahub/pull/21520))
+
+With `emit_storage_lineage: true` and `glue_storage_lineage_direction: downstream`, the Glue source writes
+the lineage edge on the S3 or Iceberg dataset. Glue's stale-metadata removal no longer records those
+datasets, so a changed table Location or path spec cannot soft-delete a dataset that the S3 or Iceberg
+recipe owns. Nothing is soft-deleted on upgrade; datasets Glue recorded on earlier runs simply stop
+being tracked by it.
+
+Also in this change: an `env` under `target_platform_configs` or `catalog_to_platform_instance` is now
+upper-cased like every connector's `env`, and a value outside the known environments fails config
+load instead of producing a URN no connector emits. The new `datalake_lineage_config.path_specs`
+option only accepts `s3://` path specs.
 
 ### Breaking Changes
 
@@ -3321,10 +3338,6 @@ Patch release focused on security and dependency updates (Play frontend and Java
 - #11518 - DataHub Garbage Collection: Various entities that are soft-deleted (after 10d) or are timeseries _entities_ (dataprocess, execution requests) will be removed automatically using logic in the `datahub-gc` ingestion source.
 - #12020 - Removed `sql_parser` configuration from the Redash source, as Redash now exclusively uses the sqlglot-based parser for lineage extraction.
 - #12020 - Removed `datahub.utilities.sql_parser`, `datahub.utilities.sql_parser_base` and `datahub.utilities.sql_lineage_parser_impl` module along with `SqlLineageSQLParser` and `DefaultSQLParser`. Use `create_lineage_sql_parsed_result` from `datahub.sql_parsing.sqlglot_lineage` module instead.
-- #11518 - DataHub Garbage Collection: Various entities that are soft-deleted
-  (after 10d) or are timeseries _entities_ (dataprocess, execution requests)
-  will be removed automatically using logic in the `datahub-gc` ingestion
-  source.
 - #12067 - Default behavior of DataJobPatchBuilder in Python sdk has been
   changed to NOT fill out `created` and `lastModified` auditstamps by default
   for input and output dataset edges. This should not have any user-observable
