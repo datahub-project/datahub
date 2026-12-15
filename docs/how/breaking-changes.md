@@ -41,8 +41,6 @@ Links are affected the same way, without attribution: `add_institutional_memory`
 
 **Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
 
-### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
-
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
