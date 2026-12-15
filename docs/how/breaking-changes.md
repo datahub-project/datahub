@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Quickstart: no-version quickstart now runs v1.10.0 and OpenSearch 3
+
+**Affected:** `datahub docker quickstart` with no `--version`, for every CLI version, because the CLI reads the quickstart version mapping from `master`.
+
+**Before:** it used the v1.9.0 compose and images, which run OpenSearch 2.19.3 on the `osdata` volume.
+
+**Now:** it uses the v1.10.0 compose and images, which run OpenSearch 3.7 on the `os3data` volume. OpenSearch 3.x cannot read OpenSearch 2.x data, so an existing install on `osdata` starts with an empty search index.
+
+**Action:** to keep an existing OpenSearch 2.x install, run `datahub docker quickstart --version v1.9.0`. To move to OpenSearch 3.x, back up, run `datahub docker nuke`, start quickstart, and restore.
+
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
