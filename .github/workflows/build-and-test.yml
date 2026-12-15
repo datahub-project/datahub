@@ -718,7 +718,6 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          node: true
           # Shards read the seed's cache; only the seed writes. Avoids matrix write races.
           gradle-cache-read-only: true
       - name: Configure fast APT mirror
@@ -744,12 +743,13 @@ jobs:
         # Best-effort: a coverage-merge hiccup must not red a PR whose tests already passed.
         continue-on-error: true
         run: |
-          # `classes` restores compiled MAIN classes from the build cache (fast) → gives
-          # jacocoMergedReport its classDirectories; the downloaded .exec (union of all shards) are
-          # its executionData. `classes` (not `testClasses`) is used deliberately: it compiles only
-          # main and, since :datahub-web-react has no `classes` task, never drags in the frontend
-          # build chain (yarnBuild/vite). Coverage measures main code, so test classes aren't needed.
-          ./gradlew classes jacocoMergedReport --no-configure-on-demand --build-cache --max-workers="$(nproc)"
+          # jacocoMergedReport depends on `classes` of every module that has a downloaded .exec
+          # (gradle/coverage/java-coverage-aggregation.gradle). Those classes are restored from the
+          # build cache and give the report its classDirectories; the .exec files from all shards
+          # are its executionData. Do not add a bare `classes`: it runs in every project, and
+          # :datahub-web-react (java plugin) and :datahub-frontend (needs the web-react jar) pull
+          # in yarnInstall, yarnGenerate and yarnBuild, which need Node.
+          ./gradlew jacocoMergedReport --no-configure-on-demand --build-cache --max-workers="$(nproc)"
           {
             echo "BACKEND_FILES=$(find ./build/coverage-reports/ -type f | grep -E '(metadata-models|entity-registry|datahub-graphql-core|metadata-io|metadata-jobs|metadata-utils|metadata-service|medata-dao-impl|metadata-operation|li-utils|metadata-integration|metadata-events|metadata-auth|ingestion-scheduler|notifications|datahub-upgrade|jacoco-merged)' | xargs | tr ' ' ',')"
           } >> "$GITHUB_ENV"

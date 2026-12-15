@@ -43,6 +43,8 @@ jobs:
 
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
+        with:
+          node: true
 
       - name: Compute image tag
         id: tag
