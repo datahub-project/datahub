@@ -1,5 +1,5 @@
 import json
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import Mock, patch
 
 import pytest
@@ -9,10 +9,14 @@ from datahub.ingestion.graph.client import (
     DataHubGraph,
     entity_type_to_graphql,
 )
+from datahub.ingestion.graph.filters import dataset_key_filters
 from datahub.metadata.schema_classes import (
     CorpUserEditableInfoClass,
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
     DatasetProfileClass,
 )
+from datahub.sql_parsing.schema_resolver import GraphQLSchemaMetadata
 
 
 @patch("datahub.emitter.rest_emitter.DataHubRestEmitter.test_connection")
@@ -163,6 +167,101 @@ def test_get_dataset_urns_ignoring_case_dedupes() -> None:
         graph, "get_urns_by_filter", return_value=iter([_STORED, _STORED])
     ):
         assert graph.get_dataset_urns_ignoring_case(_LOWERCASED) == [_STORED]
+
+
+def _marker(state: str) -> DataHubUpgradeResultClass:
+    return DataHubUpgradeResultClass(timestampMs=0, state=state)
+
+
+@pytest.mark.parametrize(
+    "marker, ready",
+    [
+        (_marker(DataHubUpgradeStateClass.SUCCEEDED), True),
+        (_marker(DataHubUpgradeStateClass.IN_PROGRESS), False),
+        (_marker(DataHubUpgradeStateClass.FAILED), False),
+        (_marker(DataHubUpgradeStateClass.ABORTED), False),
+        (None, False),
+    ],
+    ids=["succeeded", "in_progress", "failed", "aborted", "absent"],
+)
+def test_dataset_aliases_ready_reads_the_backfill_marker_once(
+    marker: Optional[DataHubUpgradeResultClass], ready: bool
+) -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    with patch.object(graph, "get_aspect", return_value=marker) as get_aspect:
+        assert graph.dataset_aliases_ready() is ready
+        assert graph.dataset_aliases_ready() is ready
+    assert get_aspect.call_count == 1
+    assert get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
+
+
+def test_dataset_aliases_ready_reads_again_after_a_failed_read() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    with patch.object(
+        graph,
+        "get_aspect",
+        side_effect=[ConnectionError("refused"), _marker("SUCCEEDED")],
+    ) as get_aspect:
+        with pytest.raises(ConnectionError):
+            graph.dataset_aliases_ready()
+        assert graph.dataset_aliases_ready()
+        assert graph.dataset_aliases_ready()
+    assert get_aspect.call_count == 2
+
+
+_SCHEMA: GraphQLSchemaMetadata = {
+    "fields": [{"fieldPath": "a", "nativeDataType": "INT"}]
+}
+
+
+def test_bulk_fetch_yields_schemaless_datasets_only_from_dataset_schemas() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    entities = [
+        {"urn": "urn:with-schema", "schemaMetadata": _SCHEMA},
+        {"urn": "urn:schemaless", "schemaMetadata": None},
+    ]
+    with patch.object(
+        graph, "_scroll_across_entities", side_effect=lambda *_: iter(entities)
+    ):
+        with_schema = list(
+            graph._bulk_fetch_schema_info_by_filter(platform="snowflake")
+        )
+        every_dataset = list(graph._bulk_fetch_dataset_schemas(platform="snowflake"))
+    assert with_schema == [("urn:with-schema", _SCHEMA)]
+    expected: List[Tuple[str, Optional[GraphQLSchemaMetadata]]] = [
+        ("urn:with-schema", _SCHEMA),
+        ("urn:schemaless", None),
+    ]
+    assert every_dataset == expected
+
+
+def test_bulk_fetch_matches_the_key_on_the_alias_or_the_urn() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    with patch.object(
+        graph, "_scroll_across_entities", return_value=iter([])
+    ) as scroll:
+        list(
+            graph._bulk_fetch_dataset_schemas(
+                platform="snowflake", extra_or_filters=dataset_key_filters(_LOWERCASED)
+            )
+        )
+    or_filters = scroll.call_args.args[1]["orFilters"]
+    # Two OR branches, one key rule each: in one AND branch an all-lowercase
+    # dataset, which has no alias, would never match.
+    assert len(or_filters) == 2
+    key_rules = [
+        [
+            rule["field"]
+            for rule in branch["and"]
+            if rule["field"] in ("lowercasedUrn", "urn")
+        ]
+        for branch in or_filters
+    ]
+    assert sorted(key_rules) == [["lowercasedUrn"], ["urn"]]
+    for branch in or_filters:
+        assert any(rule["field"] == "platform.keyword" for rule in branch["and"]), (
+            branch
+        )
 
 
 _PROFILED_DATASET = "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.events,PROD)"

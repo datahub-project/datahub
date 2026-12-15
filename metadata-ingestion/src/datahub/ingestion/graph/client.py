@@ -278,7 +278,6 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         self._entity_aspect_specs: Optional[
             Tuple[Optional[str], "EntityAspectSpecs"]
         ] = None
-        # The dataset aliases backfill marker, kept once it is read successfully.
         self._dataset_aliases_ready: Optional[bool] = None
 
     def _graphql_input_type_has_field(self, input_type: str, field_name: str) -> bool:
@@ -1149,8 +1148,8 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         extraFilters: Optional[List[RawSearchFilterRule]] = None,
         extra_or_filters: Optional[RawSearchFilter] = None,
     ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
-        """Like `_bulk_fetch_schema_info_by_filter`, but every matching dataset:
-        one without a schema yields (urn, None)."""
+        """Like `_bulk_fetch_schema_info_by_filter`, but also yields (urn, None) for a
+        dataset without a schema."""
         types = self._get_types(["dataset"])
 
         # Add the query default of * if no query is specified.
@@ -1921,9 +1920,8 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     def dataset_aliases_ready(self) -> bool:
         """Whether the dataset aliases backfill has succeeded on this server.
 
-        Read once per graph and kept, ready or not, so a run never switches from v1 to
-        v2 partway: a graph that first reads "not ready" stays so until it is recreated.
-        A failed read is not kept: the caller fails, and the next call reads again.
+        Kept after the first successful read, ready or not, so one graph gets one
+        answer; a failed read raises and is retried on the next call.
         """
         if self._dataset_aliases_ready is None:
             # No marker means the backfill never ran: get_aspect answers None on 404.

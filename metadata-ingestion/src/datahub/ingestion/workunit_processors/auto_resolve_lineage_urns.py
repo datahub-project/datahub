@@ -312,7 +312,7 @@ class AutoResolveLineageUrnsProcessor(
                 exc=e,
             )
             return False
-        if not backfilled:
+        if backfilled is not True:
             ctx.source_report.warning(
                 title="Lineage URN casing resolution disabled",
                 message="The dataset `aliases` backfill has not succeeded on this "
