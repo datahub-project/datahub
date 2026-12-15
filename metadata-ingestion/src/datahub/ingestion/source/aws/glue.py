@@ -1063,6 +1063,27 @@ class GlueSource(StatefulIngestionSourceBase):
             return f"{prefix}:table/{database}/{table}"
         return f"{prefix}:database/{database}"
 
+    def _catalog_arn(self, catalog_id: str) -> str:
+        """ARN authority ``arn:{partition}:glue:{region}:{account}`` keying catalog_to_platform_instance."""
+        region = self.source_config.aws_region or ""
+        return f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
+
+    def _owner_catalog_is_resolvable(
+        self, owner_catalog_id: Optional[str], link_catalog_id: Optional[str]
+    ) -> bool:
+        """Whether an owner URN built for ``owner_catalog_id`` names the dataset its own ingestion
+        emits: the owner lives in the link's own catalog, or its catalog is mapped in
+        catalog_to_platform_instance. Otherwise the URN only borrows this source's instance and
+        usually names a dataset nobody ingests."""
+        if not owner_catalog_id:
+            return False
+        if owner_catalog_id == link_catalog_id:
+            return True
+        return (
+            self._catalog_arn(owner_catalog_id)
+            in self.source_config.catalog_to_platform_instance
+        )
+
     def _resolve_platform_instance(self, catalog_id: Optional[str]) -> ResolvedTarget:
         """Resolve the platform_instance/env to stamp on a table owned by ``catalog_id``.
 
@@ -1076,9 +1097,9 @@ class GlueSource(StatefulIngestionSourceBase):
         instance = self.source_config.platform_instance
         env = self.env
         if catalog_id and self.source_config.catalog_to_platform_instance:
-            region = self.source_config.aws_region or ""
-            arn = f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
-            detail = self.source_config.catalog_to_platform_instance.get(arn)
+            detail = self.source_config.catalog_to_platform_instance.get(
+                self._catalog_arn(catalog_id)
+            )
             if detail is not None:
                 if detail.platform_instance is not None:
                     instance = detail.platform_instance
@@ -1152,14 +1173,14 @@ class GlueSource(StatefulIngestionSourceBase):
 
         return owner_urn
 
-    @staticmethod
     def _resource_link_properties(
-        table: Dict, owner_urn: Optional[str]
+        self, table: Dict, owner_urn: Optional[str]
     ) -> Dict[str, str]:
         """Custom properties identifying the shared table a resource link points at.
 
-        The raw TargetTable identifiers are always written; the owner URN only when it resolves to
-        a dataset other than the link itself (see ``_resource_link_upstream_urn``).
+        The raw TargetTable identifiers are always written. The owner URN only when it resolves to
+        a dataset other than the link itself (see ``_resource_link_upstream_urn``) and its catalog
+        is resolvable, so the UI never links to a URN guessed from this source's own instance.
         """
         target = table.get("TargetTable")
         if not target:
@@ -1174,7 +1195,9 @@ class GlueSource(StatefulIngestionSourceBase):
             )
             if target.get(field)
         }
-        if owner_urn is not None:
+        if owner_urn is not None and self._owner_catalog_is_resolvable(
+            target.get("CatalogId"), table.get("CatalogId")
+        ):
             props[SHARED_COPY_ORIGIN_URN_PROP] = owner_urn
         return props
 

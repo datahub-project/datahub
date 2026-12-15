@@ -189,13 +189,13 @@ Either way, the link dataset is named with your own catalog's platform instance 
 
 To tell a shared copy from its origin, every resource link dataset gets the subtype `Shared Copy` (listed after `Table` or `View`, so its real type is still the one shown in search and on the entity page; select **Shared Copies** in the type filter to find them) and these custom properties:
 
-| Property                      | Example                                                                    | Meaning                                                                                        |
-| ----------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `shared_copy_origin_account`  | `111122223333`                                                             | The account (catalog) that owns the shared table                                               |
-| `shared_copy_origin_database` | `sales`                                                                    | The owning table's database                                                                    |
-| `shared_copy_origin_table`    | `customer_agg`                                                             | The owning table's name                                                                        |
-| `shared_copy_origin_region`   | `us-east-1`                                                                | The owning table's region, when Glue reports it                                                |
-| `shared_copy_origin_urn`      | `urn:li:dataset:(urn:li:dataPlatform:glue,acct_a.sales.customer_agg,PROD)` | The owning table's DataHub URN. Omitted when it resolves to the link's own URN, as noted above |
+| Property                      | Example                                                                    | Meaning                                                                                                                                                                           |
+| ----------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shared_copy_origin_account`  | `111122223333`                                                             | The account (catalog) that owns the shared table                                                                                                                                  |
+| `shared_copy_origin_database` | `sales`                                                                    | The owning table's database                                                                                                                                                       |
+| `shared_copy_origin_table`    | `customer_agg`                                                             | The owning table's name                                                                                                                                                           |
+| `shared_copy_origin_region`   | `us-east-1`                                                                | The owning table's region, when Glue reports it                                                                                                                                   |
+| `shared_copy_origin_urn`      | `urn:li:dataset:(urn:li:dataPlatform:glue,acct_a.sales.customer_agg,PROD)` | The owning table's DataHub URN. Only written when the owning catalog is this source's own or is mapped in `catalog_to_platform_instance`, and the URN differs from the link's own |
 
 The owning table carries none of these, so search results without the `Shared Copy` type are the origins.
 

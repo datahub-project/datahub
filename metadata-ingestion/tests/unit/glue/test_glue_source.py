@@ -1798,6 +1798,14 @@ def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None
         "urn:li:dataset:(urn:li:dataPlatform:glue,"
         "consumer_inst.test-database.transactions,PROD)"
     ]
+    # That fallback URN borrows the consumer's instance and names no ingested dataset, so the
+    # shared copy must not link to it; the raw identifiers still name the origin.
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert "shared_copy_origin_urn" not in custom_properties
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+    assert custom_properties["shared_copy_origin_table"] == "transactions"
 
 
 def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
