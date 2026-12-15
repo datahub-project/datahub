@@ -10,7 +10,7 @@ source:
     # username_password also needs tenant_id and cannot satisfy MFA or
     # conditional access. device_code and interactive need a person to finish
     # the sign-in, so use them only for local CLI runs. To use managed identity,
-    # Azure CLI or DefaultAzureCredential, replace these five lines with:
+    # Azure CLI or DefaultAzureCredential, replace these four lines with:
     #   credential:
     #     authentication_method: managed_identity
     auth_type: "service_principal"
