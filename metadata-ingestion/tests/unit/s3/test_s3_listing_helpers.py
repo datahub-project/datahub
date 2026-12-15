@@ -1,4 +1,5 @@
 from typing import Dict, Iterable, List
+from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import (
@@ -8,7 +9,10 @@ from botocore.exceptions import (
     ParamValidationError,
 )
 
-from datahub.ingestion.source.aws.s3_listing import S3FolderLister
+from datahub.ingestion.source.aws.s3_listing import (
+    S3FolderLister,
+    simple_listing_roots,
+)
 from datahub.ingestion.source.data_lake_common.path_listing import (
     FolderLister,
     ListingPrefix,
@@ -88,3 +92,13 @@ def test_double_star_resolves_two_folder_levels() -> None:
         "s3://b/a/y/",
         "s3://b/c/z/",
     ]
+
+
+def test_a_bucket_wildcard_lists_only_the_buckets_it_matches() -> None:
+    with patch(
+        "datahub.ingestion.source.aws.s3_listing.list_buckets",
+        return_value=["data-a-dev", "data-a-prod", "data-b-prod"],
+    ):
+        roots = list(simple_listing_roots("s3://data-*-prod/x/*.csv", None))
+
+    assert [r.prefix for r in roots] == ["s3://data-a-prod/", "s3://data-b-prod/"]
