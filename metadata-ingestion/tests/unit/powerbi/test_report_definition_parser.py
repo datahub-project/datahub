@@ -911,3 +911,35 @@ def test_filter_blocks_of_the_wrong_shape_are_failed_filters() -> None:
     )
     assert parsed.filters == []
     assert parsed.failed_filters == ["definition/report.json"]
+
+
+@pytest.mark.parametrize(
+    "parts, complete",
+    [
+        pytest.param(
+            [
+                DefinitionPart("definition/report.json", "{}"),
+                DefinitionPart("definition/pages/p1/page.json", "{not json"),
+            ],
+            True,
+            id="pbir_page_failure_does_not_count",
+        ),
+        # PBIR always carries the report part; without it the report-level
+        # filters were not read.
+        pytest.param(
+            [DefinitionPart("definition/pages/p1/page.json", '{"name": "p1"}')],
+            False,
+            id="pbir_without_report_part",
+        ),
+        pytest.param(
+            [DefinitionPart("definition/report.json", "{not json")],
+            False,
+            id="pbir_report_part_not_json",
+        ),
+        pytest.param([DefinitionPart("report.json", "{}")], True, id="legacy"),
+    ],
+)
+def test_report_filters_complete_reflects_report_level_reads(
+    parts: List[DefinitionPart], complete: bool
+) -> None:
+    assert parse_report_definition(parts).report_filters_complete is complete
