@@ -2371,7 +2371,12 @@ def test_node_name_pattern_denies_a_top_level_metric() -> None:
         workunits
     )
     assert _sample_metric_urn("payment_count") in _emitted_metric_urns(workunits)
-    assert "metric.sample_dbt.large_payment_amount" in report.nodes_filtered
+    # Only the denied metric: the allowed ones are not listed.
+    assert [
+        unique_id
+        for unique_id in report.nodes_filtered
+        if unique_id.startswith("metric.")
+    ] == ["metric.sample_dbt.large_payment_amount"]
     # Never built, so neither read from the manifest nor emitted nor dropped.
     assert report.num_metrics_from_manifest == 4
     assert report.num_metrics_dropped == 0
@@ -2574,14 +2579,18 @@ def test_an_ambiguous_measure_on_a_filtered_semantic_model_is_warned_about() -> 
 
 def test_a_filtered_semantic_model_raises_no_warnings_an_allowed_one_would() -> None:
     allowed = _sm_node("orders", _CUSTOMERS, package_name="pkg_a")
-    # Its name is taken by the allowed model, one entity has no name, and a
-    # dimension repeats an entity's name.
+    # Its name is taken by the allowed model, an entity and a measure have no
+    # name, and a dimension and a measure repeat an entity's name.
     malformed = _sm_node(
         "orders",
         {
             "entities": [{"name": "order_id", "type": "primary"}, {"type": "foreign"}],
             "dimensions": [{"name": "order_id", "type": "categorical"}],
-            "measures": [{"name": "order_count", "agg": "count"}],
+            "measures": [
+                {"name": "order_count", "agg": "count"},
+                {"agg": "sum"},
+                {"name": "order_id", "agg": "count"},
+            ],
         },
         package_name="pkg_b",
     )
@@ -2591,11 +2600,15 @@ def test_a_filtered_semantic_model_raises_no_warnings_an_allowed_one_would() -> 
     _emit_with_filtered(allowed_mapper, [allowed, malformed], [], [])
 
     assert not filtered_mapper.report.warnings
-    assert {w.title for w in allowed_mapper.report.warnings} >= {
-        "dbt semantic model did not get its own name as alias",
+    contexts = {
+        w.title: " ".join(w.context or []) for w in allowed_mapper.report.warnings
+    }
+    assert "dbt semantic model did not get its own name as alias" in contexts
+    for title in (
         "dbt semantic model field has no name",
         "Duplicate dbt semantic model field name",
-    }
+    ):
+        assert "(measure)" in contexts[title]
 
 
 def test_a_filtered_create_metric_name_shared_by_two_measures_is_not_warned_about() -> (

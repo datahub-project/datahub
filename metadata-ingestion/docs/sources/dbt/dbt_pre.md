@@ -4,7 +4,7 @@ The `dbt` module ingests metadata from Dbt into DataHub. It is intended for prod
 
 :::note `node_name_pattern` now also filters metrics and exposures
 
-`node_name_pattern` matches dbt metrics and exposures by their unique id, such as `metric.my_project.revenue`. A pattern that allows only some node types, such as `model\..*`, now leaves them out. Add `metric\..*` and `exposure\..*` to `allow` to keep them, and see the entry in `docs/how/breaking-changes.md` for details.
+`node_name_pattern` matches dbt metrics and exposures by their unique id, such as `metric.my_project.revenue`. A pattern that allows only some node types now leaves out the ones it does not allow: `model\..*` alone now leaves out exposures, and `model\..*` with `semantic_model\..*` also leaves out metrics. Add `metric\..*` and `exposure\..*` to `allow` to keep them, and see the entry in `docs/how/breaking-changes.md` for details.
 
 :::
 

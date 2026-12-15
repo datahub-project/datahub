@@ -834,7 +834,9 @@ class DBTCommonConfig(
         "semantic models (`semantic_model.<package>.<name>`), metrics "
         "(`metric.<package>.<name>`) and exposures (`exposure.<package>.<name>`). "
         "Filtering a node never removes what depends on it, and their lineage "
-        "still points at the filtered node.",
+        "still points at the filtered node. The exception: metrics belong to the "
+        "project's semantic model, so none is emitted when every semantic model "
+        "is filtered.",
     )
     materialized_node_pattern: MaterializedNodePatternConfig = Field(
         default=MaterializedNodePatternConfig(),

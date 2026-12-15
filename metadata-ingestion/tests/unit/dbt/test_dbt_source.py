@@ -5951,6 +5951,7 @@ def test_node_name_pattern_filters_exposures_and_keeps_their_edges() -> None:
         "exposure.sample_dbt.customer_dashboard"
     ]
     assert "exposure.sample_dbt.payments_ml_model" in source.report.nodes_filtered
+    assert "exposure.sample_dbt.customer_dashboard" not in source.report.nodes_filtered
     assert source.report.num_exposures_emitted == 1
     # Its upstream model is filtered too, but the edge to it stays.
     assert (
