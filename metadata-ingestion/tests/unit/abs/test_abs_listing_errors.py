@@ -228,7 +228,7 @@ def test_a_run_where_every_listing_failed_is_a_failure() -> None:
         assert list(source.get_workunits_internal()) == []
 
     assert [f.title for f in source.report.failures] == [
-        "No Azure Blob Storage folder could be listed"
+        "Nothing ingested after failed listings"
     ]
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
