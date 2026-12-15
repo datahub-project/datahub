@@ -29,6 +29,10 @@ the one you are on and the one you are moving to, not just the target.
 - `CALL` Query entities that were already ingested are not deleted: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 
+### Python SDK emitters reject unreadable entity URNs ([#19374](https://github.com/datahub-project/datahub/pull/19374))
+
+- **(Python SDK / Ingestion)** The REST and Kafka emitters now reject an `entityUrn` that `Urn.from_string` cannot parse, raising `InvalidUrnError` before the write is sent. Previously such a URN was accepted by GMS — which only rejects reserved characters inside URN components when `STRICT_URN_VALIDATION_ENABLED` is enabled, and that defaults to false — then persisted, after which every typed-URN read of that entity failed forever with nothing surfaced at write time. The guard parses with `Urn.from_string`, so it accepts exactly what a reader accepts and can only reject URNs that were already unreadable. Two shapes are affected in practice: reserved characters (`(`, `)`, `,`, `␟`) left unencoded inside an id, and structurally malformed URNs such as a dataset URN whose platform component is not a `dataPlatform` URN. Reading an already-persisted bad URN, constructing a `MetadataChangeProposalWrapper` from it, and soft-deleting it (a `Status(removed=True)` write) are deliberately unaffected, so migration tooling, `datahub delete` and stateful ingestion's stale-entity removal can still handle existing entities. The pgQueue emitter applies the same check. **Action:** build URNs with the typed classes (`DatasetUrn(...)`, `DashboardUrn(...)`) or the `make_*_urn` builders, which URL-encode reserved characters for you, rather than assembling URN strings by hand.
+
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
@@ -54,8 +58,6 @@ Links are affected the same way, without attribution: `add_institutional_memory`
 **Now:** builders that use one set of keys still send one request per aspect. A builder that mixes keys starts another request only when an operation would otherwise be sent before an earlier operation on the same entry, so the result matches call order. Such a builder can send more requests than before: the example above sends three, and the tag is kept.
 
 **Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
-
-### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
@@ -912,8 +914,9 @@ Requirements:
 **Now:** `MCP_SERVER_ENABLED` defaults to `true` on GMS, so the UI shows the MCP settings page under
 Settings and the Connect AI Tools home page module, and `datahub-ai-service` serves `/mcp`. Quickstart
 runs `datahub-ai-service`, so MCP works there with no extra steps. The Helm chart sets the variable
-itself, from `global.datahub.ai.enabled` and `global.datahub.ai.mcpServer.enabled`, so this default
-does not change a Helm install.
+itself, from `global.datahub.ai.enabled` and `global.datahub.ai.mcpServer.enabled`. Both default to
+`true` from chart 1.1.14, so upgrading the chart deploys `datahub-ai-service` and serves `/mcp`. To
+keep it off, or to run images older than v1.10.0 on that chart, set `global.datahub.ai.enabled: false`.
 
 **What to do:** if you deploy GMS yourself and don't run `datahub-ai-service`, either run it or set
 `MCP_SERVER_ENABLED=false` on GMS, so the UI doesn't offer an MCP address that nothing serves. Admins
