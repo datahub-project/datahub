@@ -138,8 +138,9 @@ class VertexAIConfig(
     max_training_jobs_per_type: Optional[int] = Field(
         default=IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE,
         le=IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE,
-        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are ordered by update_time "
-        f"descending (most recently updated first). Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
+        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are read in the order Vertex AI "
+        f"returns them, because the connector requests no order, and the limit keeps the first ones of each type. "
+        f"Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
         f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended). "
         "Custom jobs that pipeline tasks ran count toward this limit, although with include_pipelines on they are written as job records, not Training Jobs.",
     )

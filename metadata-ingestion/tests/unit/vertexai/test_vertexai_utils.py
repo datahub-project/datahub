@@ -1,5 +1,4 @@
-from contextlib import nullcontext
-from typing import cast
+from typing import Optional, cast
 from unittest.mock import MagicMock, patch
 
 from datahub.ingestion.source.vertexai.vertexai_builder import (
@@ -10,11 +9,20 @@ from datahub.ingestion.source.vertexai.vertexai_constants import ResourceReads
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     QuotaKey,
     QuotaRetryBudget,
+    RateLimiterLike,
+    VertexCaller,
     rate_limited_gapic_list,
     rate_limited_paged_call,
 )
+from tests.integration.vertexai.mock_vertexai import vertex_caller
 
 KEY = QuotaKey(ResourceReads.PIPELINES, "test-project-id", "us-central1")
+
+
+def _caller(
+    limiter: Optional[RateLimiterLike] = None, budget: Optional[QuotaRetryBudget] = None
+) -> VertexCaller:
+    return vertex_caller(limiter, budget, key=KEY)
 
 
 def test_vertexai_multi_project_context_naming() -> None:
@@ -41,7 +49,6 @@ def test_vertexai_multi_project_context_naming() -> None:
 
 def test_rate_limited_paged_call_acquires_token_on_first_page() -> None:
     pager = MagicMock()
-    del pager._method  # single-page pager — no _method patching needed
     gapic_fn = MagicMock(return_value=pager)
 
     tokens = []
@@ -55,7 +62,7 @@ def test_rate_limited_paged_call_acquires_token_on_first_page() -> None:
             return False
 
     result = rate_limited_paged_call(
-        gapic_fn, "req", CountingLimiter(), quota=KEY, budget=QuotaRetryBudget()
+        gapic_fn, "req", _caller(CountingLimiter()), kind=KEY.kind
     )
 
     gapic_fn.assert_called_once_with(request="req", retry=None, timeout=60.0)
@@ -84,9 +91,8 @@ def test_rate_limited_paged_call_patches_method_for_subsequent_pages() -> None:
         rate_limited_paged_call(
             MagicMock(return_value=pager),
             "req",
-            CountingLimiter(),
-            quota=KEY,
-            budget=QuotaRetryBudget(),
+            _caller(CountingLimiter()),
+            kind=KEY.kind,
         ),
     )
 
@@ -131,9 +137,8 @@ def test_rate_limited_gapic_list_passes_filter_str() -> None:
         mock_paged.return_value = iter([])
         rate_limited_gapic_list(
             cls,
-            nullcontext(),
-            quota=KEY,
-            budget=QuotaRetryBudget(),
+            _caller(),
+            kind=KEY.kind,
             filter_str="my_filter",
         )
 
@@ -158,9 +163,7 @@ def test_rate_limited_gapic_list_training_schema_filter() -> None:
             "projects/p/locations/l"
         )
         mock_paged.return_value = iter([wanted, unwanted])
-        result = rate_limited_gapic_list(
-            cls, nullcontext(), quota=KEY, budget=QuotaRetryBudget()
-        )
+        result = rate_limited_gapic_list(cls, _caller(), kind=KEY.kind)
 
     assert result == [wanted]
 
@@ -182,8 +185,6 @@ def test_rate_limited_gapic_list_metadata_schema_uri_filter() -> None:
             "projects/p/locations/l"
         )
         mock_paged.return_value = iter([wanted, unwanted])
-        result = rate_limited_gapic_list(
-            cls, nullcontext(), quota=KEY, budget=QuotaRetryBudget()
-        )
+        result = rate_limited_gapic_list(cls, _caller(), kind=KEY.kind)
 
     assert result == [wanted]

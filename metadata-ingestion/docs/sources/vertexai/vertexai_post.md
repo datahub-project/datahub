@@ -157,7 +157,7 @@ The connector removes entities only when Google says something you must act on, 
 
 Read the context of each entry as `project=..., region=..., resource=..., item=...`. Parts that do not apply are left out. A refusal also names the `service` and the `permission` that was missing, and a read that depends on a setting names the `switch` that turns it off.
 
-The report keeps only a sample of warnings and failures, so it also lists every lost or stopped read in full under `lost_reads`, by project, once per read and region. Each entry names the project, region and read, the `service`, `permission` and `switch` when known, and ends with `loss=temporary` or `loss=lasting`. It names no item, because it stands for the whole read in that region.
+The report keeps only a sample of warnings and failures, so it also lists every lost or stopped read in full under `lost_reads`, by project, once per read and region. Each entry names the project, region and read, the `service`, `permission` and `switch` when known, and ends with `loss=temporary` or `loss=lasting`. It names no item, because it stands for the whole read in that region. Retries after a server error, a timeout, a dropped connection or a failed token refresh are counted by kind of call, project and region, and `temporary_error_retries` shows the largest counts; a quota wait is listed under `quota_retry_waits` instead.
 
 #### Listed and discovered projects
 

@@ -17,7 +17,7 @@ The source supports ingesting across multiple GCP projects by specifying `projec
 >
 > **Migration behavior**: If `project_id` is set and `project_ids` is not, the value is automatically moved to `project_ids` and a deprecation warning is logged. If both are set with the same value, `project_id` is silently ignored. If both are set with conflicting values, ingestion fails with a validation error. No manual migration is required — update your recipe at your convenience to silence the warning.
 
-**Performance**: Resources are fetched ordered by update time (most recently updated first). Limits like `max_training_jobs_per_type` cap how many resources are processed per run — for example, `max_training_jobs_per_type: 1000` will process only the 1000 most recently updated training jobs of each type.
+**Performance**: Models, pipeline runs, experiments and experiment runs are read newest first, by update time. Training jobs are read in the order Vertex AI returns them, because the connector requests no order for them. Limits like `max_training_jobs_per_type` cap how many resources a run processes: for example, `max_training_jobs_per_type: 1000` processes the first 1000 training jobs of each type in that order.
 
 **Rate limiting**: If you see `429 Quota Exceeded` errors, or the report shows quota waits, turn on rate limiting with `rate_limit: true`. With it on, `requests_per_min` (default 600) is one budget for the whole run, covering every Vertex AI request and retry attempt across all projects and regions together. With it off, requests are not limited. Google's quota of 600 resource management requests per minute applies per project, per region. Lower `requests_per_min` (e.g. `300`) if other workloads share that quota.
 

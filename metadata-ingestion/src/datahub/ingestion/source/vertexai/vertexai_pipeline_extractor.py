@@ -1,7 +1,6 @@
 import itertools
 import logging
 import types
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -89,8 +88,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    QuotaRetryBudget,
-    RateLimiterLike,
+    VertexCaller,
     call_vertex,
     gen_resource_subfolder_container,
     get_actor_from_labels,
@@ -182,8 +180,7 @@ class VertexAIPipelineExtractor:
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        quota_budget: QuotaRetryBudget,
-        rate_limiter: RateLimiterLike = nullcontext(),
+        caller: VertexCaller,
     ):
         self.config = config
         self.client = client
@@ -201,8 +198,7 @@ class VertexAIPipelineExtractor:
         self._stopped = stopped_scopes
         self._carry = carry_forward
         self._read_detail = DetailReader(report, stopped_scopes, get_scope_fn)
-        self.rate_limiter = rate_limiter
-        self._quota_budget = quota_budget
+        self._caller = caller
         self._emitted_pipeline_urns: Set[str] = set()
         self._emitted_task_urns: Set[str] = set()
         # Billing id of a run whose task details were read -> task id -> task run
@@ -277,15 +273,12 @@ class VertexAIPipelineExtractor:
     def _read_pipeline_task_details(
         self, pipeline: PipelineJob
     ) -> DetailResult[List[PipelineTaskDetail]]:
-        # The list response lacks job_detail, so the job is fetched. Called on the
-        # GAPIC client, not through pipeline.task_details, which would cache the
-        # reply on the listed object and read without the limiter or a deadline.
+        # No job_detail in the listing: fetch the job here, not via task_details.
         def read() -> List[PipelineTaskDetail]:
             job = call_vertex(
                 pipeline.api_client.get_pipeline_job,
-                self.rate_limiter,
-                quota=self._get_scope().quota_key(DetailCalls.PIPELINE_LOOKUP),
-                budget=self._quota_budget,
+                self._caller,
+                kind=DetailCalls.PIPELINE_LOOKUP,
                 name=pipeline.resource_name,
             )
             # The SDK's task_details did this sync: a run that finished after it was
@@ -351,9 +344,8 @@ class VertexAIPipelineExtractor:
 
         pipeline_jobs: List[PipelineJob] = rate_limited_gapic_list(
             self.client.PipelineJob,
-            self.rate_limiter,
-            quota=self._get_scope().quota_key(ResourceReads.PIPELINES),
-            budget=self._quota_budget,
+            self._caller,
+            kind=ResourceReads.PIPELINES,
             order_by=ORDER_BY_UPDATE_TIME_DESC,
         )
 
@@ -437,7 +429,7 @@ class VertexAIPipelineExtractor:
                 f"Skipping DataFlow (already emitted): {pipeline_job.display_name or pipeline_job.name}"
             )
 
-        # The SDK's start_time and end_time properties fetch the job again.
+        # Listed message, not the start_time and end_time properties, which fetch.
         resource = pipeline_job.gca_resource
         run_created = _first_set_millis(
             pipeline_job.create_time, resource.start_time, resource.end_time

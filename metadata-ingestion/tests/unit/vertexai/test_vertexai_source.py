@@ -35,6 +35,7 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_experiment,
     gen_mock_pipeline_resource,
     gen_mock_root_task_detail,
+    serve_listings,
     serve_task_details_from_mock,
 )
 
@@ -143,8 +144,8 @@ def test_training_reset_regional_caches_refetches_datasets(
 
     region2_dataset = MagicMock()
     region2_dataset.name = "ds-region-2"
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+    with serve_listings(
+        "datahub.ingestion.source.vertexai.vertexai_training_extractor",
         return_value=[region2_dataset],
     ):
         assert ext._search_dataset("ds-region-2") is region2_dataset

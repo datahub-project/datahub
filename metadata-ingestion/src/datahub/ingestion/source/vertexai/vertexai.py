@@ -65,6 +65,8 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     SKIPPED_MULTI_REGIONS,
     SKIPPED_NEWER_REGIONS,
     SKIPPED_UNSUPPORTED,
+    TEMPORARY_RETRIES_MESSAGE,
+    TEMPORARY_RETRIES_TITLE,
     UNMATCHED_SAMPLE_SIZE,
     DetailCalls,
     ExternalURLs,
@@ -114,7 +116,7 @@ from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     QuotaKey,
     QuotaRetryBudget,
-    RateLimiterLike,
+    VertexCaller,
     call_vertex,
     get_project_container,
     get_resource_category_container,
@@ -125,6 +127,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
 )
 from datahub.metadata.urns import DataPlatformUrn, VersionSetUrn
+from datahub.utilities.guarded_collections import GuardedSet
 from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.threaded_iterator_executor import ThreadedIteratorExecutor
 
@@ -136,6 +139,10 @@ _MODEL_STEP_KINDS = [
     ResourceKinds.ENDPOINT,
     ResourceKinds.MODEL_EVALUATION,
 ]
+
+
+def _quota_context(key: QuotaKey) -> str:
+    return Scope(project=key.project_id, region=key.region, kind=key.kind).context()
 
 
 def _sdk_reads(region: str) -> bool:
@@ -233,12 +240,16 @@ class VertexAISource(StatefulIngestionSourceBase):
         self._metadata_client: Optional[MetadataServiceClient] = None
         self._ml_metadata_helper: Optional[MLMetadataHelper] = None
 
-        self._rate_limiter: RateLimiterLike = (
-            RateLimiter(max_calls=config.requests_per_min, period=60)
-            if config.rate_limit
-            else nullcontext()
-        )
         self._quota_budget = QuotaRetryBudget()
+        self._retried_kinds: GuardedSet[str] = GuardedSet()
+        self._caller = VertexCaller(
+            rate_limiter=RateLimiter(max_calls=config.requests_per_min, period=60)
+            if config.rate_limit
+            else nullcontext(),
+            budget=self._quota_budget,
+            quota_key=lambda kind: self._current_scope().quota_key(kind),
+            on_retry=self._count_temporary_error_retries,
+        )
 
         self._initialize_builders_and_extractors()
 
@@ -417,8 +428,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
-            quota_budget=self._quota_budget,
+            caller=self._caller,
         )
         self.experiment_extractor = VertexAIExperimentExtractor(
             config=self.config,
@@ -435,8 +445,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
-            quota_budget=self._quota_budget,
+            caller=self._caller,
         )
         self.training_extractor = VertexAITrainingExtractor(
             config=self.config,
@@ -455,8 +464,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             model_usage_tracker=self.model_usage_tracker,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
-            quota_budget=self._quota_budget,
+            caller=self._caller,
         )
         self.model_extractor = VertexAIModelExtractor(
             config=self.config,
@@ -473,8 +481,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
-            quota_budget=self._quota_budget,
+            caller=self._caller,
             graph=self.ctx.graph,
             sink_type=self._sink_type(),
         )
@@ -650,21 +657,32 @@ class VertexAISource(StatefulIngestionSourceBase):
             self._carry.flush()
         finally:
             self._report_quota_waits()
+            self._report_temporary_error_retries()
 
     def _report_quota_waits(self) -> None:
         waited = sorted(self._quota_budget)
         if not waited:
             return
-        self.report.quota_retry_waits = {
-            Scope(project=key.project_id, region=key.region, kind=key.kind).context(): 1
-            for key in waited
-        }
+        self.report.quota_retry_waits = [_quota_context(key) for key in waited]
         self.report.info(
             title=QUOTA_WAITS_TITLE,
             message=QUOTA_WAITS_RATE_LIMIT_ON
             if self.config.rate_limit
             else QUOTA_WAITS_RATE_LIMIT_OFF,
             context=f"call kinds: {', '.join(sorted({key.kind for key in waited}))}",
+        )
+
+    def _count_temporary_error_retries(self, quota: QuotaKey, count: int) -> None:
+        self._retried_kinds.add(quota.kind)
+        self.report.report_temporary_error_retries(_quota_context(quota), count)
+
+    def _report_temporary_error_retries(self) -> None:
+        if not self._retried_kinds:
+            return
+        self.report.info(
+            title=TEMPORARY_RETRIES_TITLE,
+            message=TEMPORARY_RETRIES_MESSAGE,
+            context=f"call kinds: {', '.join(sorted(self._retried_kinds))}",
         )
 
     def _gen_workunits_for_project(self, project_id: str) -> Iterable[MetadataWorkUnit]:
@@ -744,8 +762,7 @@ class VertexAISource(StatefulIngestionSourceBase):
                         report=self.report,
                         stopped_scopes=self._stopped,
                         scope=self._current_scope,
-                        rate_limiter=self._rate_limiter,
-                        quota_budget=self._quota_budget,
+                        caller=self._caller,
                     )
                 except (GoogleAPICallError, ValueError) as e:
                     ml_scope = Scope(
@@ -1041,9 +1058,9 @@ class VertexAISource(StatefulIngestionSourceBase):
         )
         response = call_vertex(
             client.list_locations,
-            self._rate_limiter,
+            self._caller,
+            kind=DetailCalls.REGION_DISCOVERY,
             quota=QuotaKey(DetailCalls.REGION_DISCOVERY, project_id, ""),
-            budget=self._quota_budget,
             request={"name": f"projects/{project_id}"},
         )
         locations: List[str] = []

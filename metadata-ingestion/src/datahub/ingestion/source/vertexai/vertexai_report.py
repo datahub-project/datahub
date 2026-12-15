@@ -8,6 +8,7 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     PIPELINE_LINKS_ELSEWHERE,
 )
+from datahub.utilities.stats_collections import TopKDict, int_top_k_dict
 
 # Phase 1 reads run in worker threads, so counters shared with them take a lock.
 _COUNTER_LOCK = threading.Lock()
@@ -31,9 +32,11 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     # Lineage-only updates not written: DataHub stores nothing to add them to, or
     # there is no connection to read it with.
     lineage_only_writes_skipped: int = 0
-    # One per call kind, project and region that waited out a 429, keyed as the
+    # Each call kind, project and region that waited out a 429, named as the
     # report's contexts name them; at most one wait each.
-    quota_retry_waits: Dict[str, int] = field(default_factory=dict)
+    quota_retry_waits: List[str] = field(default_factory=list)
+    # Retries after a temporary error, named the same way.
+    temporary_error_retries: TopKDict[str, int] = field(default_factory=int_top_k_dict)
     # Every lost read by project, in full: warnings and failures keep only samples.
     lost_reads: Dict[str, List[str]] = field(default_factory=dict)
 
@@ -89,6 +92,10 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     def report_lineage_only_write_skipped(self) -> None:
         with _COUNTER_LOCK:
             self.lineage_only_writes_skipped += 1
+
+    def report_temporary_error_retries(self, context: str, count: int) -> None:
+        with _COUNTER_LOCK:
+            self.temporary_error_retries[context] += count
 
     def report_lost_read(self, project: str, context: str, temporary: bool) -> None:
         loss = "temporary" if temporary else "lasting"

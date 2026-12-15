@@ -1,11 +1,14 @@
 import contextlib
+import importlib
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -25,8 +28,11 @@ from google.cloud.aiplatform import (
     Model,
     ModelEvaluation,
     PipelineJob,
+    initializer as vertex_initializer,
 )
 from google.cloud.aiplatform.base import VertexAiResourceNoun
+from google.cloud.aiplatform.metadata import constants as metadata_constants
+from google.cloud.aiplatform.metadata.artifact import Artifact as SdkArtifact
 from google.cloud.aiplatform.metadata.execution import Execution
 from google.cloud.aiplatform.models import Endpoint, VersionInfo
 from google.cloud.aiplatform_v1 import PipelineTaskDetail
@@ -36,7 +42,9 @@ from google.cloud.aiplatform_v1.types import (
     DeployedModel,
     Endpoint as EndpointProto,
     Event,
+    Execution as ExecutionProto,
     JobState,
+    LineageSubgraph,
     PipelineJob as PipelineJobType,
     PipelineState,
 )
@@ -49,6 +57,13 @@ from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     _ExecutionArtifacts,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
+from datahub.ingestion.source.vertexai.vertexai_utils import (
+    ListedMessages,
+    QuotaKey,
+    QuotaRetryBudget,
+    RateLimiterLike,
+    VertexCaller,
+)
 from datahub.metadata.schema_classes import SystemMetadataClass
 from tests.test_helpers.graph_helpers import MockDataHubGraph
 
@@ -105,9 +120,9 @@ def gen_mock_model(
 
     mock_versioning_registry = Mock()
     mock_versioning_registry.model_resource_name = mock_model.resource_name
-    mock_versioning_registry.client.list_model_versions.return_value = [
-        mock_version_proto
-    ]
+    mock_versioning_registry.client.list_model_versions.return_value = OnePagePager(
+        [mock_version_proto]
+    )
 
     object.__setattr__(mock_model, "versioning_registry", mock_versioning_registry)
 
@@ -578,8 +593,8 @@ def run_pipeline_fixtures(
         exit_stack.enter_context(patch("google.cloud.aiplatform.init"))
         for module in _EXTRACTOR_MODULES:
             exit_stack.enter_context(
-                patch(
-                    f"{module}.rate_limited_gapic_list",
+                serve_listings(
+                    module,
                     side_effect=lambda cls, _rl, **_kw: class_data.get(cls, []),
                 )
             )
@@ -654,3 +669,168 @@ def gen_mock_event(artifact_name: str, event_type: str = "INPUT") -> Event:
     mock_event.type_.name = event_type
 
     return mock_event
+
+
+# The real experiment run readers, reading the mock world through GAPIC fakes.
+
+
+def with_metadata_node(run: Any) -> Any:
+    """Gives a mock run the metadata node the real reader takes the names of its
+    logged custom jobs from, as the SDK keeps them."""
+    jobs = list(run.get_logged_custom_jobs.return_value or [])
+    run._metadata_node = MagicMock(
+        metadata={
+            metadata_constants._CUSTOM_JOB_KEY: [
+                {
+                    metadata_constants._CUSTOM_JOB_RESOURCE_NAME: (
+                        f"projects/123/locations/us-central1/customJobs/{job.name}"
+                    )
+                }
+                for job in jobs
+            ]
+        }
+    )
+    return run
+
+
+_RUN_EXECUTION_PROJECT, _RUN_EXECUTION_REGION = "123", "us-west2"
+_RUN_EXECUTION_STORE = f"projects/{_RUN_EXECUTION_PROJECT}/locations/{_RUN_EXECUTION_REGION}/metadataStores/default"
+RUN_EXECUTION = ExecutionProto(
+    name=f"{_RUN_EXECUTION_STORE}/executions/run-execution",
+    display_name="run-execution",
+    schema_title="system.ContainerExecution",
+    state=ExecutionProto.State.COMPLETE,
+    create_time=MOCK_CREATE_TIME,
+    update_time=MOCK_UPDATE_TIME,
+)
+# One storage-path input and one storage-path output: no model, no dataset.
+RUN_EXECUTION_LINEAGE = LineageSubgraph(
+    artifacts=[
+        Artifact(
+            name=f"{_RUN_EXECUTION_STORE}/artifacts/run-input",
+            uri="gs://mock-bucket/run/input.csv",
+            schema_title="system.Artifact",
+        ),
+        Artifact(
+            name=f"{_RUN_EXECUTION_STORE}/artifacts/run-output",
+            uri="gs://mock-bucket/run/output.csv",
+            schema_title="system.Artifact",
+        ),
+    ],
+    events=[
+        Event(
+            artifact=f"{_RUN_EXECUTION_STORE}/artifacts/run-input",
+            type_=Event.Type.INPUT,
+        ),
+        Event(
+            artifact=f"{_RUN_EXECUTION_STORE}/artifacts/run-output",
+            type_=Event.Type.OUTPUT,
+        ),
+    ],
+)
+
+
+def with_run_execution(run: Any) -> Execution:
+    """Gives a mock run RUN_EXECUTION, built as the SDK builds a listed one. The
+    stand-ins read it and its artifacts through the run's and the execution's
+    own getters; the real readers read the same through the listing and the
+    client's lineage query."""
+    execution = Execution._construct_sdk_resource_from_gapic(
+        RUN_EXECUTION, project=_RUN_EXECUTION_PROJECT, location=_RUN_EXECUTION_REGION
+    )
+    assert isinstance(execution, Execution)
+    artifacts: Dict[str, SdkArtifact] = {}
+    for proto in RUN_EXECUTION_LINEAGE.artifacts:
+        artifact = SdkArtifact._construct_sdk_resource_from_gapic(
+            proto, project=_RUN_EXECUTION_PROJECT, location=_RUN_EXECUTION_REGION
+        )
+        assert isinstance(artifact, SdkArtifact)
+        artifacts[proto.name] = artifact
+
+    def of_type(event_type: int) -> List[SdkArtifact]:
+        return [
+            artifacts[event.artifact]
+            for event in RUN_EXECUTION_LINEAGE.events
+            if event.type_ == event_type
+        ]
+
+    object.__setattr__(
+        execution, "get_input_artifacts", lambda: of_type(Event.Type.INPUT)
+    )
+    object.__setattr__(
+        execution, "get_output_artifacts", lambda: of_type(Event.Type.OUTPUT)
+    )
+    run.get_executions.return_value = [execution]
+    return execution
+
+
+def with_metadata_context(experiment: Any) -> Any:
+    """Gives a mock experiment the metadata context the real execution reader
+    takes its metadata store from."""
+    experiment._metadata_context = MagicMock(
+        project=_RUN_EXECUTION_PROJECT, location=_RUN_EXECUTION_REGION
+    )
+    return experiment
+
+
+def run_read_fakes() -> List[Any]:
+    """Patches under which the real readers read a mock run: the GAPIC client
+    answers GetCustomJob with the job the request names and the lineage query
+    with RUN_EXECUTION_LINEAGE, and any other call fails, so an unexpected read
+    shows."""
+    client = MagicMock(spec=["get_custom_job", "query_execution_inputs_and_outputs"])
+    client.get_custom_job.side_effect = lambda name, **_: CustomJobType(name=name)
+    client.query_execution_inputs_and_outputs.return_value = RUN_EXECUTION_LINEAGE
+    return [
+        patch.object(
+            vertex_initializer.global_config, "create_client", lambda **_: client
+        )
+    ]
+
+
+def vertex_caller(
+    rate_limiter: Optional[RateLimiterLike] = None,
+    budget: Optional[QuotaRetryBudget] = None,
+    *,
+    key: QuotaKey = QuotaKey("test-kind", "test-project-id", "us-central1"),
+    on_retry: Optional[Callable[[QuotaKey, int], None]] = None,
+) -> VertexCaller:
+    """A caller for a test that calls a Vertex AI call function itself: every
+    kind is keyed in `key`'s project and region."""
+    return VertexCaller(
+        rate_limiter=nullcontext() if rate_limiter is None else rate_limiter,
+        budget=QuotaRetryBudget() if budget is None else budget,
+        quota_key=lambda kind: key._replace(kind=kind),
+        on_retry=on_retry or (lambda _key, _count: None),
+    )
+
+
+class OnePagePager(list):
+    """A list reply shaped like a GAPIC pager with one page: the connector wraps
+    its `_method` for the later pages, which one page never fetches."""
+
+    def _method(self, *_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a one-page reply fetched another page")
+
+
+@contextlib.contextmanager
+def serve_listings(module: str, **fake: Any) -> Iterator[MagicMock]:
+    """Serves `module`'s listings as a patch of its `rate_limited_gapic_list`
+    with `fake` (`side_effect=` or `return_value=`) would. A listing that several
+    classes share lists once and builds each class, so it is served class by
+    class the same way."""
+    listing = MagicMock(**fake)
+
+    def listed(cls: Any, caller: Any, **request: Any) -> ListedMessages:
+        return ListedMessages(protos=[(caller, request)], credentials=None)
+
+    def built(cls: Any, listed: ListedMessages) -> Any:
+        ((caller, request),) = listed.protos
+        return listing(cls, caller, **request)
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch(f"{module}.rate_limited_gapic_list", new=listing))
+        if hasattr(importlib.import_module(module), "list_messages"):
+            stack.enter_context(patch(f"{module}.list_messages", side_effect=listed))
+            stack.enter_context(patch(f"{module}.build_listed", side_effect=built))
+        yield listing
