@@ -5,9 +5,27 @@ agents (Claude Code, Cursor, Codex CLI, Devin, etc.) and human developers alike.
 
 ## cclaude PR testing
 
-When your PR changes any file under `metadata-ingestion/src/datahub/ingestion/source/`,
-`metadata-ingestion/tests/integration/`, or `metadata-ingestion/setup.py`, add the label
-`cclaude_test` when you open it:
+cclaude is a maintainer-run bot that tests ingestion PRs end to end on a DataHub box. External
+contributors can ignore this section.
+
+Add the label `cclaude_test` when your PR changes any file under:
+
+- `metadata-ingestion/src/datahub/ingestion/source/`
+- `metadata-ingestion/src/datahub/ingestion/api/`
+- `metadata-ingestion/src/datahub/sql_parsing/`
+- `metadata-ingestion/src/datahub/utilities/`
+- `metadata-ingestion/tests/integration/`
+- `metadata-ingestion/setup.py`
+
+Rules:
+
+- Only for PRs from branches pushed to this repo (fork PRs are refused). Skip it if you can't add
+  labels: only users with write access and allowlisted bots can trigger a run.
+- Label once the PR is ready. Don't label drafts or PRs that only change docs or comments: each run
+  starts a large test box, and at most 3 run at once (over that, the bot asks you to re-add the
+  label later).
+- Re-label only after a fix or to retry. One run per PR at a time; re-labelling while a run is
+  still going gets a comment saying so.
 
 ```bash
 gh pr create ... --label cclaude_test
@@ -15,8 +33,19 @@ gh pr create ... --label cclaude_test
 gh pr edit <number> --add-label cclaude_test
 ```
 
-cclaude then tests the PR and comments "🤖 cclaude PR test: ✅/❌/⚠️". If it reports
-❌ Breaking, fix the cause and push. To re-test the new commit, remove the label and add it again:
+cclaude comments a verdict line, exactly `🤖 **cclaude PR test: ✅ Working**` (or `❌ Breaking` /
+`⚠️ Inconclusive`), with evidence:
+
+- ✅ Working: the touched checks and tests pass, and ingestion into a running DataHub showed the
+  PR does what it claims.
+- ❌ Breaking: something fails because of the PR (it passes on the base branch). Fix the cause,
+  push, then re-label.
+- ⚠️ Inconclusive: nothing broke, but the claim couldn't be shown end to end (no source system,
+  mocked-only tests, an unrelated setup failure, or a timeout). Read the evidence; re-label to
+  retry if the cause looks transient.
+
+Re-labelling after the previous run finishes tests the current head commit, whether or not it
+changed:
 
 ```bash
 gh pr edit <number> --remove-label cclaude_test && gh pr edit <number> --add-label cclaude_test
