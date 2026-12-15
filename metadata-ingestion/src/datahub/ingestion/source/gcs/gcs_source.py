@@ -490,7 +490,12 @@ class GCSSource(StatefulIngestionSourceBase):
         return adapter.apply_customizations(source)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        yield from self.s3_source.get_workunits_internal()
+        try:
+            yield from self.s3_source.get_workunits_internal()
+        finally:
+            self._copy_inner_report()
+
+    def _copy_inner_report(self) -> None:
         # Stale-entity removal reads this report, not the inner S3Source's, so what
         # S3Source skipped and kept must be copied here or it would be soft-deleted.
         inner = self.s3_source.report

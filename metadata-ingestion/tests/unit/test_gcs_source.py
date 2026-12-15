@@ -874,3 +874,32 @@ def test_gcs_reports_what_its_s3_source_skipped():
     assert report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)"
     )
+
+
+def test_gcs_reports_what_its_s3_source_skipped_before_it_raised():
+    gcs = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+
+    def skip_then_raise():
+        gcs.s3_source.report.warning(
+            title="Failed to list S3 path",
+            message="Listing this path failed",
+            context="s3://bucket-a/data/",
+        )
+        raise RuntimeError("stop")
+        yield
+
+    with (
+        mock.patch.object(
+            gcs.s3_source, "get_workunits_internal", side_effect=skip_then_raise
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        list(gcs.get_workunits_internal())
+
+    assert [w.title for w in gcs.get_report().warnings] == ["Failed to list S3 path"]

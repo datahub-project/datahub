@@ -1,8 +1,11 @@
+from unittest.mock import patch
+
 import pytest
 
 from datahub.ingestion.source.data_lake_common.path_listing import (
     ListingPrefix,
     listing_prefix,
+    simple_listing_roots,
     table_marker_prefix,
 )
 
@@ -28,3 +31,13 @@ def test_listing_prefix_splits_at_the_first_wildcard() -> None:
     assert listing_prefix("s3://my-bucket/data/ev*/*.csv") == ListingPrefix(
         prefix="s3://my-bucket/data/", startswith="ev"
     )
+
+
+def test_a_bucket_wildcard_lists_only_the_buckets_it_matches() -> None:
+    with patch(
+        "datahub.ingestion.source.data_lake_common.path_listing.list_buckets",
+        return_value=["data-a-dev", "data-a-prod", "data-b-prod"],
+    ):
+        roots = list(simple_listing_roots("s3://data-*-prod/x/*.csv", None))
+
+    assert [r.prefix for r in roots] == ["s3://data-a-prod/", "s3://data-b-prod/"]

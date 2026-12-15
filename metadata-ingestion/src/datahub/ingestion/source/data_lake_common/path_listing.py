@@ -1,3 +1,4 @@
+import fnmatch
 import logging
 import re
 from typing import Callable, Iterable, List, Optional
@@ -43,8 +44,12 @@ def simple_listing_roots(
     if get_bucket_name(root.prefix):
         yield root
         return
+    # Buckets are listed by the name before the first `*`, so `data-*-prod` would
+    # also return `data-a-dev`, whose listing could only fail or match nothing.
+    bucket_pattern = get_bucket_name(include)
     for bucket in list_buckets(root.startswith, aws_config):
-        yield ListingPrefix(prefix=f"{root.prefix}{bucket}/", startswith="")
+        if fnmatch.fnmatchcase(bucket, bucket_pattern):
+            yield ListingPrefix(prefix=f"{root.prefix}{bucket}/", startswith="")
 
 
 def table_marker_prefix(include: str) -> str:
