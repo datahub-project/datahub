@@ -11,28 +11,40 @@ import com.hazelcast.config.Config;
 import com.hazelcast.config.SerializerConfig;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.nio.ObjectDataInput;
 import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties;
 import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties.ScopeMode;
 import com.linkedin.metadata.graph.cache.CacheStatus;
+import com.linkedin.metadata.graph.cache.FullWalkEdge;
+import com.linkedin.metadata.graph.cache.FullWalkPublishResult;
+import com.linkedin.metadata.graph.cache.FullWalkWriteBack;
 import com.linkedin.metadata.graph.cache.GraphSnapshotSource;
+import com.linkedin.metadata.graph.cache.TraversalDirection;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphDefinition;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphScope;
+import com.linkedin.metadata.graph.cache.config.EntityGraphModel.GraphBounds;
 import com.linkedin.metadata.graph.cache.config.EntityGraphRegistry;
 import com.linkedin.metadata.graph.cache.snapshot.EntityGraphSnapshot;
 import com.linkedin.metadata.graph.cache.snapshot.EntityGraphSnapshot.DirectedEdge;
 import com.linkedin.metadata.graph.cache.snapshot.EntityGraphSnapshotSerializer;
 import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class EntityGraphDistributedStorePartialTest {
 
+  private final AtomicInteger snapshotReads = new AtomicInteger();
   private HazelcastInstance hazelcast;
+  private EntityGraphRegistry registry;
   private EntityGraphDistributedStore store;
 
   @BeforeMethod
@@ -48,7 +60,14 @@ public class EntityGraphDistributedStorePartialTest {
         .addSerializerConfig(
             new SerializerConfig()
                 .setTypeClass(EntityGraphSnapshot.class)
-                .setImplementation(new EntityGraphSnapshotSerializer()))
+                .setImplementation(
+                    new EntityGraphSnapshotSerializer() {
+                      @Override
+                      public EntityGraphSnapshot read(ObjectDataInput in) throws IOException {
+                        snapshotReads.incrementAndGet();
+                        return super.read(in);
+                      }
+                    }))
         .addSerializerConfig(
             new SerializerConfig()
                 .setTypeClass(EntityGraphOperationalStatus.class)
@@ -58,9 +77,13 @@ public class EntityGraphDistributedStorePartialTest {
     EntityGraphDefinition definition = mock(EntityGraphDefinition.class);
     when(definition.getGraphId()).thenReturn("glossary");
     when(definition.getScope())
-        .thenReturn(EntityGraphScope.builder().mode(ScopeMode.PARTIAL).build());
+        .thenReturn(EntityGraphScope.builder().mode(ScopeMode.PARTIAL).maxDepth(5).build());
+    when(definition.getBuildSource()).thenReturn(GraphSnapshotSource.GRAPH);
+    when(definition.getBounds())
+        .thenReturn(GraphBounds.builder().maxVertices(100).maxEdges(OptionalInt.of(100)).build());
+    when(definition.getPopulationIntervalSeconds()).thenReturn(3600);
 
-    EntityGraphRegistry registry = mock(EntityGraphRegistry.class);
+    registry = mock(EntityGraphRegistry.class);
     when(registry.hasFullScopeGraphs()).thenReturn(false);
     when(registry.getGraphsById()).thenReturn(Map.of("glossary", definition));
     when(registry.getDefinition("glossary")).thenReturn(definition);
@@ -227,6 +250,108 @@ public class EntityGraphDistributedStorePartialTest {
             new EntityGraphOperationalStatus("NOT_A_REAL_STATUS", System.currentTimeMillis()));
 
     assertEquals(store.getStatus(cacheKey), CacheStatus.ABSENT);
+  }
+
+  @Test
+  public void publishFullWalkScansSnapshotsAtMostOnce() {
+    int snapshotCount = 5;
+    for (int i = 0; i < snapshotCount; i++) {
+      publishPair(i);
+    }
+    List<FullWalkEdge> edges = new ArrayList<>();
+    for (int i = 0; i < 6; i++) {
+      edges.add(walkEdge("urn:li:glossaryNode:leaf" + i, "urn:li:glossaryNode:new"));
+    }
+    snapshotReads.set(0);
+
+    FullWalkPublishResult result =
+        store.publishFullWalk(
+            registry.getDefinition("glossary"), walk("urn:li:glossaryNode:new", edges));
+
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    // One scan reads each snapshot once; a scan per walked vertex would read 7 x 5.
+    assertTrue(snapshotReads.get() <= snapshotCount + 2, "snapshot reads: " + snapshotReads.get());
+  }
+
+  @Test
+  public void publishFullWalkWithColdSeedIndexUpdatesSnapshotPublishedElsewhere() {
+    publishPair(0);
+    String existingKey = publishPair(1);
+    EntityGraphDistributedStore coldStore =
+        new EntityGraphDistributedStore(hazelcast, registry, key -> {});
+
+    FullWalkPublishResult result =
+        coldStore.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walk(
+                "urn:li:glossaryNode:root1",
+                List.of(
+                    walkEdge("urn:li:glossaryNode:child1", "urn:li:glossaryNode:root1"),
+                    walkEdge("urn:li:glossaryNode:added", "urn:li:glossaryNode:root1"))));
+
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    assertEquals(coldStore.getSnapshot(existingKey).getVertexCount(), 3);
+    assertEquals(
+        coldStore
+            .findCacheKeyForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:added"))
+            .orElseThrow(),
+        existingKey);
+  }
+
+  @Test
+  public void publishFullWalkWithColdSeedIndexRejectsWalkSpanningTwoSnapshots() {
+    publishPair(0);
+    publishPair(1);
+    EntityGraphDistributedStore coldStore =
+        new EntityGraphDistributedStore(hazelcast, registry, key -> {});
+
+    FullWalkPublishResult result =
+        coldStore.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walk(
+                "urn:li:glossaryNode:top",
+                List.of(
+                    walkEdge("urn:li:glossaryNode:root0", "urn:li:glossaryNode:top"),
+                    walkEdge("urn:li:glossaryNode:root1", "urn:li:glossaryNode:top"))));
+
+    assertEquals(result, FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
+  }
+
+  private String publishPair(int i) {
+    String cacheKey =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp" + i);
+    store.publish(
+        sampleSnapshot(cacheKey).toBuilder()
+            .edges(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:glossaryNode:child" + i)
+                        .destinationUrn("urn:li:glossaryNode:root" + i)
+                        .relationshipType("IsPartOf")
+                        .build()))
+            .build(),
+        CacheStatus.ACTIVE);
+    return cacheKey;
+  }
+
+  private static FullWalkWriteBack walk(String seed, List<FullWalkEdge> edges) {
+    return FullWalkWriteBack.builder()
+        .graphId("glossary")
+        .source(GraphSnapshotSource.GRAPH)
+        .direction(TraversalDirection.REVERSE)
+        .seeds(Set.of(seed))
+        .edges(edges)
+        .walkStartedAtMillis(System.currentTimeMillis())
+        .build();
+  }
+
+  private static FullWalkEdge walkEdge(String source, String destination) {
+    return FullWalkEdge.builder()
+        .sourceUrn(source)
+        .destinationUrn(destination)
+        .relationshipType("IsPartOf")
+        .build();
   }
 
   private static EntityGraphSnapshot sampleSnapshot(String cacheKey) {

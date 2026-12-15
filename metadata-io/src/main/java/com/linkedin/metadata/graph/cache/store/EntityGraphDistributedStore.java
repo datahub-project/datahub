@@ -578,13 +578,21 @@ public class EntityGraphDistributedStore {
       return FullWalkPublishResult.REJECTED_SOURCE;
     }
     List<DirectedEdge> walkedEdges = toDirectedEdges(writeBack.getEdges());
+    // Resolve each walked vertex through the seed index. On the first miss, index every snapshot
+    // once (another pod may have published it) instead of scanning all snapshots per vertex.
     Set<String> resolvedKeys = new LinkedHashSet<>();
+    boolean scannedSnapshots = false;
     for (String vertex : closureVertices(writeBack.getSeeds(), walkedEdges)) {
-      findCacheKeyForSeeds(writeBack.getGraphId(), writeBack.getSource(), Set.of(vertex))
-          .ifPresent(resolvedKeys::add);
-    }
-    if (resolvedKeys.size() > 1) {
-      return FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS;
+      Optional<String> key = findIndexedCacheKey(writeBack, vertex);
+      if (key.isEmpty() && !scannedSnapshots) {
+        indexSnapshotsForSource(writeBack.getGraphId(), writeBack.getSource());
+        scannedSnapshots = true;
+        key = findIndexedCacheKey(writeBack, vertex);
+      }
+      key.ifPresent(resolvedKeys::add);
+      if (resolvedKeys.size() > 1) {
+        return FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS;
+      }
     }
     boolean create = resolvedKeys.isEmpty();
     if (create && walkedEdges.isEmpty()) {
@@ -811,6 +819,28 @@ public class EntityGraphDistributedStore {
       }
     }
     return Optional.empty();
+  }
+
+  @Nonnull
+  private Optional<String> findIndexedCacheKey(
+      @Nonnull FullWalkWriteBack writeBack, @Nonnull String vertex) {
+    final Set<String> seeds = Set.of(vertex);
+    final Set<String> candidateKeys =
+        partialSeedIndex.candidateKeysForSeeds(
+            writeBack.getGraphId(), writeBack.getSource(), seeds);
+    return candidateKeys.isEmpty()
+        ? Optional.empty()
+        : findCacheKeyAmongCandidates(candidateKeys, seeds, null);
+  }
+
+  private void indexSnapshotsForSource(
+      @Nonnull String graphId, @Nonnull GraphSnapshotSource source) {
+    for (Map.Entry<String, EntityGraphSnapshot> entry : snapshotEntriesForGraph(graphId)) {
+      if (entry.getValue() != null
+          && EntityGraphCacheKeys.cacheKeyMatchesSource(entry.getKey(), graphId, source)) {
+        partialSeedIndex.indexSnapshot(entry.getValue());
+      }
+    }
   }
 
   @Nonnull
