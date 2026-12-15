@@ -18,7 +18,10 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
 )
-from datahub.ingestion.source.powerbi.powerbi import PowerBiDashboardSource
+from datahub.ingestion.source.powerbi.powerbi import (
+    FILTER_PROPERTY_KEYS,
+    PowerBiDashboardSource,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     App,
     AppDashboard,
@@ -469,7 +472,7 @@ def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
         side_effect=DashboardPatchBuilder.remove_custom_property,
     ) as remove:
         patched = source._get_dashboard_patch_work_unit(
-            info_wu, clears_report_filters=True
+            info_wu, remove_unset_filter_keys=True
         )
         assert patched is not None
         assert isinstance(patched.metadata, MetadataChangeProposalClass)
@@ -485,6 +488,52 @@ def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
         assert isinstance(patched.metadata, MetadataChangeProposalClass)
         assert patched.metadata.changeType == "PATCH"
         assert remove.call_args_list == []
+
+
+@pytest.mark.parametrize(
+    "extract_report_filters, filters_read, removes_filter_keys",
+    [
+        pytest.param(True, True, True, id="definition_read"),
+        # A refused, failed or skipped definition read must not erase the
+        # filters stored by an earlier run.
+        pytest.param(True, False, False, id="definition_not_read"),
+        # Turning field usage, and with it filters, off removes what an
+        # earlier run stored.
+        pytest.param(False, False, True, id="filters_off"),
+    ],
+)
+def test_report_patch_removes_filter_keys_only_when_this_run_owns_them(
+    extract_report_filters: bool, filters_read: bool, removes_filter_keys: bool
+) -> None:
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis",
+            extract_report_field_usage=extract_report_filters,
+            extract_report_filters=extract_report_filters,
+        ),
+        workspace,
+    )
+    report = make_report(_dataset())
+    report.filters_read = filters_read
+    workspace.reports = {report.id: report}
+
+    [patch] = [
+        wu.metadata
+        for wu in source.get_workspace_workunit(workspace)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "dashboardInfo"
+    ]
+    assert patch.aspect is not None
+    removed = {
+        op["path"] for op in json.loads(patch.aspect.value) if op["op"] == "remove"
+    }
+    expected = (
+        {f"/customProperties/{key}" for key in FILTER_PROPERTY_KEYS}
+        if removes_filter_keys
+        else set()
+    )
+    assert removed == expected
 
 
 def test_unknown_dataset_type_mapping_platform_is_rejected() -> None:
