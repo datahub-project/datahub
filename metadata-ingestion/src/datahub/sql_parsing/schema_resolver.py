@@ -106,7 +106,7 @@ def schema_resolver_v2_enabled(graph: Optional["DataHubGraph"]) -> bool:
     An unreadable marker raises with v2 on, so a run never silently switches version;
     in shadow, where v1 answers either way, it falls back to v1."""
     mode = get_schema_resolver_v2_mode()
-    if mode == "off":
+    if mode == "false":
         return False
     if graph is None:
         return True

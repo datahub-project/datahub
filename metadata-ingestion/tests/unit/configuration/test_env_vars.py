@@ -1,11 +1,15 @@
+import logging
 import os
+from typing import Optional
 from unittest.mock import patch
 
 import pytest
 
 from datahub.configuration.env_vars import (
+    SchemaResolverV2Mode,
     get_debug,
     get_rest_sink_default_tcp_keepalive,
+    get_schema_resolver_v2_mode,
     get_sql_agg_max_queries_per_downstream,
     is_ci,
 )
@@ -122,3 +126,33 @@ def test_get_debug(value: str, expected: bool) -> None:
         assert get_debug() is expected
     with patch.dict(os.environ, {}, clear=True):
         assert get_debug() is False
+
+
+@pytest.mark.parametrize(
+    "value, mode",
+    [
+        (None, "false"),
+        ("", "false"),
+        ("false", "false"),
+        ("TRUE", "true"),
+        ("Shadow", "shadow"),
+    ],
+)
+def test_get_schema_resolver_v2_mode(
+    value: Optional[str], mode: SchemaResolverV2Mode
+) -> None:
+    env = {} if value is None else {"DATAHUB_SCHEMA_RESOLVER_V2": value}
+    with patch.dict(os.environ, env, clear=True):
+        assert get_schema_resolver_v2_mode() == mode
+
+
+@pytest.mark.parametrize("value", ["on", "1", "shadoww"])
+def test_get_schema_resolver_v2_mode_warns_and_runs_v1_on_other_values(
+    value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        patch.dict(os.environ, {"DATAHUB_SCHEMA_RESOLVER_V2": value}, clear=True),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert get_schema_resolver_v2_mode() == "false"
+    assert "DATAHUB_SCHEMA_RESOLVER_V2" in caplog.text
