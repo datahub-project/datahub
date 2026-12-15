@@ -11,6 +11,9 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
 )
+from datahub.ingestion.source.powerbi.rest_api_wrapper.composite_model import (
+    remote_model_key,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     FieldModelProperties,
     Page,
@@ -386,8 +389,8 @@ def test_datasets_are_indexed_by_workspace_and_name_for_composite_models() -> No
     api.fill_metadata_from_definitions([workspace])
 
     assert set(api.datasets_by_workspace_and_name) == {
-        "demo-workspace/insurance model",
-        "demo-workspace/other model",
+        remote_model_key("demo-workspace", "insurance model"),
+        remote_model_key("demo-workspace", "other model"),
     }
     # Names resolve case-insensitively; an id is authoritative and never
     # falls back to the name.
@@ -444,7 +447,9 @@ def test_same_name_twice_makes_the_name_ambiguous_and_never_resolves() -> None:
     api.fill_metadata_from_definitions([again])
 
     assert api.datasets_by_workspace_and_name == {}
-    assert api.ambiguous_remote_model_keys == {"demo-workspace/insurance model"}
+    assert api.ambiguous_remote_model_keys == {
+        remote_model_key("demo-workspace", "insurance model")
+    }
     match = api.find_remote_model(
         RemoteModelReference("demo-workspace", "Insurance Model")
     )
