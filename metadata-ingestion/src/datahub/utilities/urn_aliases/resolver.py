@@ -1,11 +1,7 @@
 import logging
 from typing import TYPE_CHECKING, List, Optional
 
-from datahub.metadata.schema_classes import (
-    DataHubUpgradeResultClass,
-    DataHubUpgradeStateClass,
-)
-from datahub.metadata.urns import DataHubUpgradeUrn, DatasetUrn
+from datahub.metadata.urns import DatasetUrn
 from datahub.utilities.file_backed_collections import FileBackedDict
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -15,10 +11,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TABLE = "urn_aliases"
-
-# Tracks AliasesUtils.DATASET_ALIASES_BACKFILL_UPGRADE_ID; the `-vN` suffix is the
-# lowercasing-rule version.
-_ALIASES_BACKFILL_URN = str(DataHubUpgradeUrn("dataset-aliases-v1"))
 
 
 def lowercased_urn(urn: str) -> Optional[str]:
@@ -87,10 +79,3 @@ class UrnAliasResolver:
 
     def close(self) -> None:
         self._urns_by_key.close()
-
-
-def dataset_aliases_backfilled(graph: "DataHubGraph") -> bool:
-    """Whether the dataset `aliases` backfill has succeeded, so a stored casing is findable."""
-    # No marker means never run: get_aspect answers None on the 404.
-    result = graph.get_aspect(_ALIASES_BACKFILL_URN, DataHubUpgradeResultClass)
-    return result is not None and result.state == DataHubUpgradeStateClass.SUCCEEDED

@@ -61,9 +61,11 @@ def test_v2_mode_env_var(
     [
         (_marker(DataHubUpgradeStateClass.SUCCEEDED), True),
         (_marker(DataHubUpgradeStateClass.IN_PROGRESS), False),
+        (_marker(DataHubUpgradeStateClass.FAILED), False),
+        (_marker(DataHubUpgradeStateClass.ABORTED), False),
         (None, False),
     ],
-    ids=["succeeded", "in_progress", "absent"],
+    ids=["succeeded", "in_progress", "failed", "aborted", "absent"],
 )
 def test_dataset_aliases_ready_reads_the_backfill_marker(
     marker: Optional[DataHubUpgradeResultClass], ready: bool

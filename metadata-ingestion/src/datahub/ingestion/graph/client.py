@@ -137,6 +137,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Written by the BackfillDatasetAliases upgrade once every dataset has its alias.
+# Tracks AliasesUtils.DATASET_ALIASES_BACKFILL_UPGRADE_ID; the `-vN` suffix is the
+# lowercasing-rule version.
 _DATASET_ALIASES_BACKFILL_URN = str(DataHubUpgradeUrn("dataset-aliases-v1"))
 _MISSING_SERVER_ID = "missing"
 _GRAPH_DUMMY_RUN_ID = "__datahub-graph-client"

@@ -3,17 +3,12 @@ from unittest import mock
 
 import pytest
 
-from datahub.metadata.schema_classes import (
-    DataHubUpgradeResultClass,
-    DataHubUpgradeStateClass,
-)
 from datahub.utilities.urn_aliases.provider import (
     graph_urn_alias_resolver,
     provide_urn_alias_resolver,
 )
 from datahub.utilities.urn_aliases.resolver import (
     UrnAliasResolver,
-    dataset_aliases_backfilled,
     lowercased_urn,
 )
 
@@ -226,47 +221,3 @@ def test_an_empty_instance_filtered_load_still_loads() -> None:
     resolver = _load(_server(), instance="inst_a")
 
     assert resolver.urn_count() == 0
-
-
-# --- the gate on the whole feature -----------------------------------------------------
-
-
-def _marked_server(marker: object) -> mock.MagicMock:
-    graph = mock.MagicMock()
-    graph.get_aspect.return_value = marker
-    return graph
-
-
-def _result(state: str) -> DataHubUpgradeResultClass:
-    return DataHubUpgradeResultClass(timestampMs=0, state=state)
-
-
-@pytest.mark.parametrize(
-    ("state", "backfilled"),
-    [
-        (DataHubUpgradeStateClass.SUCCEEDED, True),
-        (DataHubUpgradeStateClass.IN_PROGRESS, False),
-        (DataHubUpgradeStateClass.FAILED, False),
-        (DataHubUpgradeStateClass.ABORTED, False),
-    ],
-)
-def test_only_a_succeeded_backfill_opens_the_gate(state: str, backfilled: bool) -> None:
-    graph = _marked_server(_result(state))
-    assert dataset_aliases_backfilled(graph) is backfilled
-    # Read off the upgrade entity the backfill stamps, not off anything inferred.
-    assert (
-        graph.get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
-    )
-
-
-def test_a_backfill_that_never_ran_keeps_the_gate_shut() -> None:
-    # GMS answers 404 for the marker, which get_aspect reports as None.
-    assert dataset_aliases_backfilled(_marked_server(None)) is False
-
-
-def test_a_failed_read_is_left_to_the_caller() -> None:
-    # Not a verdict on the backfill, so it is not turned into one here.
-    graph = mock.MagicMock()
-    graph.get_aspect.side_effect = RuntimeError("boom")
-    with pytest.raises(RuntimeError):
-        dataset_aliases_backfilled(graph)

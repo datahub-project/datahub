@@ -27,8 +27,6 @@ from datahub.metadata.schema_classes import (
     ChangeTypeClass,
     ChartInfoClass,
     DashboardInfoClass,
-    DataHubUpgradeResultClass,
-    DataHubUpgradeStateClass,
     DataJobInputOutputClass,
     DatasetSnapshotClass,
     EdgeClass,
@@ -102,9 +100,7 @@ def _resolver(
 
 def _backfilled(graph: Any) -> Any:
     """Pin `graph` as a server whose dataset `aliases` backfill has succeeded."""
-    graph.get_aspect.return_value = DataHubUpgradeResultClass(
-        timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
-    )
+    graph.dataset_aliases_ready.return_value = True
     return graph
 
 
@@ -1234,29 +1230,10 @@ def test_enabled_when_flag_on_with_graph():
     )
 
 
-@pytest.mark.parametrize(
-    "marker",
-    [
-        pytest.param(None, id="never-run"),
-        pytest.param(
-            DataHubUpgradeResultClass(
-                timestampMs=0, state=DataHubUpgradeStateClass.IN_PROGRESS
-            ),
-            id="mid-backfill",
-        ),
-        pytest.param(
-            DataHubUpgradeResultClass(
-                timestampMs=0, state=DataHubUpgradeStateClass.FAILED
-            ),
-            id="failed",
-        ),
-    ],
-)
-def test_disabled_until_the_aliases_backfill_has_succeeded(
-    marker: Optional[DataHubUpgradeResultClass],
-) -> None:
+def test_disabled_until_the_aliases_backfill_has_succeeded() -> None:
+    # Which marker states count as succeeded is DataHubGraph.dataset_aliases_ready's test.
     ctx = _ctx(True, mock.MagicMock())
-    ctx.pipeline_context.graph.get_aspect.return_value = marker
+    ctx.pipeline_context.graph.dataset_aliases_ready.return_value = False
 
     assert AutoResolveLineageUrnsProcessor.should_enable(ctx) is False
     assert (
@@ -1269,7 +1246,7 @@ def test_a_failed_marker_read_disables_rather_than_aborts() -> None:
     # should_enable is called outside any try/except in the processor chain, so a raising
     # read must be turned into a skip here rather than taking the run down.
     ctx = _ctx(True, mock.MagicMock())
-    ctx.pipeline_context.graph.get_aspect.side_effect = RuntimeError("boom")
+    ctx.pipeline_context.graph.dataset_aliases_ready.side_effect = RuntimeError("boom")
 
     assert AutoResolveLineageUrnsProcessor.should_enable(ctx) is False
     assert (
