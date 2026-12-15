@@ -306,7 +306,10 @@ class StaleEntityRemovalHandler(
         assert self.stateful_ingestion_config
 
         if self.report.stale_removal_keeps:
+            emitted_this_run = set(cur_checkpoint_state.urns)
             for urn in last_checkpoint_state.urns:
+                if urn in emitted_this_run:
+                    continue
                 if self.report.is_kept_from_stale_removal(urn):
                     self.add_entity_to_state("", urn)
                     self.report.stale_removal_kept_entities += 1

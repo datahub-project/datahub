@@ -1,5 +1,9 @@
+import functools
 import logging
 from typing import Callable, Iterable, List, Optional, Tuple
+from urllib.parse import unquote
+
+from pydantic import BaseModel
 
 from datahub.emitter.mcp_builder import (
     BucketKey,
@@ -36,6 +40,7 @@ from datahub.metadata.schema_classes import (
     StringTypeClass,
 )
 from datahub.metadata.urns import DatasetUrn
+from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.urn import guess_entity_type
 
 # hide annoying debug errors from py4j
@@ -285,11 +290,39 @@ class ContainerWUCreator:
         yield from chain_wus
 
 
+# URN names percent-encode `,`, `(` and `)`, and the recipe or the server may
+# lowercase them, so paths are compared decoded and case-folded. Folding can only
+# keep more datasets, never remove more.
+def _comparable_name(name: str) -> str:
+    return unquote(name).casefold()
+
+
+class _ComparableDataset(BaseModel):
+    platform: str
+    name: str
+
+
+# The stale-removal handler asks every keep about one URN before moving on, so a
+# small cache parses each URN once.
+@functools.lru_cache(maxsize=1024)
+def _comparable_dataset(urn: str) -> Optional[_ComparableDataset]:
+    try:
+        dataset = DatasetUrn.from_string(urn)
+    except InvalidUrnError:
+        return None
+    return _ComparableDataset(
+        platform=dataset.get_data_platform_urn().platform_name,
+        name=_comparable_name(dataset.name),
+    )
+
+
 def skipped_path_matcher(
     platform: str, platform_instance: Optional[str], dataset_name_prefix: str
 ) -> Callable[[str], bool]:
-    instance_prefix = f"{platform_instance}." if platform_instance else ""
-    name_prefix = instance_prefix + dataset_name_prefix
+    instance_prefix = (
+        _comparable_name(f"{platform_instance}.") if platform_instance else ""
+    )
+    name_prefix = instance_prefix + _comparable_name(dataset_name_prefix)
 
     def matches(urn: str) -> bool:
         entity_type = guess_entity_type(urn)
@@ -299,8 +332,8 @@ def skipped_path_matcher(
             return True
         if entity_type != "dataset":
             return False
-        dataset = DatasetUrn.from_string(urn)
-        if dataset.get_data_platform_urn().platform_name != platform:
+        dataset = _comparable_dataset(urn)
+        if dataset is None or dataset.platform != platform:
             return False
         if not dataset_name_prefix:
             return dataset.name.startswith(instance_prefix)

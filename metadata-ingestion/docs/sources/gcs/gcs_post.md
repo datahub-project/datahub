@@ -194,13 +194,14 @@ datahub recipe probe filter --recipe gcs.yml --kind Folder --from-run folders.js
 - `folders` lists the folders one level under a bucket and prefix, to write an include against.
   For an `emit_folders_only` path_spec, `datasets` lists nothing: list its folders with
   `path_spec_folders --path-spec N` and judge them with `probe filter --kind Folder`.
-- A listing denied while `datasets` or `path_spec_folders` walks a path_spec (resolving its
+- A listing denied or dropped while `datasets` or `path_spec_folders` walks a path_spec (resolving its
   wildcards, listing its table folders, or listing a bucket's objects) is reported as a failure, at any depth, and the walk
   carries on with the next bucket or folder. Ingestion skips that bucket or folder too and
   carries on with the rest of the path_spec. It reports a warning and keeps the bucket's or
   folder's datasets from the previous run, so stale-metadata removal still cleans up everything
-  else. A missing bucket is only a warning, because ingestion warns "Missing bucket" and skips
-  that bucket.
+  else. A missing bucket is only a warning, because ingestion warns "Missing bucket", skips
+  that bucket and keeps its datasets too. A rejected credential or an invalid request, such
+  as a malformed bucket name, still stops ingestion.
 - A credential that is rejected (a wrong HMAC secret, or WIF / ADC credentials that cannot be
   loaded or refreshed) is reported as a connection error. The error names the failure type
   only, never the credential material, token file paths or the token endpoint's response.
