@@ -110,12 +110,15 @@ public final class DataPlatformInstanceWriteAuthorizationUtils {
       }
       try {
         if (mcp.getEntityUrn() == null) {
+          // An entity type this registry doesn't know can't be resolved; seed nothing for it.
+          var entitySpec = entityRegistry.findEntitySpec(mcp.getEntityType());
+          if (entitySpec.isEmpty()) {
+            continue;
+          }
           mcp =
               mcp.copy()
                   .setEntityUrn(
-                      EntityKeyUtils.getUrnFromProposal(
-                          mcp,
-                          entityRegistry.getEntitySpec(mcp.getEntityType()).getKeyAspectSpec()));
+                      EntityKeyUtils.getUrnFromProposal(mcp, entitySpec.get().getKeyAspectSpec()));
         }
         items.add(ProposedItem.builder().build(mcp, auditStamp, entityRegistry));
       } catch (Exception e) {
