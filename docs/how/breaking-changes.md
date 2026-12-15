@@ -27,6 +27,10 @@ the one you are on and the one you are moving to, not just the target.
 
 **Action:** none if `DATAHUB_AUTH_TYPE` is unset. If it is set, set `DATAHUB_GMS_URL` to the server these clients (including circuit breakers) use, check that the variables `DATAHUB_AUTH_TYPE` requires are present, and unset it for processes that should not authenticate with OAuth.
 
+### Python SDK emitters reject unreadable entity URNs ([#19374](https://github.com/datahub-project/datahub/pull/19374))
+
+- **(Python SDK / Ingestion)** The REST and Kafka emitters now reject an `entityUrn` that `Urn.from_string` cannot parse, raising `InvalidUrnError` before the write is sent. Previously such a URN was accepted by GMS — which only rejects reserved characters inside URN components when `STRICT_URN_VALIDATION_ENABLED` is enabled, and that defaults to false — then persisted, after which every typed-URN read of that entity failed forever with nothing surfaced at write time. The guard parses with `Urn.from_string`, so it accepts exactly what a reader accepts and can only reject URNs that were already unreadable. Two shapes are affected in practice: reserved characters (`(`, `)`, `,`, `␟`) left unencoded inside an id, and structurally malformed URNs such as a dataset URN whose platform component is not a `dataPlatform` URN. Reading an already-persisted bad URN, constructing a `MetadataChangeProposalWrapper` from it, and soft-deleting it (a `Status(removed=True)` write) are deliberately unaffected, so migration tooling, `datahub delete` and stateful ingestion's stale-entity removal can still handle existing entities. The pgQueue emitter applies the same check. **Action:** build URNs with the typed classes (`DatasetUrn(...)`, `DashboardUrn(...)`) or the `make_*_urn` builders, which URL-encode reserved characters for you, rather than assembling URN strings by hand.
+
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
@@ -3314,10 +3318,6 @@ Patch release focused on security and dependency updates (Play frontend and Java
 - #11518 - DataHub Garbage Collection: Various entities that are soft-deleted (after 10d) or are timeseries _entities_ (dataprocess, execution requests) will be removed automatically using logic in the `datahub-gc` ingestion source.
 - #12020 - Removed `sql_parser` configuration from the Redash source, as Redash now exclusively uses the sqlglot-based parser for lineage extraction.
 - #12020 - Removed `datahub.utilities.sql_parser`, `datahub.utilities.sql_parser_base` and `datahub.utilities.sql_lineage_parser_impl` module along with `SqlLineageSQLParser` and `DefaultSQLParser`. Use `create_lineage_sql_parsed_result` from `datahub.sql_parsing.sqlglot_lineage` module instead.
-- #11518 - DataHub Garbage Collection: Various entities that are soft-deleted
-  (after 10d) or are timeseries _entities_ (dataprocess, execution requests)
-  will be removed automatically using logic in the `datahub-gc` ingestion
-  source.
 - #12067 - Default behavior of DataJobPatchBuilder in Python sdk has been
   changed to NOT fill out `created` and `lastModified` auditstamps by default
   for input and output dataset edges. This should not have any user-observable
