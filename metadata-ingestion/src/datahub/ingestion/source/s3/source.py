@@ -119,10 +119,10 @@ from datahub.utilities.perf_timer import PerfTimer
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client, S3ServiceResource
 
-# hide annoying debug errors from py4j
 # Botocore errors a listing call can raise; which are skipped is decided per error.
 _AWS_LISTING_ERRORS = (BotoCoreError, ClientError)
 
+# hide annoying debug errors from py4j
 logging.getLogger("py4j").setLevel(logging.ERROR)
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -288,6 +288,9 @@ class S3Source(StatefulIngestionSourceBase):
         self.container_WU_creator = self._new_container_wu_creator()
         # Set while one AWS account is being read, so listing errors name it.
         self._listing_error_account: Optional[str] = None
+        # Missing buckets are left out: a mistyped bucket stays a warning.
+        self._listing_errors = 0
+        self._bucket_list_failures = 0
 
         self.tag_read_state = S3TagReadState()
         self.endpoint_kind = classify_s3_endpoint(
@@ -813,10 +816,10 @@ class S3Source(StatefulIngestionSourceBase):
         # way, so it stops the walk and is reported once for the account or path spec.
         if not is_skippable_aws_request_error(e):
             raise e
-        self.report.paths_skipped_on_listing_error += 1
         account = self._listing_error_account
         context = f"account={account}, path={uri}" if account else uri
         if not get_bucket_name(uri):
+            self._bucket_list_failures += 1
             # Listing the buckets themselves failed: nothing of the path spec was read,
             # and the cause (a missing ListAllMyBuckets permission) will not go away.
             self.report.failure(
@@ -828,6 +831,9 @@ class S3Source(StatefulIngestionSourceBase):
             )
             return
         missing = isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket"
+        self.report.paths_skipped_on_listing_error += 1
+        if not missing:
+            self._listing_errors += 1
         report_skipped_listing(
             self.report,
             title="Missing bucket" if missing else "Failed to list S3 path",
@@ -1322,11 +1328,14 @@ class S3Source(StatefulIngestionSourceBase):
         context = f"account={account.account_id}, role={account.aws_role.RoleArn}"
         failed = False
         emitted = 0
-        skipped_before = self.report.paths_skipped_on_listing_error
+        unreadable_specs = 0
+        bucket_list_failures_before = self._bucket_list_failures
         try:
             with self._account_scope(account):
                 for path_spec in self.source_config.path_specs:
                     spec_context = f"{context}, path_spec={path_spec.include}"
+                    errors_before = self._listing_errors
+                    spec_emitted = 0
                     try:
                         for wu in self._ingest_path_spec(path_spec):
                             if not emitted:
@@ -1334,13 +1343,15 @@ class S3Source(StatefulIngestionSourceBase):
                                 # does not appear as an empty container.
                                 yield from self._account_container(account)
                             emitted += 1
+                            spec_emitted += 1
                             yield wu
                     except (BotoCoreError, ClientError) as e:
                         failed = True
                         self.report.failure(
                             title="Failed to read an AWS account",
-                            message="Could not assume the account's role or "
-                            "authenticate to S3. Check the role's trust policy.",
+                            message="Could not read the account with its role. Check "
+                            "the role's trust policy, its S3 permissions and the "
+                            "connection settings.",
                             context=spec_context,
                             exc=e,
                         )
@@ -1352,6 +1363,8 @@ class S3Source(StatefulIngestionSourceBase):
                             context=spec_context,
                             exc=e,
                         )
+                    if not spec_emitted and self._listing_errors > errors_before:
+                        unreadable_specs += 1
         except Exception as e:
             failed = True
             self.report.failure(
@@ -1361,11 +1374,9 @@ class S3Source(StatefulIngestionSourceBase):
                 exc=e,
             )
 
-        if (
-            not failed
-            and not emitted
-            and (self.report.paths_skipped_on_listing_error > skipped_before)
-        ):
+        if self._bucket_list_failures > bucket_list_failures_before:
+            failed = True
+        elif not failed and unreadable_specs == len(self.source_config.path_specs):
             failed = True
             self.report.failure(
                 title="No S3 path could be listed for an AWS account",
@@ -1390,15 +1401,18 @@ class S3Source(StatefulIngestionSourceBase):
 
     def _ingest_path_specs(self) -> Iterable[MetadataWorkUnit]:
         assert self.source_config.path_specs
-        skipped_before = self.report.paths_skipped_on_listing_error
-        emitted = 0
+        unreadable_specs = 0
         for path_spec in self.source_config.path_specs:
+            errors_before = self._listing_errors
+            emitted = 0
             for wu in self._ingest_path_spec(path_spec):
                 emitted += 1
                 yield wu
-        if not emitted and self.report.paths_skipped_on_listing_error > skipped_before:
-            # One unreadable path is a warning, but when nothing could be read the
-            # cause (endpoint, network, permissions) is almost certainly the setup.
+            if not emitted and self._listing_errors > errors_before:
+                unreadable_specs += 1
+        if unreadable_specs == len(self.source_config.path_specs):
+            # One unreadable path is a warning, but when no path spec could be read
+            # the cause (endpoint, network, permissions) is almost certainly the setup.
             self.report.failure(
                 title="No S3 path could be listed",
                 message="Every listing failed, so nothing was ingested. Check the S3 "

@@ -87,7 +87,6 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 1000
 
-# 403 codes that Azure returns for the whole account, not for one folder.
 # Hack to support the .gzip extension with smart_open.
 so_compression.register_compressor(".gzip", so_compression._COMPRESSOR_REGISTRY[".gz"])
 
@@ -165,6 +164,8 @@ class ABSSource(StatefulIngestionSourceBase):
         self.source_config = config
         self.report = DataLakeSourceReport()
         self.profiling_times_taken = []
+        # A missing container is left out: a mistyped container stays a warning.
+        self._listing_errors = 0
         config_report = {
             config_option: config.model_dump().get(config_option)
             for config_option in config_options_to_report
@@ -653,6 +654,8 @@ class ABSSource(StatefulIngestionSourceBase):
         # A missing container lands here too: it is more often renamed or mistyped
         # than deleted on purpose, so its datasets are kept like any skipped folder.
         self.report.paths_skipped_on_listing_error += 1
+        if getattr(e, "error_code", None) != "ContainerNotFound":
+            self._listing_errors += 1
         azure_config = self.source_config.azure_config
         dataset_name_prefix = (
             f"{azure_config.container_name}/{prefix}" if azure_config else prefix
@@ -713,17 +716,20 @@ class ABSSource(StatefulIngestionSourceBase):
             self.source_config.platform_instance,
             self.source_config.env,
         )
-        skipped_before = self.report.paths_skipped_on_listing_error
-        emitted = 0
+        unreadable_specs = 0
         with PerfTimer():
             assert self.source_config.path_specs
             for path_spec in self.source_config.path_specs:
+                errors_before = self._listing_errors
+                emitted = 0
                 for wu in self._ingest_path_spec(path_spec):
                     emitted += 1
                     yield wu
-        # Kept scopes only protect what was skipped; with nothing read at all the
-        # run must fail so stale removal treats it like any other failed run.
-        if not emitted and self.report.paths_skipped_on_listing_error > skipped_before:
+                if not emitted and self._listing_errors > errors_before:
+                    unreadable_specs += 1
+        # One unreadable folder is a warning, but when no path spec could be read the
+        # cause (permissions, network) is almost certainly the setup.
+        if unreadable_specs == len(self.source_config.path_specs):
             self.report.failure(
                 title="No Azure Blob Storage folder could be listed",
                 message="Every listing failed, so nothing was ingested. Check the "

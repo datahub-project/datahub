@@ -279,12 +279,14 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             # Ingestion skips a folder whose listing fails and resolves its
             # siblings, so the probe records it and walks on too. A credential or
             # configuration error still raises, stopping the walk.
-            self._record_or_raise(
-                exc,
+            # Through _storage_errors, so a subclass's handling (the GCS token
+            # refresh) applies inside the walk too.
+            with self._storage_errors(
                 f"listing {self._display(dirname)}",
-                _ingestion_note_for(dirname),
+                ingestion_note=_ingestion_note_for(dirname),
                 missing_bucket_skips=True,
-            )
+            ):
+                raise exc
 
         try:
             with self._storage_errors(
@@ -415,7 +417,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         for resolved in self._bounded_prefixes(prefix, listed_after=True):
             with self._storage_errors(
                 f"listing {self._display(resolved)}",
-                ingestion_note=_INGESTION_SKIPS,
+                ingestion_note=_ingestion_note_for(resolved),
                 missing_bucket_skips=True,
             ):
                 for folder in list_folders_path(resolved, aws_config=self._aws_config):

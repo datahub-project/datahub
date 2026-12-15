@@ -340,12 +340,16 @@ def test_listing_error_in_one_bucket_skips_only_that_bucket(s3: Session) -> None
 def test_account_where_every_listing_failed_is_failed(s3: Session) -> None:
     _seed_account(s3, ROLE_A, "bucket-a1", ["raw/file.csv"])
     source = S3Source.create(
-        _config(aws_accounts=[{"aws_role": ROLE_A}]),
+        _config(
+            path_specs=[FOLDERS_ONLY_SPECS[1]], aws_accounts=[{"aws_role": ROLE_A}]
+        ),
         PipelineContext(run_id="multi-account"),
     )
 
     def drop_every_bucket(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
-        raise ConnectionClosedError(endpoint_url="https://bucket-a1")
+        if path.startswith("s3://bucket-"):
+            raise ConnectionClosedError(endpoint_url="https://bucket-a1")
+        return list_folders_path(path, *args, **kwargs)
 
     with patch(
         "datahub.ingestion.source.aws.s3_listing.list_folders_path",
@@ -357,6 +361,23 @@ def test_account_where_every_listing_failed_is_failed(s3: Session) -> None:
     assert "No S3 path could be listed for an AWS account" in [
         f.title for f in source.report.failures
     ]
+
+
+def test_account_whose_bucket_list_fails_is_failed(s3: Session) -> None:
+    _seed_account(s3, ROLE_A, "bucket-a1", ["raw/file.csv"])
+    source = S3Source.create(
+        _config(aws_accounts=[{"aws_role": ROLE_A}]),
+        PipelineContext(run_id="multi-account"),
+    )
+
+    with patch(
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, "ListBuckets"),
+    ):
+        list(source.get_workunits_internal())
+
+    assert source.report.aws_accounts_failed == [ACCOUNT_A]
+    assert [f.title for f in source.report.failures] == ["Failed to list S3 buckets"]
 
 
 def test_account_that_matches_nothing_is_warned_about(s3: Session) -> None:

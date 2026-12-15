@@ -29,8 +29,6 @@ from botocore.exceptions import (
     HTTPClientError,
     NoCredentialsError,
     PartialCredentialsError,
-    ProxyConnectionError,
-    SSLError,
     SSOTokenLoadError,
     TokenRetrievalError,
     UnauthorizedSSOTokenError,
@@ -842,8 +840,6 @@ _AUTH_ERROR_CODES = frozenset(
         "TokenRefreshRequired",
         "InvalidClientTokenId",
         "ExpiredTokenException",
-        # A skewed clock fails the signature of every request.
-        "RequestTimeTooSkewed",
     }
 )
 # AwsConnectionConfig resolves credentials -- and assumes aws_role -- inside
@@ -883,14 +879,15 @@ def is_aws_credential_error(exc: BaseException) -> bool:
 
 
 # One refused or dropped storage request. With virtual-hosted addressing each
-# bucket has its own host, so a connection error can be one bucket's alone.
-# Credential and configuration errors, and a TLS or proxy setup that fails every
-# connection, are not skippable.
+# bucket has its own host, so a connection or TLS error can be one bucket's alone.
+# Credential and configuration errors, and a skewed clock that fails the signature
+# of every request, are not skippable.
 def is_skippable_aws_request_error(exc: BaseException) -> bool:
     if isinstance(exc, ClientError):
-        return not is_aws_credential_error(exc)
-    if isinstance(exc, (SSLError, ProxyConnectionError)):
-        return False
+        return (
+            not is_aws_credential_error(exc)
+            and aws_error_code(exc) != "RequestTimeTooSkewed"
+        )
     return isinstance(exc, (BotoConnectionError, HTTPClientError))
 
 

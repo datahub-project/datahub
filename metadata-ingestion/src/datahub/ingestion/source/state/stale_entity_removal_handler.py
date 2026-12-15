@@ -82,7 +82,7 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     _stale_removal_keeps: List[KeptFromStaleRemoval] = field(
         default_factory=list, init=False, repr=False, compare=False
     )
-    _broken_keep_scopes: Set[str] = field(
+    _broken_keeps: Set[int] = field(
         default_factory=set, init=False, repr=False, compare=False
     )
 
@@ -99,20 +99,20 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
         return tuple(self._stale_removal_keeps)
 
     def is_kept_from_stale_removal(self, urn: str) -> bool:
-        for keep in self._stale_removal_keeps:
-            if keep.scope in self._broken_keep_scopes:
+        for index, keep in enumerate(self._stale_removal_keeps):
+            if index in self._broken_keeps:
                 return True
             try:
                 if keep.matches(urn):
                     return True
             except Exception as e:
                 # A broken matcher must not fail stale removal for the whole source,
-                # so its scope keeps everything from here on, which is the safe side.
-                self._broken_keep_scopes.add(keep.scope)
+                # so from here on it keeps everything, which is the safe side.
+                self._broken_keeps.add(index)
                 self.warning(
                     title="Could not check entities against a skipped scope",
-                    message="Every entity from the previous run was kept from stale "
-                    "entity removal for this run.",
+                    message="Entities from the previous run not yet checked were kept "
+                    "from stale entity removal for this run.",
                     context=keep.scope,
                     exc=e,
                 )

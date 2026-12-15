@@ -498,8 +498,7 @@ class GCSSource(StatefulIngestionSourceBase):
     def _copy_inner_report(self) -> None:
         # Stale-entity removal reads this report, not the inner S3Source's, so what
         # S3Source skipped and kept must be copied here or it would be soft-deleted.
-        # Contexts already carry the exception text, so nothing is lost by not
-        # passing exc again.
+        # Contexts already carry the exception text, so exc is not passed again.
         inner = self.s3_source.report
         for entry in inner.failures:
             for context in entry.context or [None]:

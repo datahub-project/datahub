@@ -15,7 +15,6 @@ from botocore.exceptions import (
     NoCredentialsError,
     NoRegionError,
     ParamValidationError,
-    ProxyConnectionError,
     SSLError,
 )
 from moto import mock_aws
@@ -892,11 +891,8 @@ class TestAwsErrorCode:
             ClientError({"Error": {"Code": "RequestTimeTooSkewed"}}, "ListObjectsV2"),
             False,
         ),
-        (SSLError(endpoint_url="https://bkt", error=ValueError("bad cert")), False),
-        (
-            ProxyConnectionError(proxy_url="http://proxy", error=ValueError("refused")),
-            False,
-        ),
+        # A dotted bucket name fails TLS under virtual-hosted addressing on its own.
+        (SSLError(endpoint_url="https://a.b.example", error=ValueError("cert")), True),
         (NoCredentialsError(), False),
         (NoRegionError(), False),
         (ParamValidationError(report="bad bucket name"), False),
