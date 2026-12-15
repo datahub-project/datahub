@@ -3,6 +3,25 @@
 This is the canonical reference for working with the DataHub codebase. It applies to all coding
 agents (Claude Code, Cursor, Codex CLI, Devin, etc.) and human developers alike.
 
+## cclaude PR testing
+
+When your PR changes any file under `metadata-ingestion/src/datahub/ingestion/source/`,
+`metadata-ingestion/tests/integration/`, or `metadata-ingestion/setup.py`, add the label
+`cclaude_test` when you open it:
+
+```bash
+gh pr create ... --label cclaude_test
+# or, on an existing PR:
+gh pr edit <number> --add-label cclaude_test
+```
+
+cclaude then tests the PR and comments "🤖 cclaude PR test: ✅/❌/⚠️". If it reports
+❌ Breaking, fix the cause and push. To re-test the new commit, remove the label and add it again:
+
+```bash
+gh pr edit <number> --remove-label cclaude_test && gh pr edit <number> --add-label cclaude_test
+```
+
 ## Code Navigation (LSP)
 
 Prefer LSP tools over Grep for code navigation tasks:
