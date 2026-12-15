@@ -8,6 +8,7 @@ import com.linkedin.data.schema.MapDataSchema;
 import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.schema.TyperefDataSchema;
 import com.linkedin.data.schema.UnionDataSchema;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -32,7 +33,7 @@ import javax.annotation.Nullable;
 final class UrnReferenceRewriter {
 
   private static final String VALUE_ASSIGNMENT_RECORD =
-      "com.linkedin.structured.StructuredPropertyValueAssignment";
+      new StructuredPropertyValueAssignment().schema().getFullName();
   private static final String STRING_MEMBER = "string";
 
   private UrnReferenceRewriter() {}
