@@ -732,7 +732,7 @@ These are the common parameters for all Action Request create events.
 | subResourceType   | String | Filled if this Action Request is applied on a sub-resource, such as a `schemaField`.                                                                                                       | True     |
 | subResource       | String | Identifier of the sub-resource if this proposal is applied on one.                                                                                                                         | True     |
 
-\* `resourceType` and `resourceUrn` are optional in general, but some proposal types require them — see the per-type tables below (for example, `CREATE_DOMAIN` requires `resourceType`, and `CREATE_DATA_PRODUCT` requires both).
+\* `resourceType` and `resourceUrn` are optional in general. Some proposal types set them; see the per-type tables below. For example, `CREATE_DOMAIN` and `CREATE_DATA_PRODUCT` always set `resourceType`, and `CREATE_DATA_PRODUCT` sets `resourceUrn` only when the proposed Data Product has a Domain.
 
 Parameters specific to different proposal types are listed below.
 
@@ -839,10 +839,10 @@ Parameters specific to different proposal types are listed below.
 
 #### Create Data Product Proposal Specific Parameters and Sample Event
 
-| Name         | Type   | Description                                                  | Optional |
-| ------------ | ------ | ------------------------------------------------------------ | -------- |
-| resourceType | String | The parent Domain's entity type. `domain`.                   | False    |
-| resourceUrn  | String | The parent Domain the proposed Data Product would belong to. | False    |
+| Name         | Type   | Description                                                                                    | Optional |
+| ------------ | ------ | ---------------------------------------------------------------------------------------------- | -------- |
+| resourceType | String | Always `domain`.                                                                               | False    |
+| resourceUrn  | String | The Domain the proposed Data Product would belong to. Set only when the proposal has a Domain. | True     |
 
 ```
 {

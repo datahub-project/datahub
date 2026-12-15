@@ -57,9 +57,10 @@ To review proposals to create a new Domain, users need:
 
 - `Manage Domains`
 
-To review proposals to create a new Data Product, users need:
+To review proposals to create a new Data Product, users need one of:
 
-- `Manage Data Products` on the parent Domain of the proposed Data Product
+- `Manage Data Products` on the Domain of the proposed Data Product, when it has one
+- `Manage All Data Products`, which covers Data Products in any Domain and is the only way to review a proposed Data Product without a Domain
 
 Which are granted by default **Editor** and **Admin** roles.
 
@@ -193,11 +194,22 @@ Which are granted by default **Editor** and **Admin** roles.
 
 ### Proposing a new Data Product
 
+You can propose a Data Product from a Domain or from the **Data Products** page. A Data Product does not need a Domain.
+
+**From a Domain:**
+
 1. Open the Domain that should own the Data Product and go to the **Data Products** tab.
-2. Click plus to open the create Data Product modal. The parent Domain is the Domain you launched from.
+2. Click plus to open the create Data Product modal. The Data Product's Domain is the Domain you launched from.
 3. Fill in the Data Product name (required) and optionally a description.
-4. Click **Propose**. **Create** writes the Data Product immediately and requires `Manage Data Products` on that Domain. **Propose** requires `Propose Create Data Product`. You can add an optional note for reviewers.
-5. The proposal appears in the **Task Center** for users with `Manage Data Products` on that Domain. Accepting creates the Data Product in the parent Domain. Rejecting leaves no Data Product behind.
+4. Click **Propose**. **Create** writes the Data Product immediately and requires `Manage Data Products` on that Domain or `Manage All Data Products`. **Propose** requires `Propose Create Data Product`. You can add an optional note for reviewers.
+
+**From the Data Products page:**
+
+1. Go to the **Data Products** page and open the create Data Product modal.
+2. Fill in the Data Product name (required), and optionally a description and a Domain.
+3. Click **Propose**. **Create** writes the Data Product immediately and requires `Manage All Data Products`. **Propose** requires `Propose Create Data Product`. You can add an optional note for reviewers.
+
+The proposal appears in the **Task Center** for users who can review it: `Manage Data Products` on its Domain or `Manage All Data Products`, or only `Manage All Data Products` when it has no Domain. Accepting creates the Data Product, in its Domain if it has one. Rejecting leaves no Data Product behind.
 
 ### Reviewing Proposals
 
@@ -416,9 +428,10 @@ type Mutation {
 
 input CreateDataProductProposalInput {
   name: String! # Required. e.g. "Customer 360"
-  domain: String! # Required. Parent Domain URN, e.g. "urn:li:domain:(...)"
+  domain: String # Optional. Domain URN, e.g. "urn:li:domain:(...)". Omit to propose a Data Product without a Domain
   description: String # Optional
   proposalNote: String # Optional. Context for the proposal
+  parentDataProduct: String # Optional. URN of an existing Data Product to nest the proposed one under
 }
 ```
 
