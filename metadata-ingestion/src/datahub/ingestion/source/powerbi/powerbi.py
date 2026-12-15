@@ -3279,12 +3279,18 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             clear_dataset_edges = not self.mapper.should_emit_report_dataset_edges(
                 report
             )
+            # With extract_report_filters off, stored filter properties are
+            # always removed. With it on, they are replaced only when this run
+            # read the definition: a refused, failed or skipped read keeps them.
+            remove_unset_filter_keys = (
+                not self.source_config.extract_report_filters or report.filters_read
+            )
             for work_unit in self.mapper.report_to_datahub_work_units(
                 report, workspace
             ):
                 wu = self._get_dashboard_patch_work_unit(
                     work_unit,
-                    clears_report_filters=True,
+                    remove_unset_filter_keys=remove_unset_filter_keys,
                     clear_dataset_edges=clear_dataset_edges,
                 )
                 if wu is not None:
@@ -3296,7 +3302,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         self,
         work_unit: MetadataWorkUnit,
         *,
-        clears_report_filters: bool = False,
+        remove_unset_filter_keys: bool = False,
         clear_dataset_edges: bool = False,
     ) -> Optional[MetadataWorkUnit]:
         dashboard_info_aspect: Optional[DashboardInfoClass] = (
@@ -3315,9 +3321,10 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         # Only reports carry filter properties; a tile dashboard never gets
         # them from this connector, so a value under one of those keys there
         # is not ours to remove. The patch only adds custom properties, so
-        # filter keys this run does not emit (the report lost its filters, or
-        # fell under the cap) would otherwise stay from an earlier run.
-        if clears_report_filters and self.source_config.extract_report_field_usage:
+        # filter keys this run does not emit (the report lost its filters, fell
+        # under the cap, or filters were turned off) would otherwise stay from
+        # an earlier run.
+        if remove_unset_filter_keys:
             emitted = dashboard_info_aspect.customProperties or {}
             for key in FILTER_PROPERTY_KEYS:
                 if key not in emitted:
