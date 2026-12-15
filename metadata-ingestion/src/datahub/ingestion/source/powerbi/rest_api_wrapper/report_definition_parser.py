@@ -22,6 +22,8 @@ JsonNode = Any  # report-definition JSON; callers narrow with isinstance
 
 LEGACY_REPORT_PATH = "report.json"
 PBIR_REPORT_PATH = "definition/report.json"
+# The parts that hold report-level filters.
+REPORT_DEFINITION_PATHS = (LEGACY_REPORT_PATH, PBIR_REPORT_PATH)
 PBIR_PAGE_RE = re.compile(r"^definition/pages/([^/]+)/page\.json$")
 PBIR_VISUAL_RE = re.compile(r"^definition/pages/([^/]+)/visuals/([^/]+)/visual\.json$")
 RDL_SUFFIX = ".rdl"
@@ -166,6 +168,9 @@ class ParsedReportDefinition:
     # Filter blocks (a report's, a page's, or one filter in it) that could not
     # be read; the remaining filters and the page itself still parse.
     failed_filters: List[str] = field(default_factory=list)
+    # False when the report-level filters could not all be read, so `filters`
+    # may be missing some; page and visual failures do not affect it.
+    report_filters_complete: bool = True
 
     def page_by_display_name(self, display_name: str) -> Optional[ParsedPage]:
         for page in self.pages.values():
@@ -548,6 +553,8 @@ def _parse_legacy(report_json: str) -> ParsedReportDefinition:
     parsed.filters = _legacy_filters(
         report, FILTER_SCOPE_REPORT, LEGACY_REPORT_PATH, parsed
     )
+    # Nothing but report.json and its report-level filters has been read yet.
+    parsed.report_filters_complete = not (parsed.failed_parts or parsed.failed_filters)
     for section in report.get(KEY_SECTIONS) or []:
         page_name = section.get(KEY_NAME)
         if not page_name:
@@ -585,10 +592,12 @@ def _parse_pbir(parts: List[DefinitionPart]) -> ParsedReportDefinition:
         if part.path == PBIR_REPORT_PATH:
             # Only filters are read from report.json, so a broken part costs
             # just the report-level filters.
+            failed_before = len(parsed.failed_filters)
             report_json = _loads_json(part.text, {}, part.path, parsed.failed_filters)
             parsed.filters = _pbir_filters(
                 report_json, FILTER_SCOPE_REPORT, part.path, parsed
             )
+            parsed.report_filters_complete = len(parsed.failed_filters) == failed_before
             continue
         match = PBIR_PAGE_RE.match(part.path)
         if match:

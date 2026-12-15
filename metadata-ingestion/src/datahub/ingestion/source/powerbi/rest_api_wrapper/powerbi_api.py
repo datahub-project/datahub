@@ -78,6 +78,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     is_unsupported_item_error,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.report_definition_parser import (
+    REPORT_DEFINITION_PATHS,
     ParsedPage,
     parse_rdl_dataset_binding,
     parse_report_definition,
@@ -1462,11 +1463,14 @@ class PowerBiAPI:
         # only the filters themselves, whose conditions carry literal values,
         # are opt-in.
         keep_filters = self.__config.extract_report_filters
-        # A part or filter that failed may have held report filters, so an
-        # incomplete read leaves the stored report filter properties alone.
-        if keep_filters and not failed_parts and not parsed.failed_filters:
+        if keep_filters:
             report.filters = parsed.filters
-            report.filters_read = True
+            # A report part that failed to decode, or a report-level filter
+            # that failed to parse, may have held filters this run is missing;
+            # page and visual failures cannot.
+            report.filters_read = parsed.report_filters_complete and not any(
+                part in REPORT_DEFINITION_PATHS for part in definition.failed_parts
+            )
         self.reporter.report_filters_parsed += len(parsed.filters)
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
