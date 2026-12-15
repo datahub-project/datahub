@@ -147,6 +147,22 @@ in
 
 
 def test_remote_model_key_folds_case_and_whitespace() -> None:
-    assert remote_model_key(" Sales Analytics", "SALES model ") == (
-        "sales analytics/sales model"
+    assert remote_model_key(" Sales Analytics", "SALES model ") == remote_model_key(
+        "sales analytics", "sales model"
     )
+
+
+def test_remote_model_key_does_not_collide_on_slashes() -> None:
+    assert remote_model_key("a/b", "c") != remote_model_key("a", "b/c")
+
+
+def test_parse_remote_model_reference_unescapes_doubled_quotes() -> None:
+    reference = parse_remote_model_reference(
+        "Remote",
+        'let Source = AnalysisServices.Database("powerbi://api.powerbi.com/v1.0/myorg/Sales", '
+        '"The ""Best"" Model", [Catalog="sobe_wowvirtualserver-'
+        '0f8b7c3e-1a2b-4c5d-8e9f-0123456789ab"]) in Source',
+    )
+    assert reference is not None
+    assert reference.model_name == 'The "Best" Model'
+    assert reference.dataset_id == "0f8b7c3e-1a2b-4c5d-8e9f-0123456789ab"
