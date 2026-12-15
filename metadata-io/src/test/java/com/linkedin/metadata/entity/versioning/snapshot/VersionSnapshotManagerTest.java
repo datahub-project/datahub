@@ -99,6 +99,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -960,6 +961,22 @@ public class VersionSnapshotManagerTest {
     final int rows = Math.max(rowsOfOneCreate(HEAD), rowsOfOneCreate(other));
     whileHeadIsBeingCreated(
         2 * rows,
+        limited ->
+            assertEquals(
+                limited.createVersionSnapshot(userContext, other, server("HEAD")).label(), "1"));
+  }
+
+  @Test
+  public void testWideSchemaReservesAnEstimateOfItsRows() throws Exception {
+    final Urn other = otherHead();
+    final String[] fields =
+        IntStream.range(0, 150).mapToObj(i -> "col_" + i).toArray(String[]::new);
+    entityResponses.put(
+        other, response(other, "dataset", Map.of("schemaMetadata", schemaMetadata(fields))));
+    // 150 named columns with no metadata: about 750 rows estimated, a handful written. Counting
+    // every copyable column aspect would reserve the whole 1,000-row pod limit and time out.
+    whileHeadIsBeingCreated(
+        1000,
         limited ->
             assertEquals(
                 limited.createVersionSnapshot(userContext, other, server("HEAD")).label(), "1"));

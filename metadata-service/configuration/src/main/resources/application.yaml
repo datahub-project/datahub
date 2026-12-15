@@ -2818,10 +2818,12 @@ entityVersioning:
     # createVersionSnapshot refuses a snapshot above these sizes with SNAPSHOT_TOO_LARGE.
     maxColumns: ${VERSION_SNAPSHOT_MAX_COLUMNS:5000} # columns with metadata copied per snapshot
     maxAspects: ${VERSION_SNAPSHOT_MAX_ASPECTS:50000} # aspect rows written per snapshot, columns included
-    # Aspect rows that snapshot creates on one GMS pod may write at once. A create reserves an upper
-    # bound of its rows before it reads HEAD's columns, waits in a queue until they fit, then fails
-    # with the retryable CREATE_LIMIT_REACHED after the timeout. The bound counts every column the
-    # schema names, so a wide schema reserves far more than it writes until the copy is built.
+    # Aspect rows that snapshot creates on one GMS pod may write at once. A create reserves an
+    # estimate of its rows before it reads HEAD's columns (HEAD's aspects plus 5 rows per column the
+    # schema names), waits in a queue until they fit, then fails with the retryable
+    # CREATE_LIMIT_REACHED after the timeout. A create that writes more than its estimate doesn't
+    # wait for the difference, so the limit is approximate: typical schemas stay under it, but
+    # creates whose columns carry nearly every copyable aspect can write up to about 4x it.
     # The limit is per pod: the cluster can write pods x this many rows at once, so size it with
     # the replica count in mind. Must be at least maxAspects.
     maxConcurrentAspectWrites: ${VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES:100000}

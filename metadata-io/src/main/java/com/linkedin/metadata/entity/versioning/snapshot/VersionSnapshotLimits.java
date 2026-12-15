@@ -8,7 +8,8 @@ package com.linkedin.metadata.entity.versioning.snapshot;
  * @param maxAspects most aspect rows one create writes, column copies and HEAD's own row included;
  *     more fails with SNAPSHOT_TOO_LARGE
  * @param maxConcurrentAspectWrites aspect rows that creates on this server may be writing at once.
- *     A create takes one permit per row it writes and waits in a queue when not enough are free.
+ *     A create takes permits for an estimate of its rows and waits in a queue when not enough are
+ *     free; see {@code VersionSnapshotCreator.WritePermits}.
  * @param writeQueueTimeoutMillis how long a create waits in that queue before failing with the
  *     retryable CREATE_LIMIT_REACHED
  * @param cassandra true when primary storage is Cassandra, which can't give the single-transaction
