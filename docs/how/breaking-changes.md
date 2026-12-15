@@ -15,6 +15,18 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
+
+**(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
+
+- **Before:** these clients sent the system client credentials when set, and otherwise connected without credentials.
+- **Both set:** when `DATAHUB_AUTH_TYPE` and the system client credentials are both set, env OAuth wins and the system credentials are not sent, as for clients configured entirely from env. Such a client acts as the OAuth principal instead of the system client.
+- **No match:** for a server that does not match, or when none of these variables is set, the client still connects without OAuth and logs a warning.
+- **Malformed config:** a malformed or unrecognised `DATAHUB_AUTH_TYPE` now raises `ConfigurationError` when such a client is created for the matching server, instead of being ignored.
+- **Circuit breakers:** `datahub.api.graphql.BaseApi` already used env OAuth, for any server. It now goes through the same check, so a circuit breaker whose server does not match loses env OAuth. It also no longer logs the credential source it resolved.
+
+**Action:** none if `DATAHUB_AUTH_TYPE` is unset. If it is set, set `DATAHUB_GMS_URL` to the server these clients (including circuit breakers) use, check that the variables `DATAHUB_AUTH_TYPE` requires are present, and unset it for processes that should not authenticate with OAuth.
+
 ### dbt: `node_name_pattern` also filters metrics and exposures ([#22220](https://github.com/datahub-project/datahub/pull/22220))
 
 **Before:** `node_name_pattern` did not apply to dbt metrics or exposures, so they were ingested
