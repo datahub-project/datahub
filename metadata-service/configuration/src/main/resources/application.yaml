@@ -1313,6 +1313,9 @@ elasticsearch:
     settingsOverrides: ${ELASTICSEARCH_INDEX_BUILDER_SETTINGS_OVERRIDES:#{null}}
     minSearchFilterLength: ${ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH:3}
     entitySettingsOverrides: ${ELASTICSEARCH_INDEX_BUILDER_ENTITY_SETTINGS_OVERRIDES:#{null}}
+    # JSON object of logical index name (no tenant prefix) to batch size, applied to the cluster
+    # migration copy and to reindex. Replaces the configured batch size for that index.
+    batchSizeOverrides: ${ELASTICSEARCH_INDEX_BATCH_SIZE_OVERRIDES:#{null}}
   buildIndices:
     allowDocCountMismatch: ${ELASTICSEARCH_BUILD_INDICES_ALLOW_DOC_COUNT_MISMATCH:false} # when cloneIndices is also enabled
     cloneIndices: ${ELASTICSEARCH_BUILD_INDICES_CLONE_INDICES:true}

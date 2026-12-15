@@ -780,6 +780,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "elasticsearch.socketTimeout",
           "elasticsearch.host",
           "elasticsearch.implementation",
+          "elasticsearch.index.batchSizeOverrides",
           "elasticsearch.index.enableMappingsReindex",
           "elasticsearch.index.enableSettingsReindex",
           "elasticsearch.index.entitySettingsOverrides",
