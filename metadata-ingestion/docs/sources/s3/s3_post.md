@@ -326,7 +326,7 @@ If an account fails, the run reports a failure and carries on with the other acc
 
 - its role cannot be assumed or its credentials are rejected;
 - its bucket list cannot be read; or
-- none of its path specs could be read, because every listing failed.
+- none of its path specs ingested anything, and each one had a failed listing.
 
 A single bucket or folder that cannot be listed does not fail the account; see [When a bucket or folder cannot be listed](#when-a-bucket-or-folder-cannot-be-listed).
 
@@ -415,7 +415,7 @@ One path spec can cover many buckets and folders. If one of them cannot be liste
 | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | One bucket or folder could not be listed (access denied, dropped connection, TLS error)                                                 | Warning `Failed to list S3 path`. Everything else is ingested.  | That bucket's or folder's datasets from the last run are kept. The rest is cleaned up as usual. |
 | A bucket does not exist                                                                                                                 | Warning `Missing bucket`, even if it was the only bucket.       | Its datasets from the last run are kept.                                                        |
-| No path spec could be read, because every listing failed                                                                                | Failure `No S3 path could be listed`.                           | Nothing is soft-deleted.                                                                        |
+| No path spec ingested anything, and each one had a failed listing                                                                       | Failure `Nothing ingested after failed listings`.               | Nothing is soft-deleted.                                                                        |
 | The bucket list for a wildcard bucket such as `s3://*/data/` could not be read                                                          | Failure `Failed to list S3 buckets`. That path spec is skipped. | Nothing is soft-deleted.                                                                        |
 | Credentials were rejected or expired, the clock is more than 15 minutes off, or a request was invalid (such as a malformed bucket name) | The run stops.                                                  | Nothing is soft-deleted.                                                                        |
 
