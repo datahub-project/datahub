@@ -153,6 +153,8 @@ final class VersionSnapshotCreator {
    * @param label the new snapshot's label
    * @param sortId the new snapshot's sortId
    * @param snapshotUrn the new snapshot's URN
+   * @param checkedLatest with expectedLatest, the set's latest as read when it was checked (HEAD
+   *     when the set has none yet), which the write checks again; null without it
    */
   private record Target(
       boolean callerMode,
@@ -163,7 +165,8 @@ final class VersionSnapshotCreator {
       @Nonnull String label,
       @Nonnull String sortId,
       @Nonnull Urn snapshotUrn,
-      @Nonnull String requestId) {}
+      @Nonnull String requestId,
+      @Nullable Urn checkedLatest) {}
 
   /**
    * HEAD's copied aspects, and its columns.
@@ -379,6 +382,15 @@ final class VersionSnapshotCreator {
     final Snapshot member = support.latestMember(primary, liveUrn, live.set());
     final Snapshot latest = VersionSnapshotSupport.snapshotOnly(member);
     final String latestSortId = member == null ? null : member.properties().getSortId();
+    // With expectedLatest, the write re-checks that the set's latest is still the one read here.
+    final Urn checkedLatest;
+    if (request.expectedLatest() == null) {
+      checkedLatest = null;
+    } else if (live.set() == null || !live.set().hasLatest()) {
+      checkedLatest = liveUrn;
+    } else {
+      checkedLatest = live.set().getLatest();
+    }
     if (callerMode) {
       return new Target(
           true,
@@ -389,7 +401,8 @@ final class VersionSnapshotCreator {
           request.label(),
           request.sortId(),
           VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, request.label()),
-          UUID.randomUUID().toString());
+          UUID.randomUUID().toString(),
+          checkedLatest);
     }
     final String label = nextServerLabel(primary, liveUrn, spec, urnKeyField, live.set(), latest);
     final String sortId =
@@ -404,7 +417,8 @@ final class VersionSnapshotCreator {
         label,
         sortId,
         VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, label),
-        UUID.randomUUID().toString());
+        UUID.randomUUID().toString(),
+        checkedLatest);
   }
 
   /**
@@ -988,6 +1002,10 @@ final class VersionSnapshotCreator {
     addSystemMetadataProperty(mcp, VersionSnapshotMarker.NAMING_HINT_KEY, target.urnKeyField());
     addSystemMetadataProperty(mcp, VersionSnapshotMarker.HEAD_KEY, liveUrn.toString());
     addSystemMetadataProperty(mcp, REQUEST_ID_KEY, target.requestId());
+    if (target.checkedLatest() != null) {
+      addSystemMetadataProperty(
+          mcp, VersionSnapshotMarker.EXPECTED_LATEST_KEY, target.checkedLatest().toString());
+    }
     return mcp;
   }
 
