@@ -243,7 +243,7 @@ If ingestion fails, validate credentials, permissions, connectivity, and scope f
 
 #### When a folder cannot be listed
 
-For a path spec with a `{table}` placeholder, if one folder or table cannot be listed, ingestion skips only that one and carries on with the rest.
+For a path spec with a `{table}` placeholder and `sample_files` on (the default), if one folder or table cannot be listed, ingestion skips only that one and carries on with the rest.
 
 | What happened                                                                                                         | Result                                                                           | Stale-metadata removal                                                              |
 | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -254,4 +254,4 @@ For a path spec with a `{table}` placeholder, if one folder or table cannot be l
 
 Datasets in a skipped folder were not seen in this run. They are kept so that stale-metadata removal does not soft-delete them. They are removed only after a later run lists that folder and no longer finds them. Stale-metadata removal only runs with `stateful_ingestion.remove_stale_metadata` enabled.
 
-A path spec without a `{table}` placeholder lists the container in one pass, so any listing error ends the run.
+A path spec without a `{table}` placeholder, or with `sample_files: false`, lists the container in one pass, so any listing error ends the run.
