@@ -12,6 +12,7 @@ import { EntitySidebarTabKey, EntityTabPath } from '@app/entityV2/shared/constan
 import { getDataForEntityType } from '@app/entityV2/shared/containers/profile/entityData';
 import { lazyProfileComponent } from '@app/entityV2/shared/lazyEntityProfile';
 import {
+    DataProductSection,
     EntityProfile,
     LineageTab,
     PropertiesTab,
@@ -99,6 +100,9 @@ export class SemanticModelEntity implements Entity<SemanticModel> {
         },
         {
             component: SidebarApplicationSection,
+        },
+        {
+            component: DataProductSection,
         },
         {
             component: SidebarStructuredProperties,
@@ -232,6 +236,7 @@ export class SemanticModelEntity implements Entity<SemanticModel> {
             EntityCapabilityType.GLOSSARY_TERMS,
             EntityCapabilityType.TAGS,
             EntityCapabilityType.DOMAINS,
+            EntityCapabilityType.DATA_PRODUCTS,
             EntityCapabilityType.APPLICATIONS,
             EntityCapabilityType.LINEAGE,
         ]);

@@ -151,6 +151,7 @@ fragment metricFields on Metric {
     domain {
         ...entityDomain
     }
+    ...entityDataProduct
     applications {
         ...entityApplication
     }

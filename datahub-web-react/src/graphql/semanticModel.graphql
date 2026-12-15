@@ -148,6 +148,7 @@ fragment semanticModelFields on SemanticModel {
     domain {
         ...entityDomain
     }
+    ...entityDataProduct
     applications {
         ...entityApplication
     }

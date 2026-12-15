@@ -729,6 +729,7 @@ entities:
       - upstreamLineage
       - ownership
       - domains
+      - dataProducts
       - globalTags
       - glossaryTerms
       - institutionalMemory
@@ -750,6 +751,7 @@ entities:
       - metricUpstreams
       - ownership
       - domains
+      - dataProducts
       - globalTags
       - glossaryTerms
       - institutionalMemory
