@@ -581,13 +581,14 @@ public class EntityGraphDistributedStore {
     // Resolve each walked vertex through the seed index. On the first miss, index every snapshot
     // once (another pod may have published it) instead of scanning all snapshots per vertex.
     Set<String> resolvedKeys = new LinkedHashSet<>();
+    final Map<String, Optional<EntityGraphView>> candidateViews = new HashMap<>();
     boolean scannedSnapshots = false;
     for (String vertex : closureVertices(writeBack.getSeeds(), walkedEdges)) {
-      Optional<String> key = findIndexedCacheKey(writeBack, vertex);
+      Optional<String> key = findIndexedCacheKey(writeBack, vertex, candidateViews);
       if (key.isEmpty() && !scannedSnapshots) {
         indexSnapshotsForSource(writeBack.getGraphId(), writeBack.getSource());
         scannedSnapshots = true;
-        key = findIndexedCacheKey(writeBack, vertex);
+        key = findIndexedCacheKey(writeBack, vertex, candidateViews);
       }
       key.ifPresent(resolvedKeys::add);
       if (resolvedKeys.size() > 1) {
@@ -821,16 +822,35 @@ public class EntityGraphDistributedStore {
     return Optional.empty();
   }
 
+  /**
+   * Resolves {@code vertex} among the cache keys the seed index lists for it. {@code
+   * candidateViews} memoizes each candidate's view for one publish, so a snapshot is read and its
+   * view built once however many walked vertices point at it. A listed key whose snapshot is gone
+   * or does not contain the vertex does not resolve.
+   */
   @Nonnull
   private Optional<String> findIndexedCacheKey(
-      @Nonnull FullWalkWriteBack writeBack, @Nonnull String vertex) {
+      @Nonnull FullWalkWriteBack writeBack,
+      @Nonnull String vertex,
+      @Nonnull Map<String, Optional<EntityGraphView>> candidateViews) {
     final Set<String> seeds = Set.of(vertex);
-    final Set<String> candidateKeys =
+    for (String cacheKey :
         partialSeedIndex.candidateKeysForSeeds(
-            writeBack.getGraphId(), writeBack.getSource(), seeds);
-    return candidateKeys.isEmpty()
-        ? Optional.empty()
-        : findCacheKeyAmongCandidates(candidateKeys, seeds, null);
+            writeBack.getGraphId(), writeBack.getSource(), seeds)) {
+      final Optional<EntityGraphView> view =
+          candidateViews.computeIfAbsent(
+              cacheKey,
+              key -> {
+                EntityGraphSnapshot snapshot = getSnapshot(key);
+                return snapshot == null
+                    ? Optional.empty()
+                    : Optional.ofNullable(resolveViewForVertexLookup(snapshot, null));
+              });
+      if (view.isPresent() && view.get().seedsInSameWeakComponent(seeds)) {
+        return Optional.of(cacheKey);
+      }
+    }
+    return Optional.empty();
   }
 
   private void indexSnapshotsForSource(

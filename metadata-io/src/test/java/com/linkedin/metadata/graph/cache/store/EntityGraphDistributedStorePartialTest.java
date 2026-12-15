@@ -274,6 +274,57 @@ public class EntityGraphDistributedStorePartialTest {
   }
 
   @Test
+  public void publishFullWalkReadsEachIndexedSnapshotOnce() {
+    String cacheKey =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp-star");
+    List<DirectedEdge> starEdges = new ArrayList<>();
+    List<FullWalkEdge> walkEdges = new ArrayList<>();
+    for (int i = 0; i < 6; i++) {
+      starEdges.add(
+          DirectedEdge.builder()
+              .sourceUrn("urn:li:glossaryNode:leaf" + i)
+              .destinationUrn("urn:li:glossaryNode:hub")
+              .relationshipType("IsPartOf")
+              .build());
+      walkEdges.add(walkEdge("urn:li:glossaryNode:leaf" + i, "urn:li:glossaryNode:hub"));
+    }
+    store.publish(
+        sampleSnapshot(cacheKey).toBuilder().vertexCount(7).edgeCount(6).edges(starEdges).build(),
+        CacheStatus.ACTIVE);
+    snapshotReads.set(0);
+
+    FullWalkPublishResult result =
+        store.publishFullWalk(
+            registry.getDefinition("glossary"), walk("urn:li:glossaryNode:hub", walkEdges));
+
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    // One read to resolve the key, one in compute, one to refresh the seed index.
+    assertTrue(snapshotReads.get() <= 3, "snapshot reads: " + snapshotReads.get());
+  }
+
+  @Test
+  public void publishFullWalkSpanningTwoIndexedSnapshotsReadsEachOnce() {
+    for (int i = 0; i < 2; i++) {
+      publishPair(i);
+    }
+    snapshotReads.set(0);
+
+    FullWalkPublishResult result =
+        store.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walk(
+                "urn:li:glossaryNode:top",
+                List.of(
+                    walkEdge("urn:li:glossaryNode:child0", "urn:li:glossaryNode:root0"),
+                    walkEdge("urn:li:glossaryNode:root0", "urn:li:glossaryNode:top"),
+                    walkEdge("urn:li:glossaryNode:child1", "urn:li:glossaryNode:root1"),
+                    walkEdge("urn:li:glossaryNode:root1", "urn:li:glossaryNode:top"))));
+
+    assertEquals(result, FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
+    assertTrue(snapshotReads.get() <= 2 + 2, "snapshot reads: " + snapshotReads.get());
+  }
+
+  @Test
   public void publishFullWalkWithColdSeedIndexUpdatesSnapshotPublishedElsewhere() {
     publishPair(0);
     String existingKey = publishPair(1);
