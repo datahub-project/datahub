@@ -516,6 +516,20 @@ def test_kept_entities_survive_stale_removal_without_failing(tmp_path, mock_time
     assert any(",dummy_dataset2," in urn for urn in kept_state.urns)
 
 
+def test_a_broken_keep_matcher_keeps_the_entity_and_warns() -> None:
+    report = StaleEntityRemovalSourceReport()
+
+    def broken(urn: str) -> bool:
+        raise ValueError("cannot parse")
+
+    report.keep_from_stale_removal("s3://bkt/data", broken)
+
+    assert report.is_kept_from_stale_removal("urn:li:corpuser:user1")
+    assert [w.title for w in report.warnings] == [
+        "Could not check an entity against a skipped scope"
+    ]
+
+
 def test_build_checkpoint_comparison() -> None:
     """Verify checkpoint comparison groups counts by entity type correctly."""
     last_state = GenericCheckpointState(serde="utf-8")
