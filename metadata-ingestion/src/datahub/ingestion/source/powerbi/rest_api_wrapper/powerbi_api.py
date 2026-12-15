@@ -1462,7 +1462,9 @@ class PowerBiAPI:
         # only the filters themselves, whose conditions carry literal values,
         # are opt-in.
         keep_filters = self.__config.extract_report_filters
-        if keep_filters:
+        # A part or filter that failed may have held report filters, so an
+        # incomplete read leaves the stored report filter properties alone.
+        if keep_filters and not failed_parts and not parsed.failed_filters:
             report.filters = parsed.filters
             report.filters_read = True
         self.reporter.report_filters_parsed += len(parsed.filters)
