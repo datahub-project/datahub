@@ -1464,6 +1464,7 @@ class PowerBiAPI:
         keep_filters = self.__config.extract_report_filters
         if keep_filters:
             report.filters = parsed.filters
+            report.filters_read = True
         self.reporter.report_filters_parsed += len(parsed.filters)
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
