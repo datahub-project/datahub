@@ -99,7 +99,7 @@ def _listing_warning(source: ABSSource) -> Any:
     # A skipped listing is a warning plus a kept scope, so the run does not fail and
     # stale removal still runs for everything that was read.
     assert not source.report.failures
-    assert source.report.listings_skipped_on_error == 1
+    assert source.report.paths_skipped_on_listing_error == 1
     [warning] = [
         w
         for w in source.report.warnings
@@ -118,9 +118,7 @@ def test_listing_error_in_one_folder_skips_only_that_folder() -> None:
 
     assert tables == {"t3"}
     warning = _listing_warning(source)
-    assert warning.context[0].startswith(
-        "https://acct.blob.core.windows.net/media/data/a/ "
-    )
+    assert "https://acct.blob.core.windows.net/media/data/a/" in warning.context[0]
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
     )
@@ -190,6 +188,41 @@ def test_missing_container_keeps_its_datasets() -> None:
 
     assert tables == set()
     _listing_warning(source)
+    assert source.report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
+    )
+
+
+def test_a_folder_scoped_permission_error_skips_only_that_folder() -> None:
+    # An ACL on one folder of an ADLS Gen2 account denies only that folder.
+    source = _source(_TEMPLATED)
+
+    tables = _listed_tables(
+        source, {"data/a/": _http_error(403, "AuthorizationPermissionMismatch")}
+    )
+
+    assert tables == {"t3"}
+    _listing_warning(source)
+
+
+def test_a_run_where_every_listing_failed_is_a_failure() -> None:
+    source = _source(_TEMPLATED)
+
+    with (
+        patch(
+            "datahub.ingestion.source.abs.source.list_folders",
+            side_effect=_list_folders({"data/": ServiceResponseError("reset")}),
+        ),
+        patch(
+            "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
+            return_value=_blob_client(),
+        ),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert [f.title for f in source.report.failures] == [
+        "No Azure Blob Storage folder could be listed"
+    ]
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
     )
