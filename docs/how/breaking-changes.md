@@ -501,7 +501,7 @@ schema_pattern:
 
 ### OpenLineage endpoint enforces authorization and changes its response contract ([#19733](https://github.com/datahub-project/datahub/pull/19733))
 
-- **(OpenLineage endpoint)** The `/openapi/openlineage/api/v1/lineage` endpoint now enforces authorization, changes its success status code, and applies lineage additively. **(1) Authorization is enforced.** The endpoint previously accepted any authenticated token and wrote lineage without checking privileges. It now requires `Edit Entity` and `Edit Lineage` on the entity types an event touches (DataFlow, DataJob, DataProcessInstance, Dataset) and returns `403` otherwise. **Action:** if your OpenLineage producer authenticates with a non-admin personal access token, grant that user a policy covering those privileges, or it will start receiving `403`. **(2) Status codes changed.** Success is now `201` instead of `200`, a malformed payload returns `400` instead of `500`, and an event that is well-formed but cannot be converted returns `422` instead of `500`. Error responses now carry a JSON body with an `error` field. The OpenLineage HTTP transport and Marquez-compatible clients already treat `201` as success. **Action:** none unless you assert on an exact `200`. **(3) Lineage is applied additively.** OpenLineage producers split a run's metadata across `START`, `RUNNING` and a terminal event; the endpoint previously let the last event overwrite the earlier ones, so a producer declaring inputs at `START` and outputs at `COMPLETE` kept only the outputs. Both are now retained. As a consequence job lineage is append-only: an input a job no longer reads keeps its edge until removed by hand. **Action:** set `DATAHUB_OPENLINEAGE_USE_PATCH=false` to restore the previous last-event-wins behaviour. **(4) Event payloads are no longer logged at INFO.** Request bodies, deserialized events and generated proposals moved to `DEBUG`, so table names, column names and SQL text no longer reach shipped logs by default.
+- **(OpenLineage endpoint)** The `/openapi/openlineage/api/v1/lineage` endpoint now enforces authorization, changes its success status code, and applies lineage additively. **(1) Authorization is enforced.** The endpoint previously accepted any authenticated token and wrote lineage without checking privileges. It now requires the same privilege as regular ingestion, `Edit Entity`, on the entity types an event touches (DataFlow, DataJob, DataProcessInstance, Dataset) and returns `403` otherwise. `Create Entity` also allows writing an entity that does not exist yet; `Edit Lineage` alone is not enough. **Action:** if your OpenLineage producer authenticates with a non-admin personal access token, grant that user a policy with `Edit Entity` on those entity types, or it will start receiving `403`. **(2) Status codes changed.** Success is now `201` instead of `200`, a malformed payload returns `400` instead of `500`, and an event that is well-formed but cannot be converted returns `422` instead of `500`. Error responses now carry a JSON body with an `error` field. The OpenLineage HTTP transport and Marquez-compatible clients already treat `201` as success. **Action:** none unless you assert on an exact `200`. **(3) Lineage is applied additively.** OpenLineage producers split a run's metadata across `START`, `RUNNING` and a terminal event; the endpoint previously let the last event overwrite the earlier ones, so a producer declaring inputs at `START` and outputs at `COMPLETE` kept only the outputs. Both are now retained. As a consequence job lineage is append-only: an input a job no longer reads keeps its edge until removed by hand. **Action:** set `DATAHUB_OPENLINEAGE_USE_PATCH=false` to restore the previous last-event-wins behaviour. **(4) Event payloads are no longer logged at INFO.** Request bodies, deserialized events and generated proposals moved to `DEBUG`, so table names, column names and SQL text no longer reach shipped logs by default.
 
 ### OpenLineage converter correctness fixes ([#18175](https://github.com/datahub-project/datahub/pull/18175))
 
@@ -776,6 +776,27 @@ Manage System Operations privilege) with
 repeat it with the returned `scrollId` until none is returned.
 
 Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
+
+### Sigma custom SQL lineage no longer uses the Sigma recipe's `platform_instance` ([#21454](https://github.com/datahub-project/datahub/pull/21454))
+
+Warehouse tables read by Sigma custom SQL (Data Model elements and workbook charts) now get the
+connection's `platform_instance` from `connection_to_platform_map`, and none when the connection
+has no entry. Before, they took the Sigma recipe's own `platform_instance`, unlike every other
+Sigma lineage path. If your warehouse connector uses the same instance name as your Sigma recipe
+and custom SQL lineage disappears, set `platform_instance` on that connection in
+`connection_to_platform_map`.
+
+### Sigma Data Model custom SQL column lineage needs upstream schemas in DataHub ([#21454](https://github.com/datahub-project/datahub/pull/21454))
+
+Column lineage for Sigma Data Model elements built from custom SQL now uses the upstream tables'
+schemas from DataHub. Custom SQL that reads more than one table, or uses `SELECT *`, gets column
+lineage only when every table it reads is already ingested in DataHub; before, some of its columns
+got lineage without them. Lineage from these elements to their warehouse tables is now labelled
+`TRANSFORMED` instead of `VIEW`. In the ingestion report, `dm_customsql_columns_resolved` and
+`dm_customsql_columns_unresolved` replace `dm_customsql_aggregator_invocations`,
+`dm_customsql_aggregator_invocation_errors`, `dm_customsql_fgl_downstream_unmapped`,
+`dm_customsql_col_mapping_via_columnid` and `dm_customsql_col_mapping_columnid_rejected`.
+**Action:** ingest your warehouse before Sigma, with a Sigma recipe that can reach DataHub.
 
 ### Python SDK: `Chart` writes input datasets as `inputEdges`; `Dashboard` reads and clears its deprecated fields ([#21896](https://github.com/datahub-project/datahub/pull/21896))
 
