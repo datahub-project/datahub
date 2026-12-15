@@ -142,7 +142,11 @@ from tests.integration.vertexai.mock_vertexai import (
     get_mock_pipeline_job,
     run_model_links_world,
 )
-from tests.unit.vertexai.test_vertexai_model_links import _edit_misses, _throttled
+from tests.unit.vertexai.test_vertexai_model_links import (
+    OUTCOME_COUNTERS,
+    _edit_misses,
+    _throttled,
+)
 
 ENV = "PROD"
 
@@ -3571,6 +3575,9 @@ _COUNTER_NAMES = (
     "model_refs_alias_not_held",
     "model_refs_alias_newer_than_step",
     "model_refs_untyped_output_unresolved",
+    "model_links_experiment_output",
+    "model_refs_experiment_output_unpinned",
+    "external_dataset_refs_not_written_this_run",
     "model_producer_run_not_read",
     "model_producer_ambiguous",
     "vertex_dataset_refs_linked",
@@ -3621,21 +3628,8 @@ def test_each_reference_increments_exactly_one_outcome_counter(
             str(tmp_path / "mcps.json"), edit_run=_edit_misses
         )
 
-    outcomes = [
-        report.model_links_producer_task_run,
-        report.model_links_user,
-        report.model_refs_not_written_this_run,
-        report.model_refs_version_list_lost,
-        report.model_refs_alias_not_held,
-        report.model_refs_alias_newer_than_step,
-        report.model_refs_untyped_output_unresolved,
-        report.vertex_dataset_refs_linked,
-        report.vertex_dataset_refs_not_written_this_run,
-        report.artifact_refs_not_a_model,
-        report.artifact_refs_unparseable,
-    ]
     assert set(seen) == set(kinds)
-    assert sum(outcomes) == len(seen)
+    assert sum(getattr(report, name) for name in OUTCOME_COUNTERS) == len(seen)
 
 
 @pytest.mark.parametrize(

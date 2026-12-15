@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import (
     Any,
@@ -61,15 +61,22 @@ from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
 )
 from datahub.metadata.schema_classes import (
     DataProcessInstanceInputClass,
+    DataProcessInstanceOutputClass,
+    DataProcessInstancePropertiesClass,
     MLModelGroupPropertiesClass,
     MLModelPropertiesClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    MOCK_CREATE_TIME,
+    MOCK_EXECUTION_CREATE_TIME,
     PIPELINE_TASKS_FIXTURE_DIR,
     gen_mock_dataset,
+    gen_mock_experiment,
+    gen_mock_experiment_execution,
+    gen_mock_experiment_run,
     gen_mock_links_model,
+    gen_mock_metadata_artifact,
     gen_mock_model,
-    gen_mock_model_version,
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     run_model_links_world,
@@ -87,8 +94,9 @@ def test_only_a_stopped_pipeline_lookup_holds_back_the_models() -> None:
     """Models are written whole, links included, so a stopped read that drops a
     model link must either rebuild it or hold the models back. A kept training
     job's links are rebuilt from its listing (the tests below), and experiment
-    links never reach a written model (the tripwire below). Only a pipeline's
-    task details name the models its tasks use, so only its stop holds back."""
+    links are written on the execution, never on a model (the tripwire below).
+    Only a pipeline's task details name the models its tasks use, so only its
+    stop holds back."""
     assert {DetailCalls.PIPELINE_LOOKUP} == LINKS_LOST_ON_STOP
 
 
@@ -223,21 +231,23 @@ def test_a_kept_job_gives_the_written_models_the_links_a_clean_read_gives(
 def test_experiment_links_do_not_reach_written_model_entities() -> None:
     source = _source()
     model = gen_mock_model(1)
-    artifact = MagicMock(uri=model.resource_name)
-
-    source.experiment_extractor._extract_edges_from_artifacts(
-        [artifact], "urn:li:dataProcessInstance:run-execution", is_input=True
+    execution = gen_mock_experiment_execution(
+        "reads-model", inputs=[model.resource_name]
     )
 
-    written = source.urn_builder.make_ml_model_urn(
-        gen_mock_model_version(model),
-        model_name=source.name_formatter.format_model_name(model.name),
+    list(
+        source.experiment_extractor._gen_run_execution(
+            execution, gen_mock_experiment_run(), gen_mock_experiment()
+        )
     )
-    assert source.model_usage_tracker.relationships, "the link was not recorded"
-    # When this fails, experiment links reach real models: a stopped experiment
-    # read must then hold the models back (LINKS_LOST_ON_STOP and the ledger's
-    # hold-back), or rebuild the links, or a throttle will erase them.
-    assert written not in source.model_usage_tracker.relationships
+
+    tracker = source.model_usage_tracker
+    assert tracker.scope.held_runs, "the execution was not held"
+    # Experiment links are written on the execution only. When this fails, they
+    # reach the model entities: a stopped experiment read must then hold the models
+    # back (LINKS_LOST_ON_STOP and the ledger's hold-back), or rebuild the links,
+    # or a throttle will erase them.
+    assert not tracker.relationships
 
 
 PROJECT = "my-project"
@@ -2968,3 +2978,406 @@ def test_alias_use_with_a_time_missing_links_nothing(
 
     assert joined.inputs(use) == []
     assert joined.source.report.model_refs_alias_newer_than_step == 1
+
+
+# Each model or Vertex AI dataset reference adds to exactly one of these.
+OUTCOME_COUNTERS = (
+    "model_links_producer_task_run",
+    "model_links_user",
+    "model_links_experiment_output",
+    "model_refs_not_written_this_run",
+    "model_refs_version_list_lost",
+    "model_refs_alias_not_held",
+    "model_refs_alias_newer_than_step",
+    "model_refs_untyped_output_unresolved",
+    "model_refs_experiment_output_unpinned",
+    "vertex_dataset_refs_linked",
+    "vertex_dataset_refs_not_written_this_run",
+    "artifact_refs_not_a_model",
+    "artifact_refs_unparseable",
+)
+OTHER_REGION_MODELS = "https://europe-west4-aiplatform.googleapis.com/v1/projects/123456789012/locations/europe-west4/models/4242"
+
+
+@dataclass
+class _ExecutionJoin:
+    source: VertexAISource
+    stream: List[MetadataWorkUnit]
+    urn: str
+
+    def records(self) -> List[Any]:
+        return [
+            getattr(wu.metadata, "aspect", None)
+            for wu in self.stream
+            if wu.get_urn() == self.urn
+        ]
+
+    def properties(self) -> List[DataProcessInstancePropertiesClass]:
+        return [
+            r
+            for r in self.records()
+            if isinstance(r, DataProcessInstancePropertiesClass)
+        ]
+
+    def edges(self, edge_field: str) -> List[str]:
+        return sorted(
+            edge.destinationUrn
+            for record in self.records()
+            for edge in getattr(record, edge_field, None) or []
+        )
+
+    def edge_records(self) -> List[Any]:
+        edge_types = (DataProcessInstanceInputClass, DataProcessInstanceOutputClass)
+        return [r for r in self.records() if isinstance(r, edge_types)]
+
+    def outcomes(self) -> int:
+        return sum(getattr(self.source.report, name) for name in OUTCOME_COUNTERS)
+
+
+def _join_execution(
+    execution: Any,
+    model: Optional[Any] = None,
+    write: bool = True,
+    written_datasets: Sequence[str] = (),
+    models_listed: bool = True,
+    datasets_lost: bool = False,
+) -> _ExecutionJoin:
+    """Phase 1 reads the execution, the model step writes 4242@1 and @2, then the
+    join, in the order the region loop writes them."""
+    source = _links_source()
+    stream = list(
+        source.experiment_extractor._gen_run_execution(
+            execution, gen_mock_experiment_run(), gen_mock_experiment()
+        )
+    )
+    if models_listed:
+        stream += _write_models(source, [model or _links_model(["1", "2"])])
+    source.model_usage_tracker.scope.written_dataset_ids.update(written_datasets)
+    stream += source.pipeline_extractor.gen_held_task_run_aspects(
+        source.model_usage_tracker.scope,
+        write=write,
+        datasets_lost_for_now=datasets_lost,
+    )
+    return _ExecutionJoin(source=source, stream=stream, urn=stream[0].get_urn())
+
+
+@pytest.mark.parametrize(
+    ("created", "fact"),
+    [
+        pytest.param(
+            MOCK_EXECUTION_CREATE_TIME,
+            "created before this run was logged",
+            id="version_created_before_the_run",
+        ),
+        pytest.param(
+            MOCK_CREATE_TIME,
+            "created at or after this run was logged",
+            id="version_created_as_the_run_was_logged",
+        ),
+    ],
+)
+def test_execution_output_links_its_pinned_version_with_when_it_was_created(
+    created: datetime, fact: str
+) -> None:
+    joined = _join_execution(
+        gen_mock_experiment_execution(
+            "logs-model",
+            inputs=["gs://my-bucket/data/prepared"],
+            outputs=[
+                f"{REST}/{MODELS}@1",
+                f"{REST}/{MODELS}@2",
+                "gs://my-bucket/model/v2",
+            ],
+            created=created,
+        )
+    )
+
+    assert joined.edges("inputEdges") == [GCS_PREPARED]
+    assert joined.edges("outputEdges") == sorted(
+        [GCS_MODEL, _version_urn("1"), _version_urn("2")]
+    )
+    first, last = joined.properties()
+    assert "model version 4242@2" not in first.customProperties
+    expected = first.to_obj()
+    expected["customProperties"]["model version 4242@1"] = fact
+    expected["customProperties"]["model version 4242@2"] = fact
+    assert last.to_obj() == expected
+    assert joined.records()[-1] is last
+    # An output link, never the version's source run.
+    assert joined.urn not in joined.source.model_usage_tracker.scope.producers.values()
+    version = _properties(joined.stream)[_version_urn("2")]
+    assert joined.urn not in (version.trainingJobs or [])
+    report = joined.source.report
+    assert report.model_links_experiment_output == joined.outcomes() == 2
+    assert (
+        report.model_links_task_runs_held == report.model_links_task_runs_held_peak == 1
+    )
+
+
+@pytest.mark.parametrize("missing", ["execution", "version"])
+def test_execution_output_fact_is_left_out_when_a_time_is_missing(
+    missing: str,
+) -> None:
+    model = _links_model(["2"])
+    if missing == "version":
+        listed = model.versioning_registry.client.list_model_versions.return_value
+        listed[0].version_create_time = None
+    created = None if missing == "execution" else MOCK_EXECUTION_CREATE_TIME
+
+    joined = _join_execution(
+        gen_mock_experiment_execution(
+            "logs-model", outputs=[f"{REST}/{MODELS}@2"], created=created
+        ),
+        model,
+    )
+
+    assert joined.edges("outputEdges") == [_version_urn("2")]
+    assert len(joined.properties()) == 1
+
+
+@pytest.mark.parametrize(
+    ("output", "counter"),
+    [
+        pytest.param(
+            f"{REST}/{MODELS}@champion",
+            "model_refs_experiment_output_unpinned",
+            id="alias",
+        ),
+        pytest.param(
+            f"{REST}/{MODELS}", "model_refs_experiment_output_unpinned", id="bare"
+        ),
+        pytest.param(
+            f"{REST}/{MODELS}@9",
+            "model_refs_not_written_this_run",
+            id="version_not_written",
+        ),
+        # Experiments are read in the first region only.
+        pytest.param(
+            f"{OTHER_REGION_MODELS}@2",
+            "model_refs_not_written_this_run",
+            id="other_region",
+        ),
+        pytest.param(
+            f"{OTHER_REGION_MODELS}@champion",
+            "model_refs_not_written_this_run",
+            id="other_region_alias",
+        ),
+    ],
+)
+def test_execution_output_links_only_a_pinned_version_this_ingestion_wrote(
+    output: str, counter: str
+) -> None:
+    joined = _join_execution(
+        gen_mock_experiment_execution("logs-model", outputs=[output])
+    )
+
+    assert joined.edges("outputEdges") == []
+    assert getattr(joined.source.report, counter) == joined.outcomes() == 1
+    assert len(joined.properties()) == 1
+
+
+@pytest.mark.parametrize(
+    ("ref", "created", "linked"),
+    [
+        pytest.param(
+            "@1",
+            MOCK_CREATE_TIME - timedelta(days=1),
+            [_version_urn("1")],
+            id="pinned_version",
+        ),
+        pytest.param(
+            "@champion",
+            MOCK_EXECUTION_CREATE_TIME,
+            [_version_urn("2")],
+            id="alias_held_by_a_version_created_before",
+        ),
+        pytest.param(
+            "@champion", MOCK_CREATE_TIME, [], id="alias_held_by_a_version_created_at"
+        ),
+    ],
+)
+def test_execution_input_links_as_a_task_run_input_does(
+    ref: str, created: datetime, linked: List[str]
+) -> None:
+    joined = _join_execution(
+        gen_mock_experiment_execution(
+            "reads-model", inputs=[f"{REST}/{MODELS}{ref}"], created=created
+        )
+    )
+
+    assert joined.edges("inputEdges") == linked
+    assert joined.outcomes() == 1
+    # Only an output gets a fact.
+    assert len(joined.properties()) == 1
+
+
+@pytest.mark.parametrize("sdk", [True, False], ids=["sdk_wrapper", "proto"])
+@pytest.mark.parametrize(
+    ("uri", "metadata", "linked"),
+    [
+        pytest.param(
+            f"{REST}/{MODELS}@2", None, [_version_urn("2")], id="uri_without_metadata"
+        ),
+        pytest.param(
+            "",
+            {"resourceName": f"{MODELS}@2"},
+            [_version_urn("2")],
+            id="resource_name_only",
+        ),
+        pytest.param("", None, [], id="neither"),
+    ],
+)
+def test_execution_artifact_is_read_by_its_uri_or_resource_name(
+    uri: str, metadata: Optional[Dict[str, Any]], linked: List[str], sdk: bool
+) -> None:
+    execution = gen_mock_experiment_execution("logs-model")
+    outputs = execution.get_output_artifacts
+    assert isinstance(outputs, MagicMock)
+    outputs.return_value = [
+        gen_mock_metadata_artifact("output-0", uri, metadata, sdk=sdk)
+    ]
+
+    joined = _join_execution(execution)
+
+    assert joined.edges("outputEdges") == linked
+
+
+def test_execution_unpinned_output_with_no_model_listed_is_counted_unpinned() -> None:
+    joined = _join_execution(
+        gen_mock_experiment_execution(
+            "logs-model", outputs=[f"{REST}/{MODELS}@champion"]
+        ),
+        models_listed=False,
+    )
+
+    report = joined.source.report
+    assert report.model_refs_experiment_output_unpinned == joined.outcomes() == 1
+
+
+@pytest.mark.parametrize(
+    ("refused", "edge_records"),
+    [pytest.param(False, 2, id="full_read"), pytest.param(True, 0, id="refused_read")],
+)
+def test_execution_naming_no_model_rewrites_its_edges_only_after_a_full_read(
+    refused: bool, edge_records: int
+) -> None:
+    execution = gen_mock_experiment_execution("logs-nothing")
+    inputs = execution.get_input_artifacts
+    assert isinstance(inputs, MagicMock)
+    if refused:
+        inputs.side_effect = PermissionDenied("denied")
+
+    joined = _join_execution(execution)
+
+    assert len(joined.edge_records()) == edge_records
+    assert joined.edges("inputEdges") == joined.edges("outputEdges") == []
+
+
+@pytest.mark.parametrize(
+    ("written", "linked", "counter"),
+    [
+        pytest.param(True, [DATASET_URN], "vertex_dataset_refs_linked", id="written"),
+        pytest.param(
+            False, [], "vertex_dataset_refs_not_written_this_run", id="not_written"
+        ),
+    ],
+)
+def test_execution_links_a_vertex_dataset_as_a_task_run_does(
+    written: bool, linked: List[str], counter: str
+) -> None:
+    execution = gen_mock_experiment_execution(
+        "reads-dataset", inputs=[f"{REST}/{DATASETS}", "gs://my-bucket/data/prepared"]
+    )
+
+    joined = _join_execution(execution, written_datasets=["5150"] if written else [])
+
+    assert getattr(joined.source.report, counter) == joined.outcomes() == 1
+    assert joined.edges("inputEdges") == sorted([GCS_PREPARED, *linked])
+
+
+@pytest.mark.parametrize(
+    ("cause", "names", "counter"),
+    [
+        pytest.param(
+            "model_kept",
+            f"{REST}/{MODELS}@2",
+            "model_refs_not_written_this_run",
+            id="model_kept",
+        ),
+        pytest.param(
+            "model_step_lost",
+            f"{REST}/{MODELS}@2",
+            "model_refs_not_written_this_run",
+            id="model_step_lost",
+        ),
+        # Held for the join like a model-naming execution.
+        pytest.param(
+            "model_step_lost",
+            f"{REST}/{DATASETS}",
+            "vertex_dataset_refs_not_written_this_run",
+            id="vertex_dataset_named",
+        ),
+        # No model listed: only the execution's own name gives the project number.
+        pytest.param(
+            "dataset_list_lost",
+            f"{REST}/{DATASETS}",
+            "vertex_dataset_refs_not_written_this_run",
+            id="dataset_list_lost_no_model_listed",
+        ),
+    ],
+)
+def test_execution_the_join_skips_keeps_its_stored_links(
+    cause: str, names: str, counter: str
+) -> None:
+    model = _links_model(["2"])
+    if cause == "model_kept":
+        model.versioning_registry.client.list_model_versions.side_effect = _throttled()
+    execution = gen_mock_experiment_execution(
+        "logs-model",
+        inputs=["gs://my-bucket/data/prepared"],
+        outputs=[names, "gs://my-bucket/model/v2"],
+    )
+
+    joined = _join_execution(
+        execution,
+        model,
+        write=cause != "model_step_lost",
+        models_listed=cause != "dataset_list_lost",
+        datasets_lost=cause == "dataset_list_lost",
+    )
+
+    assert not joined.edge_records()
+    assert len(joined.properties()) == 1
+    report = joined.source.report
+    assert getattr(report, counter) == 1
+    assert report.external_dataset_refs_not_written_this_run == 2
+
+
+@pytest.mark.parametrize(
+    ("version", "with_step"),
+    [
+        pytest.param(_version("1", ("default",)), False, id="alone"),
+        pytest.param(_version("1", ("default",)), True, id="beside_a_step"),
+        pytest.param(
+            _version("2", ("champion",), billing_id=BILLING_ID),
+            True,
+            id="beside_a_labelled_step",
+        ),
+    ],
+)
+def test_execution_never_competes_with_steps_for_the_source_run(
+    version: WrittenVersion, with_step: bool
+) -> None:
+    output = f"{MODELS}@{version.version_id}"
+    step = _held("model-upload", output)
+    # Typed and inside the version's creation, which a real execution never is,
+    # so only the guard keeps it out.
+    execution = replace(_held("logs-model", output), execution=True)
+
+    joined = _join_held(
+        [version], [step, execution] if with_step else [execution], [_run_record()]
+    )
+
+    producers = joined.source.model_usage_tracker.scope.producers
+    assert producers.get(version.urn) == (step.run_urn if with_step else None)
+    assert joined.outputs(execution) == [version.urn]

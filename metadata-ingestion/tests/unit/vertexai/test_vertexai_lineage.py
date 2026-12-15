@@ -1,11 +1,10 @@
 import inspect
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from google.api_core.exceptions import GoogleAPICallError, NotFound, PermissionDenied
-from google.cloud.aiplatform_v1.types import Execution
 from google.rpc.error_details_pb2 import ErrorInfo
 
 import datahub.emitter.mce_builder as builder
@@ -197,50 +196,6 @@ def test_model_training_data_lineage(source: VertexAISource) -> None:
     assert isinstance(training_data_aspect, TrainingDataClass)
     assert len(training_data_aspect.trainingData) == 1
     assert training_data_aspect.trainingData[0].dataset == training_dataset_urn
-
-
-def test_model_downstream_lineage_from_experiment_executions(
-    source: VertexAISource,
-) -> None:
-    """Test that experiment executions using models as inputs create downstream lineage."""
-    mock_experiment = gen_mock_experiment()
-    mock_run = gen_mock_experiment_run()
-
-    mock_execution = MagicMock(spec=Execution)
-    mock_execution.name = "test_execution_with_model"
-    mock_execution.state = MagicMock()
-    mock_execution.state.name = "COMPLETE"
-    mock_execution.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_execution.update_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
-
-    model_artifact = MagicMock()
-    model_artifact.uri = "projects/test-project/locations/us-central1/models/789"
-
-    dataset_artifact = MagicMock()
-    dataset_artifact.uri = "bq://project.dataset.table"
-
-    mock_execution.get_input_artifacts = MagicMock(
-        return_value=[model_artifact, dataset_artifact]
-    )
-    mock_execution.get_output_artifacts = MagicMock(return_value=[])
-
-    with patch.object(mock_run, "get_executions", return_value=[mock_execution]):
-        list(
-            source.experiment_extractor._gen_experiment_run_mcps(
-                ExperimentMetadata(
-                    experiment=mock_experiment, name=mock_experiment.name
-                ),
-                ExperimentRunMetadata(
-                    run=mock_run,
-                    name=mock_run.name,
-                    experiment_name=mock_experiment.name,
-                ),
-            )
-        )
-
-    expected_model_urn = "urn:li:mlModel:(urn:li:dataPlatform:vertexai,789,PROD)"
-    downstream_urns = source.model_usage_tracker.get_model_usage(expected_model_urn)
-    assert len(downstream_urns) == 1
 
 
 def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) -> None:

@@ -49,6 +49,12 @@ VERTEX_MODEL_SCHEMA_TITLE = "google.VertexModel"
 IMPORTER_EXECUTION_SCHEMA_TITLE = "system.ImporterExecution"
 DAG_EXECUTION_SCHEMA_TITLE = "system.DagExecution"
 
+# A custom property of an experiment execution, one per model version it links as an
+# output: when that version was created, against the execution's create time.
+EXECUTION_VERSION_FACT_KEY = "model version {model_id}@{version_id}"
+EXECUTION_VERSION_CREATED_BEFORE = "created before this run was logged"
+EXECUTION_VERSION_CREATED_AT_OR_AFTER = "created at or after this run was logged"
+
 # Custom properties of a task run, naming the jobs that ran it (resource names and record URNs).
 TASK_RUN_MAIN_JOB = "main_job"
 TASK_RUN_MAIN_JOB_RECORD = "main_job_record"
@@ -188,7 +194,7 @@ BACKING_JOBS_NOT_LINKED = "Linking pipeline-backed custom jobs to their task run
 MODEL_STEP_SKIPPED_TITLE = "Model step skipped"
 MODEL_STEP_HELD_BACK_BY_BUG = "This looks like an error in the connector, not one from Google Cloud, and it held this region's models back, so the model step was skipped in this region. Its earlier entities are kept and not soft-deleted. Report it to DataHub with this entry and the ingestion log run with debug logging."
 MODEL_LINKS_NOT_WRITTEN_TITLE = "Pipeline task run links not fully written"
-MODEL_LINKS_NOT_WRITTEN = "This looks like an error in the connector, not one from Google Cloud, so the model, dataset and producer links of the pipeline task runs and pipeline runs of this region that were not written yet were skipped. They keep the links they had; the ones already written are kept. Report it to DataHub with this entry and the ingestion log run with debug logging."
+MODEL_LINKS_NOT_WRITTEN = "This looks like an error in the connector, not one from Google Cloud, so the model, dataset and producer links of the pipeline task runs, pipeline runs and experiment executions of this region that were not written yet were skipped. They keep the links they had; the ones already written are kept. Report it to DataHub with this entry and the ingestion log run with debug logging."
 # The count is in pipeline_task_details_without_step; the context keeps only a sample.
 UNMATCHED_DETAILS_TITLE = "Pipeline task details match no step"
 UNMATCHED_DETAILS = "Some task details of a pipeline run match no step of its pipeline spec, so they get no task run."
@@ -489,14 +495,12 @@ class URIPatterns:
     # Path patterns for full URIs
     DATASET_PATH_PATTERN = "/datasets/"
     TABLE_PATH_PATTERN = "/tables/"
-    MODEL_PATH_PATTERN = "/models/"
 
     # Resource path components (used in URI parsing)
     PROJECTS_PREFIX = "projects/"
     PROJECTS_COMPONENT = "projects"
     DATASETS_COMPONENT = "datasets"
     TABLES_COMPONENT = "tables"
-    MODELS_COMPONENT = "models"
 
     # URI direction classifications
     CLASSIFICATION_INPUT = "input"
