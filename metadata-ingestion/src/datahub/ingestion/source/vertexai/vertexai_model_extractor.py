@@ -1,15 +1,13 @@
 import logging
 import types
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
-from functools import partial
 from numbers import Real
 from operator import attrgetter
-from typing import Callable, Dict, Iterable, List, Optional, Union
+from typing import Callable, Dict, Iterable, List, Optional
 
 from google.cloud.aiplatform import Endpoint, ModelEvaluation
 from google.cloud.aiplatform.models import Model, VersionInfo
-from google.cloud.aiplatform_v1.types import DeployedModel, ListModelVersionsRequest
+from google.cloud.aiplatform_v1.types import Endpoint as EndpointProto
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -30,6 +28,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     MLModelType,
     ResourceCategory,
     ResourceKinds,
+    ResourceReads,
     ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
@@ -51,13 +50,14 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    VertexCaller,
     filter_by_update_time,
     gen_resource_subfolder_container,
     get_actor_from_labels,
+    list_model_versions,
     log_checkpoint_time,
     log_progress,
     rate_limited_gapic_list,
-    rate_limited_paged_call,
 )
 from datahub.metadata.schema_classes import (
     BaseDataClass,
@@ -73,7 +73,6 @@ from datahub.metadata.schema_classes import (
     VersionTagClass,
 )
 from datahub.metadata.urns import MlModelUrn, VersionSetUrn
-from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.time import datetime_to_ts_millis
 
 logger = logging.getLogger(__name__)
@@ -99,7 +98,7 @@ class VertexAIModelExtractor:
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        caller: VertexCaller,
     ):
         self.config = config
         self.client = client
@@ -111,7 +110,7 @@ class VertexAIModelExtractor:
         self.model_usage_tracker = model_usage_tracker
         self.platform = platform
         self.state_handler = state_handler
-        self.rate_limiter = rate_limiter
+        self._caller = caller
         self.report = report
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -126,29 +125,14 @@ class VertexAIModelExtractor:
         self._models_cache = None
         self.endpoints = None
 
-    def _list_versions(self, model: Model) -> List[VersionInfo]:
-        registry = model.versioning_registry
-        request = ListModelVersionsRequest(name=registry.model_resource_name)
-        pager = rate_limited_paged_call(
-            registry.client.list_model_versions, request, self.rate_limiter
-        )
-        return [
-            VersionInfo(
-                version_id=m.version_id,
-                version_create_time=m.version_create_time,
-                version_update_time=m.version_update_time,
-                model_display_name=m.display_name,
-                model_resource_name=model.resource_name,
-                version_aliases=m.version_aliases,
-                version_description=m.version_description,
-            )
-            for m in pager
-        ]
-
     def _read_versions(self, model: Model) -> DetailResult[List[VersionInfo]]:
         return self._read_detail(
             DetailCalls.MODEL_LOOKUP,
-            lambda: self._list_versions(model),
+            lambda: list_model_versions(
+                model,
+                self._caller,
+                kind=DetailCalls.MODEL_LOOKUP,
+            ),
             item=model.name,
         )
 
@@ -156,7 +140,8 @@ class VertexAIModelExtractor:
         if self._models_cache is None:
             self._models_cache = rate_limited_gapic_list(
                 self.client.Model,
-                self.rate_limiter,
+                self._caller,
+                kind=ResourceReads.MODELS,
                 order_by=ORDER_BY_UPDATE_TIME_DESC,
             )
         return self._models_cache
@@ -187,7 +172,9 @@ class VertexAIModelExtractor:
         total_versions = 0
         for model_idx, model in enumerate(registered_models, start=1):
             if last_checkpoint_millis:
-                model_update_millis = int(model.update_time.timestamp() * 1000)
+                model_update_millis = int(
+                    model.gca_resource.update_time.timestamp() * 1000
+                )
                 if model_update_millis <= last_checkpoint_millis:
                     logger.info(
                         f"Reached checkpoint timestamp for Models, stopping early (processed {model_idx - 1} new models)"
@@ -239,7 +226,7 @@ class VertexAIModelExtractor:
             versions = self._read_versions(model).value
             if versions:
                 self._load_endpoints()
-        # A throttled endpoint stops the rest, so the deployments are partial.
+        # A throttled endpoint listing leaves the deployments unread.
         if versions is None or (
             versions
             and self._stopped.any_transient(
@@ -316,7 +303,10 @@ class VertexAIModelExtractor:
         return self._read_detail(
             DetailCalls.EVALUATION_LOOKUP,
             lambda: rate_limited_gapic_list(
-                ModelEvaluation, self.rate_limiter, parent=model.resource_name
+                ModelEvaluation,
+                self._caller,
+                kind=DetailCalls.EVALUATION_LOOKUP,
+                parent=model.resource_name,
             ),
             item=model.name,
         )
@@ -505,6 +495,8 @@ class VertexAIModelExtractor:
             ml_model_group_urn
         )
 
+        # Listed message, not the SDK's update_time property, which fetches.
+        update_time = model.gca_resource.update_time
         yield MetadataChangeProposalWrapper(
             entityUrn=ml_model_group_urn,
             aspect=MLModelGroupPropertiesClass(
@@ -520,10 +512,10 @@ class VertexAIModelExtractor:
                 ),
                 lastModified=(
                     TimeStampClass(
-                        time=datetime_to_ts_millis(model.update_time),
+                        time=datetime_to_ts_millis(update_time),
                         actor=get_actor_from_labels(getattr(model, "labels", None)),
                     )
-                    if model.update_time
+                    if update_time
                     else None
                 ),
                 trainingJobs=training_jobs if training_jobs else None,
@@ -563,24 +555,23 @@ class VertexAIModelExtractor:
 
         if model_meta.endpoints:
             for endpoint in model_meta.endpoints:
-                endpoint_urn = builder.make_ml_model_deployment_urn(
-                    platform=self.platform,
-                    deployment_name=self.name_formatter.format_endpoint_name(
-                        entity_id=endpoint.name
-                    ),
-                    env=self.config.env,
-                )
+                listed = endpoint._gca_resource
+                endpoint_urn = self._endpoint_urn(listed)
 
                 yield MetadataChangeProposalWrapper(
                     entityUrn=endpoint_urn,
                     aspect=MLModelDeploymentPropertiesClass(
                         description=model.description,
-                        createdAt=datetime_to_ts_millis(endpoint.create_time),
+                        createdAt=(
+                            datetime_to_ts_millis(listed.create_time)
+                            if listed.create_time
+                            else None
+                        ),
                         version=VersionTagClass(
                             versionTag=str(model_version.version_id)
                         ),
                         customProperties=EndpointDeploymentCustomProperties(
-                            display_name=endpoint.display_name,
+                            display_name=listed.display_name,
                         ).to_custom_properties(),
                     ),
                 ).as_workunit()
@@ -592,20 +583,23 @@ class VertexAIModelExtractor:
                     include_subtypes=False,
                 )
 
+    def _endpoint_urn(self, listed: EndpointProto) -> str:
+        # The listed message, not the SDK's Endpoint getters: on a message
+        # without create_time they send a GetEndpoint outside call_vertex.
+        return builder.make_ml_model_deployment_urn(
+            platform=self.platform,
+            deployment_name=self.name_formatter.format_endpoint_name(
+                entity_id=listed.name.split("/")[-1]
+            ),
+            env=self.config.env,
+        )
+
     def _build_endpoint_urns(self, endpoints: Optional[List[Endpoint]]) -> List[str]:
         endpoint_urns: List[str] = []
-        if endpoints:
-            for endpoint in endpoints:
-                logger.info(f"found endpoint ({endpoint.display_name}) for model")
-                endpoint_urns.append(
-                    builder.make_ml_model_deployment_urn(
-                        platform=self.platform,
-                        deployment_name=self.name_formatter.format_endpoint_name(
-                            entity_id=endpoint.name
-                        ),
-                        env=self.config.env,
-                    )
-                )
+        for endpoint in endpoints or []:
+            listed = endpoint._gca_resource
+            logger.info(f"found endpoint ({listed.display_name}) for model")
+            endpoint_urns.append(self._endpoint_urn(listed))
         return endpoint_urns
 
     def _create_ml_model_properties_aspect(
@@ -780,27 +774,17 @@ class VertexAIModelExtractor:
         )
         return version_set_urn
 
-    def _list_deployed(self, endpoint: Endpoint) -> List[DeployedModel]:
-        with self.rate_limiter:
-            return endpoint.list_models()
-
     def _read_endpoints(self) -> Dict[str, List[Endpoint]]:
         endpoint_dict: Dict[str, List[Endpoint]] = {}
         all_endpoints: List[Endpoint] = rate_limited_gapic_list(
-            self.client.Endpoint, self.rate_limiter
+            self.client.Endpoint,
+            self._caller,
+            kind=DetailCalls.ENDPOINT_LIST,
         )
         for endpoint in all_endpoints:
-            deployed = self._read_detail(
-                DetailCalls.ENDPOINT_LIST,
-                partial(self._list_deployed, endpoint),
-                item=endpoint.name,
-            )
-            if deployed.value is None:
-                for deployment_urn in self._build_endpoint_urns([endpoint]):
-                    self._carry.keep_urn(deployment_urn)
-                continue
-            for resource in deployed.value:
-                endpoint_dict.setdefault(resource.model, []).append(endpoint)
+            # Not gca_resource or list_models(): they fetch when create_time is unset.
+            for deployed in endpoint._gca_resource.deployed_models:
+                endpoint_dict.setdefault(deployed.model, []).append(endpoint)
         return endpoint_dict
 
     def _load_endpoints(self) -> None:
