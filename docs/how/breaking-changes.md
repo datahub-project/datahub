@@ -15,15 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Quickstart: no-version quickstart now runs v1.10.0 and OpenSearch 3
+### Quickstart: no-version quickstart now runs v1.10.0 images on master compose with OpenSearch 3
 
-**Affected:** `datahub docker quickstart` with no `--version`, for every CLI version, because the CLI reads the quickstart version mapping from `master`.
+**Affected:** `datahub docker quickstart` with no `--version`, because the CLI reads the quickstart version mapping from `master`.
 
 **Before:** it used the v1.9.0 compose and images, which run OpenSearch 2.19.3 on the `osdata` volume.
 
-**Now:** it uses the v1.10.0 compose and images, which run OpenSearch 3.7 on the `os3data` volume. OpenSearch 3.x cannot read OpenSearch 2.x data, so an existing install on `osdata` (quickstart v1.5.0 to v1.9.0) starts with an empty search index.
+**Now:** it uses the master compose with the v1.10.0 images. That compose runs OpenSearch 3.7 on the `os3data` volume. The CLI keeps an existing install whose data is on the `osdata` volume (quickstart v1.5.0 to v1.9.0) on OpenSearch 2.x, so its search data stays readable. A new install starts on OpenSearch 3.x.
 
-**Action:** to run v1.10.0 and keep an existing OpenSearch 2.x install, set `DATAHUB_SEARCH_TAG=2.19.3`, `DATAHUB_SEARCH_VOLUME=osdata` and `ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED=false` every time you run quickstart; see [Quickstart](../quickstart.md). To move to OpenSearch 3.x, back up, run `datahub docker nuke`, start quickstart, and restore.
+**Action:** upgrade the `datahub` CLI before you run quickstart. CLI versions without this change read the same mapping but do not keep OpenSearch 2.x installs, so an existing `osdata` install started with them starts with an empty search index. To stay on OpenSearch 2.x on purpose, set `DATAHUB_SEARCH_TAG=2.19.3`, `DATAHUB_SEARCH_VOLUME=osdata` and `ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED=false` every time you run quickstart; see [Quickstart](../quickstart.md). To move to OpenSearch 3.x, back up, run `datahub docker nuke`, start quickstart, and restore.
 
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 

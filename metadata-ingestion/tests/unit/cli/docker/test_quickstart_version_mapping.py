@@ -380,7 +380,7 @@ def test_quickstart_version_older_than_v1_2_0_uses_commit_hash():
     assert execution_plan == expected
 
 
-def test_fetch_quickstart_config_offline_fallback_is_v1_8_0() -> None:
+def test_fetch_quickstart_config_offline_fallback_matches_default() -> None:
     with (
         mock.patch(
             "datahub.cli.quickstart_versioning.requests.get",
@@ -398,5 +398,5 @@ def test_fetch_quickstart_config_offline_fallback_is_v1_8_0() -> None:
         config = QuickstartVersionMappingConfig.fetch_quickstart_config()
 
     plan = config.quickstart_version_map["default"]
-    assert plan.composefile_git_ref == "v1.9.0"
-    assert plan.docker_tag == "v1.9.0"
+    assert plan.composefile_git_ref == "master"
+    assert plan.docker_tag == "v1.10.0"

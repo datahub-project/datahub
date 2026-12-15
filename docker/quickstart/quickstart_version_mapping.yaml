@@ -6,11 +6,10 @@
 # Pre-v1.5.0: when users pass e.g. --version v1.4.0, the CLI downloads the compose file from that
 # version's git tag, which still includes those setup containers. No code changes needed.
 # v1.5.0+ quickstart: compose uses system-update only; no separate setup containers. Default
-# (no --version) uses the v1.10.0 compose and docker tag, which carry the Search V3 defaults and
-# run OpenSearch 3.7 on `os3data`. `head` / `quickstart` use master compose and the floating
-# `quickstart` tag. The OS2 pin does not apply to the default; existing `osdata` installs keep
-# OpenSearch 2 by setting DATAHUB_SEARCH_TAG, DATAHUB_SEARCH_VOLUME and
-# ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED (see docs/quickstart.md).
+# (no --version) uses master compose with the v1.10.0 docker tag. Master compose runs OpenSearch 3.7
+# on `os3data` and takes datahub-ai-service from DATAHUB_VERSION. `head` / `quickstart` use master
+# compose and the floating `quickstart` tag. The OS2 pin in the CLI keeps existing `osdata` installs
+# on OpenSearch 2 for the default, `head` and `quickstart` (see docs/quickstart.md).
 # Default must be v1.4.0.3+ for SqlSetup.
 #
 # If --version is specified during CLI run:
@@ -33,7 +32,7 @@
 quickstart_version_map:
   # The "default" key is mandatory and is used if no version is specified.
   default:
-    composefile_git_ref: v1.10.0
+    composefile_git_ref: master
     docker_tag: v1.10.0
     mysql_tag: "8.2"
   # default:  # Use this to pin default to a specific version.
@@ -48,6 +47,11 @@ quickstart_version_map:
   quickstart:
     composefile_git_ref: master
     docker_tag: quickstart
+    mysql_tag: "8.2"
+
+  v1.10.0:
+    composefile_git_ref: master
+    docker_tag: v1.10.0
     mysql_tag: "8.2"
 
   # Release branch compose. The v1.9.0 image is published. The v1.9.0 tag and releases/v1.9.0 are the same commit.
