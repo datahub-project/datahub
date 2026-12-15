@@ -43,6 +43,7 @@ from datahub.ingestion.source.aws.glue import (
     GlueSource,
     GlueSourceConfig,
     TargetPlatformConfig,
+    _is_resource_link,
     _redact_secret_fields_in_dataflow_script,
     _sanitize_jdbc_url,
     simplify_glue_field_path,
@@ -502,6 +503,33 @@ def test_resource_link_upstream_urn_handles_malformed_target():
     assert owner_urn is None
     assert source.report.warnings
     assert source.report.num_resource_link_missing_target == 1
+
+
+@pytest.mark.parametrize(
+    "table, expected",
+    [
+        ({"Name": "plain"}, False),
+        ({"Name": "null_target", "TargetTable": None}, False),
+        ({"Name": "empty_target", "TargetTable": {}}, False),
+        (
+            {
+                "Name": "link",
+                "TargetTable": {
+                    "CatalogId": "432143214321",
+                    "DatabaseName": "my_db",
+                    "Name": "events",
+                },
+            },
+            True,
+        ),
+    ],
+)
+def test_is_resource_link_requires_a_non_empty_target(
+    table: Dict[str, Any], expected: bool
+) -> None:
+    # The Shared Copy subtype, the shared_copy_origin_* properties and owner lineage all key on
+    # this, so a null or empty TargetTable can't get the subtype without the badge.
+    assert _is_resource_link(table) is expected
 
 
 def test_database_resource_link_without_owner_catalog_reports_missing_target() -> None:

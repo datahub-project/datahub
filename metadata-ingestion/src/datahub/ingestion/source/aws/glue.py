@@ -201,6 +201,21 @@ SHARED_COPY_ORIGIN_DATABASE_PROP = "shared_copy_origin_database"
 SHARED_COPY_ORIGIN_TABLE_PROP = "shared_copy_origin_table"
 SHARED_COPY_ORIGIN_REGION_PROP = "shared_copy_origin_region"
 
+
+def _resource_link_target(table: Mapping[str, Any]) -> Optional[Dict]:
+    """The TargetTable of a table-level Lake Formation resource link, or None for any other table.
+
+    A missing, null or empty TargetTable is not a link (as with TargetDatabase): there is no shared
+    table to name, link to or draw lineage to.
+    """
+    target = table.get("TargetTable")
+    return target if target else None
+
+
+def _is_resource_link(table: Mapping[str, Any]) -> bool:
+    return _resource_link_target(table) is not None
+
+
 # Structural shape of a Glue catalog ARN authority: arn:{partition}:glue:{region}:{account}. The
 # partition/region agreement is validated separately (check_catalog_arn_keys) against botocore's
 # authoritative partition data, so the shape here only pins the segments and the 12-digit account.
@@ -1133,8 +1148,8 @@ class GlueSource(StatefulIngestionSourceBase):
         target that is missing identifiers or resolves to the dataset's own URN (no catalog
         mapping).
         """
-        target = table.get("TargetTable")
-        if not target:
+        target = _resource_link_target(table)
+        if target is None:
             return None
 
         owner_urn = self._resource_link_owner_urn(target)
@@ -1182,8 +1197,8 @@ class GlueSource(StatefulIngestionSourceBase):
         a dataset other than the link itself (see ``_resource_link_upstream_urn``) and its catalog
         is resolvable, so the UI never links to a URN guessed from this source's own instance.
         """
-        target = table.get("TargetTable")
-        if not target:
+        target = _resource_link_target(table)
+        if target is None:
             return {}
         props = {
             prop: str(target[field])
@@ -1216,8 +1231,8 @@ class GlueSource(StatefulIngestionSourceBase):
         """
         if not self.source_config.resolve_resource_link_schema:
             return None
-        target = table.get("TargetTable")
-        if not target:
+        target = _resource_link_target(table)
+        if target is None:
             return None
         owner_urn = self._resource_link_owner_urn(target)
         if owner_urn is None or owner_urn == dataset_urn:
@@ -2725,7 +2740,7 @@ class GlueSource(StatefulIngestionSourceBase):
         type_names: List[str] = [
             DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE
         ]
-        if "TargetTable" in table:
+        if _is_resource_link(table):
             # Appended so the UI keeps showing Table/View as the entity's type; the "Shared copy"
             # badge already marks the link, and this subtype makes it filterable in search.
             type_names.append(DatasetSubTypes.SHARED_COPY)
