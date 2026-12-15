@@ -208,6 +208,7 @@ export class MetricEntity implements Entity<Metric> {
             EntityCapabilityType.DOMAINS,
             EntityCapabilityType.APPLICATIONS,
             EntityCapabilityType.LINEAGE,
+            EntityCapabilityType.RELATED_DOCUMENTS,
         ]);
     };
 

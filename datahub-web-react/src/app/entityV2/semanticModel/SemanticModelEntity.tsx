@@ -234,6 +234,7 @@ export class SemanticModelEntity implements Entity<SemanticModel> {
             EntityCapabilityType.DOMAINS,
             EntityCapabilityType.APPLICATIONS,
             EntityCapabilityType.LINEAGE,
+            EntityCapabilityType.RELATED_DOCUMENTS,
         ]);
     };
 

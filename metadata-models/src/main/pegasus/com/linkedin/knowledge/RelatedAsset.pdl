@@ -11,7 +11,7 @@ record RelatedAsset {
      */
     @Relationship = {
         "name": "RelatedAsset",
-        "entityTypes": ["container", "dataset", "dataJob", "dataFlow", "dashboard", "chart", "application", "mlModel", "mlModelGroup", "mlPrimaryKey", "mlFeature", "mlFeatureTable", "dataProduct", "domain", "glossaryTerm", "glossaryNode", "tag", "structuredProperty", "metric", "semanticModel", "mlModel", "mlModelGroup", "mlPrimaryKey", "mlFeature", "mlFeatureTable"]
+        "entityTypes": ["container", "dataset", "dataJob", "dataFlow", "dashboard", "chart", "application", "mlModel", "mlModelGroup", "mlPrimaryKey", "mlFeature", "mlFeatureTable", "dataProduct", "domain", "glossaryTerm", "glossaryNode", "tag", "structuredProperty", "metric", "semanticModel"]
     }
     @Searchable = {
         "fieldType": "URN",
