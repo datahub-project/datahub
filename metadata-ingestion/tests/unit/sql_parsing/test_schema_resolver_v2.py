@@ -34,6 +34,7 @@ from datahub.sql_parsing.schema_resolver_provider import (
     provide_schema_resolver,
 )
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
+from datahub.sql_parsing.sqlglot_lineage import create_schema_resolver
 from datahub.utilities.urns.urn import lowercased_urn
 
 _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
@@ -779,6 +780,19 @@ def test_graph_less_resolver_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv(_ENV_VAR, "true")
     assert version() == "v2"
     assert version("v1") == "v1"
+
+
+def test_schema_unaware_resolver_follows_the_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    graph = _graph()
+    with patch.object(graph, "dataset_aliases_ready", return_value=False):
+        resolver = create_schema_resolver(
+            platform="snowflake", env="PROD", graph=graph, schema_aware=False
+        )
+    assert resolver.graph is None
+    assert resolver.report.resolver_version == "v1"
 
 
 # --- MicroStrategy ---------------------------------------------------------
