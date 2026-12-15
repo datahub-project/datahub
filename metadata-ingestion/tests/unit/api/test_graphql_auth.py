@@ -51,6 +51,15 @@ def test_env_oauth_installs_token_provider(monkeypatch):
     assert isinstance(session.auth, TokenProviderAuth)
 
 
+def test_env_oauth_not_applied_to_a_different_server(monkeypatch):
+    # Circuit breakers used env OAuth for any server before; now they follow the
+    # same origin rule as every other explicit-host client.
+    _set_env_oauth(monkeypatch)
+    session = BaseApi(datahub_host="http://other-gms").graph._session
+    assert session.auth is None
+    assert "Authorization" not in session.headers
+
+
 def test_static_token_beats_env_oauth(monkeypatch):
     _set_env_oauth(monkeypatch)
     session = BaseApi(datahub_host="http://gms", datahub_token="tok").graph._session

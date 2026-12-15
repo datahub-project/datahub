@@ -140,6 +140,25 @@ def test_to_graph_does_not_bake_system_credentials_under_session_auth(monkeypatc
     assert "Authorization" not in graph._session.headers
 
 
+def test_to_graph_keeps_static_token_header():
+    # The sink's graph becomes ctx.graph through to_graph(), so a baked header
+    # that did not survive the rebuild would leave every pipeline graph tokenless.
+    emitter = DataHubRestEmitter("http://gms", token="tok")
+    graph = emitter.to_graph()
+    assert graph._session.headers.get("Authorization") == "Bearer tok"
+
+
+def test_to_graph_keeps_system_credentials_header(monkeypatch):
+    monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_ID", "sys")
+    monkeypatch.setenv("DATAHUB_SYSTEM_CLIENT_SECRET", "sys-secret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
+    emitter = DataHubRestEmitter("http://gms")
+    system_header = emitter._session.headers.get("Authorization")
+    assert system_header
+    graph = emitter.to_graph()
+    assert graph._session.headers.get("Authorization") == system_header
+
+
 @pytest.fixture
 def system_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in (
