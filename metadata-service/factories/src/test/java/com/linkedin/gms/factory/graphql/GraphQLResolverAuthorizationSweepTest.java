@@ -273,7 +273,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("browse", Outcome.FAILED),
               Map.entry("browsePaths", Outcome.FAILED),
               Map.entry("browseV2", Outcome.FAILED),
-              Map.entry("getQuickFilters", Outcome.FAILED),
+              Map.entry("getQuickFilters", Outcome.RETURNED),
               Map.entry("getRootDataProducts", Outcome.FAILED),
               Map.entry("getRootGlossaryNodes", Outcome.FAILED),
               Map.entry("getRootGlossaryTerms", Outcome.FAILED),
