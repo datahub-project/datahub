@@ -1,10 +1,10 @@
 import sys
 from pathlib import Path
 from typing import Any, Iterable, Optional, Type
-from unittest.mock import create_autospec, patch
+from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 
 import pytest
-from botocore.exceptions import ClientError, ConnectionClosedError
+from botocore.exceptions import ClientError, ConnectionClosedError, ParamValidationError
 from mypy_boto3_s3 import S3Client
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -481,7 +481,39 @@ def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
     )
 
     assert list(source.get_workunits_internal()) == []
-    assert "Missing bucket" in log_messages(source.report.warnings)
+    assert not source.report.failures
+    assert [w.title for w in source.report.warnings] == ["Missing bucket"]
+    assert source.report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:s3,missing/data/t1,PROD)"
+    )
+
+
+def test_a_configuration_error_still_ends_the_run() -> None:
+    source = make_s3_source(
+        {"include": "s3://bkt/data/{table}/*.csv", "table_name": "{table}"},
+        aws_config=AWS_CONFIG,
+    )
+    with (
+        patch(
+            "datahub.ingestion.source.s3.source.list_folders_path",
+            side_effect=ParamValidationError(report="bad bucket name"),
+        ),
+        pytest.raises(ParamValidationError),
+    ):
+        list(source.get_workunits_internal())
+
+
+def test_a_denied_content_type_lookup_skips_only_the_content_type() -> None:
+    source = make_s3_source({"include": "s3://bkt/data/*.csv"}, aws_config=AWS_CONFIG)
+    s3 = MagicMock()
+    type(s3.Object.return_value).content_type = PropertyMock(
+        side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, "HeadObject")
+    )
+
+    assert source._content_type(s3, "bkt", "data/a.csv") is None
+    assert [w.title for w in source.report.warnings] == [
+        "Failed to read S3 object content type"
+    ]
 
 
 def _fail_listing_of(prefix: str) -> Any:

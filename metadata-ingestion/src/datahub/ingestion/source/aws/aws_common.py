@@ -24,7 +24,9 @@ from botocore.config import DEFAULT_TIMEOUT, Config
 from botocore.exceptions import (
     BotoCoreError,
     ClientError,
+    ConnectionError as BotoConnectionError,
     CredentialRetrievalError,
+    HTTPClientError,
     NoCredentialsError,
     PartialCredentialsError,
     SSOTokenLoadError,
@@ -874,6 +876,15 @@ def is_aws_credential_error(exc: BaseException) -> bool:
         or aws_error_code(exc) in AWS_AUTH_ERROR_CODES
         or status == 401
     )
+
+
+# One refused or dropped storage request. With virtual-hosted addressing each
+# bucket has its own host, so a connection error can be one bucket's alone.
+# Credential and configuration errors fail every request, so they are not skippable.
+def is_skippable_aws_request_error(exc: BaseException) -> bool:
+    if isinstance(exc, ClientError):
+        return not is_aws_credential_error(exc)
+    return isinstance(exc, (BotoConnectionError, HTTPClientError))
 
 
 def aws_probe_error_code(exc: BaseException) -> Optional[str]:

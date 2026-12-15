@@ -24,6 +24,7 @@ from datahub.ingestion.source.aws.aws_common import (
     aws_error_code,
     aws_probe_error_code,
     is_aws_credential_error,
+    is_skippable_aws_request_error,
 )
 from datahub.ingestion.source.aws.s3_boto_utils import (
     S3ObjectInfo,
@@ -157,20 +158,30 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             if code == "NoSuchBucket" and missing_bucket_skips:
                 self.warnings.append(
                     f"{context}: no such bucket; ingestion warns 'Missing "
-                    f"bucket' and skips this bucket"
+                    f"bucket', skips this bucket and keeps its datasets from "
+                    f"stale-metadata removal"
                 )
                 return
             if code == "NoSuchBucket":
                 raise ProbeArgumentError(f"{context}: no such bucket") from exc
             if code == "NoSuchKey":
                 raise ProbeArgumentError(f"{context}: no such object") from exc
-            if code == "AccessDenied" or code in _REGION_ERROR_CODES:
-                why = (
-                    "access denied"
-                    if code == "AccessDenied"
-                    else "the bucket is in another region than the client; set "
-                    "aws_region"
-                )
+            # Ingestion skips any other refused request in a listing it walks, so
+            # the probe records it the same way instead of stopping.
+            if (
+                code == "AccessDenied"
+                or code in _REGION_ERROR_CODES
+                or (ingestion_note and code != "NoSuchKey")
+            ):
+                if code == "AccessDenied":
+                    why = "access denied"
+                elif code in _REGION_ERROR_CODES:
+                    why = (
+                        "the bucket is in another region than the client; set "
+                        "aws_region"
+                    )
+                else:
+                    why = f"the storage request failed ({code or status})"
                 self.failures.append(
                     f"{context}: {why}, so this could not be listed" + ingestion_note
                 )
@@ -184,6 +195,12 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 f"({aws_error_code(exc)})"
             ) from exc
         except BotoCoreError as exc:
+            if ingestion_note and is_skippable_aws_request_error(exc):
+                self.failures.append(
+                    f"{context}: the connection failed ({aws_error_code(exc)}), so "
+                    f"this could not be listed" + ingestion_note
+                )
+                return
             raise ProbeConnectionError(
                 f"{context}: could not reach storage or load credentials "
                 f"({aws_error_code(exc)})"

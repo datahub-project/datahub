@@ -15,6 +15,7 @@ from azure.core.exceptions import (
     AzureError,
     ClientAuthenticationError,
     HttpResponseError,
+    ServiceRequestError,
 )
 from azure.storage.blob import BlobServiceClient, ContainerClient
 from more_itertools import peekable
@@ -48,7 +49,6 @@ from datahub.ingestion.source.azure.abs_utils import (
     get_container_name,
     get_container_relative_path,
     get_key_prefix,
-    is_abs_uri,
     strip_abs_prefix,
 )
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
@@ -651,11 +651,11 @@ class ABSSource(StatefulIngestionSourceBase):
         ]
 
     def _report_listing_error(self, prefix: str, e: Exception) -> None:
-        # A rejected credential, or a firewall or SAS that blocks the account, fails
-        # every folder the same way, so it ends the run instead of being reported
-        # once per folder.
+        # A rejected credential, a firewall or SAS that blocks the account, or an
+        # account host that cannot be reached fails every folder the same way, so it
+        # ends the run instead of being reported once per folder.
         if (
-            isinstance(e, ClientAuthenticationError)
+            isinstance(e, (ClientAuthenticationError, ServiceRequestError))
             or (isinstance(e, HttpResponseError) and e.status_code == 401)
             or getattr(e, "error_code", None) in _ACCOUNT_WIDE_ERROR_CODES
         ):
@@ -671,12 +671,16 @@ class ABSSource(StatefulIngestionSourceBase):
             context=uri,
             exc=e,
         )
+        azure_config = self.source_config.azure_config
+        dataset_name_prefix = (
+            f"{azure_config.container_name}/{prefix}" if azure_config else prefix
+        )
         self.report.keep_from_stale_removal(
             uri,
             skipped_path_matcher(
                 self.source_config.platform,
                 self.source_config.platform_instance,
-                strip_abs_prefix(uri).strip("/") if is_abs_uri(uri) else prefix,
+                dataset_name_prefix.strip("/"),
             ),
         )
 

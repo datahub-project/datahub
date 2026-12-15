@@ -46,7 +46,7 @@ from datahub.ingestion.api.decorators import (
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.aws.aws_common import (
     aws_error_code,
-    is_aws_credential_error,
+    is_skippable_aws_request_error,
 )
 from datahub.ingestion.source.aws.s3_boto_utils import (
     DirEntry,
@@ -807,24 +807,29 @@ class S3Source(StatefulIngestionSourceBase):
     def _report_listing_error(self, uri: str, e: Exception) -> None:
         # A missing or rejected credential fails every path the same way, so it stops
         # the walk and is reported once for the account or path spec instead.
-        if is_aws_credential_error(e):
+        if not is_skippable_aws_request_error(e):
             raise e
-        if isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket":
-            bucket = e.response.get("Error", {}).get("BucketName") or uri
-            self.report.warning(
-                "Missing bucket", f"No bucket found {bucket}", log=False
-            )
-            return
         self.report.paths_skipped_on_listing_error += 1
         account = self._listing_error_account
         context = f"account={account}, path={uri}" if account else uri
-        self.report.warning(
-            title="Failed to list S3 path",
-            message="Listing this path failed, so it was skipped and its datasets "
-            "from the previous run were kept from stale-metadata removal.",
-            context=context,
-            exc=e,
-        )
+        if isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket":
+            # A mistyped or renamed bucket must not have its datasets soft-deleted.
+            self.report.warning(
+                title="Missing bucket",
+                message="The bucket does not exist, so it was skipped and its "
+                "datasets from the previous run were kept from stale-metadata "
+                "removal.",
+                context=context,
+            )
+        else:
+            self.report.warning(
+                title="Failed to list S3 path",
+                message="Listing this path failed, so it was skipped and its "
+                "datasets from the previous run were kept from stale-metadata "
+                "removal.",
+                context=context,
+                exc=e,
+            )
         dataset_name_prefix = re.sub(URI_SCHEME_REGEX, "", uri).strip("/")
         if self.source_config.convert_urns_to_lowercase:
             dataset_name_prefix = dataset_name_prefix.lower()
@@ -1242,7 +1247,7 @@ class S3Source(StatefulIngestionSourceBase):
             # Get content type if configured
             content_type = None
             if self.source_config.use_s3_content_type:
-                content_type = s3.Object(obj.bucket_name, obj.key).content_type
+                content_type = self._content_type(s3, obj.bucket_name, obj.key)
 
             # Create one BrowsePath per file
             yield BrowsePath(
@@ -1252,6 +1257,23 @@ class S3Source(StatefulIngestionSourceBase):
                 partitions=[],  # No partitions in simple mode
                 content_type=content_type,
             )
+
+    def _content_type(
+        self, s3: "S3ServiceResource", bucket_name: str, key: str
+    ) -> Optional[str]:
+        # A denied HeadObject on one object must not stop the listing it is part of.
+        try:
+            return s3.Object(bucket_name, key).content_type
+        except ClientError as e:
+            if not is_skippable_aws_request_error(e):
+                raise
+            self.report.warning(
+                title="Failed to read S3 object content type",
+                message="The object's schema is inferred from its file extension.",
+                context=self.create_s3_path(bucket_name, key),
+                exc=e,
+            )
+            return None
 
     def local_browser(self, path_spec: PathSpec) -> Iterable[BrowsePath]:
         prefix = self.get_prefix(path_spec.include)
@@ -1323,6 +1345,7 @@ class S3Source(StatefulIngestionSourceBase):
         context = f"account={account.account_id}, role={account.aws_role.RoleArn}"
         failed = False
         emitted = 0
+        skipped_before = self.report.paths_skipped_on_listing_error
         try:
             with self._account_scope(account):
                 for path_spec in self.source_config.path_specs:
@@ -1368,7 +1391,9 @@ class S3Source(StatefulIngestionSourceBase):
                 self.report.stale_removal_skipped_due_to_account_failures = True
             return
         self.report.aws_accounts_ingested += 1
-        if not emitted:
+        # Each skipped path was already warned about; the role did not "work".
+        nothing_skipped = self.report.paths_skipped_on_listing_error == skipped_before
+        if not emitted and nothing_skipped:
             self.report.warning(
                 title="AWS account produced no metadata",
                 message="The account's role worked but nothing matched the path specs. "

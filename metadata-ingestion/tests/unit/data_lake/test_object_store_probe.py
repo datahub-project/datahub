@@ -4,7 +4,12 @@ from unittest import mock
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError, ProfileNotFound
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    EndpointConnectionError,
+    ProfileNotFound,
+)
 from moto import mock_aws
 
 from datahub.ingestion.agent.error_policy import foreign_label
@@ -352,7 +357,17 @@ def test_an_error_without_an_aws_code_falls_back_to_the_generic_label() -> None:
     assert foreign_label(error, S3CompatibleMetadataProbe) == "EndpointConnectionError"
 
 
-def test_a_denied_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        client_error("AccessDenied", 403),
+        client_error("SlowDown", 503),
+        ConnectionClosedError(endpoint_url="https://bkt-a.example"),
+    ],
+)
+def test_a_failed_bucket_of_a_simple_spec_is_skipped_as_ingestion_does(
+    error: Exception,
+) -> None:
     with mock_aws():
         client = boto3.client("s3", region_name="us-east-1")
         for name in ("bkt-a", "bkt-b"):
@@ -363,7 +378,7 @@ def test_a_denied_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None
 
         def listing(uri: str, *args: Any, **kwargs: Any) -> Any:
             if uri.startswith("s3://bkt-a/"):
-                raise client_error("AccessDenied", 403)
+                raise error
             return real(uri, *args, **kwargs)
 
         with mock.patch.object(
