@@ -593,9 +593,10 @@ task generateQuickstartComposeConfig {
         configOutput = configOutput.replace('__AI_MCP_ENABLED__', '${DATAHUB_AI_MCP_ENABLED:-true}')
         configOutput = configOutput.replace('__MCP_SERVER_ENABLED__', '${MCP_SERVER_ENABLED:-true}')
         configOutput = configOutput.replace('__AI_IMAGE__', '${DATAHUB_AI_IMAGE:-acryldata/datahub-ai-service}')
-        // The AI service runs the same tag as the other DataHub images. acryldata/datahub-ai-service
-        // has no image before v1.10.0, but compose files from older tags don't run it.
-        configOutput = configOutput.replace('__AI_VERSION__', '${DATAHUB_AI_VERSION:-${DATAHUB_VERSION}}')
+        // Not ${DATAHUB_VERSION}: `quickstart -f` with no --version runs this file with the
+        // default docker tag (v1.9.0), and acryldata/datahub-ai-service has no image before
+        // v1.10.0, the first release that published it. It serves GMS v1.7.0 and later.
+        configOutput = configOutput.replace('__AI_VERSION__', '${DATAHUB_AI_VERSION:-v1.10.0}')
 
         // Parse configOutput as yaml and add UI_INGESTION_DEFAULT_CLI_VERSION as an env var under datahub-gms-quickstart.environment key
         // This needs to be matched with the version of the CLI used to launch quickstart
