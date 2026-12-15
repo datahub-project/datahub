@@ -674,5 +674,31 @@ def test_a_run_where_every_listing_failed_is_a_failure(s3_client: S3Client) -> N
     ):
         assert list(source.get_workunits_internal()) == []
 
-    assert [f.title for f in source.report.failures] == ["No S3 path could be listed"]
+    assert [f.title for f in source.report.failures] == [
+        "Nothing ingested after failed listings"
+    ]
     assert [w.title for w in source.report.warnings] == ["Failed to list S3 path"]
+
+
+def test_an_empty_bucket_beside_a_failed_one_is_still_a_failure(
+    s3_client: S3Client,
+) -> None:
+    # Nothing was ingested and a listing failed, so stale removal must not treat
+    # the run as a clean, empty one.
+    for bucket in ("bkt-a", "bkt-b"):
+        s3_client.create_bucket(Bucket=bucket)
+    s3_client.put_object(Bucket="bkt-a", Key="data/events/1.csv", Body=CSV_BODY)
+    source = make_s3_source(
+        {"include": "s3://*/data/{table}/*.csv", "table_name": "{table}"},
+        aws_config=AWS_CONFIG,
+    )
+
+    with patch(
+        "datahub.ingestion.source.s3.source.list_folders_path",
+        side_effect=_fail_listing_of("s3://bkt-a/"),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert [f.title for f in source.report.failures] == [
+        "Nothing ingested after failed listings"
+    ]

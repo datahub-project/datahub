@@ -1381,9 +1381,10 @@ class S3Source(StatefulIngestionSourceBase):
         elif not failed and unreadable_specs == len(self.source_config.path_specs):
             failed = True
             self.report.failure(
-                title="No S3 path could be listed for an AWS account",
-                message="Every listing with the account's role failed, so nothing was "
-                "ingested. Check the role's S3 permissions and the connection settings.",
+                title="Nothing ingested from an AWS account after failed listings",
+                message="No path spec ingested anything for the account, and each one "
+                "had a failed listing. Check the role's S3 permissions and the "
+                "connection settings.",
                 context=context,
             )
         if failed:
@@ -1413,12 +1414,13 @@ class S3Source(StatefulIngestionSourceBase):
             if not emitted and self._listing_errors > errors_before:
                 unreadable_specs += 1
         if unreadable_specs == len(self.source_config.path_specs):
-            # One unreadable path is a warning, but when no path spec could be read
-            # the cause (endpoint, network, permissions) is almost certainly the setup.
+            # One failed listing is a warning, but when no path spec ingested anything
+            # and each had one fail, the cause (endpoint, network, permissions) is
+            # almost certainly the setup.
             self.report.failure(
-                title="No S3 path could be listed",
-                message="Every listing failed, so nothing was ingested. Check the S3 "
-                "permissions and the connection settings.",
+                title="Nothing ingested after failed listings",
+                message="No path spec ingested anything, and each one had a failed "
+                "listing. Check the S3 permissions and the connection settings.",
             )
 
     def _ingest_path_spec(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
