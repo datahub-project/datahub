@@ -513,7 +513,10 @@ final class VersionSnapshotCreator {
   /**
    * HEAD's copied aspects, then its columns. Write permits for an estimate of the create's rows are
    * reserved between the two, so a create waiting in the queue holds HEAD's own aspects but none of
-   * its columns or proposals.
+   * its columns or proposals. The two reads were never one consistent read, and the wait widens the
+   * gap between them (up to the queue timeout): a write in that gap can leave the snapshot with
+   * HEAD's aspects from before it and column aspects from after it. {@code ifUnmodifiedSince} sees
+   * only HEAD's aspects, so it doesn't catch that.
    */
   @Nonnull
   private HeadCopy readHead(
