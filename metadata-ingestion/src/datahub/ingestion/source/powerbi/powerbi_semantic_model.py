@@ -29,6 +29,7 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DialectClass,
     DimensionClass,
+    GlobalTagsClass,
     MetadataChangeProposalClass,
     OwnerClass,
     OwnershipClass,
@@ -44,6 +45,7 @@ from datahub.metadata.urns import SchemaFieldUrn
 from datahub.sdk._semantic_shared import DialectExpressionInput, build_metric_expression
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import SemanticModel
+from datahub.utilities.file_backed_collections import FileBackedDict
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +151,11 @@ class PowerBiSemanticModelMapper:
         # model was mapped last. The owner is the model whose URN sorts first
         # among those mapped this run, which is only known at the end of the
         # run, so a shared table's aspects are held until then: one copy, from
-        # the best model mapped so far.
+        # the best model mapped so far. Held on disk: with workspace names
+        # left out of table URNs, Dev and Prod copies of the same models share
+        # almost every table, so the held aspects grow with the tenant.
         self._shared_table_urns: Set[str] = set()
-        self._held_tables: Dict[str, _HeldTable] = {}
+        self._held_tables: FileBackedDict[_HeldTable] = FileBackedDict()
         self._append_tag_mcp = append_tag_mcp
         self._owner_urn = owner_urn
         self._refresh_operation = refresh_operation
@@ -176,13 +180,17 @@ class PowerBiSemanticModelMapper:
                 # Callers build chart inputs and report lineage from the dataset
                 # URNs returned here, and with modified_since each workspace's
                 # stale-removal job records only what its stream carries. So the
-                # table and its field URNs are still returned, with an aspect
-                # that overwrites nothing the owner writes.
+                # table, its field URNs and its tag URNs are still returned,
+                # with an aspect that overwrites nothing the owner writes.
                 mcps.extend(
                     MetadataChangeProposalWrapper(
                         entityUrn=urn, aspect=StatusClass(removed=False)
                     )
-                    for urn in [ds_urn, *self._field_urns(table, ds_urn)]
+                    for urn in [
+                        ds_urn,
+                        *self._field_urns(table, ds_urn),
+                        *self._tag_urns(dataset, ds_urn),
+                    ]
                 )
             else:
                 mcps.extend(
@@ -238,6 +246,9 @@ class PowerBiSemanticModelMapper:
             # Only a model that sorts before the held one can own the table, so
             # the others skip building its aspects (lineage parsing included).
             if model_urn >= held.model_urn:
+                # A value read from the file-backed dict is a copy: store it
+                # back or the added model is lost.
+                self._held_tables[ds_urn] = held
                 return
         mcps = self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
         models = held.models if held is not None else {model_urn}
@@ -250,6 +261,17 @@ class PowerBiSemanticModelMapper:
         names = [column.name for column in table.columns or []]
         names.extend(measure.name for measure in table.measures or [])
         return [SchemaFieldUrn(ds_urn, name).urn() for name in names]
+
+    def _tag_urns(self, dataset: data_classes.PowerBIDataset, ds_urn: str) -> List[str]:
+        # The tag entities the table's globalTags aspect references.
+        tag_mcps: List[MetadataChangeProposalWrapper] = []
+        self._append_tag_mcp(tag_mcps, ds_urn, Constant.DATASET, dataset.tags)
+        return [
+            tag.tag
+            for mcp in tag_mcps
+            if isinstance(mcp.aspect, GlobalTagsClass)
+            for tag in mcp.aspect.tags
+        ]
 
     def _count_table(self, ds_urn: str) -> None:
         if self._first_seen(ds_urn):
@@ -286,30 +308,30 @@ class PowerBiSemanticModelMapper:
         for dataset in datasets:
             try:
                 model_urn = self._model_urn(dataset)
+                table_urns = [self._table_dataset_urn(t) for t in dataset.tables]
             except Exception as e:
-                # Mapping this dataset would fail the same way; it must not stop
+                # Mapping this dataset would fail the same way; the registry also
+                # holds datasets the run never maps, and none of them may stop
                 # the check for every other dataset.
                 self._report.warning(
                     title="Semantic Model URN Not Built",
-                    message="A semantic model URN could not be built, so its tables are not checked for URNs shared with other models.",
+                    message="A semantic model or table URN could not be built, so this dataset's tables are not checked for URNs shared with other models.",
                     context=f"dataset={dataset.name} id={dataset.id}",
                     exc=e,
                 )
                 continue
-            for table in dataset.tables:
-                ds_urn = self._table_dataset_urn(table)
+            for ds_urn in table_urns:
                 if model_by_table.setdefault(ds_urn, model_urn) != model_urn:
                     self._shared_table_urns.add(ds_urn)
 
-    def emit_shared_tables(self) -> List[MetadataChangeProposalWrapper]:
+    def emit_shared_tables(self) -> Iterable[MetadataChangeProposalWrapper]:
         """Aspects of each shared table, from the model whose URN sorts first
         among the models mapped this run, so the owner does not depend on the
         order workspaces are processed in."""
-        mcps: List[MetadataChangeProposalWrapper] = []
         for ds_urn, held in self._held_tables.items():
             kept = held.model_urn
             skipped = sorted(held.models - {kept})
-            mcps.extend(held.mcps)
+            yield from held.mcps
             self._count_table(ds_urn)
             if skipped:
                 self._report.semantic_model_tables_skipped += len(skipped)
@@ -319,7 +341,6 @@ class PowerBiSemanticModelMapper:
                     context=f"table={ds_urn}, kept_model={kept}, skipped_models={skipped}",
                 )
         self._held_tables.clear()
-        return mcps
 
     def _parent_workspace(
         self,

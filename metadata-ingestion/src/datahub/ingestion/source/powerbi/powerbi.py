@@ -825,7 +825,7 @@ class Mapper:
 
     def emit_shared_semantic_model_tables(
         self,
-    ) -> List[MetadataChangeProposalWrapper]:
+    ) -> Iterable[MetadataChangeProposalWrapper]:
         return self._semantic_mapper.emit_shared_tables()
 
     def to_datahub_dataset(

@@ -26,6 +26,7 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     DatasetProfileClass,
     DatasetPropertiesClass,
+    GlobalTagsClass,
     MetadataChangeProposalClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -498,7 +499,7 @@ def test_same_named_datasets_in_two_workspaces_keep_one_model(
     inline = {ds.id: mapper.to_datahub_dataset(ds, ws) for ds, ws in calls}
     # A second report or tile on a model maps it again.
     mapper.to_datahub_dataset(*calls[1])
-    shared = mapper.emit_shared_semantic_model_tables()
+    shared = list(mapper.emit_shared_semantic_model_tables())
 
     test_model, test_metric = _model_and_metric_urns(inline["ds-123"])
     other_model, _ = _model_and_metric_urns(inline["ds-456"])
@@ -522,6 +523,21 @@ def test_same_named_datasets_in_two_workspaces_keep_one_model(
     report = mapper._Mapper__reporter  # type: ignore[attr-defined]
     assert report.semantic_model_tables_skipped == 1
     assert [w.title for w in report.warnings] == ["Semantic Model Table URN Shared"]
+
+
+def test_shared_table_returns_its_tag_urns_while_mapping() -> None:
+    # With modified_since each workspace's stale-removal job records only its
+    # own stream, and the table's globalTags aspect is written after the last
+    # workspace: the tag must still be in the workspace stream.
+    mapper = _build_mapper(extract_endorsements_to_tags=True)
+    dataset = _dataset()
+    dataset.tags = ["Certified"]
+    mapper.find_shared_semantic_model_tables(
+        [dataset, _same_named_dataset_in_other_workspace()]
+    )
+    inline = mapper.to_datahub_dataset(dataset, _workspace())
+    assert "urn:li:tag:Certified" in {m.entityUrn for m in inline}
+    assert not _aspects_of(inline, GlobalTagsClass)
 
 
 def test_shared_table_mapped_by_one_model_this_run_goes_to_that_model() -> None:
