@@ -1026,7 +1026,10 @@ def test_resource_link_downstream_direction_emits_separate_dataset_aspect(
 
     by_entity = {
         wu.metadata.entityUrn: wu.metadata.aspect
-        for wu in source._gen_table_wu(table)
+        for wu in [
+            *source._gen_table_wu(table),
+            *source._gen_downstream_storage_lineage(),
+        ]
         if isinstance(wu.metadata, MetadataChangeProposalWrapper)
         and isinstance(wu.metadata.aspect, models.UpstreamLineageClass)
     }
