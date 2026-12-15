@@ -24,8 +24,16 @@ import javax.annotation.Nullable;
  * touched. Every field of every record, array, map value and union member is visited, not only
  * those annotated as relationships. Array items a rewrite made equal are collapsed. Only values are
  * rewritten: a URN used as a map key is left as it is.
+ *
+ * <p>Structured property values are the one exception to "typed as a URN": they are typed {@code
+ * string}, so the values of the properties the caller lists as URN-valued ({@link
+ * StructuredPropertyReferences}) are treated as URNs too.
  */
 final class UrnReferenceRewriter {
+
+  private static final String VALUE_ASSIGNMENT_RECORD =
+      "com.linkedin.structured.StructuredPropertyValueAssignment";
+  private static final String STRING_MEMBER = "string";
 
   private UrnReferenceRewriter() {}
 
@@ -34,11 +42,15 @@ final class UrnReferenceRewriter {
    *
    * @param value an aspect's data, or any value inside it
    * @param schema the value's schema
+   * @param urnValuedProperties structured properties whose values are URNs
    * @param out receives the referenced URNs, as strings
    */
   static void collect(
-      @Nullable Object value, @Nonnull DataSchema schema, @Nonnull Set<String> out) {
-    walk(value, schema, out, null);
+      @Nullable Object value,
+      @Nonnull DataSchema schema,
+      @Nonnull Set<String> urnValuedProperties,
+      @Nonnull Set<String> out) {
+    walk(value, schema, new Visitor(urnValuedProperties, out, null));
   }
 
   /**
@@ -46,11 +58,34 @@ final class UrnReferenceRewriter {
    *
    * @param value an aspect's data, or any value inside it; changed in place
    * @param schema the value's schema
+   * @param urnValuedProperties structured properties whose values are URNs
    * @param rewrites old URN string to new URN string
    */
   static void rewrite(
-      @Nullable Object value, @Nonnull DataSchema schema, @Nonnull Map<String, String> rewrites) {
-    walk(value, schema, null, rewrites);
+      @Nullable Object value,
+      @Nonnull DataSchema schema,
+      @Nonnull Set<String> urnValuedProperties,
+      @Nonnull Map<String, String> rewrites) {
+    walk(value, schema, new Visitor(urnValuedProperties, null, rewrites));
+  }
+
+  /**
+   * What a walk does with each URN: collect it into {@code collect}, or rewrite it with {@code
+   * rewrites}.
+   */
+  private record Visitor(
+      @Nonnull Set<String> urnValuedProperties,
+      @Nullable Set<String> collect,
+      @Nullable Map<String, String> rewrites) {
+
+    /** Collects {@code urn}; returns its replacement, or null when it stays. */
+    @Nullable
+    String visitUrn(@Nonnull String urn) {
+      if (collect != null) {
+        collect.add(urn);
+      }
+      return rewrites != null ? rewrites.get(urn) : null;
+    }
   }
 
   /**
@@ -59,28 +94,26 @@ final class UrnReferenceRewriter {
    */
   @Nullable
   private static Object walk(
-      @Nullable Object value,
-      @Nonnull DataSchema schema,
-      @Nullable Set<String> collect,
-      @Nullable Map<String, String> rewrites) {
+      @Nullable Object value, @Nonnull DataSchema schema, @Nonnull Visitor visitor) {
     if (value == null) {
       return null;
     }
     if (schema instanceof TyperefDataSchema typeref) {
       if (typeref.getName().endsWith("Urn") && value instanceof String urn) {
-        if (collect != null) {
-          collect.add(urn);
-        }
-        return rewrites != null ? rewrites.get(urn) : null;
+        return visitor.visitUrn(urn);
       }
-      return walk(value, typeref.getRef(), collect, rewrites);
+      return walk(value, typeref.getRef(), visitor);
     }
     if (schema instanceof RecordDataSchema record && value instanceof DataMap map) {
       for (RecordDataSchema.Field field : record.getFields()) {
-        Object replacement = walk(map.get(field.getName()), field.getType(), collect, rewrites);
+        Object replacement = walk(map.get(field.getName()), field.getType(), visitor);
         if (replacement != null) {
           map.put(field.getName(), replacement);
         }
+      }
+      if (isUrnValuedAssignment(record, map, visitor.urnValuedProperties())
+          && map.get("values") instanceof DataList values) {
+        walkUrnValues(values, visitor);
       }
       return null;
     }
@@ -88,7 +121,7 @@ final class UrnReferenceRewriter {
       final Map<Integer, Object> replaced = new HashMap<>();
       for (int i = 0; i < list.size(); i++) {
         final Object original = list.get(i);
-        Object replacement = walk(original, array.getItems(), collect, rewrites);
+        Object replacement = walk(original, array.getItems(), visitor);
         if (replacement != null) {
           list.set(i, replacement);
           replaced.put(i, original);
@@ -101,7 +134,7 @@ final class UrnReferenceRewriter {
     }
     if (schema instanceof MapDataSchema mapSchema && value instanceof DataMap map) {
       for (String key : new ArrayList<>(map.keySet())) {
-        Object replacement = walk(map.get(key), mapSchema.getValues(), collect, rewrites);
+        Object replacement = walk(map.get(key), mapSchema.getValues(), visitor);
         if (replacement != null) {
           map.put(key, replacement);
         }
@@ -114,13 +147,43 @@ final class UrnReferenceRewriter {
         if (memberSchema == null) {
           continue;
         }
-        Object replacement = walk(member.get(key), memberSchema, collect, rewrites);
+        Object replacement = walk(member.get(key), memberSchema, visitor);
         if (replacement != null) {
           member.put(key, replacement);
         }
       }
     }
     return null;
+  }
+
+  private static boolean isUrnValuedAssignment(
+      @Nonnull RecordDataSchema record,
+      @Nonnull DataMap assignment,
+      @Nonnull Set<String> urnValuedProperties) {
+    return VALUE_ASSIGNMENT_RECORD.equals(record.getFullName())
+        && urnValuedProperties.contains(assignment.getString("propertyUrn"));
+  }
+
+  /**
+   * The values of a URN-valued structured property: each is a {@code {"string": <urn>}} union
+   * member. A rewrite replaces the member's value; values a rewrite made equal are collapsed, as in
+   * any other array.
+   */
+  private static void walkUrnValues(@Nonnull DataList values, @Nonnull Visitor visitor) {
+    final Map<Integer, Object> replaced = new HashMap<>();
+    for (int i = 0; i < values.size(); i++) {
+      if (values.get(i) instanceof DataMap member
+          && member.get(STRING_MEMBER) instanceof String urn) {
+        final String replacement = visitor.visitUrn(urn);
+        if (replacement != null) {
+          replaced.put(i, new DataMap(member));
+          member.put(STRING_MEMBER, replacement);
+        }
+      }
+    }
+    if (!replaced.isEmpty()) {
+      dropRewrittenDuplicates(values, replaced);
+    }
   }
 
   /**

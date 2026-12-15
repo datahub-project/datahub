@@ -1,5 +1,7 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
@@ -27,6 +29,7 @@ import com.datahub.authentication.ActorType;
 import com.datahub.authentication.Authentication;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
@@ -73,6 +76,7 @@ import com.linkedin.metadata.search.SearchServiceSearchRetriever;
 import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.OperationContext;
@@ -695,6 +699,9 @@ public class VersionSnapshotManagerTest {
             entityService, systemContext, snapshotRules, limits(2, 50000, 200000, 5000));
     entityResponses.put(
         HEAD, response(HEAD, "dataset", Map.of("schemaMetadata", schemaMetadata("a", "b", "c"))));
+    documentedColumn("a");
+    documentedColumn("b");
+    documentedColumn("c");
 
     assertEquals(
         codeOf(() -> small.createVersionSnapshot(userContext, HEAD, server("HEAD"))),
@@ -953,6 +960,217 @@ public class VersionSnapshotManagerTest {
         limited ->
             assertEquals(
                 limited.createVersionSnapshot(userContext, other, server("HEAD")).label(), "1"));
+  }
+
+  /** A live column of HEAD with a documentation aspect, so a snapshot copies it. */
+  private Urn documentedColumn(String fieldPath) {
+    final Urn column = SchemaFieldUtils.generateSchemaFieldUrn(HEAD, fieldPath);
+    final DataMap documentation = new DataMap();
+    documentation.put("documentations", new DataList());
+    entityResponses.put(
+        column, response(column, "schemaField", Map.of("documentation", documentation)));
+    existing.add(column);
+    return column;
+  }
+
+  /** The column URNs the create's batch writes, with the aspects of each. */
+  private Map<Urn, Set<String>> writtenColumns() {
+    return batchCaptor.getValue().getMCPItems().stream()
+        .filter(i -> i.getUrn().getEntityType().equals("schemaField"))
+        .collect(
+            Collectors.groupingBy(
+                MCPItem::getUrn, Collectors.mapping(MCPItem::getAspectName, Collectors.toSet())));
+  }
+
+  /** The aspect the create's batch writes on {@code urn}. */
+  private DataMap written(Urn urn, String aspectName) {
+    return batchCaptor.getValue().getMCPItems().stream()
+        .filter(i -> i.getUrn().equals(urn) && i.getAspectName().equals(aspectName))
+        .findFirst()
+        .orElseThrow()
+        .getRecordTemplate()
+        .data();
+  }
+
+  @Test
+  public void testMetadataOnAV1AliasColumnIsCopiedUnderTheSamePath() {
+    // A nested (v2) field whose column metadata was written on its v1 alias, as lineage and some
+    // writers do.
+    final String v2Path = "[version=2.0].[type=struct].payload.[type=string].col_a";
+    entityResponses.put(
+        HEAD, response(HEAD, "dataset", Map.of("schemaMetadata", schemaMetadata(v2Path))));
+    documentedColumn("payload.col_a");
+
+    final VersionSnapshotResult result = create(server("HEAD"));
+
+    final Urn copy = SchemaFieldUtils.generateSchemaFieldUrn(result.snapshotUrn(), "payload.col_a");
+    assertEquals(writtenColumns().keySet(), Set.of(copy));
+    assertTrue(writtenColumns().get(copy).contains("documentation"));
+  }
+
+  @Test
+  public void testColumnCopyWithALongNestedPathIsNotRefused() {
+    // The copy's URN passes the 512-character limit, which core doesn't apply to schemaField URNs.
+    final String longPath =
+        "[version=2.0]" + ".[type=struct].payload".repeat(30) + ".[type=string].col_a";
+    entityResponses.put(
+        HEAD, response(HEAD, "dataset", Map.of("schemaMetadata", schemaMetadata(longPath))));
+    documentedColumn(longPath);
+
+    final VersionSnapshotResult result = create(server("HEAD"));
+
+    final Urn copy = SchemaFieldUtils.generateSchemaFieldUrn(result.snapshotUrn(), longPath);
+    assertTrue(copy.toString().length() > 512);
+    assertTrue(writtenColumns().containsKey(copy));
+  }
+
+  @Test
+  public void testColumnCapCountsOnlyColumnsWithMetadata() {
+    final VersionSnapshotManager small =
+        new VersionSnapshotManager(
+            entityService, systemContext, snapshotRules, limits(2, 50000, 200000, 5000));
+    entityResponses.put(
+        HEAD, response(HEAD, "dataset", Map.of("schemaMetadata", schemaMetadata("a", "b", "c"))));
+    documentedColumn("a");
+
+    final VersionSnapshotResult result =
+        small.createVersionSnapshot(userContext, HEAD, server("HEAD"));
+
+    assertEquals(
+        writtenColumns().keySet(),
+        Set.of(SchemaFieldUtils.generateSchemaFieldUrn(result.snapshotUrn(), "a")));
+  }
+
+  @Test
+  public void testReferencesToHeadsOwnColumnsPointIntoTheSnapshot() {
+    // Fine-grained lineage names three of HEAD's columns: one with metadata (copied), one without
+    // (no copy, still a column of the snapshot), and one by the v1 alias of a nested field.
+    final String nested = "[version=2.0].[type=struct].payload.[type=string].col_a";
+    final DataMap fine = new DataMap();
+    fine.put("upstreamType", "FIELD_SET");
+    fine.put("downstreamType", "FIELD_SET");
+    fine.put(
+        "downstreams",
+        new DataList(
+            List.of(
+                "urn:li:schemaField:(" + HEAD + ",id)",
+                "urn:li:schemaField:(" + HEAD + ",amount)",
+                "urn:li:schemaField:(" + HEAD + ",payload.col_a)")));
+    final DataMap lineage = new DataMap();
+    lineage.put("upstreams", new DataList());
+    lineage.put("fineGrainedLineages", new DataList(List.of(fine)));
+    entityResponses.put(
+        HEAD,
+        response(
+            HEAD,
+            "dataset",
+            Map.of(
+                "schemaMetadata",
+                schemaMetadata("id", "amount", nested),
+                "upstreamLineage",
+                lineage)));
+    documentedColumn("id");
+
+    final VersionSnapshotResult result = create(server("HEAD"));
+
+    final DataList downstreams =
+        written(result.snapshotUrn(), "upstreamLineage")
+            .getDataList("fineGrainedLineages")
+            .getDataMap(0)
+            .getDataList("downstreams");
+    assertEquals(
+        downstreams,
+        new DataList(
+            List.of(
+                "urn:li:schemaField:(" + result.snapshotUrn() + ",id)",
+                "urn:li:schemaField:(" + result.snapshotUrn() + ",amount)",
+                "urn:li:schemaField:(" + result.snapshotUrn() + ",payload.col_a)")));
+    assertTrue(result.pins().isEmpty(), result.pins().toString());
+  }
+
+  /** A structured property definition with the given value type, stored for the create to read. */
+  private Urn structuredProperty(String id, String valueType) {
+    final Urn property = UrnUtils.getUrn("urn:li:structuredProperty:" + id);
+    final StructuredPropertyDefinition definition =
+        new StructuredPropertyDefinition()
+            .setQualifiedName(id)
+            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub." + valueType))
+            .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")));
+    stored
+        .computeIfAbsent(property, k -> new HashMap<>())
+        .put(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, new Aspect(definition.data()));
+    return property;
+  }
+
+  private static DataMap valueAssignment(Urn property, String value) {
+    final DataMap assignment = new DataMap();
+    assignment.put("propertyUrn", property.toString());
+    assignment.put("values", new DataList(List.of(new DataMap(Map.of("string", value)))));
+    return assignment;
+  }
+
+  @Test
+  public void testUrnValuedStructuredPropertyValuesArePinned() {
+    final Urn baseDatasets = structuredProperty("etl.baseDatasets", "urn");
+    final Urn note = structuredProperty("note", "string");
+    final DataMap properties = new DataMap();
+    properties.put(
+        "properties",
+        new DataList(
+            List.of(
+                valueAssignment(baseDatasets, HEAD.toString()),
+                valueAssignment(note, HEAD.toString()))));
+    entityResponses.put(
+        HEAD, response(HEAD, "dataset", Map.of(STRUCTURED_PROPERTIES_ASPECT_NAME, properties)));
+
+    final VersionSnapshotResult result = create(server("HEAD"));
+
+    final DataList written =
+        written(result.snapshotUrn(), STRUCTURED_PROPERTIES_ASPECT_NAME).getDataList("properties");
+    // The URN-valued property follows HEAD into the snapshot; a string that looks like a URN stays.
+    assertEquals(written.get(0), valueAssignment(baseDatasets, result.snapshotUrn().toString()));
+    assertEquals(written.get(1), valueAssignment(note, HEAD.toString()));
+  }
+
+  @Test
+  public void testCreateRefusedAfterReadingHeadReleasesItsWritePermits() {
+    entityResponses.put(
+        HEAD, response(HEAD, "dataset", Map.of("schemaMetadata", schemaMetadata("id"))));
+    final int rows = rowsOfOneCreate(HEAD);
+    final VersionSnapshotManager exact =
+        new VersionSnapshotManager(
+            entityService, systemContext, snapshotRules, limits(5000, rows, rows, 50));
+    final VersionSnapshotRequest stale =
+        VersionSnapshotRequest.builder().expectedLatest("HEAD").ifUnmodifiedSince(NOW - 1).build();
+
+    assertEquals(
+        codeOf(() -> exact.createVersionSnapshot(userContext, HEAD, stale)), Code.HEAD_MODIFIED);
+
+    assertEquals(exact.createVersionSnapshot(userContext, HEAD, server("HEAD")).label(), "1");
+  }
+
+  @Test
+  public void testCreateWaitingForWritePermitsHasNotReadColumns() throws Exception {
+    final Urn other = otherHead();
+    final Urn otherColumn = SchemaFieldUtils.generateSchemaFieldUrn(other, "id");
+    entityResponses.put(
+        other, response(other, "dataset", Map.of("schemaMetadata", schemaMetadata("id"))));
+    final int rows = Math.max(rowsOfOneCreate(HEAD), rowsOfOneCreate(other));
+    whileHeadIsBeingCreated(
+        rows,
+        limited -> {
+          clearInvocations(entityService);
+          assertEquals(
+              codeOf(() -> limited.createVersionSnapshot(userContext, other, server("HEAD"))),
+              Code.CREATE_LIMIT_REACHED);
+          verify(entityService, never())
+              .getEntitiesV2(
+                  any(OperationContext.class),
+                  eq("schemaField"),
+                  argThat(columns -> columns.contains(otherColumn)),
+                  anySet(),
+                  anyBoolean());
+        });
   }
 
   @Test
