@@ -3166,10 +3166,10 @@ def native_sql_lineage(
     database: Optional[str],
     schema: Optional[str],
 ) -> Lineage:
-    # Runs SQL found outside an M expression through the same path as
-    # Value.NativeQuery and Odbc.Query, so the T-SQL cleanup, EXTERNAL_QUERY
-    # handling and Databricks metastore prefixing stay in one place. The ODBC
-    # handler is used because its platform is chosen at runtime, as here.
+    # Runs SQL found outside an M expression through the native-SQL path, so
+    # the T-SQL cleanup, EXTERNAL_QUERY handling and Databricks metastore
+    # prefixing stay in one place. The ODBC handler is used because its
+    # platform is chosen at runtime, as here.
     handler = OdbcLineage(
         ctx=ctx,
         table=table,
