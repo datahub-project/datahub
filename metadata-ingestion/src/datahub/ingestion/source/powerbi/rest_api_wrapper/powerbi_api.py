@@ -89,6 +89,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     is_unsupported_item_error,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.report_definition_parser import (
+    REPORT_DEFINITION_PATHS,
     ParsedPage,
     parse_rdl_dataset_binding,
     parse_report_definition,
@@ -1573,11 +1574,14 @@ class PowerBiAPI:
                 message="Some visual-level filters in the report definition could not be read; they are missing from the visual chart's `filters` property.",
                 context=f"{context}, filters={parsed.failed_visual_filters}",
             )
-        # A part or filter that failed may have held report filters, so an
-        # incomplete read leaves the stored report filter properties alone.
-        if keep_filters and not failed_parts and not parsed.failed_filters:
+        if keep_filters:
             report.filters = parsed.filters
-            report.filters_read = True
+            # A report part that failed to decode, or a report-level filter
+            # that failed to parse, may have held filters this run is missing;
+            # page and visual failures cannot.
+            report.filters_read = parsed.report_filters_complete and not any(
+                part in REPORT_DEFINITION_PATHS for part in definition.failed_parts
+            )
         self.reporter.report_filters_parsed += len(parsed.filters)
         # A part or filter that failed to parse may hold fields any page
         # reads, so no page's field usage is complete then.

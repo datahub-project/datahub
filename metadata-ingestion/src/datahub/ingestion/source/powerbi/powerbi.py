@@ -9,7 +9,17 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 from urllib.parse import quote
 
 import more_itertools
@@ -3955,9 +3965,11 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 report
             )
             # With extract_report_filters off, stored filter properties are
-            # always removed. With it on, they are replaced only when this run
-            # read the definition: a refused, failed or skipped read keeps them.
-            remove_unset_filter_keys = (
+            # always removed. With it on, a patch replaces them only when this
+            # run read all of the report's filters: a refused, failed, skipped
+            # or partial read keeps what is stored. A full upsert always
+            # writes what this run has.
+            replace_filter_keys = (
                 not self.source_config.extract_report_filters or report.filters_read
             )
             for work_unit in self.mapper.report_to_datahub_work_units(
@@ -3965,7 +3977,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             ):
                 wu = self._get_dashboard_patch_work_unit(
                     work_unit,
-                    remove_unset_filter_keys=remove_unset_filter_keys,
+                    report_filter_keys="replace" if replace_filter_keys else "keep",
                     clear_dataset_edges=clear_dataset_edges,
                 )
                 if wu is not None:
@@ -3977,7 +3989,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         self,
         work_unit: MetadataWorkUnit,
         *,
-        remove_unset_filter_keys: bool = False,
+        report_filter_keys: Optional[Literal["replace", "keep"]] = None,
         clear_dataset_edges: bool = False,
     ) -> Optional[MetadataWorkUnit]:
         dashboard_info_aspect: Optional[DashboardInfoClass] = (
@@ -3986,6 +3998,12 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
 
         if not (dashboard_info_aspect and self.source_config.patch_metadata):
             return work_unit
+        if report_filter_keys == "keep" and dashboard_info_aspect.customProperties:
+            dashboard_info_aspect = DashboardInfoClass.from_obj(
+                dashboard_info_aspect.to_obj()
+            )
+            for key in FILTER_PROPERTY_KEYS:
+                dashboard_info_aspect.customProperties.pop(key, None)
         patch = dashboard_info_patch_builder(
             work_unit.get_urn(),
             dashboard_info_aspect,
@@ -3999,7 +4017,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         # filter keys this run does not emit (the report lost its filters, fell
         # under the cap, or filters were turned off) would otherwise stay from
         # an earlier run.
-        if remove_unset_filter_keys:
+        if report_filter_keys == "replace":
             emitted = dashboard_info_aspect.customProperties or {}
             for key in FILTER_PROPERTY_KEYS:
                 if key not in emitted:
