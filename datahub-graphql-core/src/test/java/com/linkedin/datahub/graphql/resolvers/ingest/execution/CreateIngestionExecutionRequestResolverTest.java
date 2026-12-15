@@ -18,7 +18,10 @@ import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.ingestion.DataHubIngestionSourceConfig;
 import com.linkedin.ingestion.DataHubIngestionSourceInfo;
 import com.linkedin.ingestion.DataHubIngestionSourceSchedule;
+import com.linkedin.ingestion.DataHubIngestionSourceSource;
+import com.linkedin.ingestion.DataHubIngestionSourceSourceType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
 import com.linkedin.metadata.config.IngestionConfiguration;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixService;
 import com.linkedin.metadata.ingestion.NoOpIngestionCliVersionMatrixSource;
@@ -334,6 +337,32 @@ public class CreateIngestionExecutionRequestResolverTest {
     assertEquals(capturedVersion, DEFAULT_CLI_VERSION);
   }
 
+  @Test
+  public void testPinnedVersionIgnoredWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    String capturedVersion =
+        executeAndCaptureVersion(buildSourceInfoWithVersion("0.10.5"), ignoringSourceVersion());
+    assertEquals(capturedVersion, DEFAULT_CLI_VERSION);
+  }
+
+  @Test
+  public void testSystemSourceKeepsItsVersionWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    DataHubIngestionSourceInfo systemSource = buildSourceInfoWithVersion("bundled");
+    systemSource.setSource(
+        new DataHubIngestionSourceSource().setType(DataHubIngestionSourceSourceType.SYSTEM));
+
+    String capturedVersion = executeAndCaptureVersion(systemSource, ignoringSourceVersion());
+    assertEquals(capturedVersion, "bundled");
+  }
+
+  private static IngestionConfiguration ignoringSourceVersion() {
+    CliVersionMatrixConfiguration matrix = new CliVersionMatrixConfiguration();
+    matrix.setIgnoreSourceVersion(true);
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_CLI_VERSION);
+    ingestionConfiguration.setCliVersionMatrix(matrix);
+    return ingestionConfiguration;
+  }
+
   private static final String DEFAULT_CLI_VERSION = "default";
 
   private static DataHubIngestionSourceInfo buildSourceInfoWithVersion(String version) {
@@ -353,6 +382,14 @@ public class CreateIngestionExecutionRequestResolverTest {
    * from the ingested MetadataChangeProposal.
    */
   private String executeAndCaptureVersion(DataHubIngestionSourceInfo sourceInfo) throws Exception {
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_CLI_VERSION);
+    return executeAndCaptureVersion(sourceInfo, ingestionConfiguration);
+  }
+
+  private String executeAndCaptureVersion(
+      DataHubIngestionSourceInfo sourceInfo, IngestionConfiguration ingestionConfiguration)
+      throws Exception {
     EntityClient mockClient = Mockito.mock(EntityClient.class);
     Mockito.when(
             mockClient.batchGetV2(
@@ -372,8 +409,6 @@ public class CreateIngestionExecutionRequestResolverTest {
                                 Constants.INGESTION_INFO_ASPECT_NAME,
                                 new EnvelopedAspect().setValue(new Aspect(sourceInfo.data())))))));
 
-    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
-    ingestionConfiguration.setDefaultCliVersion(DEFAULT_CLI_VERSION);
     CreateIngestionExecutionRequestResolver resolver =
         new CreateIngestionExecutionRequestResolver(
             mockClient, ingestionConfiguration, disabledMatrixService());

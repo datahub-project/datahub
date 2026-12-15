@@ -5,6 +5,7 @@ import styled from 'styled-components';
 
 import OwnersSection from '@app/domainV2/OwnersSection';
 import { SourceBuilderState, StepProps, StringMapEntryInput } from '@app/ingest/source/builder/types';
+import { useAppConfig } from '@app/useAppConfig';
 import { RequiredFieldForm } from '@app/sharedV2/form/RequiredFieldForm';
 import { ModalButtonContainer } from '@src/app/sharedV2/button/styledComponents';
 
@@ -19,6 +20,10 @@ const ExtraReqKey = 'extra_pip_requirements';
 const ExtraPluginKey = 'extra_pip_plugins';
 
 export const NameSourceStep = ({ state, updateState, prev, submit, selectedSource }: StepProps) => {
+    const { config } = useAppConfig();
+    // The server can take every CLI version from its version matrix, in which case a version set
+    // here would be ignored.
+    const isCliVersionEditable = config.managedIngestionConfig.sourceCliVersionEnabled !== false;
     const existingOwnerUrns = (selectedSource?.ownership?.owners || []).map((o) => o.owner.urn);
     const [selectedOwnerUrns, setSelectedOwnerUrns] = useState<string[]>(existingOwnerUrns);
 
@@ -201,19 +206,21 @@ export const NameSourceStep = ({ state, updateState, prev, submit, selectedSourc
                                 onBlur={(event) => handleBlur(event, setExecutorId)}
                             />
                         </Form.Item>
-                        <Form.Item label={<Typography.Text strong>CLI Version</Typography.Text>}>
-                            <Typography.Paragraph>
-                                Advanced: Provide a custom CLI version to use for ingestion.
-                            </Typography.Paragraph>
-                            <Input
-                                data-testid="cli-version-input"
-                                className="cli-version-input"
-                                placeholder="(e.g. 0.15.0)"
-                                value={state.config?.version || ''}
-                                onChange={(event) => setVersion(event.target.value)}
-                                onBlur={(event) => handleBlur(event, setVersion)}
-                            />
-                        </Form.Item>
+                        {isCliVersionEditable && (
+                            <Form.Item label={<Typography.Text strong>CLI Version</Typography.Text>}>
+                                <Typography.Paragraph>
+                                    Advanced: Provide a custom CLI version to use for ingestion.
+                                </Typography.Paragraph>
+                                <Input
+                                    data-testid="cli-version-input"
+                                    className="cli-version-input"
+                                    placeholder="(e.g. 0.15.0)"
+                                    value={state.config?.version || ''}
+                                    onChange={(event) => setVersion(event.target.value)}
+                                    onBlur={(event) => handleBlur(event, setVersion)}
+                                />
+                            </Form.Item>
+                        )}
                         <Form.Item label={<Typography.Text strong>Debug Mode</Typography.Text>}>
                             <Typography.Paragraph>
                                 Advanced: Turn on debug mode in order to get more verbose logs.

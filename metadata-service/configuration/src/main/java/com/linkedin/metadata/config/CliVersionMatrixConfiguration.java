@@ -44,4 +44,13 @@ public class CliVersionMatrixConfiguration {
    * treats a non-positive value as a misconfiguration and degrades to a no-op source.
    */
   private int refreshSeconds;
+
+  /**
+   * When true, a CLI version set on an ingestion source (or sent with a test-connection request) is
+   * ignored and the version always comes from the matrix, falling back to {@code
+   * ingestion.defaultCliVersion}. System sources keep their own version: they are provisioned by
+   * the deployment, not by users, and some depend on a specific runtime such as {@code bundled}.
+   * The UI hides its CLI version input while this is on.
+   */
+  private boolean ignoreSourceVersion;
 }

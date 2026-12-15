@@ -2,6 +2,10 @@ package com.linkedin.metadata.ingestion;
 
 import com.linkedin.execution.CliVersionAudit;
 import com.linkedin.execution.CliVersionSource;
+import com.linkedin.ingestion.DataHubIngestionSourceInfo;
+import com.linkedin.ingestion.DataHubIngestionSourceSourceType;
+import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
+import com.linkedin.metadata.config.IngestionConfiguration;
 import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -26,7 +30,8 @@ import javax.annotation.Nullable;
  * <p>Resolution priority (top wins):
  *
  * <ol>
- *   <li>Source-config explicit override on {@code DataHubIngestionSourceConfig.version}
+ *   <li>Source-config explicit override on {@code DataHubIngestionSourceConfig.version}, unless the
+ *       caller passes {@code honorSourceVersion = false} (see {@link #honorsSourceVersion})
  *   <li>Matrix cohort match — first cohort whose {@code deployments} list contains this
  *       deployment's id
  *   <li>Matrix connector default — the connector's {@code _default} entry
@@ -58,6 +63,20 @@ public final class IngestionCliVersionResolutionHelper {
       @Nullable String connectorType,
       @Nonnull IngestionCliVersionMatrixService matrixService,
       @Nullable String defaultCliVersion) {
+    return resolve(explicitVersion, connectorType, matrixService, defaultCliVersion, true);
+  }
+
+  /**
+   * Same as {@link #resolve(String, String, IngestionCliVersionMatrixService, String)}, but with
+   * {@code honorSourceVersion = false} the explicit version is skipped and resolution starts at the
+   * matrix. The skipped version is kept on {@link Result#getIgnoredSourceVersion()} for logging.
+   */
+  public static Result resolve(
+      @Nullable String explicitVersion,
+      @Nullable String connectorType,
+      @Nonnull IngestionCliVersionMatrixService matrixService,
+      @Nullable String defaultCliVersion,
+      boolean honorSourceVersion) {
 
     // The GMS server version is read from the matrix service (its single source of truth) instead
     // of being threaded in by every caller — keeps the audit stamp consistent across all three
@@ -74,11 +93,12 @@ public final class IngestionCliVersionResolutionHelper {
             ? explicitVersion.trim()
             : null;
 
-    if (normalizedExplicit != null) {
+    if (normalizedExplicit != null && honorSourceVersion) {
       return new Result(
           normalizedExplicit,
           stampWithSource(CliVersionSource.SOURCE_CONFIG_OVERRIDE, serverVersion));
     }
+    final String ignoredSourceVersion = honorSourceVersion ? null : normalizedExplicit;
 
     if (connectorType != null && !connectorType.isEmpty()) {
       Optional<IngestionCliVersionMatrixService.MatrixResolution> matrixResult =
@@ -89,7 +109,8 @@ public final class IngestionCliVersionResolutionHelper {
             r.getSource() == IngestionCliVersionMatrixService.MatrixSourceLevel.COHORT
                 ? CliVersionSource.MATRIX_COHORT
                 : CliVersionSource.MATRIX_CONNECTOR_DEFAULT;
-        return new Result(r.getResolved(), stampWithSource(pdlSource, serverVersion));
+        return new Result(
+            r.getResolved(), stampWithSource(pdlSource, serverVersion), ignoredSourceVersion);
       }
     }
 
@@ -97,7 +118,29 @@ public final class IngestionCliVersionResolutionHelper {
     // resolution stamp so forensic queries see a deterministic answer rather than a missing field.
     return new Result(
         defaultCliVersion == null ? "" : defaultCliVersion,
-        stampWithSource(CliVersionSource.APPLICATION_DEFAULT, serverVersion));
+        stampWithSource(CliVersionSource.APPLICATION_DEFAULT, serverVersion),
+        ignoredSourceVersion);
+  }
+
+  /**
+   * Whether the CLI version set on an ingestion source should be used. False only when {@code
+   * ingestion.cliVersionMatrix.ignoreSourceVersion} is on and the source is not a system source.
+   * System sources are provisioned by the deployment rather than by users, and some depend on a
+   * specific runtime such as {@code bundled}, so their version is always kept.
+   *
+   * @param sourceInfo the ingestion source, or {@code null} when there is none (test connection)
+   */
+  public static boolean honorsSourceVersion(
+      @Nullable IngestionConfiguration ingestionConfiguration,
+      @Nullable DataHubIngestionSourceInfo sourceInfo) {
+    if (sourceInfo != null
+        && sourceInfo.hasSource()
+        && sourceInfo.getSource().getType() == DataHubIngestionSourceSourceType.SYSTEM) {
+      return true;
+    }
+    final CliVersionMatrixConfiguration matrixConfiguration =
+        ingestionConfiguration == null ? null : ingestionConfiguration.getCliVersionMatrix();
+    return matrixConfiguration == null || !matrixConfiguration.isIgnoreSourceVersion();
   }
 
   private static CliVersionAudit stampWithSource(
@@ -117,10 +160,16 @@ public final class IngestionCliVersionResolutionHelper {
   public static final class Result {
     private final String version;
     private final CliVersionAudit stamp;
+    @Nullable private final String ignoredSourceVersion;
 
     public Result(String version, CliVersionAudit stamp) {
+      this(version, stamp, null);
+    }
+
+    public Result(String version, CliVersionAudit stamp, @Nullable String ignoredSourceVersion) {
       this.version = version;
       this.stamp = stamp;
+      this.ignoredSourceVersion = ignoredSourceVersion;
     }
 
     /** The plain CLI version string to put in {@code args.version}. */
@@ -131,6 +180,12 @@ public final class IngestionCliVersionResolutionHelper {
     /** The structured stamp to put on the {@code cliVersionAudit} aspect field. */
     public CliVersionAudit getStamp() {
       return stamp;
+    }
+
+    /** The version set on the source that resolution skipped, or {@code null} if none was. */
+    @Nullable
+    public String getIgnoredSourceVersion() {
+      return ignoredSourceVersion;
     }
   }
 }

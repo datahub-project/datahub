@@ -984,6 +984,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "ingestion.deploymentId",
           "ingestion.enabled",
           "ingestion.maxSerializedStringLength",
+          "ingestion.cliVersionMatrix.ignoreSourceVersion",
           "ingestion.cliVersionMatrix.refreshSeconds",
           // Storage location of the matrix document (s3://, gs://, file://, http(s)://).
           // Non-sensitive,

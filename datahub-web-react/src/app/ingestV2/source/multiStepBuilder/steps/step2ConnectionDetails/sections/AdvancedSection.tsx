@@ -11,6 +11,7 @@ import { SectionName } from '@app/ingestV2/source/multiStepBuilder/components/Se
 import { MAX_FORM_WIDTH } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/constants';
 import { CustomLabelFormItem } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/CustomFormItem';
 import { MultiStepSourceBuilderState } from '@app/ingestV2/source/multiStepBuilder/types';
+import { useAppConfig } from '@app/useAppConfig';
 
 const Container = styled.div`
     display: flex;
@@ -46,6 +47,10 @@ const EXTRA_PIP_PLACEHOLDER = '["sqlparse==0.4.3"]';
 
 export function AdvancedSection({ state, updateState }: Props) {
     const { t } = useTranslation('ingestion.sourceBuilder');
+    const { config } = useAppConfig();
+    // The server can take every CLI version from its version matrix, in which case a version set
+    // here would be ignored.
+    const isCliVersionEditable = config.managedIngestionConfig.sourceCliVersionEnabled !== false;
     const [isExpanded, setIsExpanded] = useState<boolean>(false);
     const sectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -118,13 +123,15 @@ export function AdvancedSection({ state, updateState }: Props) {
                         <Input placeholder={EXECUTOR_ID_PLACEHOLDER} value={state.config?.executorId || ''} />
                     </CustomLabelFormItem>
 
-                    <CustomLabelFormItem
-                        label={t('multiStep.connection.cliVersion.label')}
-                        help={t('multiStep.connection.cliVersion.help')}
-                        name="cli_version"
-                    >
-                        <Input data-testid="cli-version-input" placeholder={CLI_VERSION_PLACEHOLDER} />
-                    </CustomLabelFormItem>
+                    {isCliVersionEditable && (
+                        <CustomLabelFormItem
+                            label={t('multiStep.connection.cliVersion.label')}
+                            help={t('multiStep.connection.cliVersion.help')}
+                            name="cli_version"
+                        >
+                            <Input data-testid="cli-version-input" placeholder={CLI_VERSION_PLACEHOLDER} />
+                        </CustomLabelFormItem>
+                    )}
 
                     <CustomLabelFormItem label={t('multiStep.connection.debugMode.label')} name="debug_mode">
                         <AntdFormCompatibleCheckbox
