@@ -1,12 +1,12 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertNull;
 import static org.testng.Assert.expectThrows;
 
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.testng.annotations.Test;
 
@@ -15,34 +15,50 @@ public class SearchTemplateSeedsTest {
   private static final String OPENSEARCH2 = "urn:li:searchTemplate:typeaheadOs2";
 
   @Test
-  public void testTheEngineSlotWinsOverTheDefault() {
+  public void testTheEngineSlotIsTriedBeforeTheDefault() {
     SearchTemplateConfiguration templates =
         configured(Map.of("default", DEFAULT, "opensearch2", OPENSEARCH2));
 
     assertEquals(
-        SearchTemplateSeeds.urn(
+        SearchTemplateSeeds.candidates(
             templates,
             SearchTemplateSeeds.AUTOCOMPLETE,
             SearchClientShim.SearchEngineType.OPENSEARCH_2),
-        OPENSEARCH2);
+        List.of(OPENSEARCH2, DEFAULT));
     assertEquals(
-        SearchTemplateSeeds.urn(
+        SearchTemplateSeeds.candidates(
             templates,
             SearchTemplateSeeds.AUTOCOMPLETE,
             SearchClientShim.SearchEngineType.ELASTICSEARCH_8),
-        DEFAULT);
+        List.of(DEFAULT));
     assertEquals(
-        SearchTemplateSeeds.urn(templates, SearchTemplateSeeds.AUTOCOMPLETE, null), DEFAULT);
+        SearchTemplateSeeds.candidates(templates, SearchTemplateSeeds.AUTOCOMPLETE, null),
+        List.of(DEFAULT));
   }
 
   @Test
-  public void testAnUnsetOrBlankSeedHasNoTemplate() {
+  public void testAnEngineSlotNamingTheDefaultIsTriedOnce() {
+    SearchTemplateConfiguration templates =
+        configured(Map.of("default", DEFAULT, "opensearch2", DEFAULT));
+
+    assertEquals(
+        SearchTemplateSeeds.candidates(
+            templates,
+            SearchTemplateSeeds.AUTOCOMPLETE,
+            SearchClientShim.SearchEngineType.OPENSEARCH_2),
+        List.of(DEFAULT));
+  }
+
+  @Test
+  public void testAnUnsetOrBlankSeedHasNoCandidates() {
     SearchTemplateConfiguration blank = configured(Map.of("default", " "));
 
-    assertNull(SearchTemplateSeeds.urn(blank, SearchTemplateSeeds.AUTOCOMPLETE, null));
-    assertNull(
-        SearchTemplateSeeds.urn(
-            new SearchTemplateConfiguration(), SearchTemplateSeeds.AUTOCOMPLETE, null));
+    assertEquals(
+        SearchTemplateSeeds.candidates(blank, SearchTemplateSeeds.AUTOCOMPLETE, null), List.of());
+    assertEquals(
+        SearchTemplateSeeds.candidates(
+            new SearchTemplateConfiguration(), SearchTemplateSeeds.AUTOCOMPLETE, null),
+        List.of());
     expectThrows(
         IllegalStateException.class,
         () -> SearchTemplateSeeds.requireDefault(blank, SearchTemplateSeeds.AUTOCOMPLETE));

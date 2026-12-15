@@ -119,6 +119,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     return loader.load(opContext, urn);
   }
 
+  /** Like {@link #load} but null when the template is neither stored nor shipped. */
+  @Nullable
+  public MergedSearchTemplate find(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    return loader.find(opContext, urn);
+  }
+
   public double hybridKeywordScale() {
     return templates(elasticSearchConfiguration).getHybridKeywordScale();
   }

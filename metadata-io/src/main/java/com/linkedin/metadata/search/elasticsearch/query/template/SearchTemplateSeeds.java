@@ -5,6 +5,8 @@ import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -23,16 +25,25 @@ public final class SearchTemplateSeeds {
 
   private SearchTemplateSeeds() {}
 
-  /** The seed's URN for this engine: its engine slot, else its {@code default} slot, else null. */
-  @Nullable
-  public static String urn(
+  /**
+   * The seed's URNs for this engine in the order to try them: its engine slot, then its {@code
+   * default} slot. Empty when neither is set.
+   */
+  @Nonnull
+  public static List<String> candidates(
       @Nonnull SearchTemplateConfiguration templates,
       @Nonnull String seed,
       @Nullable SearchClientShim.SearchEngineType engineType) {
     Map<String, Object> slots =
         templates.getDefaults() == null ? null : templates.getDefaults().get(seed);
-    String engineUrn = urnAt(slots, SearchTemplateDialects.engineKey(engineType));
-    return engineUrn != null ? engineUrn : urnAt(slots, DEFAULT_SLOT);
+    List<String> urns = new ArrayList<>();
+    for (String key : List.of(SearchTemplateDialects.engineKey(engineType), DEFAULT_SLOT)) {
+      String urn = urnAt(slots, key);
+      if (urn != null && !urns.contains(urn)) {
+        urns.add(urn);
+      }
+    }
+    return List.copyOf(urns);
   }
 
   /**

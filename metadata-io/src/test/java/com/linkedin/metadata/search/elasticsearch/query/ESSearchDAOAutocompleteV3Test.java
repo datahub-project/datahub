@@ -88,7 +88,7 @@ public class ESSearchDAOAutocompleteV3Test {
     SearchTemplateCoordinator coordinator = mock(SearchTemplateCoordinator.class);
     MergedSearchTemplate template = mock(MergedSearchTemplate.class);
     when(template.getQuery()).thenReturn("{ \"prefix\": { \"marker\": \"x\" } }");
-    when(coordinator.load(any(), eq(configured))).thenReturn(template);
+    when(coordinator.find(any(), eq(configured))).thenReturn(template);
 
     String query =
         dao(withAutocomplete(configured))
@@ -104,6 +104,74 @@ public class ESSearchDAOAutocompleteV3Test {
             .toString();
 
     assertTrue(query.contains("marker"), query);
+  }
+
+  @Test
+  public void testAnEngineSlotWithoutATemplateFallsBackToTheDefault() {
+    String engineUrn = "urn:li:searchTemplate:autocompleteOs2";
+    String defaultUrn = "urn:li:searchTemplate:autocomplete";
+    MergedSearchTemplate defaultTemplate = template("{ \"prefix\": { \"marker\": \"x\" } }", null);
+    SearchTemplateCoordinator coordinator = mock(SearchTemplateCoordinator.class);
+    when(coordinator.find(any(), eq(engineUrn))).thenReturn(null);
+    when(coordinator.find(any(), eq(defaultUrn))).thenReturn(defaultTemplate);
+
+    String query =
+        dao(withAutocompleteSlots(Map.of("opensearch2", engineUrn, "default", defaultUrn)))
+            .buildV3AutocompleteRequest(
+                openSearch2Context(coordinator),
+                Constants.DATASET_ENTITY_NAME,
+                "orders",
+                null,
+                null,
+                10)
+            .source()
+            .query()
+            .toString();
+
+    assertTrue(query.contains("marker"), query);
+  }
+
+  @Test
+  public void testAnEngineSlotInAnotherDialectFallsBackToTheDefault() {
+    String engineUrn = "urn:li:searchTemplate:autocompletePostgres";
+    String defaultUrn = "urn:li:searchTemplate:autocomplete";
+    MergedSearchTemplate engineTemplate =
+        template("{ \"prefix\": { \"marker\": \"postgres\" } }", "postgres");
+    MergedSearchTemplate defaultTemplate = template("{ \"prefix\": { \"marker\": \"x\" } }", null);
+    SearchTemplateCoordinator coordinator = mock(SearchTemplateCoordinator.class);
+    when(coordinator.find(any(), eq(engineUrn))).thenReturn(engineTemplate);
+    when(coordinator.find(any(), eq(defaultUrn))).thenReturn(defaultTemplate);
+
+    String query =
+        dao(withAutocompleteSlots(Map.of("opensearch2", engineUrn, "default", defaultUrn)))
+            .buildV3AutocompleteRequest(
+                openSearch2Context(coordinator),
+                Constants.DATASET_ENTITY_NAME,
+                "orders",
+                null,
+                null,
+                10)
+            .source()
+            .query()
+            .toString();
+
+    assertTrue(query.contains("marker"), query);
+    assertFalse(query.contains("postgres"), query);
+  }
+
+  private OperationContext openSearch2Context(SearchTemplateCoordinator coordinator) {
+    SearchClientShim<?> client = mock(SearchClientShim.class);
+    when(client.getEngineType()).thenReturn(SearchClientShim.SearchEngineType.OPENSEARCH_2);
+    return TestOperationContexts.withFixedSearchClient(
+            TestOperationContexts.systemContextNoSearchAuthorization(), client)
+        .withSearchTemplateRuntime(coordinator);
+  }
+
+  private static MergedSearchTemplate template(String query, String dialect) {
+    MergedSearchTemplate template = mock(MergedSearchTemplate.class);
+    when(template.getQuery()).thenReturn(query);
+    when(template.getDialect()).thenReturn(dialect);
+    return template;
   }
 
   @Test
@@ -151,11 +219,15 @@ public class ESSearchDAOAutocompleteV3Test {
 
   /** The test configuration with the autocomplete seed's default set to {@code urn}, or unset. */
   private static ElasticSearchConfiguration withAutocomplete(String urn) {
-    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
     Map<String, Object> slots = new HashMap<>();
     if (urn != null) {
       slots.put(SearchTemplateSeeds.DEFAULT_SLOT, urn);
     }
+    return withAutocompleteSlots(slots);
+  }
+
+  private static ElasticSearchConfiguration withAutocompleteSlots(Map<String, Object> slots) {
+    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
     templates.setDefaults(Map.of(SearchTemplateSeeds.AUTOCOMPLETE, slots));
     SearchV3Configuration v3 = new SearchV3Configuration();
     v3.setTemplates(templates);
