@@ -7,10 +7,8 @@ from datahub.utilities.urn_aliases.provider import (
     graph_urn_alias_resolver,
     provide_urn_alias_resolver,
 )
-from datahub.utilities.urn_aliases.resolver import (
-    UrnAliasResolver,
-    lowercased_urn,
-)
+from datahub.utilities.urn_aliases.resolver import UrnAliasResolver
+from datahub.utilities.urns.urn import lowercased_urn
 
 _LOWER = "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.events,PROD)"
 _UPPER = "urn:li:dataset:(urn:li:dataPlatform:snowflake,MY_DB.MY_SCHEMA.EVENTS,PROD)"
