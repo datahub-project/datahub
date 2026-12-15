@@ -29,6 +29,8 @@ from botocore.exceptions import (
     HTTPClientError,
     NoCredentialsError,
     PartialCredentialsError,
+    ProxyConnectionError,
+    SSLError,
     SSOTokenLoadError,
     TokenRetrievalError,
     UnauthorizedSSOTokenError,
@@ -830,7 +832,7 @@ def aws_error_code(e: Union[ClientError, BotoCoreError]) -> str:
     return type(e).__name__
 
 
-AWS_AUTH_ERROR_CODES = frozenset(
+_AUTH_ERROR_CODES = frozenset(
     {
         "SignatureDoesNotMatch",
         "InvalidAccessKeyId",
@@ -840,12 +842,14 @@ AWS_AUTH_ERROR_CODES = frozenset(
         "TokenRefreshRequired",
         "InvalidClientTokenId",
         "ExpiredTokenException",
+        # A skewed clock fails the signature of every request.
+        "RequestTimeTooSkewed",
     }
 )
 # AwsConnectionConfig resolves credentials -- and assumes aws_role -- inside
 # get_session, which first runs on the first request. STS refusing the role
 # rejects the credential; it does not deny the request.
-AWS_CREDENTIAL_OPERATIONS = frozenset(
+_CREDENTIAL_OPERATIONS = frozenset(
     {
         "AssumeRole",
         "AssumeRoleWithWebIdentity",
@@ -872,18 +876,21 @@ def is_aws_credential_error(exc: BaseException) -> bool:
         return False
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     return (
-        exc.operation_name in AWS_CREDENTIAL_OPERATIONS
-        or aws_error_code(exc) in AWS_AUTH_ERROR_CODES
+        exc.operation_name in _CREDENTIAL_OPERATIONS
+        or aws_error_code(exc) in _AUTH_ERROR_CODES
         or status == 401
     )
 
 
 # One refused or dropped storage request. With virtual-hosted addressing each
 # bucket has its own host, so a connection error can be one bucket's alone.
-# Credential and configuration errors fail every request, so they are not skippable.
+# Credential and configuration errors, and a TLS or proxy setup that fails every
+# connection, are not skippable.
 def is_skippable_aws_request_error(exc: BaseException) -> bool:
     if isinstance(exc, ClientError):
         return not is_aws_credential_error(exc)
+    if isinstance(exc, (SSLError, ProxyConnectionError)):
+        return False
     return isinstance(exc, (BotoConnectionError, HTTPClientError))
 
 

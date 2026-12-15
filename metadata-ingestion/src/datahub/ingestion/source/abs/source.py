@@ -11,12 +11,7 @@ from pathlib import PurePath
 from typing import IO, Dict, Iterable, List, Optional
 
 import smart_open.compression as so_compression
-from azure.core.exceptions import (
-    AzureError,
-    ClientAuthenticationError,
-    HttpResponseError,
-    ServiceRequestError,
-)
+from azure.core.exceptions import AzureError
 from azure.storage.blob import BlobServiceClient, ContainerClient
 from more_itertools import peekable
 from smart_open import open as smart_open
@@ -51,11 +46,14 @@ from datahub.ingestion.source.azure.abs_utils import (
     get_key_prefix,
     strip_abs_prefix,
 )
+from datahub.ingestion.source.azure.azure_common import (
+    is_skippable_azure_listing_error,
+)
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
-    skipped_path_matcher,
+    report_skipped_listing,
 )
 from datahub.ingestion.source.data_lake_common.path_listing import (
     resolve_templated_folders,
@@ -90,10 +88,6 @@ logger: logging.Logger = logging.getLogger(__name__)
 PAGE_SIZE = 1000
 
 # 403 codes that Azure returns for the whole account, not for one folder.
-_ACCOUNT_WIDE_ERROR_CODES = frozenset(
-    {"AuthorizationFailure", "AuthenticationFailed", "InvalidAuthenticationInfo"}
-)
-
 # Hack to support the .gzip extension with smart_open.
 so_compression.register_compressor(".gzip", so_compression._COMPRESSOR_REGISTRY[".gz"])
 
@@ -465,28 +459,20 @@ class ABSSource(StatefulIngestionSourceBase):
             raise ValueError("path_spec.table_name is not set")
         return path_spec.table_name.format_map(named_vars)
 
-    def extract_table_data(
-        self,
-        path_spec: PathSpec,
-        path: str,
-        rel_path: str,
-        timestamp: datetime,
-        size: int,
-    ) -> TableData:
-        logger.debug(f"Getting table data for path: {path}")
-        table_name, table_path = path_spec.extract_table_name_and_path(path)
-        table_data = TableData(
+    def extract_table_data(self, path_spec: PathSpec, listed: ListedFile) -> TableData:
+        logger.debug(f"Getting table data for path: {listed.path}")
+        table_name, table_path = path_spec.extract_table_name_and_path(listed.path)
+        return TableData(
             display_name=table_name,
             is_abs=self.is_abs_platform(),
-            full_path=path,
-            rel_path=rel_path,
+            full_path=listed.path,
+            rel_path=listed.name,
             partitions=None,
-            timestamp=timestamp,
+            timestamp=listed.last_modified,
             table_path=table_path,
             number_of_files=1,
-            size_in_bytes=size,
+            size_in_bytes=listed.size,
         )
-        return table_data
 
     def resolve_templated_folders(
         self, container_name: str, prefix: str
@@ -583,22 +569,9 @@ class ABSSource(StatefulIngestionSourceBase):
                 container_name,
                 get_container_relative_path(include[:table_index]),
             ):
-                try:
-                    table_folders = list(
-                        self._folder_lister(container_name).list_folders(folder, "")
-                    )
-                except AzureError as e:
-                    self._report_listing_error(folder, e)
-                    continue
-                for f in table_folders:
-                    try:
-                        files = self._table_folder_files(
-                            container_client, container_name, f, path_spec
-                        )
-                    except AzureError as e:
-                        self._report_listing_error(f, e)
-                        continue
-                    yield from files
+                yield from self._files_under_table_folders(
+                    container_client, container_name, folder, path_spec
+                )
         else:
             logger.debug(
                 "No template in the pathspec can't do sampling, fallbacking to do full scan"
@@ -618,6 +591,30 @@ class ABSSource(StatefulIngestionSourceBase):
                     last_modified=obj.last_modified,
                     size=obj.size,
                 )
+
+    def _files_under_table_folders(
+        self,
+        container_client: ContainerClient,
+        container_name: str,
+        folder: str,
+        path_spec: PathSpec,
+    ) -> Iterable[ListedFile]:
+        try:
+            table_folders = list(
+                self._folder_lister(container_name).list_folders(folder, "")
+            )
+        except AzureError as e:
+            self._report_listing_error(folder, e)
+            return
+        for table_folder in table_folders:
+            try:
+                files = self._table_folder_files(
+                    container_client, container_name, table_folder, path_spec
+                )
+            except AzureError as e:
+                self._report_listing_error(table_folder, e)
+                continue
+            yield from files
 
     def _table_folder_files(
         self,
@@ -651,37 +648,24 @@ class ABSSource(StatefulIngestionSourceBase):
         ]
 
     def _report_listing_error(self, prefix: str, e: Exception) -> None:
-        # A rejected credential, a firewall or SAS that blocks the account, or an
-        # account host that cannot be reached fails every folder the same way, so it
-        # ends the run instead of being reported once per folder.
-        if (
-            isinstance(e, (ClientAuthenticationError, ServiceRequestError))
-            or (isinstance(e, HttpResponseError) and e.status_code == 401)
-            or getattr(e, "error_code", None) in _ACCOUNT_WIDE_ERROR_CODES
-        ):
+        if not is_skippable_azure_listing_error(e):
             raise e
         # A missing container lands here too: it is more often renamed or mistyped
         # than deleted on purpose, so its datasets are kept like any skipped folder.
-        self.report.listings_skipped_on_error += 1
-        uri = self.create_abs_path(prefix) or prefix
-        self.report.warning(
-            title="Failed to list Azure Blob Storage folder",
-            message="Listing this folder failed, so it was skipped and its datasets "
-            "from the previous run were kept from stale-metadata removal.",
-            context=uri,
-            exc=e,
-        )
+        self.report.paths_skipped_on_listing_error += 1
         azure_config = self.source_config.azure_config
         dataset_name_prefix = (
             f"{azure_config.container_name}/{prefix}" if azure_config else prefix
         )
-        self.report.keep_from_stale_removal(
-            uri,
-            skipped_path_matcher(
-                self.source_config.platform,
-                self.source_config.platform_instance,
-                dataset_name_prefix.strip("/"),
-            ),
+        report_skipped_listing(
+            self.report,
+            title="Failed to list Azure Blob Storage folder",
+            message="Listing this folder failed",
+            scope=self.create_abs_path(prefix) or prefix,
+            platform=self.source_config.platform,
+            platform_instance=self.source_config.platform_instance,
+            dataset_name_prefix=dataset_name_prefix.strip("/"),
+            exc=e,
         )
 
     def create_abs_path(self, key: str) -> str:
@@ -729,54 +713,56 @@ class ABSSource(StatefulIngestionSourceBase):
             self.source_config.platform_instance,
             self.source_config.env,
         )
+        skipped_before = self.report.paths_skipped_on_listing_error
+        emitted = 0
         with PerfTimer():
             assert self.source_config.path_specs
             for path_spec in self.source_config.path_specs:
-                if path_spec.emit_folders_only:
-                    yield from self._process_folders(path_spec)
-                    continue
+                for wu in self._ingest_path_spec(path_spec):
+                    emitted += 1
+                    yield wu
+        # Kept scopes only protect what was skipped; with nothing read at all the
+        # run must fail so stale removal treats it like any other failed run.
+        if not emitted and self.report.paths_skipped_on_listing_error > skipped_before:
+            self.report.failure(
+                title="No Azure Blob Storage folder could be listed",
+                message="Every listing failed, so nothing was ingested. Check the "
+                "container permissions and the connection settings.",
+            )
 
-                file_browser = (
-                    self.abs_browser(
-                        path_spec, self.source_config.number_of_files_to_sample
-                    )
-                    if self.is_abs_platform()
-                    else self.local_browser(path_spec)
+    def _ingest_path_spec(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
+        if path_spec.emit_folders_only:
+            yield from self._process_folders(path_spec)
+            return
+
+        file_browser = (
+            self.abs_browser(path_spec, self.source_config.number_of_files_to_sample)
+            if self.is_abs_platform()
+            else self.local_browser(path_spec)
+        )
+        table_dict: Dict[str, TableData] = {}
+        for listed in file_browser:
+            if not path_spec.allowed(listed.path):
+                continue
+            table_data = self.extract_table_data(path_spec, listed)
+            if table_data.table_path not in table_dict:
+                table_dict[table_data.table_path] = table_data
+            else:
+                table_dict[table_data.table_path].number_of_files = (
+                    table_dict[table_data.table_path].number_of_files + 1
                 )
-                table_dict: Dict[str, TableData] = {}
-                for listed in file_browser:
-                    if not path_spec.allowed(listed.path):
-                        continue
-                    table_data = self.extract_table_data(
-                        path_spec,
-                        listed.path,
-                        listed.name,
-                        listed.last_modified,
-                        listed.size,
-                    )
-                    if table_data.table_path not in table_dict:
-                        table_dict[table_data.table_path] = table_data
-                    else:
-                        table_dict[table_data.table_path].number_of_files = (
-                            table_dict[table_data.table_path].number_of_files + 1
-                        )
-                        table_dict[table_data.table_path].size_in_bytes = (
-                            table_dict[table_data.table_path].size_in_bytes
-                            + table_data.size_in_bytes
-                        )
-                        if (
-                            table_dict[table_data.table_path].timestamp
-                            < table_data.timestamp
-                        ) and (table_data.size_in_bytes > 0):
-                            table_dict[
-                                table_data.table_path
-                            ].full_path = table_data.full_path
-                            table_dict[
-                                table_data.table_path
-                            ].timestamp = table_data.timestamp
+                table_dict[table_data.table_path].size_in_bytes = (
+                    table_dict[table_data.table_path].size_in_bytes
+                    + table_data.size_in_bytes
+                )
+                if (
+                    table_dict[table_data.table_path].timestamp < table_data.timestamp
+                ) and (table_data.size_in_bytes > 0):
+                    table_dict[table_data.table_path].full_path = table_data.full_path
+                    table_dict[table_data.table_path].timestamp = table_data.timestamp
 
-                for _, table_data in table_dict.items():
-                    yield from self.ingest_table(table_data, path_spec)
+        for _, table_data in table_dict.items():
+            yield from self.ingest_table(table_data, path_spec)
 
     def is_abs_platform(self):
         return self.source_config.platform == "abs"

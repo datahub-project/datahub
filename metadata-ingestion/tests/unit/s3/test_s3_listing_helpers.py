@@ -54,6 +54,7 @@ def test_listing_prefix_splits_at_the_first_wildcard() -> None:
             ClientError({"Error": {"Code": "InvalidAccessKeyId"}}, "ListObjectsV2"),
             False,
         ),
+        (ClientError({"Error": {"Code": "AccessDenied"}}, "AssumeRole"), False),
         (NoCredentialsError(), False),
         (ParamValidationError(report="bad bucket name"), False),
     ],
@@ -94,6 +95,29 @@ def test_double_star_resolves_two_folder_levels() -> None:
     ]
 
 
+def test_a_listed_folder_with_a_trailing_slash_is_not_doubled() -> None:
+    lister = _TreeLister({"s3://b/": ["s3://b/a/"], "s3://b/a/": ["s3://b/a/x"]})
+
+    assert list(resolve_templated_folders("s3://b/*/*/", lister)) == ["s3://b/a/x/"]
+
+
+def test_an_error_the_lister_does_not_own_is_raised() -> None:
+    class _Failing(_TreeLister):
+        def list_folders(self, dirname: str, startswith: str) -> Iterable[str]:
+            raise ValueError("bug")
+
+    errors: List[str] = []
+    with pytest.raises(ValueError):
+        list(
+            resolve_templated_folders(
+                "s3://b/*/",
+                _Failing({}),
+                on_listing_error=lambda dirname, e: errors.append(dirname),
+            )
+        )
+    assert errors == []
+
+
 def test_a_bucket_wildcard_lists_only_the_buckets_it_matches() -> None:
     with patch(
         "datahub.ingestion.source.aws.s3_listing.list_buckets",
@@ -102,3 +126,13 @@ def test_a_bucket_wildcard_lists_only_the_buckets_it_matches() -> None:
         roots = list(simple_listing_roots("s3://data-*-prod/x/*.csv", None))
 
     assert [r.prefix for r in roots] == ["s3://data-a-prod/", "s3://data-b-prod/"]
+
+
+def test_a_templated_bucket_name_matches_like_a_wildcard() -> None:
+    with patch(
+        "datahub.ingestion.source.aws.s3_listing.list_buckets",
+        return_value=["dev-data", "prod-data", "prod-logs"],
+    ):
+        roots = list(simple_listing_roots("s3://{env}-data/x/*.csv", None))
+
+    assert [r.prefix for r in roots] == ["s3://dev-data/", "s3://prod-data/"]

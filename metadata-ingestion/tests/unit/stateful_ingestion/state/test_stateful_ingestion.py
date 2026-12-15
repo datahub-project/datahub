@@ -1,6 +1,6 @@
 import time
 from dataclasses import dataclass, field as dataclass_field
-from typing import Any, Dict, Iterable, List, Optional, cast
+from typing import Any, Callable, Dict, Iterable, List, Optional, cast
 from unittest import mock
 
 import pydantic
@@ -73,9 +73,9 @@ class DummySourceConfig(StatefulIngestionConfigBase, DatasetSourceConfigMixin):
         default=False,
         description="Should this dummy source report a failure.",
     )
-    keep_from_stale_removal: Optional[str] = Field(
-        default=None,
-        description="A dataset this dummy source skips and keeps from stale removal.",
+    keep_from_stale_removal: List[str] = Field(
+        default=[],
+        description="Datasets this dummy source skips and keeps from stale removal.",
     )
     dpi_id_to_ingest: Optional[str] = Field(
         default=None,
@@ -149,13 +149,16 @@ class DummySource(StatefulIngestionSourceBase):
 
         if self.source_config.report_failure:
             self.reporter.failure("Dummy error", "Error")
-        kept = self.source_config.keep_from_stale_removal
-        if kept:
+        for kept in self.source_config.keep_from_stale_removal:
             self.reporter.warning("Skipped a dataset", kept)
-            self.reporter.keep_from_stale_removal(kept, lambda urn: f",{kept}," in urn)
+            self.reporter.keep_from_stale_removal(kept, _dataset_matcher(kept))
 
     def get_report(self) -> SourceReport:
         return self.reporter
+
+
+def _dataset_matcher(dataset: str) -> Callable[[str], bool]:
+    return lambda urn: f",{dataset}," in urn
 
 
 @pytest.fixture(scope="module")
@@ -465,58 +468,116 @@ def test_stateful_ingestion_failure(pytestconfig, tmp_path, mock_time):
         assert failure_summary["dataset"].soft_deleted_count == 0
 
 
-def test_kept_entities_survive_stale_removal_without_failing(tmp_path, mock_time):
-    def run(config_overrides: Dict[str, Any]) -> Pipeline:
-        config: Dict[str, Any] = {
-            "run_id": "dummy-test-kept-from-stale-removal",
-            "pipeline_name": "dummy_stateful_kept",
-            "source": {
-                "type": "tests.unit.stateful_ingestion.state.test_stateful_ingestion.DummySource",
-                "config": {
-                    "stateful_ingestion": {
-                        "enabled": True,
-                        "remove_stale_metadata": True,
-                        "fail_safe_threshold": 100.0,
-                        "state_provider": {
-                            "type": "file",
-                            "config": {"filename": f"{tmp_path}/state.json"},
-                        },
+def _run_kept_pipeline(
+    tmp_path: Any, fail_safe_threshold: float, config_overrides: Dict[str, Any]
+) -> Pipeline:
+    config: Dict[str, Any] = {
+        "run_id": "dummy-test-kept-from-stale-removal",
+        "pipeline_name": "dummy_stateful_kept",
+        "source": {
+            "type": "tests.unit.stateful_ingestion.state.test_stateful_ingestion.DummySource",
+            "config": {
+                "stateful_ingestion": {
+                    "enabled": True,
+                    "remove_stale_metadata": True,
+                    "fail_safe_threshold": fail_safe_threshold,
+                    "state_provider": {
+                        "type": "file",
+                        "config": {"filename": f"{tmp_path}/state.json"},
                     },
-                    **config_overrides,
                 },
+                **config_overrides,
             },
-            "sink": {"type": "file", "config": {"filename": f"{tmp_path}/out.json"}},
-        }
-        with mock.patch(
-            "datahub.ingestion.source.state.stale_entity_removal_handler.StaleEntityRemovalHandler._get_state_obj"
-        ) as mock_state:
-            mock_state.return_value = GenericCheckpointState(serde="utf-8")
-            pipeline = Pipeline.create(config)
-            pipeline.run()
-        return pipeline
+        },
+        "sink": {"type": "file", "config": {"filename": f"{tmp_path}/out.json"}},
+    }
+    with mock.patch(
+        "datahub.ingestion.source.state.stale_entity_removal_handler.StaleEntityRemovalHandler._get_state_obj"
+    ) as mock_state:
+        mock_state.return_value = GenericCheckpointState(serde="utf-8")
+        pipeline = Pipeline.create(config)
+        pipeline.run()
+    return pipeline
 
-    run({})
+
+def _report(pipeline: Pipeline) -> StaleEntityRemovalSourceReport:
+    report = pipeline.source.get_report()
+    assert isinstance(report, StaleEntityRemovalSourceReport)
+    return report
+
+
+def _state_urns(pipeline: Pipeline) -> List[str]:
+    checkpoint = get_current_checkpoint_from_pipeline(pipeline)
+    assert checkpoint
+    return cast(GenericCheckpointState, checkpoint.state).urns
+
+
+def test_kept_entities_survive_stale_removal_until_they_are_really_gone(
+    tmp_path, mock_time
+):
+    _run_kept_pipeline(tmp_path, 100.0, {})
     # dummy_dataset2 was skipped and is kept; dummy_dataset3 is really gone.
-    pipeline2 = run(
+    pipeline2 = _run_kept_pipeline(
+        tmp_path,
+        100.0,
         {
             "dataset_patterns": {"allow": ["dummy_dataset1"]},
-            "keep_from_stale_removal": "dummy_dataset2",
-        }
+            "keep_from_stale_removal": ["dummy_dataset2"],
+        },
     )
 
     assert not pipeline2.has_failures()
-    report2 = pipeline2.source.get_report()
-    assert isinstance(report2, StaleEntityRemovalSourceReport)
+    report2 = _report(pipeline2)
     assert report2.stale_removal_kept_entities == 1
     deleted = list(report2.soft_deleted_stale_entities)
     assert len(deleted) == 1 and ",dummy_dataset3," in deleted[0]
-    checkpoint2 = get_current_checkpoint_from_pipeline(pipeline2)
-    assert checkpoint2
-    kept_state = cast(GenericCheckpointState, checkpoint2.state)
-    assert any(",dummy_dataset2," in urn for urn in kept_state.urns)
+    assert any(",dummy_dataset2," in urn for urn in _state_urns(pipeline2))
+
+    # Once dummy_dataset2 is read again and is gone, it is removed.
+    pipeline3 = _run_kept_pipeline(
+        tmp_path, 100.0, {"dataset_patterns": {"allow": ["dummy_dataset1"]}}
+    )
+    deleted = list(_report(pipeline3).soft_deleted_stale_entities)
+    assert len(deleted) == 1 and ",dummy_dataset2," in deleted[0]
 
 
-def test_a_broken_keep_matcher_keeps_the_entity_and_warns() -> None:
+def test_kept_entities_do_not_trip_the_fail_safe_threshold(tmp_path, mock_time):
+    _run_kept_pipeline(tmp_path, 50.0, {})
+    # Without the keep, two of three datasets missing would exceed the threshold.
+    pipeline2 = _run_kept_pipeline(
+        tmp_path,
+        50.0,
+        {
+            "dataset_patterns": {"allow": ["dummy_dataset1"]},
+            "keep_from_stale_removal": ["dummy_dataset2", "dummy_dataset3"],
+        },
+    )
+
+    assert not pipeline2.has_failures()
+    report2 = _report(pipeline2)
+    assert report2.stale_removal_kept_entities == 2
+    assert not report2.soft_deleted_stale_entities
+
+
+def test_a_run_that_skipped_everything_still_hits_the_no_metadata_fail_safe(
+    tmp_path, mock_time
+):
+    _run_kept_pipeline(tmp_path, 100.0, {})
+    pipeline2 = _run_kept_pipeline(
+        tmp_path,
+        100.0,
+        {
+            "dataset_patterns": {"deny": [".*"]},
+            "keep_from_stale_removal": dummy_datasets,
+        },
+    )
+
+    assert pipeline2.has_failures()
+    assert not _report(pipeline2).soft_deleted_stale_entities
+    assert len(_state_urns(pipeline2)) == 3
+
+
+def test_a_broken_keep_matcher_keeps_everything_and_warns_once() -> None:
     report = StaleEntityRemovalSourceReport()
 
     def broken(urn: str) -> bool:
@@ -525,9 +586,9 @@ def test_a_broken_keep_matcher_keeps_the_entity_and_warns() -> None:
     report.keep_from_stale_removal("s3://bkt/data", broken)
 
     assert report.is_kept_from_stale_removal("urn:li:corpuser:user1")
-    assert [w.title for w in report.warnings] == [
-        "Could not check an entity against a skipped scope"
-    ]
+    assert report.is_kept_from_stale_removal("urn:li:corpuser:user2")
+    [warning] = report.warnings
+    assert warning.title == "Could not check entities against a skipped scope"
 
 
 def test_build_checkpoint_comparison() -> None:

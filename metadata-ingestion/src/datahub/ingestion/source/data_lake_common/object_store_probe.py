@@ -36,6 +36,7 @@ from datahub.ingestion.source.aws.s3_listing import (
     S3FolderLister,
     simple_listing_roots,
 )
+from datahub.ingestion.source.aws.s3_util import get_bucket_name
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
@@ -77,6 +78,22 @@ _INGESTION_SKIPS = (
     "; ingestion warns, skips it, keeps its datasets from stale-metadata removal "
     "and carries on with the rest of the path_spec"
 )
+
+# Listing the buckets themselves fails the path_spec in ingestion, because nothing
+# of it can be read.
+_INGESTION_FAILS_PATH_SPEC = "; ingestion reports a failure and skips this path_spec"
+
+
+def _ingestion_note_for(dirname: str) -> str:
+    return _INGESTION_SKIPS if get_bucket_name(dirname) else _INGESTION_FAILS_PATH_SPEC
+
+
+def _refusal_reason(code: Optional[str], status: Optional[int]) -> str:
+    if code == "AccessDenied":
+        return "access denied"
+    if code in _REGION_ERROR_CODES:
+        return "the bucket is in another region than the client; set aws_region"
+    return f"the storage request failed ({code or status})"
 
 
 # Issues only ListBuckets and ListObjectsV2, never GetObject, so a probe never reads
@@ -148,53 +165,22 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         """
         try:
             yield
-        except ClientError as exc:
-            code = aws_error_code(exc)
-            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if is_aws_credential_error(exc):
-                raise ProbeConnectionError(
-                    f"{context}: credential rejected ({code or status})"
-                ) from exc
-            if code == "NoSuchBucket" and missing_bucket_skips:
-                self.warnings.append(
-                    f"{context}: no such bucket; ingestion warns 'Missing "
-                    f"bucket', skips this bucket and keeps its datasets from "
-                    f"stale-metadata removal"
-                )
-                return
-            if code == "NoSuchBucket":
-                raise ProbeArgumentError(f"{context}: no such bucket") from exc
-            if code == "NoSuchKey":
-                raise ProbeArgumentError(f"{context}: no such object") from exc
-            # Ingestion skips any other refused request in a listing it walks, so
-            # the probe records it the same way instead of stopping.
-            if (
-                code == "AccessDenied"
-                or code in _REGION_ERROR_CODES
-                or (ingestion_note and code != "NoSuchKey")
-            ):
-                if code == "AccessDenied":
-                    why = "access denied"
-                elif code in _REGION_ERROR_CODES:
-                    why = (
-                        "the bucket is in another region than the client; set "
-                        "aws_region"
-                    )
-                else:
-                    why = f"the storage request failed ({code or status})"
-                self.failures.append(
-                    f"{context}: {why}, so this could not be listed" + ingestion_note
-                )
-                return
-            raise ProbeConnectionError(
-                f"{context}: the storage request failed ({code or status})"
-            ) from exc
-        except ParamValidationError as exc:
+        except (ClientError, BotoCoreError) as exc:
+            self._record_or_raise(exc, context, ingestion_note, missing_bucket_skips)
+
+    def _record_or_raise(
+        self,
+        exc: Exception,
+        context: str,
+        ingestion_note: str,
+        missing_bucket_skips: bool,
+    ) -> None:
+        if isinstance(exc, ParamValidationError):
             raise ProbeArgumentError(
                 f"{context}: the request was refused before it was sent "
                 f"({aws_error_code(exc)})"
             ) from exc
-        except BotoCoreError as exc:
+        if isinstance(exc, BotoCoreError):
             if ingestion_note and is_skippable_aws_request_error(exc):
                 self.failures.append(
                     f"{context}: the connection failed ({aws_error_code(exc)}), so "
@@ -205,6 +191,36 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 f"{context}: could not reach storage or load credentials "
                 f"({aws_error_code(exc)})"
             ) from exc
+        if not isinstance(exc, ClientError):
+            raise exc
+        code = aws_error_code(exc)
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if is_aws_credential_error(exc):
+            raise ProbeConnectionError(
+                f"{context}: credential rejected ({code or status})"
+            ) from exc
+        if code == "NoSuchBucket" and missing_bucket_skips:
+            self.warnings.append(
+                f"{context}: no such bucket; ingestion warns 'Missing "
+                f"bucket', skips this bucket and keeps its datasets from "
+                f"stale-metadata removal"
+            )
+            return
+        if code == "NoSuchBucket":
+            raise ProbeArgumentError(f"{context}: no such bucket") from exc
+        if code == "NoSuchKey":
+            raise ProbeArgumentError(f"{context}: no such object") from exc
+        # Ingestion skips any other refused request in a listing it walks, so the
+        # probe records it the same way instead of stopping.
+        if code == "AccessDenied" or code in _REGION_ERROR_CODES or ingestion_note:
+            self.failures.append(
+                f"{context}: {_refusal_reason(code, status)}, so this could not be "
+                f"listed" + ingestion_note
+            )
+            return
+        raise ProbeConnectionError(
+            f"{context}: the storage request failed ({code or status})"
+        ) from exc
 
     def _take(
         self,
@@ -260,15 +276,15 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 raise _ListingBudgetSpent()
 
         def skip(dirname: str, exc: Exception) -> None:
-            # Ingestion skips a folder whose listing is denied and resolves its
-            # siblings, so a denial is recorded and the walk goes on here too. A
-            # credential or connection error still raises, stopping the walk.
-            with self._storage_errors(
+            # Ingestion skips a folder whose listing fails and resolves its
+            # siblings, so the probe records it and walks on too. A credential or
+            # configuration error still raises, stopping the walk.
+            self._record_or_raise(
+                exc,
                 f"listing {self._display(dirname)}",
-                ingestion_note=_INGESTION_SKIPS,
+                _ingestion_note_for(dirname),
                 missing_bucket_skips=True,
-            ):
-                raise exc
+            )
 
         try:
             with self._storage_errors(
@@ -357,7 +373,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             lambda: simple_listing_roots(spec.include, self._aws_config),
             MAX_RESOLVED_PREFIXES + 1,
             f"listing {dirname}",
-            ingestion_note=_INGESTION_SKIPS,
+            ingestion_note=_ingestion_note_for(listing_prefix(spec.include).prefix),
         )
         if len(roots) > MAX_RESOLVED_PREFIXES:
             roots = roots[:MAX_RESOLVED_PREFIXES]

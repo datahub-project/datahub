@@ -334,7 +334,29 @@ def test_listing_error_in_one_bucket_skips_only_that_bucket(s3: Session) -> None
     [warning] = [
         w for w in source.report.warnings if w.title == "Failed to list S3 path"
     ]
-    assert warning.context[0].startswith(f"account={ACCOUNT_A}, path=s3://bucket-a1/ ")
+    assert f"account={ACCOUNT_A}, path=s3://bucket-a1/" in warning.context[0]
+
+
+def test_account_where_every_listing_failed_is_failed(s3: Session) -> None:
+    _seed_account(s3, ROLE_A, "bucket-a1", ["raw/file.csv"])
+    source = S3Source.create(
+        _config(aws_accounts=[{"aws_role": ROLE_A}]),
+        PipelineContext(run_id="multi-account"),
+    )
+
+    def drop_every_bucket(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
+        raise ConnectionClosedError(endpoint_url="https://bucket-a1")
+
+    with patch(
+        "datahub.ingestion.source.aws.s3_listing.list_folders_path",
+        side_effect=drop_every_bucket,
+    ):
+        list(source.get_workunits_internal())
+
+    assert source.report.aws_accounts_failed == [ACCOUNT_A]
+    assert "No S3 path could be listed for an AWS account" in [
+        f.title for f in source.report.failures
+    ]
 
 
 def test_account_that_matches_nothing_is_warned_about(s3: Session) -> None:

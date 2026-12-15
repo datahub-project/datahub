@@ -7,6 +7,7 @@ from unittest import mock
 
 import google.auth.exceptions
 import pytest
+from botocore.exceptions import ClientError
 from pydantic import ValidationError
 
 from datahub.ingestion.api.common import PipelineContext
@@ -852,13 +853,12 @@ def test_gcs_reports_what_its_s3_source_skipped():
     )
 
     def skip_a_bucket():
-        gcs.s3_source.report.warning(
-            title="Failed to list S3 path",
-            message="Listing this path failed",
-            context="s3://bucket-a/data/",
+        gcs.s3_source._report_listing_error(
+            "s3://bucket-a/data/",
+            ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"),
         )
-        gcs.s3_source.report.keep_from_stale_removal(
-            "s3://bucket-a/data/", lambda urn: "bucket-a/data" in urn
+        gcs.s3_source.report.failure(
+            title="No S3 path could be listed", message="Every listing failed"
         )
         yield from ()
 
@@ -868,11 +868,14 @@ def test_gcs_reports_what_its_s3_source_skipped():
         assert list(gcs.get_workunits_internal()) == []
 
     report = gcs.get_report()
-    [warning] = report.warnings
-    assert warning.title == "Failed to list S3 path"
-    assert list(warning.context) == ["s3://bucket-a/data/"]
+    assert [w.title for w in report.warnings] == ["Failed to list S3 path"]
+    assert [f.title for f in report.failures] == ["No S3 path could be listed"]
+    assert report.paths_skipped_on_listing_error == 1
     assert report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)"
+    )
+    assert not report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-b/data/t1,PROD)"
     )
 
 

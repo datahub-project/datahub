@@ -3,7 +3,7 @@ import re
 from abc import ABC, abstractmethod
 from typing import Callable, Iterable, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -17,6 +17,8 @@ def get_prefix(relative_path: str) -> str:
 
 
 class ListingPrefix(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     prefix: str
     startswith: str
 
@@ -128,10 +130,10 @@ def _walk(
             + ".*".join(re.escape(part) for part in name_suffix.split("*")),
             re.DOTALL,
         )
-    for folder in folders:
+    for listed in folders:
+        folder = listed.rstrip("/")
         if name_pattern and not name_pattern.fullmatch(folder.rsplit("/", 1)[-1]):
             continue
-        # Listed folders never end in a slash.
         yield from _walk(
             f"{folder}/", remaining_pattern, lister, on_listing, on_listing_error
         )

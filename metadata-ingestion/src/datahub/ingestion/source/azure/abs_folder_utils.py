@@ -1,12 +1,14 @@
 import logging
 from typing import Dict, Iterable, List, Optional, Union
 
-from azure.core.exceptions import AzureError
 from azure.storage.blob import BlobProperties, ContainerProperties
 
 from datahub.emitter.mce_builder import make_tag_urn
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.source.azure.azure_common import AzureConnectionConfig
+from datahub.ingestion.source.azure.azure_common import (
+    AzureConnectionConfig,
+    is_skippable_azure_listing_error,
+)
 from datahub.ingestion.source.data_lake_common.path_listing import FolderLister
 from datahub.metadata.schema_classes import GlobalTagsClass, TagAssociationClass
 
@@ -231,4 +233,4 @@ class ABSFolderLister(FolderLister):
         )
 
     def is_listing_error(self, exc: Exception) -> bool:
-        return isinstance(exc, AzureError)
+        return is_skippable_azure_listing_error(exc)

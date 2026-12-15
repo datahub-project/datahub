@@ -200,8 +200,10 @@ datahub recipe probe filter --recipe gcs.yml --kind Folder --from-run folders.js
   carries on with the rest of the path_spec. It reports a warning and keeps the bucket's or
   folder's datasets from the previous run, so stale-metadata removal still cleans up everything
   else. A missing bucket is only a warning, because ingestion warns "Missing bucket", skips
-  that bucket and keeps its datasets too. A rejected credential or an invalid request, such
-  as a malformed bucket name, still stops ingestion.
+  that bucket and keeps its datasets too. If every listing fails and nothing is ingested, or the
+  bucket list itself cannot be read for a wildcard bucket, the run reports a failure and nothing is
+  soft-deleted. A rejected credential, a clock skew that fails request signing, a TLS or proxy error, or
+  an invalid request such as a malformed bucket name, still stops ingestion.
 - A credential that is rejected (a wrong HMAC secret, or WIF / ADC credentials that cannot be
   loaded or refreshed) is reported as a connection error. The error names the failure type
   only, never the credential material, token file paths or the token endpoint's response.

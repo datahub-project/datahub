@@ -71,12 +71,13 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
-    skipped_path_matcher,
+    report_skipped_listing,
 )
 from datahub.ingestion.source.data_lake_common.object_store import (
     create_object_store_adapter,
 )
 from datahub.ingestion.source.data_lake_common.path_listing import (
+    ListingPrefix,
     get_prefix,
     listing_prefix,
     resolve_templated_folders,
@@ -119,6 +120,9 @@ if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client, S3ServiceResource
 
 # hide annoying debug errors from py4j
+# Botocore errors a listing call can raise; which are skipped is decided per error.
+_AWS_LISTING_ERRORS = (BotoCoreError, ClientError)
+
 logging.getLogger("py4j").setLevel(logging.ERROR)
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -805,41 +809,36 @@ class S3Source(StatefulIngestionSourceBase):
         )
 
     def _report_listing_error(self, uri: str, e: Exception) -> None:
-        # A missing or rejected credential fails every path the same way, so it stops
-        # the walk and is reported once for the account or path spec instead.
+        # A rejected credential or a configuration error fails every path the same
+        # way, so it stops the walk and is reported once for the account or path spec.
         if not is_skippable_aws_request_error(e):
             raise e
         self.report.paths_skipped_on_listing_error += 1
         account = self._listing_error_account
         context = f"account={account}, path={uri}" if account else uri
-        if isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket":
-            # A mistyped or renamed bucket must not have its datasets soft-deleted.
-            self.report.warning(
-                title="Missing bucket",
-                message="The bucket does not exist, so it was skipped and its "
-                "datasets from the previous run were kept from stale-metadata "
-                "removal.",
-                context=context,
-            )
-        else:
-            self.report.warning(
-                title="Failed to list S3 path",
-                message="Listing this path failed, so it was skipped and its "
-                "datasets from the previous run were kept from stale-metadata "
-                "removal.",
+        if not get_bucket_name(uri):
+            # Listing the buckets themselves failed: nothing of the path spec was read,
+            # and the cause (a missing ListAllMyBuckets permission) will not go away.
+            self.report.failure(
+                title="Failed to list S3 buckets",
+                message="Listing the buckets that match this path spec failed, so the "
+                "path spec was skipped.",
                 context=context,
                 exc=e,
             )
-        dataset_name_prefix = re.sub(URI_SCHEME_REGEX, "", uri).strip("/")
-        if self.source_config.convert_urns_to_lowercase:
-            dataset_name_prefix = dataset_name_prefix.lower()
-        self.report.keep_from_stale_removal(
-            context,
-            skipped_path_matcher(
-                self.source_config.platform,
-                self.source_config.platform_instance,
-                dataset_name_prefix,
-            ),
+            return
+        missing = isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket"
+        report_skipped_listing(
+            self.report,
+            title="Missing bucket" if missing else "Failed to list S3 path",
+            message="The bucket does not exist"
+            if missing
+            else "Listing this path failed",
+            scope=context,
+            platform=self.source_config.platform,
+            platform_instance=self.source_config.platform_instance,
+            dataset_name_prefix=re.sub(URI_SCHEME_REGEX, "", uri).strip("/"),
+            exc=None if missing else e,
         )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
@@ -1096,7 +1095,7 @@ class S3Source(StatefulIngestionSourceBase):
                 yield from self._templated_prefix_browse_paths(
                     path_spec, resolved_prefix
                 )
-            except (BotoCoreError, ClientError) as e:
+            except _AWS_LISTING_ERRORS as e:
                 self._report_listing_error(resolved_prefix, e)
 
     def _templated_prefix_browse_paths(
@@ -1114,7 +1113,7 @@ class S3Source(StatefulIngestionSourceBase):
         for folder in table_folders:
             try:
                 browse_path = self._table_folder_browse_path(path_spec, folder)
-            except (BotoCoreError, ClientError) as e:
+            except _AWS_LISTING_ERRORS as e:
                 self._report_listing_error(folder.path, e)
                 continue
             if browse_path:
@@ -1132,59 +1131,39 @@ class S3Source(StatefulIngestionSourceBase):
             logger.debug(f"Table '{table_name}' not allowed and skipping")
             return None
 
-        dirs_to_process = []
-
-        if path_spec.traversal_method == FolderTraversalMethod.ALL:
-            dirs_to_process = [folder.path]
+        traversal = path_spec.traversal_method
+        if traversal == FolderTraversalMethod.ALL:
             logger.debug(f"Processing ALL partition folders under: {folder.path}")
-
+            dirs_to_process = [folder.path]
         else:
-            if (
-                path_spec.traversal_method == FolderTraversalMethod.MIN_MAX
-                or path_spec.traversal_method == FolderTraversalMethod.MAX
-            ):
-                dirs_to_process_max = self.get_dir_to_process(
-                    uri=folder.path,
-                    path_spec=path_spec,
-                    min=False,
+            dirs_to_process = self.get_dir_to_process(
+                uri=folder.path, path_spec=path_spec, min=False
+            )
+            if traversal == FolderTraversalMethod.MIN_MAX:
+                dirs_to_process += self.get_dir_to_process(
+                    uri=folder.path, path_spec=path_spec, min=True
                 )
-                if dirs_to_process_max:
-                    dirs_to_process.extend(dirs_to_process_max)
-                    logger.debug(f"Added MAX partition: {dirs_to_process_max}")
 
-            if path_spec.traversal_method == FolderTraversalMethod.MIN_MAX:
-                dirs_to_process_min = self.get_dir_to_process(
-                    uri=folder.path,
-                    path_spec=path_spec,
-                    min=True,
-                )
-                if dirs_to_process_min:
-                    dirs_to_process.extend(dirs_to_process_min)
-                    logger.debug(f"Added MIN partition: {dirs_to_process_min}")
-
-        all_folders = []
+        all_folders: List[Folder] = []
         for partition_path in dirs_to_process:
             logger.info(f"Scanning files in partition: {partition_path}")
-            partition_files = list(self.get_folder_info(path_spec, partition_path))
-            all_folders.extend(partition_files)
+            all_folders.extend(self.get_folder_info(path_spec, partition_path))
 
-        if all_folders:
-            latest_file = max(all_folders, key=lambda x: x.modification_time)
-
-            partitions = [f for f in all_folders if f.is_partition]
-
-            total_size = sum(f.size for f in all_folders)
-
-            # The file is only the schema-inference sample; the table path comes from
-            # extract_table_name_and_path.
-            return BrowsePath(
-                file=latest_file.sample_file,
-                timestamp=latest_file.modification_time,
-                size=total_size,
-                partitions=partitions,
+        if not all_folders:
+            logger.warning(
+                f"No files found in processed partitions for table {table_name}"
             )
-        logger.warning(f"No files found in processed partitions for table {table_name}")
-        return None
+            return None
+
+        latest_file = max(all_folders, key=lambda x: x.modification_time)
+        # The file is only the schema-inference sample; the table path comes from
+        # extract_table_name_and_path.
+        return BrowsePath(
+            file=latest_file.sample_file,
+            timestamp=latest_file.modification_time,
+            size=sum(f.size for f in all_folders),
+            partitions=[f for f in all_folders if f.is_partition],
+        )
 
     def _process_simple_path(self, path_spec: PathSpec) -> Iterable[BrowsePath]:
         """
@@ -1223,23 +1202,21 @@ class S3Source(StatefulIngestionSourceBase):
             roots = list(
                 simple_listing_roots(path_spec.include, self.source_config.aws_config)
             )
-        except (BotoCoreError, ClientError) as e:
+        except _AWS_LISTING_ERRORS as e:
             self._report_listing_error(listing_prefix(path_spec.include).prefix, e)
             return
         for root in roots:
             try:
-                yield from self._simple_prefix_browse_paths(
-                    root.prefix, root.startswith, s3
-                )
-            except (BotoCoreError, ClientError) as e:
+                yield from self._simple_prefix_browse_paths(root, s3)
+            except _AWS_LISTING_ERRORS as e:
                 self._report_listing_error(root.prefix, e)
 
     def _simple_prefix_browse_paths(
-        self, prefix: str, basename_startswith: str, s3: "S3ServiceResource"
+        self, root: ListingPrefix, s3: "S3ServiceResource"
     ) -> Iterable[BrowsePath]:
         for obj in list_objects_recursive_path(
-            prefix,
-            startswith=basename_startswith,
+            root.prefix,
+            startswith=root.startswith,
             aws_config=self.source_config.aws_config,
         ):
             s3_path = self.create_s3_path(obj.bucket_name, obj.key)
@@ -1264,7 +1241,7 @@ class S3Source(StatefulIngestionSourceBase):
         # A denied HeadObject on one object must not stop the listing it is part of.
         try:
             return s3.Object(bucket_name, key).content_type
-        except ClientError as e:
+        except _AWS_LISTING_ERRORS as e:
             if not is_skippable_aws_request_error(e):
                 raise
             self.report.warning(
@@ -1362,8 +1339,8 @@ class S3Source(StatefulIngestionSourceBase):
                         failed = True
                         self.report.failure(
                             title="Failed to read an AWS account",
-                            message="Could not assume the account's role or list its "
-                            "S3 data. Check the role's trust policy and S3 permissions.",
+                            message="Could not assume the account's role or "
+                            "authenticate to S3. Check the role's trust policy.",
                             context=spec_context,
                             exc=e,
                         )
@@ -1384,6 +1361,18 @@ class S3Source(StatefulIngestionSourceBase):
                 exc=e,
             )
 
+        if (
+            not failed
+            and not emitted
+            and (self.report.paths_skipped_on_listing_error > skipped_before)
+        ):
+            failed = True
+            self.report.failure(
+                title="No S3 path could be listed for an AWS account",
+                message="Every listing with the account's role failed, so nothing was "
+                "ingested. Check the role's S3 permissions and the connection settings.",
+                context=context,
+            )
         if failed:
             self.report.aws_accounts_failed.append(account.account_id)
             stateful = self.source_config.stateful_ingestion
@@ -1391,9 +1380,7 @@ class S3Source(StatefulIngestionSourceBase):
                 self.report.stale_removal_skipped_due_to_account_failures = True
             return
         self.report.aws_accounts_ingested += 1
-        # Each skipped path was already warned about; the role did not "work".
-        nothing_skipped = self.report.paths_skipped_on_listing_error == skipped_before
-        if not emitted and nothing_skipped:
+        if not emitted:
             self.report.warning(
                 title="AWS account produced no metadata",
                 message="The account's role worked but nothing matched the path specs. "
@@ -1403,8 +1390,20 @@ class S3Source(StatefulIngestionSourceBase):
 
     def _ingest_path_specs(self) -> Iterable[MetadataWorkUnit]:
         assert self.source_config.path_specs
+        skipped_before = self.report.paths_skipped_on_listing_error
+        emitted = 0
         for path_spec in self.source_config.path_specs:
-            yield from self._ingest_path_spec(path_spec)
+            for wu in self._ingest_path_spec(path_spec):
+                emitted += 1
+                yield wu
+        if not emitted and self.report.paths_skipped_on_listing_error > skipped_before:
+            # One unreadable path is a warning, but when nothing could be read the
+            # cause (endpoint, network, permissions) is almost certainly the setup.
+            self.report.failure(
+                title="No S3 path could be listed",
+                message="Every listing failed, so nothing was ingested. Check the S3 "
+                "permissions and the connection settings.",
+            )
 
     def _ingest_path_spec(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         if path_spec.emit_folders_only:
