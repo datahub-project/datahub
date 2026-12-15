@@ -241,4 +241,17 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 
 If ingestion fails, validate credentials, permissions, connectivity, and scope filters first. Then review ingestion logs for source-specific errors and adjust configuration accordingly.
 
-When a path spec has a `{table}` placeholder and listing one folder fails, for example because the connection drops, only that folder (or table) is skipped. The run reports a warning and keeps that folder's datasets from the previous run, so stale-metadata removal still cleans up everything else. A missing container is handled the same way, so a renamed or mistyped container does not have its datasets removed. If no path spec could be read because its listings failed, the run reports a failure and nothing is soft-deleted; a missing container alone stays a warning. A rejected credential, a firewall or SAS token that blocks the account, or an account host that cannot be reached still ends the run.
+#### When a folder cannot be listed
+
+For a path spec with a `{table}` placeholder, if one folder or table cannot be listed, ingestion skips only that one and carries on with the rest.
+
+| What happened                                                                                                         | Result                                                                           | Stale-metadata removal                                                              |
+| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| One folder or table could not be listed (a dropped connection or timeout, or a folder ACL that denies access)         | Warning `Failed to list Azure Blob Storage folder`. Everything else is ingested. | That folder's datasets from the last run are kept. The rest is cleaned up as usual. |
+| The container does not exist (renamed or mistyped)                                                                    | The same warning.                                                                | Its datasets from the last run are kept.                                            |
+| No path spec could be read, because every listing failed                                                              | Failure `No Azure Blob Storage folder could be listed`.                          | Nothing is soft-deleted.                                                            |
+| Credentials were rejected, a firewall, IP rule or SAS token blocks the account, or the account host cannot be reached | The run stops.                                                                   | Nothing is soft-deleted.                                                            |
+
+Datasets in a skipped folder were not seen in this run. They are kept so that stale-metadata removal does not soft-delete them. They are removed only after a later run lists that folder and no longer finds them. Stale-metadata removal only runs with `stateful_ingestion.remove_stale_metadata` enabled.
+
+A path spec without a `{table}` placeholder lists the container in one pass, so any listing error ends the run.
