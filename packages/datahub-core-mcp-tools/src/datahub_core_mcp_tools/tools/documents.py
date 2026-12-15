@@ -1,6 +1,7 @@
 """Document tools: search the organization's own documents and read their bodies."""
 
 import inspect
+import json
 import re
 import string
 from typing import (
@@ -25,6 +26,7 @@ from loguru import logger
 from pydantic import BeforeValidator, Field
 
 from .. import arg_validation, graphql_helpers
+from ..document_card import UNLIMITED, card_text, document_card, with_document_cards
 from ..freshness import with_last_modified_dates
 from ..read_backend import JsonObject, get_read_backend
 from ..result_policy import (
@@ -60,6 +62,17 @@ SUPPORTED FILTER FIELDS:
   CASE-SENSITIVE; enumerate them with the facet call below, don't guess
 - platform: notion, confluence, datahub, etc.
 - domain, container, tag, glossary_term, owner, parent_document: full URN required
+- okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id: OKF fields, matched
+  case-insensitively. okf_id is the concept id (guides/mau) or the frontmatter id
+  (guide:mau). Ids are per bundle and a repository can hold several, so pin one
+  with okf_bundle (repository URL) AND okf_bundle_root (root path, `.` for the
+  repository root). okf_status = stable also matches OKF docs with no status.
+  != and NOT also match docs without OKF; add okf_type IS NOT NULL to keep only
+  OKF docs.
+- okf_stale_after: a date (2026-01-31, UTC) or epoch ms, with >, <, or IS NULL
+  (which also matches an unreadable stale_after, not only "never stale")
+- type is the ENTITY type, always document here: filter a document's own type
+  with subtype or okf_type
 
 IMPORTANT: domain, container, tag, glossary_term, owner, and parent_document
 require full URN format (urn:li:...). Use the facet discovery call below to find
@@ -649,7 +662,10 @@ def _search_documents_impl(
         response.pop("count", None)
     return cast(
         SearchResponse,
-        with_last_modified_dates(graphql_helpers.clean_gql_response(response)),
+        with_document_cards(
+            with_last_modified_dates(graphql_helpers.clean_gql_response(response)),
+            compact=True,
+        ),
     )
 
 
@@ -747,9 +763,11 @@ def search_documents(
         Optional[str], Field(validation_alias=arg_validation.FILTER_ALIASES)
     ] = None,
     num_results: Annotated[
-        int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=0)
     ] = 10,
-    offset: Annotated[int, Field(validation_alias=arg_validation.OFFSET_ALIASES)] = 0,
+    offset: Annotated[
+        int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
+    ] = 0,
 ) -> dict:
     """Search for documents stored in the customer's DataHub deployment.
 
@@ -759,6 +777,13 @@ def search_documents(
     Returns document metadata and concise matched excerpts when semantic search
     finds them. To read a matched document's full body, pass its URN to
     grep_documents().
+
+    OKF DOCUMENTS: on DataHub 1.10.0+, each document published from a context repo (OKF frontmatter) has a `card`: its type, description, status (none
+    means stable), stale_after and whether it has passed (`stale`), who verified it,
+    and the facts its frontmatter states under `facts` (a table's grain, a metric's
+    timezone), plus concept_id, declared_id, bundle and bundle_root. The body often
+    leaves these out: read the card first. The query also finds a document by its OKF
+    id: query="guide:mau".
 
     HYBRID SEARCH (recommended for natural language queries):
     When both query and semantic_query are provided, runs keyword and semantic
@@ -831,6 +856,9 @@ def search_documents(
 
     7. Docs nested under a parent document, any depth:
        search_documents(query="*", filter="parent_document WITHIN urn:li:document:runbooks")
+
+    8. Stable OKF guides:
+       search_documents(query="*", filter="okf_type = guide AND okf_status = stable")
     """
     return label_search_response(
         cast(
@@ -877,6 +905,56 @@ def clamp_repetitions(pattern: str) -> str:
         return "{%d,%d}" % (lo, hi)
 
     return _REPETITION_RE.sub(_repl, pattern)
+
+
+# A card's matched lines, each and in all. With the card's own limits, these keep a
+# card and its matches well inside one call's output budget, so a card left off for
+# lack of room always fits the next call.
+_CARD_MATCH_LINE_CHARS = 1000
+_CARD_MATCHES_CHARS = 5000
+
+
+def _card_matches(
+    card: Optional[Dict[str, Any]], regex: "re2._Regexp", context_chars: int
+) -> List[str]:
+    """The card lines the pattern matches. A long line keeps its key and a window of
+    at most _CARD_MATCH_LINE_CHARS around the match: up to context_chars each side,
+    less when the limit needs it, and only the match's start when the match alone is
+    longer."""
+    out = []
+    for line in card_text(card).splitlines():
+        match = regex.search(line)
+        if match is None:
+            continue
+        key = line.split(": ", 1)[0]
+        value_start = len(key) + 2
+        context = min(
+            context_chars,
+            max(0, (_CARD_MATCH_LINE_CHARS - (match.end() - match.start())) // 2),
+        )
+        start = max(value_start, match.start() - context)
+        end = min(len(line), match.end() + context, start + _CARD_MATCH_LINE_CHARS)
+        if start > value_start or end < len(line):
+            line = (
+                f"{key}: "
+                + ("..." if start > value_start else "")
+                + line[start:end]
+                + ("..." if end < len(line) else "")
+            )
+        out.append(line)
+    return out
+
+
+def _shown_card_matches(lines: List[str]) -> List[str]:
+    """The first lines that fit _CARD_MATCHES_CHARS; the rest are only counted."""
+    shown: List[str] = []
+    size = 0
+    for line in lines:
+        size += len(line)
+        if size > _CARD_MATCHES_CHARS:
+            break
+        shown.append(line)
+    return shown
 
 
 def re2_error_text(error: "re2.error") -> str:
@@ -926,11 +1004,11 @@ def grep_documents(
         Field(validation_alias=arg_validation.DOCUMENT_URNS_ALIASES),
     ],
     pattern: str,
-    context_chars: int = 200,
+    context_chars: Annotated[int, Field(ge=0)] = 200,
     # No SIZE_ALIASES: the limit is per document, not a result count.
-    max_matches_per_doc: int = 5,
+    max_matches_per_doc: Annotated[int, Field(ge=1)] = 5,
     start_offset: Annotated[
-        int, Field(validation_alias=arg_validation.START_OFFSET_ALIASES)
+        int, Field(validation_alias=arg_validation.START_OFFSET_ALIASES, ge=0)
     ] = 0,
 ) -> dict:
     """Search within document content using regex patterns.
@@ -996,8 +1074,8 @@ def grep_documents(
        grep_documents(urns=[doc_urn], pattern=".*", context_chars=8000, start_offset=next_offset)
        # content_length reports the total
 
-    OUTPUT LIMIT: One call returns at most about 60,000 characters of excerpt text,
-    across all documents. Output stops at the limit, even mid-excerpt: the response
+    OUTPUT LIMIT: One call returns at most about 60,000 characters of excerpts and
+    cards, across all documents. Output stops at the limit, even mid-excerpt: the response
     then has truncated: true, and every document with more to show has a
     next_offset (documents not reached yet have matches: []).
 
@@ -1005,6 +1083,13 @@ def grep_documents(
     - results: List of documents with matches, each containing:
       - urn: Document URN
       - title: Document title
+      - card: The document's OKF metadata (type, description, status, stale_after,
+        stale, verified, its own keys under facts, ids and bundle), when it has any.
+        Shown when start_offset is 0. The pattern is matched against all of the
+        document's metadata, including keys and text the card leaves out
+      - card_matches: The metadata lines ("status: draft") the pattern matched, a long
+        line cut to context_chars around the match. Absent for a pattern that matches
+        empty text, such as ".*"
       - matches: List of excerpts with position info (positions are absolute). An
         excerpt cut by the output limit has truncated: true
       - total_matches: Total matches found (may exceed max_matches_per_doc)
@@ -1093,14 +1178,41 @@ def grep_documents(
         info = cast(Dict[str, Any], entity.get("info") or {})
         title = info.get("title", "Untitled")
         text = (info.get("contents") or {}).get("text", "")
-        if not text:
-            continue
+        # The page's OKF metadata, shown on the first page of a document. The pattern
+        # is matched against all of it, at full length ("status: draft" lives here, not
+        # in the body); the shown card is bounded, so a match it cuts off still shows
+        # in card_matches. A pattern that matches empty text (".*") reads the whole
+        # document: the card is part of it, but matching every card line would only
+        # repeat the card, so it gets no card_matches.
+        okf = entity.get("okfProperties")
+        card = document_card(okf) if start_offset == 0 else None
+        reads_everything = regex.search("") is not None
+        all_card_matches = (
+            _card_matches(document_card(okf, limits=UNLIMITED), regex, context_chars)
+            if card and not reads_everything
+            else []
+        )
+        card_match_count = len(all_card_matches)
+        card_matches = _shown_card_matches(all_card_matches)
+        card_hit = card_match_count > 0 or (card is not None and reads_everything)
 
         full_content_length = len(text)
         if start_offset > 0:
-            if start_offset >= len(text):
-                continue
             text = text[start_offset:]
+        # Only a document that is a result pays for its card, so look for a body
+        # match first when the card itself did not match.
+        if not card_hit and (not text or (card and regex.search(text) is None)):
+            continue
+
+        # The card and its matches come out of the same budget as excerpts. One that
+        # does not fit is left off; next_offset 0 shows it on the next call.
+        card_cut = False
+        if card:
+            card_size = len(json.dumps(card)) + sum(len(m) for m in card_matches)
+            if card_size > budget_left:
+                card, card_matches, card_cut = None, [], True
+            else:
+                budget_left -= card_size
 
         # Excerpts are kept only for the first max_matches_per_doc matches; the rest
         # are counted without holding them in memory.
@@ -1114,9 +1226,9 @@ def grep_documents(
         unshown_matches = False
         # Set when the budget stopped this document's output. next_offset then points
         # at the first character not shown, so the next call continues with no gap.
-        cut_by_budget = False
+        cut_by_budget = card_cut
 
-        for match in regex.finditer(text):
+        for match in regex.finditer(text) if text else ():
             doc_total_matches += 1
             if excerpts and match.end() <= shown_until:
                 continue
@@ -1155,17 +1267,18 @@ def grep_documents(
                 entry["truncated"] = True
             excerpts.append(entry)
 
-        if doc_total_matches == 0:
+        if doc_total_matches == 0 and not card_hit:
             continue
 
-        total_matches += doc_total_matches
+        total_matches += doc_total_matches + card_match_count
         budget_reached = budget_reached or cut_by_budget
-        result_entry: Dict[str, Any] = {
-            "urn": urn,
-            "title": title,
-            "matches": excerpts,
-            "total_matches": doc_total_matches,
-        }
+        result_entry: Dict[str, Any] = {"urn": urn, "title": title}
+        if card:
+            result_entry["card"] = card
+        if card_matches:
+            result_entry["card_matches"] = card_matches
+        result_entry["matches"] = excerpts
+        result_entry["total_matches"] = doc_total_matches + card_match_count
         if start_offset > 0 or cut_by_budget:
             result_entry["content_length"] = full_content_length
         if unshown_matches or cut_by_budget:

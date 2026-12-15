@@ -196,7 +196,8 @@ input McpServerConfigInput {
   """
   Tools exposed by this scoped server. Reuses the AI Agents tool-selection model
   (AgentToolRefInput). When null/empty, all available tools are enabled; provide
-  tool refs only to restrict the server to a subset.
+  tool refs only to restrict the server to a subset. A stored restriction made only of
+  refs this API cannot show (such as PLUGIN refs) is kept when this is null/empty.
   """
   tools: [AgentToolRefInput!]
 
@@ -244,5 +245,9 @@ input AgentToolRefInput {
   """
   refType: ToolRefType
   toolId: String!
-  enabled: Boolean!
+  """
+  Whether this ref is enabled. Defaults to true. A disabled GROUP ref excludes all of
+  that group's member tools.
+  """
+  enabled: Boolean = true
 }

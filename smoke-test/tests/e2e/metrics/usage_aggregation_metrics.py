@@ -328,12 +328,16 @@ def generate_graphql_search_traffic(auth_session, *, repeat: int = 1) -> None:
 
 
 def generate_openapi_metadata_read_traffic(auth_session, *, repeat: int = 1) -> None:
-    for _ in range(repeat):
-        response = auth_session.get(
-            f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-            params={"count": 1, "query": "*"},
-        )
-        response.raise_for_status()
+    """GET the session's own corpuser entity, which GMS counts as metadata_read.
+
+    The entity list endpoint (``GET /openapi/v3/entity/{type}``) is counted as
+    search_query, so it never moves the metadata_read counters.
+    """
+    if repeat <= 0:
+        return
+    generate_openapi_corpuser_read_traffic(
+        auth_session, session_corp_user_urn(auth_session), repeat=repeat
+    )
 
 
 def generate_openapi_corpuser_read_traffic(

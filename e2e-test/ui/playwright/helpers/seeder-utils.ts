@@ -13,83 +13,168 @@ export type Urn = string;
 
 // ── Waiting for seeded writes to settle ─────────────────────────────────────
 
-const LAG_ENDPOINTS = ['mcp', 'mcl', 'mcl-timeseries'] as const;
+const MCP_LAG_ENDPOINTS = ['mcp'] as const;
+const MCL_LAG_ENDPOINTS = ['mcl', 'mcl-timeseries'] as const;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Committed offset and lag of one consumer-group partition. */
+export interface PartitionOffset {
+  offset: number;
+  lag: number;
+}
+
+/** A partition's log-end offset at checkpoint time, which its consumer has to pass. */
+export interface OffsetTarget {
+  endpoint: string;
+  partition: string;
+  target: number;
+}
 
 /**
- * Sum of committed-offset lag across the MCP, MCL and timeseries-MCL consumers,
- * or null when the lag is unknown: an endpoint cannot be read (missing privilege,
- * older GMS), or it answers without lag figures. GMS catches offset-read failures
- * and still returns 200, with no consumer groups or no topics, or with a topic
- * whose totalLag is missing, so none of those count as zero lag.
+ * Committed offset and lag of every partition the endpoint's consumer groups have committed
+ * to, keyed `group/topic/partition`, or null when they cannot be read: the endpoint cannot be
+ * reached (missing privilege, older GMS), or it answers without per-partition figures. GMS
+ * catches offset-read failures and still returns 200, with no consumer groups, no topics or no
+ * partitions, so none of those count as "nothing to wait for".
  * Same endpoints and envelope as smoke-test/utilities/consistency_utils.py.
  */
-export async function totalConsumerLag(api: APIRequestContext, gmsBaseUrl: string): Promise<number | null> {
-  let total = 0;
-  for (const endpoint of LAG_ENDPOINTS) {
-    const resp = await api
-      .get(`${gmsBaseUrl}/openapi/operations/messaging/${endpoint}/consumer/lag?skipCache=true`, {
-        failOnStatusCode: false,
-        timeout: 5_000,
-      })
-      .catch(() => null);
-    if (!resp?.ok()) return null;
-    const body = (await resp.json().catch(() => null)) as {
-      consumerGroups?: Record<string, Record<string, { metrics?: { totalLag?: number | null } | null }>>;
-    } | null;
-    const groups = Object.values(body?.consumerGroups ?? {});
-    if (groups.length === 0) return null;
-    for (const topics of groups) {
-      const infos = Object.values(topics ?? {});
-      if (infos.length === 0) return null;
-      for (const info of infos) {
-        const lag = info?.metrics?.totalLag;
-        if (typeof lag !== 'number') return null;
-        total += lag;
+export async function readPartitionOffsets(
+  api: APIRequestContext,
+  gmsBaseUrl: string,
+  endpoint: string,
+): Promise<Map<string, PartitionOffset> | null> {
+  const resp = await api
+    .get(`${gmsBaseUrl}/openapi/operations/messaging/${endpoint}/consumer/lag?skipCache=true&detailed=true`, {
+      failOnStatusCode: false,
+      timeout: 5_000,
+    })
+    .catch(() => null);
+  if (!resp?.ok()) return null;
+  const body = (await resp.json().catch(() => null)) as {
+    consumerGroups?: Record<
+      string,
+      Record<string, { partitions?: Record<string, { offset?: number | null; lag?: number | null } | null> | null }>
+    >;
+  } | null;
+  const groups = Object.entries(body?.consumerGroups ?? {});
+  if (groups.length === 0) return null;
+  const offsets = new Map<string, PartitionOffset>();
+  for (const [group, topics] of groups) {
+    const topicEntries = Object.entries(topics ?? {});
+    if (topicEntries.length === 0) return null;
+    for (const [topic, info] of topicEntries) {
+      const partitions = Object.entries(info?.partitions ?? {});
+      if (partitions.length === 0) return null;
+      for (const [partition, position] of partitions) {
+        if (typeof position?.offset !== 'number' || typeof position.lag !== 'number') return null;
+        offsets.set(`${group}/${topic}/${partition}`, { offset: position.offset, lag: position.lag });
       }
     }
   }
-  return total;
+  return offsets;
+}
+
+/**
+ * Checkpoint the consumers behind `endpoints`: the log-end offset of every partition that still
+ * has lag. Writes acknowledged before this call sit at or below it; writes made afterwards by
+ * other workers do not move it. Null when the offsets cannot be read.
+ */
+export async function captureOffsetTargets(
+  api: APIRequestContext,
+  gmsBaseUrl: string,
+  endpoints: readonly string[],
+): Promise<OffsetTarget[] | null> {
+  const targets: OffsetTarget[] = [];
+  for (const endpoint of endpoints) {
+    const offsets = await readPartitionOffsets(api, gmsBaseUrl, endpoint);
+    if (!offsets) return null;
+    for (const [partition, { offset, lag }] of offsets) {
+      if (lag > 0) targets.push({ endpoint, partition, target: offset + lag });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Poll until every partition's committed offset has passed its target. Stops at `deadline`, or
+ * once no outstanding partition has advanced for `stallMs`: a backlog that is draining is waited
+ * out, a consumer that has stopped is not. Returns the targets still outstanding.
+ */
+export async function awaitOffsetTargets(
+  api: APIRequestContext,
+  gmsBaseUrl: string,
+  targets: OffsetTarget[],
+  { deadline, stallMs, pollMs }: { deadline: number; stallMs: number; pollMs: number },
+): Promise<OffsetTarget[]> {
+  let remaining = targets;
+  const lastSeen = new Map<OffsetTarget, number>();
+  let lastProgress = Date.now();
+  for (let first = true; remaining.length > 0 && Date.now() < deadline; first = false) {
+    // Check before the first sleep: the consumer has often caught up already.
+    if (!first) await sleep(pollMs);
+    const reads = new Map<string, Map<string, PartitionOffset> | null>();
+    for (const endpoint of new Set(remaining.map((t) => t.endpoint))) {
+      reads.set(endpoint, await readPartitionOffsets(api, gmsBaseUrl, endpoint));
+    }
+    remaining = remaining.filter((t) => {
+      const committed = reads.get(t.endpoint)?.get(t.partition)?.offset;
+      if (committed === undefined) return true;
+      const previous = lastSeen.get(t);
+      lastSeen.set(t, committed);
+      if (committed >= t.target || (previous !== undefined && committed > previous)) lastProgress = Date.now();
+      return committed < t.target;
+    });
+    if (Date.now() - lastProgress > stallMs) break;
+  }
+  return remaining;
 }
 
 /**
  * Wait until the writes just sent to GMS have been consumed by every hook.
  *
- * The search index writes and the other async MCL hooks (siblings, lineage features, …)
- * run in the consumers, which consumer lag tracks. Zero must be read twice in a row: an
- * MCP can be committed a moment before the MCL it produced shows up as lag.
+ * The search index writes and the other async MCL hooks (siblings, lineage features, …) run in
+ * the consumers. Waiting for total consumer lag to reach zero does not work while other workers
+ * keep writing, and gives up on writes still queued behind someone else's backlog (a scale suite
+ * seeding a 1000-column dataset on another worker queues thousands of MCLs ahead of them). So,
+ * like smoke-test's wait_for_offsets_to_be_consumed, this checkpoints each partition's end offset
+ * and waits for the committed offset to pass it, for as long as the consumer keeps advancing:
  *
- * Zero lag means the bulk writes were acknowledged, not that they are searchable: the
- * index refresh (1s) can still be pending, so `refreshMs` is waited after lag settles.
+ *   1. MCP: an async write is only an MCP until the MCE consumer turns it into an MCL.
+ *   2. MCL: the writes themselves.
+ *   3. MCP, then 4. MCL, again: hooks that consumed step 2 may have written follow-up aspects.
+ *      The siblings hook writes them async, so their MCLs do not exist until step 3 is done;
+ *      checkpointing MCL alongside MCP would miss them.
  *
- * Falls back to the old fixed wait when lag cannot be read, e.g. on a deployed
- * environment where the token lacks the system-status privilege.
+ * Consumed means the bulk writes were acknowledged, not that they are searchable: the index
+ * refresh (1s) can still be pending, so `refreshMs` is waited afterwards.
+ *
+ * Falls back to a fixed wait when offsets cannot be read, e.g. on a deployed environment where
+ * the token lacks the system-status privilege.
  */
 export async function waitForSeededWritesToSettle(
   api: APIRequestContext,
   gmsBaseUrl: string,
-  { minMs = 1_500, timeoutMs = 30_000, fallbackMs = 15_000, pollMs = 500, refreshMs = 1_500 } = {},
-): Promise<{ waitedMs: number; usedFallback: boolean; settled: boolean }> {
+  { timeoutMs = 120_000, stallMs = 30_000, fallbackMs = 15_000, pollMs = 500, refreshMs = 1_500 } = {},
+): Promise<{ waitedMs: number; usedFallback: boolean; settled: boolean; outstanding: number }> {
   const start = Date.now();
-  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-  await sleep(minMs);
-  let zeroReads = 0;
-  while (Date.now() - start < timeoutMs) {
-    const lag = await totalConsumerLag(api, gmsBaseUrl);
-    if (lag === null) {
+  const deadline = start + timeoutMs;
+  for (const endpoints of [MCP_LAG_ENDPOINTS, MCL_LAG_ENDPOINTS, MCP_LAG_ENDPOINTS, MCL_LAG_ENDPOINTS]) {
+    const targets = await captureOffsetTargets(api, gmsBaseUrl, endpoints);
+    if (targets === null) {
       await sleep(Math.max(0, fallbackMs - (Date.now() - start)));
-      return { waitedMs: Date.now() - start, usedFallback: true, settled: false };
+      return { waitedMs: Date.now() - start, usedFallback: true, settled: false, outstanding: 0 };
     }
-    zeroReads = lag === 0 ? zeroReads + 1 : 0;
-    if (zeroReads >= 2) {
+    const remaining = await awaitOffsetTargets(api, gmsBaseUrl, targets, { deadline, stallMs, pollMs });
+    if (remaining.length > 0) {
+      // Timed out, or the consumer stopped. Seeding goes on; what was consumed still needs the
+      // index refresh before it is searchable.
       await sleep(refreshMs);
-      return { waitedMs: Date.now() - start, usedFallback: false, settled: true };
+      return { waitedMs: Date.now() - start, usedFallback: false, settled: false, outstanding: remaining.length };
     }
-    await sleep(pollMs);
   }
-  // Timed out with lag still present (other shards keep writing); seeding goes on, but the
-  // last acknowledged writes still need the index refresh before they are searchable.
   await sleep(refreshMs);
-  return { waitedMs: Date.now() - start, usedFallback: false, settled: false };
+  return { waitedMs: Date.now() - start, usedFallback: false, settled: true, outstanding: 0 };
 }
 
 // ── Cross-worker artifact locking ────────────────────────────────────────────
@@ -106,8 +191,12 @@ const LOCK_HEARTBEAT_MS = 10_000;
  */
 const LOCK_STALE_MS = 45_000;
 const LOCK_POLL_MS = 500;
-/** How long a follower will wait for another worker's artifact before giving up. */
-const LOCK_WAIT_TIMEOUT_MS = 180_000;
+/**
+ * How long a follower will wait for another worker's artifact before giving up. A seeding holder
+ * can spend up to 120s in waitForSeededWritesToSettle after its ingest, so this leaves it two
+ * minutes for the ingest itself, and stays under the seeding fixture's 300s timeout.
+ */
+const LOCK_WAIT_TIMEOUT_MS = 240_000;
 
 function newLockToken(): string {
   return `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;

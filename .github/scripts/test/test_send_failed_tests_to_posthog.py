@@ -202,6 +202,10 @@ class BuildWorkflowMetadataTests(unittest.TestCase):
         self.assertEqual(metadata["smart_selection"], "canary")
         self.assertEqual(metadata["smart_confidence"], "MEDIUM")
 
+    def test_lane_lands_in_metadata_and_defaults_to_empty(self) -> None:
+        self.assertEqual(self._args("--lane", "docker-free")["lane"], "docker-free")
+        self.assertEqual(self._args()["lane"], "")
+
     def test_empty_smart_args_are_omitted(self) -> None:
         metadata = self._args("--smart-mode", "", "--smart-selection", "")
         self.assertNotIn("smart_mode", metadata)

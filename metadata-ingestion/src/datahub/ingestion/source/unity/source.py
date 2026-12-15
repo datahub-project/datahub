@@ -107,6 +107,9 @@ from datahub.ingestion.source.unity.connection import (
     get_sql_connection_params,
 )
 from datahub.ingestion.source.unity.connection_test import UnityCatalogConnectionTest
+from datahub.ingestion.source.unity.data_quality import (
+    UnityCatalogDataQualityExtractor,
+)
 from datahub.ingestion.source.unity.genie import GenieSpaceExtractor
 from datahub.ingestion.source.unity.hive_metastore_proxy import (
     HIVE_METASTORE,
@@ -123,6 +126,9 @@ from datahub.ingestion.source.unity.metric_view_spec import (
     MetricViewSpec,
     merge_column_metadata,
     parse_metric_view_spec,
+)
+from datahub.ingestion.source.unity.pipeline_expectations import (
+    UnityCatalogPipelineExpectationsExtractor,
 )
 from datahub.ingestion.source.unity.platform_resource_repository import (
     UnityCatalogPlatformResourceRepository,
@@ -470,6 +476,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         # Global map of tables, for profiling
         self.tables: FileBackedDict[Table] = FileBackedDict()
+        # Data quality matches results by table_id at a later stage; keeping only the
+        # reference avoids a second full copy of every Table.
+        self.dq_tables: FileBackedDict[TableReference] = FileBackedDict()
         # Semantic-model mode only: dataset URNs processed so far, and lineage
         # held back because an upstream not processed yet may be a metric view.
         self._processed_dataset_urns: Set[str] = set()
@@ -491,6 +500,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         if self.config._forced_disable_hive_metastore_extraction:
             self.report.warning(
                 message="Hive Metastore Extraction is disabled due to missing warehouse_id in config",
+                context="configuration-conflicts",
+                log=False,
+            )
+
+        if self.config._forced_disable_data_quality_extraction:
+            self.report.warning(
+                message="Data Quality assertion extraction is disabled due to missing warehouse_id in config",
                 context="configuration-conflicts",
                 log=False,
             )
@@ -620,16 +636,23 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         config = UnityCatalogSourceConfig.model_validate(config_dict)
         return cls(ctx=ctx, config=config)
 
-    def _start_warehouse_or_report_failure(self) -> bool:
-        """Start the warehouse and wait for it; report a failure and return False."""
+    def _start_warehouse_or_report_failure(
+        self, report_as_warning: bool = False
+    ) -> bool:
+        """Start the warehouse and wait for it; report a failure and return False.
+
+        report_as_warning is for optional stages, whose missing warehouse should not
+        fail the run.
+        """
         warehouse_id = self.config.profiling.warehouse_id
+        report = self.report.warning if report_as_warning else self.report.failure
         try:
             wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
         except TimeoutError as e:
             # The Databricks SDK raises a plain TimeoutError (not a DatabricksError)
             # once its retry budget is exhausted on the start request itself, e.g.
             # when the workspace host is unreachable at the network layer.
-            self.report.failure(
+            report(
                 message="Timed out reaching the Databricks workspace to start the SQL warehouse",
                 context=(
                     f"SQL warehouse {warehouse_id}: verify network connectivity to "
@@ -639,7 +662,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
             return False
         if wait_on_warehouse is None:
-            self.report.failure(
+            report(
                 message="SQL warehouse not found",
                 context=f"SQL warehouse {warehouse_id} not found",
             )
@@ -650,7 +673,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         # OperationFailed (a RuntimeError, not a DatabricksError) is raised when the
         # warehouse lands in a failure state such as STOPPED or DELETED.
         except (TimeoutError, DatabricksError, OperationFailed) as e:
-            self.report.failure(
+            report(
                 message="Failed to start the Databricks SQL warehouse",
                 context=(
                     f"SQL warehouse {warehouse_id} did not reach a running state "
@@ -705,38 +728,107 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     self.table_refs | self.view_refs
                 )
 
-        if self.config.is_profiling_enabled():
-            with self.report.new_stage("Start warehouse"):
-                # Need to start the warehouse again for profiling, as it may have
-                # been stopped after ingestion.
-                if not self._start_warehouse_or_report_failure():
-                    return
+        # Pipeline expectations are REST-only and independent of the SQL warehouse, so
+        # extract them before the warehouse-gated profiling block (which returns early
+        # if the warehouse can't start).
+        if self.config.pipeline_expectations.enabled:
+            yield from self._gen_pipeline_expectation_workunits()
 
-            with self.report.new_stage("Profiling"):
-                if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
-                    logger.info(
-                        "Using UnityCatalogAnalyzeProfiler (ANALYZE TABLE method)"
-                    )
-                    yield from UnityCatalogAnalyzeProfiler(
-                        self.config.profiling,
-                        self.report,
-                        self.unity_catalog_api_proxy,
-                        self.gen_dataset_urn,
-                    ).get_workunits(self.table_refs)
-                elif isinstance(
-                    self.config.profiling, UnityCatalogSQLAlchemyProfilerConfig
-                ):
-                    logger.info(
-                        "Using UnityCatalogProfiler with SQLAlchemyProfiler (method: sqlalchemy)"
-                    )
-                    # Use GenericProfiler which will use SQLAlchemyProfiler internally
-                    yield from UnityCatalogProfiler(
-                        config=self.config,
-                        profiling_config=self.config.profiling,
-                        report=self.report,
-                    ).get_workunits(list(self.tables.values()))
-                else:
-                    raise ValueError("Unknown profiling config method")
+        if self.config.is_profiling_enabled():
+            yield from self._gen_profiling_workunits()
+
+        if self.config.data_quality.enabled:
+            yield from self._gen_data_quality_workunits()
+
+    def _gen_pipeline_expectation_workunits(self) -> Iterable[MetadataWorkUnit]:
+        # Dataset URNs embed the metastore id only when include_metastore is on; pass
+        # it through so expectation assertions resolve to the same dataset.
+        metastore_id: Optional[str] = None
+        if self.config.include_metastore:
+            metastore = self.unity_catalog_api_proxy.assigned_metastore()
+            if metastore is not None:
+                metastore_id = metastore.id
+
+        # Restrict expectations to datasets actually ingested this run. Table
+        # ingestion (process_metastores) has already populated table_refs/view_refs by
+        # this point, applying every filter that gates a dataset — the catalogs
+        # allowlist, catalog/schema/table patterns, include_views/view_pattern, and
+        # include_tables. Key the ingested refs case-insensitively (ignoring
+        # TableReference.last_updated) so a Lakeflow/Unity Catalog casing difference
+        # still matches, and resolve to the canonical ingested ref so the URN uses the
+        # catalog's casing rather than the event log's.
+        ingested_by_key = {
+            str(ref).lower(): ref for ref in (self.table_refs | self.view_refs)
+        }
+
+        def resolve_ingested_ref(ref: TableReference) -> Optional[TableReference]:
+            return ingested_by_key.get(str(ref).lower())
+
+        with self.report.new_stage("Ingest pipeline expectations"):
+            extractor = UnityCatalogPipelineExpectationsExtractor(
+                config=self.config.pipeline_expectations,
+                report=self.report,
+                proxy=self.unity_catalog_api_proxy,
+                dataset_urn_builder=self.gen_dataset_urn,
+                metastore=metastore_id,
+                resolve_ingested_ref=resolve_ingested_ref,
+                start_time=self.config.start_time,
+                end_time=self.config.end_time,
+                platform_instance=self.platform_instance_name,
+            )
+            yield from extractor.get_workunits()
+
+    def _gen_profiling_workunits(self) -> Iterable[MetadataWorkUnit]:
+        with self.report.new_stage("Start warehouse"):
+            # Need to start the warehouse again for profiling, as it may have
+            # been stopped after ingestion.
+            if not self._start_warehouse_or_report_failure():
+                return
+
+        with self.report.new_stage("Profiling"):
+            if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
+                logger.info("Using UnityCatalogAnalyzeProfiler (ANALYZE TABLE method)")
+                yield from UnityCatalogAnalyzeProfiler(
+                    self.config.profiling,
+                    self.report,
+                    self.unity_catalog_api_proxy,
+                    self.gen_dataset_urn,
+                ).get_workunits(self.table_refs)
+            elif isinstance(
+                self.config.profiling, UnityCatalogSQLAlchemyProfilerConfig
+            ):
+                logger.info(
+                    "Using UnityCatalogProfiler with SQLAlchemyProfiler (method: sqlalchemy)"
+                )
+                # Use GenericProfiler which will use SQLAlchemyProfiler internally
+                yield from UnityCatalogProfiler(
+                    config=self.config,
+                    profiling_config=self.config.profiling,
+                    report=self.report,
+                ).get_workunits(list(self.tables.values()))
+            else:
+                raise ValueError("Unknown profiling config method")
+
+    def _gen_data_quality_workunits(self) -> Iterable[MetadataWorkUnit]:
+        if not self.dq_tables:
+            # Nothing to match results against, so skip the warehouse cold start.
+            return
+        # Data quality is optional, so an unavailable warehouse is a warning here
+        # rather than a failure of the whole run.
+        with self.report.new_stage("Start warehouse"):
+            if not self._start_warehouse_or_report_failure(report_as_warning=True):
+                return
+
+        with self.report.new_stage("Ingest data quality"):
+            dq_extractor = UnityCatalogDataQualityExtractor(
+                config=self.config.data_quality,
+                report=self.report,
+                proxy=self.unity_catalog_api_proxy,
+                dataset_urn_builder=self.gen_dataset_urn,
+                end_time=self.config.end_time,
+                platform_instance=self.platform_instance_name,
+            )
+            yield from dq_extractor.get_workunits(self.dq_tables)
 
     def build_service_principal_map(self) -> None:
         try:
@@ -1033,6 +1125,16 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 and not table.is_view
             ):
                 self.tables[table.ref.qualified_table_name] = table
+            # Kept apart from the profiler's tables so enabling data quality never
+            # widens what the profiler consumes. Hive metastore tables are left out:
+            # anomaly-detection results only exist for Unity Catalog table ids.
+            if (
+                self.config.data_quality.enabled
+                and not table.is_view
+                and table.table_id
+                and table.ref.catalog != HIVE_METASTORE
+            ):
+                self.dq_tables[table.table_id] = table.ref
 
             if table.is_view:
                 self.view_refs.add(table.ref)

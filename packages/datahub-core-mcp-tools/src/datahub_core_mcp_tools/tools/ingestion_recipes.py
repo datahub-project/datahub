@@ -34,7 +34,7 @@ JsonObject = dict[str, JsonValue]
 # SecretStr fields, is usually not installed here. Keys that name a path, a
 # file or a reference to a credential are not credentials themselves.
 _SECRET_KEY_RE = re.compile(
-    r"password|passwd|secret|token|private_key|api_key|apikey|access_key|account_key"
+    r"password|passwd|pwd|secret|token|private_key|api_key|apikey|access_key|account_key"
     r"|credential",
     re.IGNORECASE,
 )
@@ -63,13 +63,21 @@ _SECRET_REFERENCE_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 _URI_PASSWORD_RE = re.compile(
     r"^(?:jdbc:)?[A-Za-z][A-Za-z0-9+.-]*://[^/@:\s]*:([^@/\s]+)@"
 )
-# A key=value connection string (Server=...;Password=...).
+# A key=value connection string (Server=...;Password=...), where '#' can be
+# part of the value.
 _CONNECTION_STRING_PASSWORD_RE = re.compile(
     r"(?:^|;)\s*(?:password|pwd)\s*=\s*([^;]+)", re.IGNORECASE
 )
+# A URI's query parameter (...?user=reader&password=...), which ends at '&' or at
+# the '#' that starts a fragment.
+_QUERY_PASSWORD_RE = re.compile(
+    r"[?&]\s*(?:password|pwd)\s*=\s*([^&#]+)", re.IGNORECASE
+)
 # Validation resolves ${...} references to this, never to this server's own
-# environment, which holds its credentials.
-_SECRET_PLACEHOLDER = "secret-reference-placeholder"
+# environment, which holds its credentials. Pydantic's lax mode reads "1" as
+# text, a number or a boolean, so a reference in a port or a switch validates
+# as its resolved value would.
+_SECRET_PLACEHOLDER = "1"
 _NEEDS_RECIPE_SUPPORT = (
     "This MCP server's acryl-datahub is too old to describe recipes (it needs "
     "1.8.0 or newer)."
@@ -101,7 +109,7 @@ def literal_secret_paths(value: object, path: str = "") -> list[str]:
                 and not (
                     isinstance(child, str) and _SECRET_REFERENCE_RE.match(child.strip())
                 )
-            ) or (isinstance(child, str) and _uri_has_literal_password(child)):
+            ) or (isinstance(child, str) and uri_has_literal_password(child)):
                 found.append(child_path)
             else:
                 found.extend(literal_secret_paths(child, child_path))
@@ -116,13 +124,19 @@ def is_secret_reference(value: str) -> bool:
     return _SECRET_REFERENCE_RE.match(value.strip()) is not None
 
 
-def _uri_has_literal_password(value: str) -> bool:
+def uri_has_literal_password(value: str) -> bool:
     """A connection URI or connection string with a literal password in it."""
     stripped = value.strip()
-    match = _URI_PASSWORD_RE.match(stripped) or _CONNECTION_STRING_PASSWORD_RE.search(
-        stripped
-    )
-    return match is not None and not _SECRET_REFERENCE_RE.match(match.group(1).strip())
+    # Every password in it, so a ${...} reference in one place can't hide a literal
+    # in another (mysql://u:${PW}@host/db?password=...).
+    userinfo = _URI_PASSWORD_RE.match(stripped)
+    passwords = [userinfo.group(1)] if userinfo else []
+    passwords += [
+        m.group(1)
+        for pattern in (_CONNECTION_STRING_PASSWORD_RE, _QUERY_PASSWORD_RE)
+        for m in pattern.finditer(stripped)
+    ]
+    return any(not _SECRET_REFERENCE_RE.match(p.strip()) for p in passwords)
 
 
 def require_secret_references(value: object, what: str) -> None:

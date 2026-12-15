@@ -373,10 +373,12 @@ public final class EntityAuthorizationUtils {
             .map(e -> e.getKey().getSecond())
             .filter(AssertionAuthorizationUtils::isAssertionEntity)
             .collect(Collectors.toSet());
-    if (!deniedAssertions.isEmpty()) {
-      final Set<Urn> allowedAssertions =
-          AssertionAuthorizationUtils.filterAuthorizedViaAssertedEntities(
-              opContext, deniedAssertions, assertionWrites);
+    final Set<Urn> allowedAssertions =
+        deniedAssertions.isEmpty()
+            ? Set.of()
+            : AssertionAuthorizationUtils.filterAuthorizedViaAssertedEntities(
+                opContext, deniedAssertions, assertionWrites);
+    if (!allowedAssertions.isEmpty()) {
       authorizationResults.replaceAll(
           (key, status) ->
               status == HttpStatus.SC_FORBIDDEN && allowedAssertions.contains(key.getSecond())
@@ -400,6 +402,14 @@ public final class EntityAuthorizationUtils {
                         proposal.getSecond().getSecond(),
                         aspectName,
                         entityExists);
+                // Managing an assertion through its asserted entities covers its structured
+                // properties; StructuredPropertyPrivilegeConstraintsValidator makes the precise
+                // check against the stored targets.
+                if (status == HttpStatus.SC_FORBIDDEN
+                    && STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectName)
+                    && allowedAssertions.contains(proposal.getSecond().getSecond())) {
+                  status = HttpStatus.SC_OK;
+                }
               }
               return Pair.of(proposal.getFirst(), status);
             })

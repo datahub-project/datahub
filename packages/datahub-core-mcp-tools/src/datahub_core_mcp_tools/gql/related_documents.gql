@@ -105,5 +105,10 @@ query getRelatedDocuments($urn: String!, $input: RelatedDocumentsInput!) {
                 ...relatedDocumentsFields
             }
         }
+        ... on SchemaFieldEntity {
+            relatedDocuments(input: $input) {
+                ...relatedDocumentsFields
+            }
+        }
     }
 }

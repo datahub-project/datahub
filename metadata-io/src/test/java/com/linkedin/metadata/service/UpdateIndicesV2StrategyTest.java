@@ -74,7 +74,8 @@ public class UpdateIndicesV2StrategyTest {
   @Mock private RecordTemplate mockPreviousAspect;
   @Mock private SystemMetadata mockSystemMetadata;
   @Mock private AuditStamp mockAuditStamp;
-  @Mock private ObjectNode mockSearchDocument;
+  // A real node: the strategy copies it to build the base-index document.
+  private ObjectNode testSearchDocument;
   @Mock private ObjectNode mockPreviousSearchDocument;
   @Mock private StructuredPropertyDefinition mockStructuredProperty;
   @Mock private V2MappingsBuilder mockMappingsBuilder;
@@ -88,6 +89,9 @@ public class UpdateIndicesV2StrategyTest {
     MockitoAnnotations.openMocks(this);
     operationContext = TestOperationContexts.systemContextNoSearchAuthorization();
     testUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleHdfsDataset,PROD)");
+    testSearchDocument = JsonNodeFactory.instance.objectNode();
+    testSearchDocument.put("urn", testUrn.toString());
+    testSearchDocument.put("name", "SampleHdfsDataset");
 
     // Setup default mocks
     when(v2Config.isEnabled()).thenReturn(true);
@@ -176,11 +180,9 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             eq(false), // Use eq(false) instead of anyBoolean()
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"test\": \"document\"}");
+        .thenReturn(Optional.of(testSearchDocument));
 
     // Mock the withSystemCreated method behavior by ensuring the document is not empty
-    when(mockSearchDocument.isEmpty()).thenReturn(false);
 
     // Mock the previous search document to be different to avoid diff mode skip
     ObjectNode mockPreviousSearchDocument = mock(ObjectNode.class);
@@ -221,9 +223,7 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             eq(false),
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"test\": \"document\"}");
-    when(mockSearchDocument.isEmpty()).thenReturn(false);
+        .thenReturn(Optional.of(testSearchDocument));
 
     ObjectNode mockPreviousSearchDocument = mock(ObjectNode.class);
     when(mockPreviousSearchDocument.toString()).thenReturn("{\"previous\": \"document\"}");
@@ -276,8 +276,7 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             anyBoolean(),
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"test\": \"document\"}");
+        .thenReturn(Optional.of(testSearchDocument));
 
     // Execute
     strategy.updateSearchIndices(operationContext, Collections.singletonList(mockEvent));
@@ -348,8 +347,7 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             anyBoolean(),
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"test\": \"document\"}");
+        .thenReturn(Optional.of(testSearchDocument));
 
     // Execute
     strategy.deleteSearchData(
@@ -665,9 +663,7 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             eq(false),
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"test\": \"document\"}");
-    when(mockSearchDocument.isEmpty()).thenReturn(false);
+        .thenReturn(Optional.of(testSearchDocument));
 
     // Mock the previous search document to be different to avoid diff mode skip
     ObjectNode mockPreviousDoc = mock(ObjectNode.class);
@@ -703,9 +699,7 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             eq(false),
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"test\": \"document\"}");
-    when(mockSearchDocument.isEmpty()).thenReturn(false);
+        .thenReturn(Optional.of(testSearchDocument));
 
     // Mock the previous search document to be different
     ObjectNode mockPreviousDoc = mock(ObjectNode.class);
@@ -806,8 +800,7 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             eq(true),
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"semanticText\": null}");
+        .thenReturn(Optional.of(semanticTextDeleteDocument()));
 
     // Execute with isKeyAspect = false (single-aspect delete)
     strategyWithSemantic.deleteSearchData(
@@ -827,6 +820,63 @@ public class UpdateIndicesV2StrategyTest {
     verify(elasticSearchService)
         .upsertDocumentByIndexName(
             eq(operationContext), eq("datasetindex_v2_semantic"), anyString(), anyString());
+  }
+
+  // ==================== base index never holds semantic-only fields ====================
+
+  @Test
+  public void testUpsertKeepsEmbeddingsOutOfTheBaseIndexAndInTheSidecar() throws Exception {
+    stubTransform(semanticDocument(true));
+    when(elasticSearchService.indexExists(any(), eq("datasetindex_v2_semantic"))).thenReturn(true);
+
+    semanticStrategy().updateSearchIndicesForEvent(operationContext, mockEvent, null);
+
+    JsonNode v2 = writtenV2Document();
+    JsonNode semantic = writtenSemanticDocument();
+    assertEquals(v2.get("name").asText(), "SampleHdfsDataset");
+    assertFalse(v2.has("embeddings"));
+    assertFalse(v2.has("skipReason"));
+    assertFalse(v2.has("skippedAt"));
+    assertTrue(semantic.has("embeddings"));
+    assertEquals(semantic.get("name").asText(), "SampleHdfsDataset");
+  }
+
+  @Test
+  public void testSemanticOnlyUpsertSkipsTheBaseIndexAndWritesTheSidecar() throws Exception {
+    stubTransform(semanticDocument(false));
+    when(elasticSearchService.indexExists(any(), eq("datasetindex_v2_semantic"))).thenReturn(true);
+
+    semanticStrategy().updateSearchIndicesForEvent(operationContext, mockEvent, null);
+
+    verify(elasticSearchService, never())
+        .upsertDocument(any(OperationContext.class), anyString(), anyString(), anyString());
+    assertTrue(writtenSemanticDocument().has("embeddings"));
+  }
+
+  @Test
+  public void testSemanticContentDeleteSkipsTheBaseIndexAndClearsTheSidecar() throws Exception {
+    ObjectNode deleteDocument = JsonNodeFactory.instance.objectNode();
+    deleteDocument.put("urn", testUrn.toString());
+    deleteDocument.putNull("embeddings");
+    deleteDocument.putNull("skipReason");
+    deleteDocument.putNull("skippedAt");
+    when(searchDocumentTransformer.transformAspect(
+            any(OperationContext.class),
+            any(Urn.class),
+            any(),
+            any(AspectSpec.class),
+            eq(true),
+            any(AuditStamp.class)))
+        .thenReturn(Optional.of(deleteDocument));
+    when(elasticSearchService.indexExists(any(), eq("datasetindex_v2_semantic"))).thenReturn(true);
+
+    semanticStrategy()
+        .deleteSearchData(
+            operationContext, testUrn, "dataset", mockAspectSpec, null, false, mockAuditStamp);
+
+    verify(elasticSearchService, never())
+        .upsertDocument(any(OperationContext.class), anyString(), anyString(), anyString());
+    assertTrue(writtenSemanticDocument().get("embeddings").isNull());
   }
 
   // ==================== processBatch coalescing tests ====================
@@ -881,8 +931,8 @@ public class UpdateIndicesV2StrategyTest {
     MCLItem second =
         makeEvent("ownership", ownershipSpec, aspectB, aspectA, "run-1", ChangeType.UPSERT);
 
-    ObjectNode survivorDoc = mock(ObjectNode.class);
-    when(survivorDoc.toString()).thenReturn("{\"v\":2}");
+    ObjectNode survivorDoc = JsonNodeFactory.instance.objectNode();
+    survivorDoc.put("v", 2);
     when(searchDocumentTransformer.transformAspect(
             any(OperationContext.class),
             any(Urn.class),
@@ -931,8 +981,8 @@ public class UpdateIndicesV2StrategyTest {
     MCLItem tagsEvent =
         makeEvent("globalTags", tagsSpec, tagsAspect, null, "run-1", ChangeType.UPSERT);
 
-    ObjectNode doc = mock(ObjectNode.class);
-    when(doc.toString()).thenReturn("{\"k\":1}");
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("k", 1);
     when(searchDocumentTransformer.transformAspect(
             any(OperationContext.class),
             any(Urn.class),
@@ -1013,8 +1063,8 @@ public class UpdateIndicesV2StrategyTest {
     MCLItem second =
         makeEvent("ownership", ownershipSpec, aspectB, aspectA, "run-B", ChangeType.UPSERT);
 
-    ObjectNode doc = mock(ObjectNode.class);
-    when(doc.toString()).thenReturn("{\"v\":1}");
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("v", 1);
     when(searchDocumentTransformer.transformAspect(
             any(OperationContext.class),
             any(Urn.class),
@@ -1059,8 +1109,8 @@ public class UpdateIndicesV2StrategyTest {
     MCLItem second =
         makeEvent("ownership", ownershipSpec, aspectB, null, "run-1", ChangeType.UPSERT);
 
-    ObjectNode doc = mock(ObjectNode.class);
-    when(doc.toString()).thenReturn("{\"v\":1}");
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("v", 1);
     when(searchDocumentTransformer.transformAspect(
             any(OperationContext.class),
             any(Urn.class),
@@ -1110,10 +1160,10 @@ public class UpdateIndicesV2StrategyTest {
     MCLItem third =
         makeEvent("ownership", ownershipSpec, finalRec, finalRec, "run-1", ChangeType.UPSERT);
 
-    ObjectNode finalDoc = mock(ObjectNode.class);
-    when(finalDoc.toString()).thenReturn("{\"v\":\"final\"}");
-    ObjectNode baselineDoc = mock(ObjectNode.class);
-    when(baselineDoc.toString()).thenReturn("{\"v\":\"base\"}");
+    ObjectNode finalDoc = JsonNodeFactory.instance.objectNode();
+    finalDoc.put("v", "final");
+    ObjectNode baselineDoc = JsonNodeFactory.instance.objectNode();
+    baselineDoc.put("v", "base");
     when(searchDocumentTransformer.transformAspect(
             any(OperationContext.class),
             any(Urn.class),
@@ -1197,8 +1247,8 @@ public class UpdateIndicesV2StrategyTest {
         makeStructuredPropertyEvent(
             spEntitySpec, spdSpec, survivorDef, intermediateDef, "run-1", ChangeType.UPSERT);
 
-    ObjectNode doc = mock(ObjectNode.class);
-    when(doc.toString()).thenReturn("{\"v\":1}");
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+    doc.put("v", 1);
     when(searchDocumentTransformer.transformAspect(
             any(OperationContext.class),
             any(Urn.class),
@@ -1379,9 +1429,7 @@ public class UpdateIndicesV2StrategyTest {
             any(AspectSpec.class),
             eq(false),
             any(AuditStamp.class)))
-        .thenReturn(Optional.of(mockSearchDocument));
-    when(mockSearchDocument.toString()).thenReturn("{\"test\": \"document\"}");
-    when(mockSearchDocument.isEmpty()).thenReturn(false);
+        .thenReturn(Optional.of(testSearchDocument));
 
     ObjectNode mockPreviousDoc = mock(ObjectNode.class);
     when(mockPreviousDoc.toString()).thenReturn("{\"previous\": \"document\"}");
@@ -1944,6 +1992,37 @@ public class UpdateIndicesV2StrategyTest {
     ObjectNode document = JsonNodeFactory.instance.objectNode();
     document.put("structuredProperties.kept", "yes");
     document.put("name", "table");
+    return document;
+  }
+
+  private UpdateIndicesV2Strategy semanticStrategy() {
+    StructuredPropertyMappingCache cache = mock(StructuredPropertyMappingCache.class);
+    when(cache.isEnabled()).thenReturn(false);
+    return strategyWithCatalog(cache, enabledSemanticConfig(), v2IndexConvention());
+  }
+
+  private ObjectNode semanticDocument(boolean withOtherFields) {
+    ObjectNode document = JsonNodeFactory.instance.objectNode();
+    document.put("urn", testUrn.toString());
+    if (withOtherFields) {
+      document.put("name", "SampleHdfsDataset");
+    }
+    document
+        .putObject("embeddings")
+        .putObject("model_a")
+        .putArray("chunks")
+        .addObject()
+        .putArray("vector")
+        .add(0.5);
+    document.putNull("skipReason");
+    document.putNull("skippedAt");
+    return document;
+  }
+
+  private ObjectNode semanticTextDeleteDocument() {
+    ObjectNode document = JsonNodeFactory.instance.objectNode();
+    document.put("urn", testUrn.toString());
+    document.putNull("semanticText");
     return document;
   }
 
