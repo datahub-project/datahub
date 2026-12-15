@@ -25,11 +25,13 @@ public class IndexConfiguration {
   private static final String REBUILD_TIMESTAMP_SUFFIX = "_\\d+$";
 
   /**
-   * The sanitized upgrade version appended by incremental rebuilds (e.g. {@code 0_13_1-0} or {@code
-   * v2_5_0-1}). Requiring major and minor digits avoids matching sibling indices like {@code
+   * The sanitized upgrade version appended by incremental rebuilds. A dotted version (e.g. {@code
+   * 0_13_1-0} or {@code v2_5_0-1}) or an untagged git hash (e.g. {@code abcdef1-0}) or a bare
+   * number (e.g. {@code 1-0}). Requiring that shape avoids matching sibling indices like {@code
    * datasetindex_v2_semantic}.
    */
-  private static final Pattern REBUILD_VERSION_SUFFIX = Pattern.compile("^v?\\d+_\\d+[0-9a-z_-]*$");
+  private static final Pattern REBUILD_VERSION_SUFFIX =
+      Pattern.compile("^(?:v?\\d+_\\d+[0-9a-z_-]*|(?:\\d+|[0-9a-f]{7,40})-\\d+)$");
 
   /**
    * IndexConvention naming prefix (e.g. {@code prod} -> {@code prod_datasetindex_v2}). Unrelated to

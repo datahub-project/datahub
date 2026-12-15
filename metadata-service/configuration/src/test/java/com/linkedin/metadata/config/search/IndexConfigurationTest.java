@@ -132,6 +132,20 @@ public class IndexConfigurationTest {
   }
 
   @Test
+  public void testRebuildNamesWithUntaggedVersionResolveToTheirLogicalIndex() {
+    IndexConfiguration config =
+        IndexConfiguration.builder()
+            .prefix("prod")
+            .batchSizeOverrides("{\"dataset_v2\": 50}")
+            .build();
+
+    assertEquals(config.batchSizeFor("prod_dataset_v2_abcdef1-0_1765000000000", 1000), 50);
+    assertEquals(config.batchSizeFor("prod_dataset_v2_1-0_1765000000000", 1000), 50);
+    assertEquals(
+        config.batchSizeFor("prod_dataset_v2_semantic_abcdef1-0_1765000000000", 1000), 1000);
+  }
+
+  @Test
   public void testUserOverrideReplacesTheBuiltInCap() {
     IndexConfiguration config =
         IndexConfiguration.builder()
