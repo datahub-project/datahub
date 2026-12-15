@@ -189,9 +189,11 @@ class ParsedReportDefinition:
     # The same for visual-level filters, kept apart because they only matter
     # to callers that emit visuals.
     failed_visual_filters: List[str] = field(default_factory=list)
-    # False when the report-level filters could not all be read, so `filters`
-    # may be missing some; page and visual failures do not affect it.
-    report_filters_complete: bool = True
+    # True once the report-level filters were all read; False when the part
+    # holding them failed, a report-level filter failed, or the part was
+    # missing, so `filters` may be missing some. Page and visual failures do
+    # not affect it.
+    report_filters_complete: bool = False
 
     def page_by_display_name(self, display_name: str) -> Optional[ParsedPage]:
         for page in self.pages.values():
