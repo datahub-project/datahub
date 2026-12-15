@@ -1,3 +1,4 @@
+import logging
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import patch
 
@@ -37,11 +38,8 @@ def _http_error(status: int) -> HTTPError:
         (None, "off"),
         ("", "off"),
         ("false", "off"),
-        ("no", "off"),
-        ("on", "off"),
-        ("yes", "off"),
+        ("true", "on"),
         ("TRUE", "on"),
-        ("1", "on"),
         ("shadow", "shadow"),
         ("Shadow", "shadow"),
     ],
@@ -54,6 +52,16 @@ def test_v2_mode_env_var(
     else:
         monkeypatch.setenv("DATAHUB_SCHEMA_RESOLVER_V2", value)
     assert get_schema_resolver_v2_mode() == mode
+
+
+@pytest.mark.parametrize("value", ["on", "1", "yes", "shadoww"])
+def test_v2_mode_env_var_runs_v1_and_warns_on_other_values(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    monkeypatch.setenv("DATAHUB_SCHEMA_RESOLVER_V2", value)
+    with caplog.at_level(logging.WARNING):
+        assert get_schema_resolver_v2_mode() == "off"
+    assert "DATAHUB_SCHEMA_RESOLVER_V2" in caplog.text
 
 
 @pytest.mark.parametrize(
