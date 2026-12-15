@@ -58,11 +58,6 @@ from datahub.ingestion.source.snowflake.snowflake_utils import (
     SnowflakeIdentifierBuilder,
     SnowflakeStructuredReportMixin,
 )
-from datahub.ingestion.source.snowflake.stored_proc_lineage import (
-    StoredProcCall,
-    StoredProcLineageReport,
-    StoredProcLineageTracker,
-)
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantQueriesRunSkipHandler,
 )
@@ -94,6 +89,9 @@ from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.perf_timer import PerfTimer
 
 logger = logging.getLogger(__name__)
+
+# What one query-log row turns into.
+QueryLogEntry = Union[PreparsedQuery, TableRename, TableSwap, ObservedQuery]
 
 _SYS_VIEW_PLACEHOLDER_PREFIX = "$SYS_VIEW_"
 
@@ -228,9 +226,11 @@ class SnowflakeQueriesExtractorReport(Report):
     audit_log_path: Optional[str] = None
 
     sql_aggregator: Optional[SqlAggregatorReport] = None
-    stored_proc_lineage: Optional[StoredProcLineageReport] = None
 
     num_ddl_queries_dropped: int = 0
+    # Counts CALL rows as they are fetched; a run that replays a cached audit log
+    # fetches nothing, so it reports 0.
+    num_stored_proc_calls: int = 0
     num_dynamic_table_refresh_stmts_filtered: int = 0
     num_dynamic_table_write_stmts_filtered: int = 0
     num_stream_queries_observed: int = 0
@@ -444,16 +444,9 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         shared_connection = self._exit_stack.enter_context(
             ConnectionWrapper(audit_log_file)
         )
-        queries: FileBackedList[
-            Union[
-                KnownLineageMapping,
-                PreparsedQuery,
-                TableRename,
-                TableSwap,
-                ObservedQuery,
-                StoredProcCall,
-            ]
-        ] = self._exit_stack.enter_context(FileBackedList(shared_connection))
+        queries: FileBackedList[Union[KnownLineageMapping, QueryLogEntry]] = (
+            self._exit_stack.enter_context(FileBackedList(shared_connection))
+        )
 
         if use_cached_audit_log:
             logger.info(f"Using cached audit log at {audit_log_file}")
@@ -484,36 +477,12 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     for entry in self.fetch_query_log(users):
                         queries.append(entry)
 
-        stored_proc_tracker: StoredProcLineageTracker = self._exit_stack.enter_context(
-            StoredProcLineageTracker(
-                platform=self.identifiers.platform,
-                shared_connection=shared_connection,
-            )
-        )
-        self.report.stored_proc_lineage = stored_proc_tracker.report
-
         with self.report.audit_log_load_timer:
             for i, query in enumerate(queries):
                 if i % 1000 == 0:
                     logger.info(f"Added {i} query log entries to SQL aggregator")
 
-                if isinstance(query, StoredProcCall):
-                    stored_proc_tracker.add_stored_proc_call(query)
-                    continue
-
-                # Stored-proc child queries go to both the tracker (for synthetic
-                # proc-level lineage) and the aggregator (for per-query CLL).
-                # The tracker produces table-level-only lineage; without the
-                # aggregator copy, native column-level lineage from the audit
-                # log would be discarded for queries inside stored procs.
-                if isinstance(query, PreparsedQuery):
-                    stored_proc_tracker.add_related_query(query)
                 self.aggregator.add(query)
-
-            # Generate and add stored procedure lineage entries.
-            for lineage_entry in stored_proc_tracker.build_merged_lineage_entries():
-                # TODO: Make this the lowest priority lineage - so that it doesn't override other lineage entries.
-                self.aggregator.add(lineage_entry)
 
         with self.report.aggregator_generate_timer:
             yield from auto_workunit(self.aggregator.gen_metadata())
@@ -578,11 +547,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     if result:
                         yield result
 
-    def fetch_query_log(
-        self, users: UsersMapping
-    ) -> Iterable[
-        Union[PreparsedQuery, TableRename, TableSwap, ObservedQuery, StoredProcCall]
-    ]:
+    def fetch_query_log(self, users: UsersMapping) -> Iterable[QueryLogEntry]:
         query_log_query = QueryLogQueryBuilder(
             start_time=self.start_time,
             end_time=self.end_time,
@@ -705,9 +670,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
 
     def _parse_audit_log_row(
         self, row: Dict[str, Any], users: UsersMapping
-    ) -> Iterable[
-        Union[TableRename, TableSwap, PreparsedQuery, ObservedQuery, StoredProcCall]
-    ]:
+    ) -> Iterable[QueryLogEntry]:
         json_fields = {
             "DIRECT_OBJECTS_ACCESSED",
             "OBJECTS_MODIFIED",
@@ -890,16 +853,20 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 downstream_names,
             )
 
-        if snowflake_query_type == "CALL" and res["root_query_id"] is None:
-            yield StoredProcCall(
-                # This is the top-level query ID that other entries will reference.
-                snowflake_root_query_id=res["query_id"],
-                query_text=query_text,
-                timestamp=timestamp,
-                user=user,
-                default_db=res["default_db"],
-                default_schema=res["default_schema"],
-            )
+        if snowflake_query_type == "CALL":
+            # The statements a procedure runs are logged as their own rows, with
+            # root_query_id set to the outermost CALL (also for nested calls), and
+            # reach the aggregator as ordinary queries. CALL rows, top-level or
+            # nested, carry no table lineage of their own.
+            # TODO: Attach procedure-to-table lineage, including tables the procedure
+            # only reads (e.g. control tables), to a per-execution DataProcessInstance
+            # of the procedure's DataJob, grouping statements by root_query_id. That
+            # needs a CALL to resolve to the DataJob URN, whose job id hashes the
+            # argument signature to tell overloads apart. Anything written to the
+            # DataJob's dataJobInputOutput must be merged with, not overwrite, the
+            # lineage include_procedures already parses from the procedure definition
+            # (sql/stored_procedures/lineage.py).
+            self.report.num_stored_proc_calls += 1
             return
 
         upstreams = []
