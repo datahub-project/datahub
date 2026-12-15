@@ -7,6 +7,7 @@ import com.linkedin.datahub.graphql.generated.VersionSet;
 import com.linkedin.datahub.graphql.types.mappers.MapperUtils;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.VersionTagMapper;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -39,6 +40,8 @@ public class VersionPropertiesMapper
             .collect(Collectors.toList()));
     result.setComment(input.getComment());
     result.setIsLatest(Boolean.TRUE.equals(input.isIsLatest()));
+    result.setIsSnapshot(Boolean.TRUE.equals(input.isIsSnapshot()));
+    result.setIsHead(VersionSnapshotMarker.hasHeadLabel(input));
 
     if (input.getMetadataCreatedTimestamp() != null) {
       result.setCreated(MapperUtils.createResolvedAuditStamp(input.getMetadataCreatedTimestamp()));

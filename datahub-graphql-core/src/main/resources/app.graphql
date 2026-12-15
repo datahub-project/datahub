@@ -824,6 +824,12 @@ type FeatureFlagsConfig {
   entityVersioningEnabled: Boolean!
 
   """
+  If turned on (with entityVersioningEnabled), exposes version snapshots: create
+  them, resolve an entity at a version and list entities with their latest version.
+  """
+  entitySnapshottingEnabled: Boolean!
+
+  """
   If turned on, show the "has siblings" filter in search
   """
   showHasSiblingsFilter: Boolean!
