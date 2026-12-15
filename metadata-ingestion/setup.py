@@ -196,7 +196,7 @@ cachetools_lib = {
 # The cap allows pyarrow 26.0.1, the first release whose bundled Brotli has the decoder
 # out-of-bounds write fix (CVE-2026-111497). pyarrow 26 needs Python >=3.11 and NumPy >=2.0
 # at import time; its metadata does not declare the NumPy floor.
-# Note: feast<=0.47.0 (constrained by numpy<2) requires pyarrow<18.1.0, resolved automatically
+# Note: feast<=0.47.0 needs numpy<2 and pyarrow<18.1.0; Python 3.10 still resolves it.
 pyarrow_common = {
     "pyarrow>14.0.0,<27.0.0",
 }
@@ -736,19 +736,15 @@ plugins: Dict[str, Set[str]] = {
     "feast": {
         # 0.47 declares fastapi>=0.68 with no upper bound, so starlette>=1.3.1
         # can resolve. 0.34–0.46 pin a FastAPI that cannot take Starlette 1.3.
-        # feast>=0.48 requires numpy>=2, so numpy<2 below still caps feast at 0.47 on Python < 3.13.
+        # feast>=0.48 requires numpy>=2. Python 3.13 already resolved a NumPy 2 feast; 3.11
+        # and 3.12 now do too. Keeping feast on NumPy 1 held the universal lock, and the
+        # constraints.txt exported from it, on pyarrow 18 for every extra.
         "feast>=0.47.0,<1",
         # feast pulls starlette via fastapi; same CVE floor as datahub-lite.
         "starlette>=1.3.1,<2.0.0",
         "flask-openid>=1.3.0,<2.0.0",
         "dask[dataframe]<2024.7.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        # Scoped below 3.13: numpy 1.x has no 3.13 wheels and does not build there.
-        # On 3.13, cap at the next major for the same binary-compatibility reason.
-        'numpy<2; python_version < "3.13"',
-        'numpy<3; python_version >= "3.13"',
+        "numpy<3",
     },
     "flink": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     "grafana": {"requests<3.0.0", *sqlglot_lib},
