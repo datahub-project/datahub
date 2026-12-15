@@ -8,7 +8,9 @@
 # v1.5.0+ quickstart: compose uses system-update only; no separate setup containers. Default
 # (no --version) uses the v1.10.0 compose and docker tag, which carry the Search V3 defaults and
 # run OpenSearch 3.7 on `os3data`. `head` / `quickstart` use master compose and the floating
-# `quickstart` tag. Use `--version v1.9.0` to stay on the OpenSearch 2 compose (`osdata`).
+# `quickstart` tag. The OS2 pin does not apply to the default; existing `osdata` installs keep
+# OpenSearch 2 by setting DATAHUB_SEARCH_TAG, DATAHUB_SEARCH_VOLUME and
+# ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED (see docs/quickstart.md).
 # Default must be v1.4.0.3+ for SqlSetup.
 #
 # If --version is specified during CLI run:
