@@ -1125,9 +1125,12 @@ def _column_ref(entity: str, prop: str) -> Dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("extract_report_filters", [True, False])
+@pytest.mark.parametrize(
+    "extract_report_filters, bad_filter",
+    [(True, False), (True, True), (False, False)],
+)
 def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
-    extract_report_filters: bool,
+    extract_report_filters: bool, bad_filter: bool
 ) -> None:
     report_part = json.dumps(
         {
@@ -1154,9 +1157,9 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
                             ]
                         },
                     },
-                    # Not an object: reported, the rest of the report is kept.
-                    42,
                 ]
+                # Not an object: reported, the rest of the report is kept.
+                + ([42] if bad_filter else [])
             }
         }
     )
@@ -1226,12 +1229,14 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
 
     api._fill_report_field_usage(_workspace(), report)
 
-    # Only a read definition may replace the stored filter properties.
-    assert report.filters_read is extract_report_filters
+    # Only a complete read may replace the stored report filter properties:
+    # the filter that failed could have been one of them.
+    complete = extract_report_filters and not bad_filter
+    assert report.filters_read is complete
     if extract_report_filters:
-        assert [(f.scope, f.name, f.condition) for f in report.filters] == [
-            ("report", "f_status", 'In ["Open"]')
-        ]
+        assert [(f.scope, f.name, f.condition) for f in report.filters] == (
+            [("report", "f_status", 'In ["Open"]')] if complete else []
+        )
         assert [(f.scope, f.name, f.condition) for f in page.filters] == [
             ("page", "f_state", None)
         ]
@@ -1253,8 +1258,10 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
     ]
     assert api.reporter.report_pages_unmatched == 1
     assert api.reporter.report_filters_parsed == 2
-    assert api.reporter.report_filters_failed == 1
-    assert [w.title for w in api.reporter.warnings] == ["Report Filter Not Parsed"]
+    assert api.reporter.report_filters_failed == int(bad_filter)
+    assert [w.title for w in api.reporter.warnings] == (
+        ["Report Filter Not Parsed"] if bad_filter else []
+    )
     assert not api.reporter.failures
 
 

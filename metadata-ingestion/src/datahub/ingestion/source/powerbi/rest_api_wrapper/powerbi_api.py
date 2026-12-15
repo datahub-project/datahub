@@ -1573,7 +1573,9 @@ class PowerBiAPI:
                 message="Some visual-level filters in the report definition could not be read; they are missing from the visual chart's `filters` property.",
                 context=f"{context}, filters={parsed.failed_visual_filters}",
             )
-        if keep_filters:
+        # A part or filter that failed may have held report filters, so an
+        # incomplete read leaves the stored report filter properties alone.
+        if keep_filters and not failed_parts and not parsed.failed_filters:
             report.filters = parsed.filters
             report.filters_read = True
         self.reporter.report_filters_parsed += len(parsed.filters)
