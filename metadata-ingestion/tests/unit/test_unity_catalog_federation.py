@@ -5,6 +5,7 @@ import pytest
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.catalog import (
     CatalogType,
+    ColumnTypeName,
     ConnectionInfo,
     ConnectionType,
 )
@@ -17,7 +18,13 @@ from datahub.ingestion.source.unity.config import (
     UnityCatalogSourceConfig,
 )
 from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
-from datahub.ingestion.source.unity.proxy_types import Catalog, Metastore, Schema, Table
+from datahub.ingestion.source.unity.proxy_types import (
+    Catalog,
+    Column,
+    Metastore,
+    Schema,
+    Table,
+)
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.source import (
     UnityCatalogSource,
@@ -150,7 +157,8 @@ def test_federation_connection_detail_env_normalized_and_validated():
         UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "federation_connection_details": {"c": {"env": "NOT_AN_ENV"}},
+                # Malformed: a well-formed unknown env may be a registered custom env.
+                "federation_connection_details": {"c": {"env": "not-an-env"}},
             }
         )
 
@@ -1466,3 +1474,73 @@ def test_federation_cll_through_bulk_schema_fetch_keeps_tables_apart():
     ]
     # One scroll for the whole scope, not one per table.
     assert graph._bulk_fetch_schema_info_by_filter.call_count == 1
+
+
+def _uc_fields(name: str, type_text: str) -> List[SchemaFieldClass]:
+    # The fields Unity Catalog emits for a mirror column, from its own converter.
+    column = Column(
+        id=name,
+        name=name,
+        type_text=type_text,
+        type_name=ColumnTypeName.STRING,
+        type_scale=None,
+        type_precision=None,
+        position=None,
+        nullable=True,
+        comment=None,
+    )
+    return UnityCatalogSource._create_schema_field(column, tags=None)
+
+
+@pytest.mark.parametrize(
+    "name, type_text, external_root",
+    [
+        ("s", "struct<a:int,b:string>", "[version=2.0].[type=struct].[type=struct].s"),
+        (
+            "arr",
+            "array<int>",
+            "[version=2.0].[type=struct].[type=array].[type=int].arr",
+        ),
+        ("m", "map<string,int>", "[version=2.0].[type=struct].[type=map].[type=int].m"),
+    ],
+    ids=["struct", "array", "map"],
+)
+def test_federation_cll_complex_mirror_column_gets_root_to_root_edge(
+    name, type_text, external_root
+):
+    src = _lineage_cll_source()
+    catalog = _foreign_catalog()
+    ext = _seed_external_v2_schema(src, catalog, [external_root])
+    mirror_fields = _uc_fields(name, type_text)
+    dbx_schema = _external_schema(mirror_fields)
+
+    aspect = src._federation_lineage(
+        _DBX_URN, _foreign_table(catalog), catalog, dbx_schema
+    )
+
+    # The mirror column's own (possibly v2) root path is the downstream; nested
+    # children are not matched or counted.
+    assert _cll_pairs(aspect) == [
+        (
+            [f"urn:li:schemaField:({ext},{external_root})"],
+            [f"urn:li:schemaField:({_DBX_URN},{mirror_fields[0].fieldPath})"],
+        )
+    ]
+    assert src.report.num_federation_cll_downstream_unmatched == 0
+
+
+def test_federation_cll_all_complex_table_counts_unmatched_columns():
+    src = _lineage_cll_source()
+    catalog = _foreign_catalog()
+    _seed_external_v2_schema(src, catalog, ["[version=2.0].[type=long].other"])
+    dbx_schema = _external_schema(
+        _uc_fields("s", "struct<a:int>") + _uc_fields("arr", "array<int>")
+    )
+
+    aspect = src._federation_lineage(
+        _DBX_URN, _foreign_table(catalog), catalog, dbx_schema
+    )
+
+    assert aspect is not None and not aspect.fineGrainedLineages
+    assert src.report.num_federation_cll_edges_emitted == 0
+    assert src.report.num_federation_cll_downstream_unmatched == 2

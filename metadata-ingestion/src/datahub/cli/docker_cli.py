@@ -124,6 +124,42 @@ class Architectures(Enum):
     m2 = "m2"
 
 
+_QUICKSTART_AI_SERVICE = "datahub-ai-service-quickstart"
+# GMS's and the AI service's MCP switches. The quickstart compose file defaults both to
+# true and passes the CLI's environment through, so either one turned off leaves /mcp
+# unserved.
+_QUICKSTART_MCP_FLAGS = ("MCP_SERVER_ENABLED", "DATAHUB_AI_MCP_ENABLED")
+_FLAG_OFF_VALUES = {"false", "0", "no", "off"}
+
+
+def _quickstart_mcp_url(services: Set[str], env: Mapping[str, str]) -> Optional[str]:
+    """The /mcp address of a running quickstart, or None when it serves none.
+
+    Compose files before v1.10.0 run no AI service, so a quickstart on one of
+    them has no /mcp to point a client at.
+    """
+    if _QUICKSTART_AI_SERVICE not in services:
+        return None
+    if any(
+        env.get(flag, "").strip().lower() in _FLAG_OFF_VALUES
+        for flag in _QUICKSTART_MCP_FLAGS
+    ):
+        return None
+    port = env.get("DATAHUB_MAPPED_FRONTEND_PORT") or "9002"
+    return f"http://localhost:{port}/mcp"
+
+
+def _echo_quickstart_mcp_hint(services: Set[str]) -> None:
+    mcp_url = _quickstart_mcp_url(services, os.environ)
+    if mcp_url:
+        click.secho(
+            f"Connect an AI assistant over MCP at {mcp_url}, for example:\n"
+            f"  claude mcp add --transport http datahub {mcp_url}\n"
+            "Authentication is off, so anyone who can reach this port can read and change your metadata.",
+            fg="green",
+        )
+
+
 @functools.lru_cache
 def _docker_subprocess_env() -> Dict[str, str]:
     # platform.machine() is equivalent to `uname -m`, as per https://stackoverflow.com/a/45124927/5004662
@@ -507,6 +543,45 @@ def _backup(backup_file: str) -> int:
     return result.returncode
 
 
+def _ensure_upgrade_image(upgrade_tag: str, pull_cmd: str) -> int:
+    """Pull the upgrade image; for source-built sha-* tags, fall back to a local copy.
+
+    sha-* images are built from source (e.g. in PR CI) and never published, so their
+    pull always fails. Every other tag must pull: a local copy of a floating tag such as
+    `quickstart` may be stale and not match the running GMS, which can break
+    RestoreIndices.
+    """
+    logger.info("Pulling upgrade image: %s", pull_cmd)
+    # Stream stdout/stderr so CI/local runs show pull + RestoreIndices progress
+    # instead of appearing hung for hours with capture_output=True.
+    pull_result = subprocess.run(args=["bash", "-c", pull_cmd])
+    if pull_result.returncode == 0:
+        return 0
+
+    image = f"acryldata/datahub-upgrade:{upgrade_tag}"
+    if upgrade_tag.startswith("sha-"):
+        inspect_result = subprocess.run(
+            args=["docker", "image", "inspect", image],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if inspect_result.returncode == 0:
+            logger.warning(
+                "Failed to pull upgrade image %s (exit %s); using the local copy "
+                "built from source",
+                image,
+                pull_result.returncode,
+            )
+            return 0
+
+    logger.error(
+        "Failed to pull upgrade image %s (exit %s)",
+        image,
+        pull_result.returncode,
+    )
+    return pull_result.returncode
+
+
 def _restore(
     restore_primary: bool,
     restore_indices: Optional[bool],
@@ -622,17 +697,9 @@ DATAHUB_MAE_CONSUMER_PORT=9091
                 upgrade_tag,
                 network,
             )
-            logger.info("Pulling upgrade image: %s", pull_cmd)
-            # Stream stdout/stderr so CI/local runs show pull + RestoreIndices progress
-            # instead of appearing hung for hours with capture_output=True.
-            pull_result = subprocess.run(args=["bash", "-c", pull_cmd])
-            if pull_result.returncode != 0:
-                logger.error(
-                    "Failed to pull upgrade image %s (exit %s)",
-                    upgrade_tag,
-                    pull_result.returncode,
-                )
-                return pull_result.returncode
+            pull_returncode = _ensure_upgrade_image(upgrade_tag, pull_cmd)
+            if pull_returncode != 0:
+                return pull_returncode
 
             logger.info("Running RestoreIndices: %s", run_cmd)
             result = subprocess.run(args=["bash", "-c", run_cmd])
@@ -1011,6 +1078,7 @@ def quickstart(
         "or head to http://localhost:9002 (username: datahub, password: datahub) to play around with the frontend.",
         fg="green",
     )
+    _echo_quickstart_mcp_hint(status.get_containers())
     click.secho(
         "Need support? Get in touch on Slack: https://datahub.com/slack/",
         fg="magenta",

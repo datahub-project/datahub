@@ -37,7 +37,7 @@ export default defineConfig({
 
   webServer: {
     command: 'cd ../../.. && ./gradlew quickstartDebug',
-    url: 'http://localhost:9002',
+    url: process.env.BASE_URL || 'http://localhost:9002',
     // PLAYWRIGHT_REUSE_SERVER=1 lets the Docker-based CI pipeline start DataHub
     // externally (via run-quickstart.sh) and reuse it, rather than re-launching
     // via quickstartDebug and conflicting on port 9002.

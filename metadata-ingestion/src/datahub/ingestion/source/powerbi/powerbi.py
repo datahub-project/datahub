@@ -26,7 +26,7 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_dashboard_info_to_patch,
+    dashboard_info_patch_builder,
 )
 from datahub.ingestion.api.source import (
     CapabilityReport,
@@ -509,7 +509,9 @@ class Mapper:
                 platform_name = (
                     upstream_dpt.data_platform_pair.powerbi_data_platform_name
                 )
-                if not self.__config.is_platform_in_dataset_type_mapping(platform_name):
+                if not self.__config.is_upstream_platform_in_dataset_type_mapping(
+                    upstream_dpt.data_platform_pair
+                ):
                     logger.debug(
                         f"Skipping upstream table for {ds_urn}. The platform {platform_name} is not part of dataset_type_mapping",
                     )
@@ -1940,6 +1942,14 @@ class Mapper:
 
         return list_of_mcps
 
+    def should_emit_report_dataset_edges(
+        self, report: powerbi_data_classes.Report
+    ) -> bool:
+        return (
+            self.__config.emit_report_dataset_edges
+            or report.type is powerbi_data_classes.ReportType.PaginatedReport
+        )
+
     def report_to_datahub_work_units(
         self,
         report: powerbi_data_classes.Report,
@@ -1956,18 +1966,19 @@ class Mapper:
             report.pages, workspace=workspace, ds_mcps=ds_mcps, report=report
         )
 
-        # collect all upstream datasets; using a set to retain unique urns
-        dataset_urns: Set[str] = {
-            dataset.entityUrn
-            for dataset in ds_mcps
-            if dataset.entityType == DatasetUrn.ENTITY_TYPE and dataset.entityUrn
-        }
-        # Paginated (RDL) reports without a shared dataset get their lineage
-        # solely from this fallback path.
-        dataset_urns.update(self.paginated_report_datasource_urns(report))
-        dataset_edges = [
-            EdgeClass(destinationUrn=dataset_urn) for dataset_urn in dataset_urns
-        ]
+        dataset_edges = []
+        if self.should_emit_report_dataset_edges(report):
+            dataset_urns: Set[str] = {
+                dataset.entityUrn
+                for dataset in ds_mcps
+                if dataset.entityType == DatasetUrn.ENTITY_TYPE and dataset.entityUrn
+            }
+            # Paginated (RDL) reports without a shared dataset get their lineage
+            # solely from this fallback path.
+            dataset_urns.update(self.paginated_report_datasource_urns(report))
+            dataset_edges = [
+                EdgeClass(destinationUrn=dataset_urn) for dataset_urn in dataset_urns
+            ]
 
         # Let's convert report to datahub dashboard
         report_mcps = self.report_to_dashboard(
@@ -2379,27 +2390,41 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                     yield wu
 
         for report in workspace.reports.values():
+            clear_dataset_edges = not self.mapper.should_emit_report_dataset_edges(
+                report
+            )
             for work_unit in self.mapper.report_to_datahub_work_units(
                 report, workspace
             ):
-                wu = self._get_dashboard_patch_work_unit(work_unit)
+                wu = self._get_dashboard_patch_work_unit(
+                    work_unit, clear_dataset_edges=clear_dataset_edges
+                )
                 if wu is not None:
                     yield wu
 
         yield from self.extract_independent_datasets(workspace)
 
     def _get_dashboard_patch_work_unit(
-        self, work_unit: MetadataWorkUnit
+        self, work_unit: MetadataWorkUnit, *, clear_dataset_edges: bool = False
     ) -> Optional[MetadataWorkUnit]:
         dashboard_info_aspect: Optional[DashboardInfoClass] = (
             work_unit.get_aspect_of_type(DashboardInfoClass)
         )
 
         if dashboard_info_aspect and self.source_config.patch_metadata:
-            return convert_dashboard_info_to_patch(
+            patch = dashboard_info_patch_builder(
                 work_unit.get_urn(),
                 dashboard_info_aspect,
                 work_unit.metadata.systemMetadata,
+            )
+            if clear_dataset_edges:
+                patch.set_dataset_edges([])
+            mcps = patch.build()
+            if not mcps:
+                return None
+            mcp = mcps[0]
+            return MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
             )
         else:
             return work_unit
@@ -2570,6 +2595,35 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 # Fully emitted and never revisited; drop it to free its
                 # scan_result and parsed children.
                 del workspaces[workspace_id]
+
+        self._report_unmatched_athena_table_platform_overrides()
+
+    def _report_unmatched_athena_table_platform_overrides(self) -> None:
+        # A typo in an override silently leaves lineage on Athena, so surface every
+        # configured override that never matched an upstream during the run.
+        # Without lineage extraction no override can ever match, so stay silent.
+        # Info, not a warning: a correct override's table is often not processed
+        # in a run (modified_since, workspace filters, unused datasets, skipped
+        # or unparsed expressions), which the source cannot tell from a typo.
+        if not self.source_config.extract_lineage:
+            return
+        for override in self.reporter.unmatched_athena_overrides(
+            self.source_config.athena_table_platform_override
+        ):
+            self.reporter.info(
+                title="Athena table platform override never matched",
+                message=(
+                    "No upstream processed in this run matched this "
+                    "athena_table_platform_override entry. Overrides apply only to "
+                    "Athena reached over ODBC, not to AmazonAthena.Databases sources. "
+                    "If that table was processed in this run, check the database, "
+                    "table and dsn values for typos."
+                ),
+                context=(
+                    f"database={override.database}, table={override.table}, "
+                    f"dsn={override.dsn}, platform={override.platform}"
+                ),
+            )
 
     def get_report(self) -> SourceReport:
         return self.reporter

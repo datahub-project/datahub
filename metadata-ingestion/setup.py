@@ -157,9 +157,10 @@ kafka_protobuf = {
 
 usage_common = {
     # 0.6.0 fixes CVE-2026-59893, CVE-2026-54284, CVE-2026-71491, CVE-2026-59894 and a
-    # quadratic-CPU DoS in format(reindent=...). Airflow constraints pin sqlparse lower,
-    # but the airflow-plugin pulls no sqlparse-bearing extra, so it is unaffected.
-    "sqlparse>=0.6.0,<1.0.0",
+    # quadratic-CPU DoS in format(reindent=...); 0.6.1 fixes CVE-2026-112307. Airflow
+    # constraints pin sqlparse lower, but the airflow-plugin pulls no sqlparse-bearing
+    # extra, so it is unaffected.
+    "sqlparse>=0.6.1,<1.0.0",
 }
 
 sqlglot_lib = {
@@ -752,7 +753,9 @@ plugins: Dict[str, Set[str]] = {
     "grafana": {"requests<3.0.0", *sqlglot_lib},
     "omni": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     # usage_common (sqlparse) is required by SqlParsingAggregator, used for view lineage.
-    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common,
+    # path_spec_common: storage lineage folds S3 table Locations with the data lake
+    # sources' PathSpec model (datalake_lineage_config).
+    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common | path_spec_common,
     # hdbcli is supported officially by SAP, sqlalchemy-hana is built on top but not officially supported
     "hana": sql_common
     | {
@@ -785,13 +788,13 @@ plugins: Dict[str, Set[str]] = {
     },
     # sqlglot_lib: view lineage reuses datahub.sql_parsing (sqlglot), which is not
     # in the base install; JPype1/jdk4py bridge to the JDBC driver (no SQLAlchemy).
-    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     "json-schema": {"requests<3.0.0"},
     # sqlglot_lib: Flink stream-processing lineage parses transform SQL for
     # best-effort column-level lineage via datahub.sql_parsing.
     "kafka": kafka_common | kafka_protobuf | sqlglot_lib,
     "kafka-connect": sql_common
-    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     # kafka_protobuf reused for Glue Schema Registry PROTOBUF support
     # (kinesis_schema_registry imports protobuf_util at module load).
     "kinesis": aws_common | kafka_protobuf,
@@ -914,7 +917,7 @@ plugins: Dict[str, Set[str]] = {
     "nifi": {"requests<3.0.0", "packaging<26.0.0", "requests-gssapi<2.0.0"},
     "powerbi": (
         microsoft_common
-        | {"sqlparse>=0.6.0,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
+        | {"sqlparse>=0.6.1,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
         | sqlglot_lib
     ),
     "powerbi-report-server": powerbi_report_server,

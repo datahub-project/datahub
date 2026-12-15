@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -50,6 +51,7 @@ import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.admin.cluster.health.ClusterHealthRequest;
 import org.opensearch.action.admin.cluster.settings.ClusterGetSettingsRequest;
 import org.opensearch.action.admin.cluster.settings.ClusterUpdateSettingsRequest;
+import org.opensearch.action.admin.indices.alias.get.GetAliasesRequest;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.action.explain.ExplainRequest;
@@ -61,6 +63,7 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollRequest;
 import org.opensearch.action.support.WriteRequest;
+import org.opensearch.client.GetAliasesResponse;
 import org.opensearch.client.Request;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.Response;
@@ -862,5 +865,82 @@ public class OpenSearchSearchClientShimTest {
               .count(),
           0L);
     }
+  }
+
+  private static final String ALIAS_MISSING_BODY =
+      "{\"error\":\"alias [my_index_v3] missing\",\"status\":404}";
+  private static final String INDEX_NOT_FOUND_BODY =
+      "{\"error\":{\"root_cause\":[{\"type\":\"index_not_found_exception\","
+          + "\"reason\":\"no such index [my_index_v3]\",\"index\":\"my_index_v3\","
+          + "\"resource.type\":\"index_or_alias\",\"resource.id\":\"my_index_v3\","
+          + "\"index_uuid\":\"_na_\"}],\"type\":\"index_not_found_exception\","
+          + "\"reason\":\"no such index [my_index_v3]\",\"index\":\"my_index_v3\","
+          + "\"resource.type\":\"index_or_alias\",\"resource.id\":\"my_index_v3\","
+          + "\"index_uuid\":\"_na_\"},\"status\":404}";
+
+  private static Request aliasRequestSentFor(GetAliasesRequest request) throws Exception {
+    RestClient restClient = mock(RestClient.class);
+    Response ok = jsonResponse(200, "{}");
+    when(restClient.performRequest(any(Request.class))).thenReturn(ok);
+    shimWith(restClient).getIndexAliases(OP, request, RequestOptions.DEFAULT);
+    ArgumentCaptor<Request> sent = ArgumentCaptor.forClass(Request.class);
+    org.mockito.Mockito.verify(restClient).performRequest(sent.capture());
+    return sent.getValue();
+  }
+
+  @Test
+  public void aliasLookupByNameNamesTheIndexAndReturnsTheBackingIndex() throws Exception {
+    RestClient restClient = mock(RestClient.class);
+    Response ok =
+        jsonResponse(200, "{\"my_index_v3_1700000000\":{\"aliases\":{\"my_index_v3\":{}}}}");
+    when(restClient.performRequest(any(Request.class))).thenReturn(ok);
+
+    GetAliasesResponse response =
+        shimWith(restClient)
+            .getIndexAliases(OP, new GetAliasesRequest("my_index_v3"), RequestOptions.DEFAULT);
+
+    ArgumentCaptor<Request> sent = ArgumentCaptor.forClass(Request.class);
+    org.mockito.Mockito.verify(restClient).performRequest(sent.capture());
+    assertEquals(sent.getValue().getEndpoint(), "/my_index_v3/_alias/my_index_v3");
+    assertEquals(response.getAliases().keySet(), Set.of("my_index_v3_1700000000"));
+  }
+
+  @DataProvider(name = "missingAliasBodies")
+  public Object[][] missingAliasBodies() {
+    return new Object[][] {
+      {"alias missing on an existing index", ALIAS_MISSING_BODY},
+      {"index not found", INDEX_NOT_FOUND_BODY}
+    };
+  }
+
+  @Test(dataProvider = "missingAliasBodies")
+  public void aliasLookupByNameReturnsEmptyWhenNothingMatches(String description, String body)
+      throws Exception {
+    RestClient restClient = mock(RestClient.class);
+    ResponseException notFound = responseException(404, body);
+    when(restClient.performRequest(any(Request.class))).thenThrow(notFound);
+
+    GetAliasesResponse response =
+        shimWith(restClient)
+            .getIndexAliases(OP, new GetAliasesRequest("my_index_v3"), RequestOptions.DEFAULT);
+
+    assertTrue(response.getAliases().isEmpty(), description);
+  }
+
+  @DataProvider(name = "aliasRequestsKeepingTheirShape")
+  public Object[][] aliasRequestsKeepingTheirShape() {
+    return new Object[][] {
+      {new GetAliasesRequest(), "/_alias"},
+      {new GetAliasesRequest().indices("my_index_v3"), "/my_index_v3/_alias"},
+      {new GetAliasesRequest("my_alias").indices("my_index_*"), "/my_index_*/_alias/my_alias"},
+      {new GetAliasesRequest("my_index_*"), "/_alias/my_index_*"},
+      {new GetAliasesRequest("alias_a", "alias_b"), "/_alias/alias_a,alias_b"}
+    };
+  }
+
+  @Test(dataProvider = "aliasRequestsKeepingTheirShape")
+  public void aliasLookupsThatAreNotSingleNameKeepTheirRequestShape(
+      GetAliasesRequest request, String expectedEndpoint) throws Exception {
+    assertEquals(aliasRequestSentFor(request).getEndpoint(), expectedEndpoint);
   }
 }

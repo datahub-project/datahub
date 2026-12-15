@@ -22,6 +22,12 @@ const Container = styled.div`
     ::-webkit-scrollbar {
         display: none;
     }
+
+    // Sections must keep their content height and scroll instead. Chart cards clip their
+    // overflow, so the flex algorithm could otherwise shrink them down to their padding.
+    & > * {
+        flex-shrink: 0;
+    }
 `;
 
 const FooterSpace = styled.div`

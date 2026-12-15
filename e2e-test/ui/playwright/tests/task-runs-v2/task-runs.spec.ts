@@ -24,7 +24,7 @@
 
 import { test } from '../../fixtures/base-test';
 import { TaskRunsPage } from '../../pages/task-runs.page';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 const SAMPLE_DATASET_URN = 'urn:li:dataset:(urn:li:dataPlatform:hive,SamplePlaywrightHiveDataset,PROD)';
 const SAMPLE_TASK_URN = 'urn:li:dataJob:(urn:li:dataFlow:(airflow,playwright_dag_abc,PROD),playwright_task_123)';
@@ -38,7 +38,7 @@ const OUTPUT_DATASET_NAME_1 = 'SamplePlaywrightHiveDataset';
 const OUTPUT_DATASET_URN_2 = 'urn:li:dataset:(urn:li:dataPlatform:hive,playwright_logging_events,PROD)';
 const OUTPUT_DATASET_NAME_2 = 'playwright_logging_events';
 
-test.describe('task runs', () => {
+test.describe('task runs', { tag: [Requires.DockerFreeInvestigation] }, () => {
   let taskRunsPage: TaskRunsPage;
 
   test.beforeEach(async ({ page, logger, logDir }) => {

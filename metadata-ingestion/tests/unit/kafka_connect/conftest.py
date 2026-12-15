@@ -7,9 +7,7 @@ Fixtures are picked up by pytest; the plain builders are imported with
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, cast
 from unittest.mock import MagicMock
 
-# jpype.imports enables `from java... import` in the tests below.
 import jpype
-import jpype.imports
 import pytest
 import requests_mock
 

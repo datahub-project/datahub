@@ -1,11 +1,12 @@
-"""Hide and refuse tools the connected GMS is too old (or the wrong kind) for.
+"""Hide and refuse tools the connected GMS can't run.
 
-A tool's ``@min_version`` marker travels with its registered function, so the
-filter reads it from the tool itself: nothing is kept in module-level state,
-and two servers in one process filter independently.
+A tool's ``@min_version`` and ``@requires_feature`` markers travel with its
+registered function, so the filter reads them from the tool itself: nothing is
+kept in module-level state, and two servers in one process filter independently.
 """
 
 import asyncio
+import os
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
 from fastmcp.exceptions import ToolError
@@ -13,7 +14,12 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from loguru import logger
 
 from .gms_server_info import GmsServerInfo
-from .version_requirements import VersionRequirement, get_version_requirement
+from .version_requirements import (
+    GmsFeature,
+    VersionRequirement,
+    get_required_feature,
+    get_version_requirement,
+)
 
 T = TypeVar("T")
 
@@ -21,6 +27,11 @@ T = TypeVar("T")
 def tool_version_requirement(tool: object) -> Optional[VersionRequirement]:
     fn = getattr(tool, "fn", None)
     return get_version_requirement(fn) if fn is not None else None
+
+
+def tool_required_feature(tool: object) -> Optional[GmsFeature]:
+    fn = getattr(tool, "fn", None)
+    return get_required_feature(fn) if fn is not None else None
 
 
 def is_tool_available(
@@ -41,8 +52,35 @@ def is_tool_available(
     return version is None or version >= minimum
 
 
+def feature_override(feature: GmsFeature) -> Optional[bool]:
+    """The service's own setting for ``feature`` (its env var), or None when unset."""
+    value = os.environ.get(feature.env_var, "").strip()
+    if not value:
+        return None
+    return value.lower() in ("true", "1")
+
+
+def is_feature_enabled(feature: GmsFeature, info: GmsServerInfo) -> bool:
+    """Whether ``feature`` is on: the env var when set, else what GMS reports.
+
+    A GMS too old to report the flag counts as off.
+    """
+    override = feature_override(feature)
+    if override is not None:
+        return override
+    return getattr(info, feature.info_field) is True
+
+
+def is_tool_supported(tool: object, info: GmsServerInfo) -> bool:
+    """Whether GMS is new enough for ``tool`` and has the feature it needs on."""
+    if not is_tool_available(tool_version_requirement(tool), info):
+        return False
+    feature = tool_required_feature(tool)
+    return feature is None or is_feature_enabled(feature, info)
+
+
 def filter_tools_by_version(tools: Sequence[T], info: GmsServerInfo) -> list[T]:
-    return [t for t in tools if is_tool_available(tool_version_requirement(t), info)]
+    return [t for t in tools if is_tool_supported(t, info)]
 
 
 class VersionFilterMiddleware(Middleware):
@@ -77,11 +115,21 @@ class VersionFilterMiddleware(Middleware):
         if name and context.fastmcp_context is not None:
             tool = await context.fastmcp_context.fastmcp.get_tool(name)
             requirement = tool_version_requirement(tool)
-            if requirement is not None:
+            feature = tool_required_feature(tool)
+            if requirement is not None or feature is not None:
                 info = await self._info()
                 if info is not None and not is_tool_available(requirement, info):
                     raise ToolError(
                         f"{name} is not available on this DataHub "
                         f"({'Cloud' if info.is_cloud else 'Core'} {info.version})."
+                    )
+                if (
+                    info is not None
+                    and feature is not None
+                    and not is_feature_enabled(feature, info)
+                ):
+                    raise ToolError(
+                        f"{name} is not available on this DataHub: "
+                        f"{feature.env_var} is off."
                     )
         return await call_next(context)

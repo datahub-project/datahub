@@ -26,12 +26,17 @@ import com.linkedin.metadata.aspect.patch.template.dashboard.DashboardInfoTempla
 import com.linkedin.metadata.aspect.patch.template.dataflow.DataFlowInfoTemplate;
 import com.linkedin.metadata.aspect.patch.template.datajob.DataJobInfoTemplate;
 import com.linkedin.metadata.aspect.patch.template.datajob.DataJobInputOutputTemplate;
+import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstanceInputTemplate;
+import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstanceOutputTemplate;
+import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstancePropertiesTemplate;
+import com.linkedin.metadata.aspect.patch.template.dataprocess.DataProcessInstanceRelationshipsTemplate;
 import com.linkedin.metadata.aspect.patch.template.dataproduct.DataProductPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.dataproduct.DataProductsTemplate;
 import com.linkedin.metadata.aspect.patch.template.dataset.DatasetPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.dataset.EditableDatasetPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.dataset.EditableSchemaMetadataTemplate;
 import com.linkedin.metadata.aspect.patch.template.dataset.UpstreamLineageTemplate;
+import com.linkedin.metadata.aspect.patch.template.domain.DomainPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.form.FormInfoTemplate;
 import com.linkedin.metadata.aspect.patch.template.ml.EditableMLModelGroupPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.ml.MLModelPropertiesTemplate;
@@ -126,10 +131,20 @@ public class SnapshotEntityRegistry implements EntityRegistry {
     aspectSpecTemplateMap.put(DATA_FLOW_INFO_ASPECT_NAME, new DataFlowInfoTemplate());
     aspectSpecTemplateMap.put(DATA_JOB_INFO_ASPECT_NAME, new DataJobInfoTemplate());
     aspectSpecTemplateMap.put(
+        DATA_PROCESS_INSTANCE_PROPERTIES_ASPECT_NAME, new DataProcessInstancePropertiesTemplate());
+    aspectSpecTemplateMap.put(
+        DATA_PROCESS_INSTANCE_INPUT_ASPECT_NAME, new DataProcessInstanceInputTemplate());
+    aspectSpecTemplateMap.put(
+        DATA_PROCESS_INSTANCE_OUTPUT_ASPECT_NAME, new DataProcessInstanceOutputTemplate());
+    aspectSpecTemplateMap.put(
+        DATA_PROCESS_INSTANCE_RELATIONSHIPS_ASPECT_NAME,
+        new DataProcessInstanceRelationshipsTemplate());
+    aspectSpecTemplateMap.put(
         DATA_PRODUCT_PROPERTIES_ASPECT_NAME, new DataProductPropertiesTemplate());
     aspectSpecTemplateMap.put(DATA_PRODUCTS_ASPECT_NAME, new DataProductsTemplate());
     aspectSpecTemplateMap.put(
         APPLICATION_PROPERTIES_ASPECT_NAME, new ApplicationPropertiesTemplate());
+    aspectSpecTemplateMap.put(DOMAIN_PROPERTIES_ASPECT_NAME, new DomainPropertiesTemplate());
     aspectSpecTemplateMap.put(CHART_INFO_ASPECT_NAME, new ChartInfoTemplate());
     aspectSpecTemplateMap.put(DASHBOARD_INFO_ASPECT_NAME, new DashboardInfoTemplate());
     aspectSpecTemplateMap.put(ML_MODEL_PROPERTIES_ASPECT_NAME, new MLModelPropertiesTemplate());

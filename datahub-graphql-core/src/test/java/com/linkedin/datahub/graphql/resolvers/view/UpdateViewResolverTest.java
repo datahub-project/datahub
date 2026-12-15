@@ -21,6 +21,7 @@ import com.linkedin.datahub.graphql.generated.FacetFilterInput;
 import com.linkedin.datahub.graphql.generated.FilterOperator;
 import com.linkedin.datahub.graphql.generated.LogicalOperator;
 import com.linkedin.datahub.graphql.generated.UpdateViewInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.AspectType;
 import com.linkedin.entity.EntityResponse;
@@ -171,6 +172,22 @@ public class UpdateViewResolverTest {
                                                             "value1",
                                                             "value2"))))))))),
             Mockito.anyLong());
+  }
+
+  @Test
+  public void testCommittedUpdateWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    ViewService mockService = initViewService(DataHubViewType.GLOBAL);
+    // The authorization check reads the view first; the read after the write finds nothing.
+    Mockito.when(mockService.getViewEntityResponse(any(), Mockito.eq(TEST_URN))).thenReturn(null);
+    UpdateViewResolver resolver = new UpdateViewResolver(mockService);
+    QueryContext mockContext = getMockDenyContext(TEST_AUTHORIZED_USER.toString());
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("urn"))).thenReturn(TEST_URN.toString());
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   @Test

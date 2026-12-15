@@ -174,7 +174,9 @@ def wrap_section_blocks(content: str, class_name: str) -> str:
 
 # ---- PARAMETER DASH FIX ----
 def fix_parameter_dash(content: str) -> str:
-    return re.sub(r'(\*\s+\*\*[\w]+?\*\*\s+\([^\)]*\))\s+–\s*(?=\n|\r|\Z)', r'\1', content)
+    # Only spaces after the dash: eating the newlines would join a closing </div>
+    # to the list, which MDX then reads as part of the last list item.
+    return re.sub(r'(\*\s+\*\*[\w]+?\*\*\s+\([^\)]*\))\s+–[ \t]*(?=\n|\r|\Z)', r'\1', content)
 
 # ---- FILE CONVERTER ----
 def convert_file(doc: pathlib.Path, outfile: pathlib.Path):
