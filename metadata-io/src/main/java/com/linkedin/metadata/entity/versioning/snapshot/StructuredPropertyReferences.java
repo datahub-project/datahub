@@ -19,19 +19,21 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 /**
  * Structured property values that are URNs. Their values are typed {@code string} in the model, so
  * the schema walk in {@link UrnReferenceRewriter} can't see them; the property's definition says
- * whether its values are URNs ({@code valueType} {@code datahub.urn}).
+ * whether its values are URNs ({@code valueType} {@code datahub.urn}). A property limited to
+ * allowed values is left out: its values must stay one of those, so they are never rewritten.
  */
 final class StructuredPropertyReferences {
 
   private StructuredPropertyReferences() {}
 
   /**
-   * The structured properties set on any of {@code entities} whose values are URNs, read in one
-   * batch.
+   * The structured properties set on any of {@code entities} whose values are URNs that a snapshot
+   * may rewrite, read in one batch.
    *
    * @param primary context reading primary storage
    * @param entities HEAD's and its columns' copied aspects
@@ -59,17 +61,23 @@ final class StructuredPropertyReferences {
             .getLatestAspectObjects(
                 primary, assigned, Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME));
     return assigned.stream()
-        .filter(property -> hasUrnValues(definitions.get(property)))
+        .filter(property -> isPinnable(definitions.get(property)))
         .map(Urn::toString)
         .collect(Collectors.toSet());
   }
 
-  private static boolean hasUrnValues(Map<String, Aspect> aspects) {
-    final Aspect definition =
+  /**
+   * True for a property whose values are URNs and not limited to a list of allowed values: a
+   * rewritten value would fail that list, so such values stay live.
+   */
+  private static boolean isPinnable(@Nullable Map<String, Aspect> aspects) {
+    final Aspect aspect =
         aspects == null ? null : aspects.get(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME);
-    return definition != null
-        && StructuredPropertyUtils.getLogicalValueType(
-                new StructuredPropertyDefinition(definition.data()))
-            == LogicalValueType.URN;
+    if (aspect == null) {
+      return false;
+    }
+    final StructuredPropertyDefinition definition = new StructuredPropertyDefinition(aspect.data());
+    return StructuredPropertyUtils.getLogicalValueType(definition) == LogicalValueType.URN
+        && !definition.hasAllowedValues();
   }
 }

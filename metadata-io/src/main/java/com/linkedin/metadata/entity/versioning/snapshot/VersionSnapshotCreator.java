@@ -92,7 +92,8 @@ final class VersionSnapshotCreator {
   private static final int MAX_LABEL_SKIPS = 100;
 
   /**
-   * Rows a create writes besides HEAD's aspects and columns: HEAD's versionProperties, key, own.
+   * Rows a create writes besides the copies of HEAD's aspects and columns: HEAD's
+   * versionProperties, and the snapshot's key and versionProperties.
    */
   private static final int FIXED_ROWS = 3;
 
@@ -478,10 +479,10 @@ final class VersionSnapshotCreator {
       @Nonnull VersionSnapshotRequest request,
       @Nonnull AuditStamp userStamp,
       @Nonnull WritePermits permits) {
-    final HeadCopy head = readHead(primary, liveUrn, spec, rule, permits);
-    checkUnmodifiedSince(liveUrn, head, request.ifUnmodifiedSince());
     // Column copies are exempt, as core exempts schemaField URNs: their search ids are hashed.
     checkUrnLength(target.snapshotUrn());
+    final HeadCopy head = readHead(primary, liveUrn, spec, rule, permits);
+    checkUnmodifiedSince(liveUrn, head, request.ifUnmodifiedSince());
     final ReferencePinner.Plan plan = planReferences(primary, liveUrn, spec, target, head);
     final Set<PinnedReference> pins = new LinkedHashSet<>();
     final SnapshotWrites writes = new SnapshotWrites(liveUrn, limits.maxAspects());
@@ -534,17 +535,18 @@ final class VersionSnapshotCreator {
     final Set<Urn> named = SnapshotColumns.namedBy(liveUrn, entity);
     final Set<String> columnAspects =
         copiedAspectNames(SnapshotColumns.spec(support), rule.columnExcludedAspects());
-    // Each copied column writes its key, its aspects and the snapshot flags.
-    final long columnRows = (long) named.size() * (columnAspects.size() + 2);
+    // Each copied column writes its key, its aspects and the snapshot flags; a create copying more
+    // than maxColumns is refused.
+    final long copiedAtMost = Math.min(named.size(), limits.maxColumns());
+    final long columnRows = copiedAtMost * (columnAspects.size() + 2);
     permits.reserve((int) Math.min(entityRows + columnRows, limits.maxAspects()));
     final Map<Urn, EntityResponse> columns =
-        SnapshotColumns.read(entityService, primary, named, columnAspects);
+        SnapshotColumns.read(entityService, primary, named, columnAspects, limits.maxColumns());
     if (columns.size() > limits.maxColumns()) {
       throw new VersionSnapshotException(
           Code.SNAPSHOT_TOO_LARGE,
           String.format(
-              "%s has %d columns with metadata to copy; at most %d can be snapshotted",
-              liveUrn, columns.size(), limits.maxColumns()));
+              "%s has more than %d columns with metadata to copy", liveUrn, limits.maxColumns()));
     }
     return new HeadCopy(entity, named, columns);
   }
@@ -1039,12 +1041,11 @@ final class VersionSnapshotCreator {
       held += rows;
     }
 
+    /** Releases the permits reserved beyond {@code rows}; the reservation is an upper bound. */
     private void trimTo(int rows) {
       if (rows < held) {
         writePermits.release(held - rows);
         held = rows;
-      } else if (rows > held) {
-        reserve(rows - held);
       }
     }
 

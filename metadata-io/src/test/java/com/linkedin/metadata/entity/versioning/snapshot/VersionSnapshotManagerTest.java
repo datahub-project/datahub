@@ -76,6 +76,9 @@ import com.linkedin.metadata.search.SearchServiceSearchRetriever;
 import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PropertyValue;
+import com.linkedin.structured.PropertyValueArray;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
@@ -1113,13 +1116,20 @@ public class VersionSnapshotManagerTest {
   public void testUrnValuedStructuredPropertyValuesArePinned() {
     final Urn baseDatasets = structuredProperty("etl.baseDatasets", "urn");
     final Urn note = structuredProperty("note", "string");
+    final Urn approvedSource = structuredProperty("etl.approvedSource", "urn");
+    new StructuredPropertyDefinition(
+            stored.get(approvedSource).get(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME).data())
+        .setAllowedValues(
+            new PropertyValueArray(
+                new PropertyValue().setValue(PrimitivePropertyValue.create(HEAD.toString()))));
     final DataMap properties = new DataMap();
     properties.put(
         "properties",
         new DataList(
             List.of(
                 valueAssignment(baseDatasets, HEAD.toString()),
-                valueAssignment(note, HEAD.toString()))));
+                valueAssignment(note, HEAD.toString()),
+                valueAssignment(approvedSource, HEAD.toString()))));
     entityResponses.put(
         HEAD, response(HEAD, "dataset", Map.of(STRUCTURED_PROPERTIES_ASPECT_NAME, properties)));
 
@@ -1127,9 +1137,11 @@ public class VersionSnapshotManagerTest {
 
     final DataList written =
         written(result.snapshotUrn(), STRUCTURED_PROPERTIES_ASPECT_NAME).getDataList("properties");
-    // The URN-valued property follows HEAD into the snapshot; a string that looks like a URN stays.
+    // The URN-valued property follows HEAD into the snapshot; a string that looks like a URN stays,
+    // and so does a URN limited to allowed values, which the snapshot's URN would fail.
     assertEquals(written.get(0), valueAssignment(baseDatasets, result.snapshotUrn().toString()));
     assertEquals(written.get(1), valueAssignment(note, HEAD.toString()));
+    assertEquals(written.get(2), valueAssignment(approvedSource, HEAD.toString()));
   }
 
   @Test

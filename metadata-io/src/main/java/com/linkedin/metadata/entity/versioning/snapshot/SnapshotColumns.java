@@ -3,6 +3,7 @@ package com.linkedin.metadata.entity.versioning.snapshot;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 
+import com.google.common.collect.Iterables;
 import com.linkedin.common.SnapshotProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataList;
@@ -18,6 +19,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -31,6 +33,9 @@ import javax.annotation.Nullable;
  * code calls this class wherever it meets a column.
  */
 final class SnapshotColumns {
+
+  /** Columns read per batch, so a schema with many fields is refused without reading them all. */
+  private static final int READ_CHUNK = 1000;
 
   private SnapshotColumns() {}
 
@@ -78,38 +83,44 @@ final class SnapshotColumns {
    * Reads the copyable aspects of each column and keeps the columns that have at least one. A
    * column with no schemaField entity, or only aspects a snapshot never copies (the key, {@code
    * status}), has no metadata to keep, so the snapshot gets no copy of it; its {@code
-   * schemaMetadata} still lists the field.
+   * schemaMetadata} still lists the field. Columns are read in chunks, and reading stops once more
+   * than {@code maxColumns} have metadata, since the caller then refuses the snapshot.
    *
    * @param entityService reads the columns
    * @param primary context reading primary storage
    * @param columns the live columns {@code schemaMetadata} names
    * @param aspectNames the schemaField aspects to copy
-   * @return the columns to copy, with their copyable aspects
+   * @param maxColumns the most columns a snapshot may copy
+   * @return the columns to copy, with their copyable aspects; more than {@code maxColumns} only
+   *     when the snapshot would copy too many
    */
   @Nonnull
   static Map<Urn, EntityResponse> read(
       @Nonnull EntityService<?> entityService,
       @Nonnull OperationContext primary,
       @Nonnull Set<Urn> columns,
-      @Nonnull Set<String> aspectNames) {
-    if (columns.isEmpty()) {
-      return Map.of();
-    }
-    final Map<Urn, EntityResponse> found;
-    try {
-      found =
-          entityService.getEntitiesV2(
-              primary, SCHEMA_FIELD_ENTITY_NAME, columns, aspectNames, false);
-    } catch (URISyntaxException e) {
-      throw new IllegalStateException(e);
-    }
+      @Nonnull Set<String> aspectNames,
+      final int maxColumns) {
     final Map<Urn, EntityResponse> result = new HashMap<>();
-    found.forEach(
-        (column, response) -> {
-          if (columns.contains(column) && hasCopyableAspect(response, aspectNames)) {
-            result.put(column, response);
-          }
-        });
+    for (List<Urn> chunk : Iterables.partition(columns, READ_CHUNK)) {
+      final Map<Urn, EntityResponse> found;
+      try {
+        found =
+            entityService.getEntitiesV2(
+                primary, SCHEMA_FIELD_ENTITY_NAME, new HashSet<>(chunk), aspectNames, false);
+      } catch (URISyntaxException e) {
+        throw new IllegalStateException(e);
+      }
+      found.forEach(
+          (column, response) -> {
+            if (columns.contains(column) && hasCopyableAspect(response, aspectNames)) {
+              result.put(column, response);
+            }
+          });
+      if (result.size() > maxColumns) {
+        break;
+      }
+    }
     return result;
   }
 
