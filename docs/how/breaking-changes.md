@@ -15,6 +15,22 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Power BI: M-Query lineage modules moved to a shared package ([#18610](https://github.com/datahub-project/datahub/pull/18610))
+
+**Affected:** only custom Python code that imports DataHub's M-Query parsing modules
+directly, from `datahub.ingestion.source.powerbi.m_query`. Power BI recipes and ingestion
+output do not change.
+
+The M-Query lineage engine now lives in `datahub.ingestion.source.common.m_query` so that
+other connectors can use it. The old module paths still work but log a deprecation
+warning, and will be removed in a future release. They expose only what the moved
+modules define: Power BI classes such as `PowerBiDashboardSourceConfig`, `Constant` or
+`Table`, which the old modules happened to import, must be imported from
+`datahub.ingestion.source.powerbi` instead.
+
+**Action:** replace `datahub.ingestion.source.powerbi.m_query` with
+`datahub.ingestion.source.common.m_query` in your imports.
+
 ### Power BI: Shared semantic models stay in their owning workspace ([#22288](https://github.com/datahub-project/datahub/pull/22288))
 
 **Before:** A report or dashboard tile that used a semantic model from another workspace could

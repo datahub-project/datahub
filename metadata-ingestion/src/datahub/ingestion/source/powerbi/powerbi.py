@@ -29,7 +29,7 @@ import more_itertools
 from dateutil import parser as date_parser
 
 import datahub.emitter.mce_builder as builder
-import datahub.ingestion.source.powerbi.m_query.data_classes
+import datahub.ingestion.source.common.m_query.data_classes
 import datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes as powerbi_data_classes
 from datahub.configuration.source_common import PlatformDetail
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -55,6 +55,11 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.common.m_query import native_sql_parser, parser
+from datahub.ingestion.source.common.m_query.config import (
+    PowerBIPlatformDetail,
+    SupportedDataPlatform,
+)
 from datahub.ingestion.source.common.subtypes import (
     BIAssetSubTypes,
     BIContainerSubTypes,
@@ -77,14 +82,11 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
     PowerBiMetadataApiMode,
-    PowerBIPlatformDetail,
-    SupportedDataPlatform,
 )
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     AbstractDataPlatformInstanceResolver,
     create_dataplatform_instance_resolver,
 )
-from datahub.ingestion.source.powerbi.m_query import native_sql_parser, parser
 from datahub.ingestion.source.powerbi.powerbi_selection import (
     WORKSPACE_ID_PATTERN,
     WORKSPACE_NAME_PATTERN,
@@ -703,7 +705,7 @@ class Mapper:
 
     def make_fine_grained_lineage_class(
         self,
-        lineage: datahub.ingestion.source.powerbi.m_query.data_classes.Lineage,
+        lineage: datahub.ingestion.source.common.m_query.data_classes.Lineage,
         dataset_urn: str,
         upstream_urns: Optional[Set[str]] = None,
     ) -> List[FineGrainedLineage]:
@@ -914,7 +916,7 @@ class Mapper:
         )
 
         upstream_lineage: List[
-            datahub.ingestion.source.powerbi.m_query.data_classes.Lineage
+            datahub.ingestion.source.common.m_query.data_classes.Lineage
         ] = parser.get_upstream_tables(
             table=table,
             reporter=self.__reporter,
@@ -1028,7 +1030,7 @@ class Mapper:
     def _resolve_fabric_endpoint_references(
         self,
         upstream_lineage: List[
-            datahub.ingestion.source.powerbi.m_query.data_classes.Lineage
+            datahub.ingestion.source.common.m_query.data_classes.Lineage
         ],
         workspace: powerbi_data_classes.FabricWorkspaceItems,
         ds_urn: str,
@@ -1110,7 +1112,7 @@ class Mapper:
         self,
         title: str,
         message: str,
-        reference: datahub.ingestion.source.powerbi.m_query.data_classes.FabricSqlEndpointReference,
+        reference: datahub.ingestion.source.common.m_query.data_classes.FabricSqlEndpointReference,
         workspace: powerbi_data_classes.FabricWorkspaceItems,
         ds_urn: str,
     ) -> None:
@@ -1127,7 +1129,7 @@ class Mapper:
     @staticmethod
     def _fabric_endpoint_match(
         workspace: powerbi_data_classes.FabricWorkspaceItems,
-        reference: datahub.ingestion.source.powerbi.m_query.data_classes.FabricSqlEndpointReference,
+        reference: datahub.ingestion.source.common.m_query.data_classes.FabricSqlEndpointReference,
     ) -> FabricEndpointMatch:
         """The OneLake item(s) behind the endpoint a ``Sql.Database`` query
         named: by endpoint id first (as DirectLake's shared expression
@@ -1170,20 +1172,20 @@ class Mapper:
 
     @staticmethod
     def _replace_upstream_urn(
-        lineage: datahub.ingestion.source.powerbi.m_query.data_classes.Lineage,
+        lineage: datahub.ingestion.source.common.m_query.data_classes.Lineage,
         old_urn: str,
         new_urns: List[str],
     ) -> None:
         onelake_pair = SupportedDataPlatform.FABRIC_ONELAKE.value
         upstreams: List[
-            datahub.ingestion.source.powerbi.m_query.data_classes.DataPlatformTable
+            datahub.ingestion.source.common.m_query.data_classes.DataPlatformTable
         ] = []
         for upstream in lineage.upstreams:
             if upstream.urn != old_urn:
                 upstreams.append(upstream)
                 continue
             upstreams.extend(
-                datahub.ingestion.source.powerbi.m_query.data_classes.DataPlatformTable(
+                datahub.ingestion.source.common.m_query.data_classes.DataPlatformTable(
                     data_platform_pair=onelake_pair,
                     urn=urn,
                     from_fabric_endpoint=True,
@@ -1216,7 +1218,7 @@ class Mapper:
     def _add_upstreams_from_m_lineage(
         self,
         upstream_lineage: List[
-            datahub.ingestion.source.powerbi.m_query.data_classes.Lineage
+            datahub.ingestion.source.common.m_query.data_classes.Lineage
         ],
         ds_urn: str,
         upstream: List[UpstreamClass],
@@ -1274,7 +1276,7 @@ class Mapper:
     def _resolve_dataflow_references(
         self,
         upstream_lineage: List[
-            datahub.ingestion.source.powerbi.m_query.data_classes.Lineage
+            datahub.ingestion.source.common.m_query.data_classes.Lineage
         ],
         ds_urn: str,
     ) -> MLineageResolution:
@@ -1301,7 +1303,7 @@ class Mapper:
 
     def _ingested_dataflow_entity_urn(
         self,
-        reference: datahub.ingestion.source.powerbi.m_query.data_classes.DataflowReference,
+        reference: datahub.ingestion.source.common.m_query.data_classes.DataflowReference,
         ds_urn: str,
     ) -> Optional[str]:
         """The URN of the dataflow entity a PowerPlatform.Dataflows reference
@@ -1369,7 +1371,7 @@ class Mapper:
 
     def _dataflow_not_ingested_advice(
         self,
-        reference: datahub.ingestion.source.powerbi.m_query.data_classes.DataflowReference,
+        reference: datahub.ingestion.source.common.m_query.data_classes.DataflowReference,
     ) -> str:
         if self.__config.metadata_api_mode != PowerBiMetadataApiMode.WORKSPACE_APIS:
             return (

@@ -6,6 +6,9 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.common.m_query.fabric_endpoint import (
+    FABRIC_SQL_ENDPOINT_HOST_SUFFIX,
+)
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -22,9 +25,6 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     PowerBIDataset,
     Table,
     Workspace,
-)
-from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
-    FABRIC_SQL_ENDPOINT_HOST_SUFFIX,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
 from datahub.metadata.schema_classes import StringTypeClass, UpstreamLineageClass

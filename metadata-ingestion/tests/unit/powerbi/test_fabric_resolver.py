@@ -6,6 +6,9 @@ import requests
 import requests_mock
 
 from datahub.configuration.common import ConfigurationError
+from datahub.ingestion.source.common.m_query.fabric_endpoint import (
+    endpoint_host_from_connection_string,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FABRIC_BASE_URL,
     FABRIC_SCOPE,
@@ -13,7 +16,6 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FabricDefinitionError,
     FabricDefinitionResolver,
     FabricLroTimeoutError,
-    endpoint_host_from_connection_string,
 )
 
 WORKSPACE = "64ED5CAD-7C10-4684-8180-826122881108"
