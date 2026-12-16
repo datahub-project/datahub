@@ -2346,7 +2346,11 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             if scroll_id:
                 params["scrollId"] = scroll_id
             response = self._session.get(url, params=params)
-            if response.status_code == 404:
+            # A server without the connection entity answers 400 "Failed to find entity
+            # with name ... in EntityRegistry"; one without the v3 route answers 404.
+            if response.status_code == 404 or (
+                response.status_code == 400 and "Failed to find entity" in response.text
+            ):
                 return None
             response.raise_for_status()
             page = response.json()
