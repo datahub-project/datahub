@@ -346,7 +346,7 @@
       "params": {
         "aspects": "dataJobInfo"
       },
-      "description": "The batched JobEvent's job info was patched in: name, type and flow from the event, created from its eventTime, and the template's empty customProperties since the event has no jobType facet"
+      "description": "The batched JobEvent's job info was patched in: name, type and flow from the event, no created time (a JobEvent re-declares the job, so its eventTime is not when the job was created), and the template's empty customProperties since the event has no jobType facet"
     },
     "response": {
       "status_codes": [
@@ -361,9 +361,6 @@
               "string": "airflow"
             },
             "flowUrn": "urn:li:dataFlow:(airflow,smoke_ol_batch_job,smoke_ol_batch_ns)",
-            "created": {
-              "time": 1717236000000
-            },
             "customProperties": {}
           }
         }

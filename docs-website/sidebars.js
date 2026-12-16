@@ -190,6 +190,12 @@ module.exports = {
               id: "docs/features/feature-guides/search-access-controls",
               className: "saasOnly",
             },
+            {
+              label: "Search Configuration",
+              type: "doc",
+              id: "docs/features/feature-guides/search-configuration",
+              className: "saasOnly",
+            },
           ],
         },
         {
