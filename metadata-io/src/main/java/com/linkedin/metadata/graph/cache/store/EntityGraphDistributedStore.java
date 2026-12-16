@@ -611,12 +611,24 @@ public class EntityGraphDistributedStore {
       return FullWalkPublishResult.REJECTED_GENERATION;
     }
     List<DirectedEdge> walkedEdges = toDirectedEdges(writeBack.getEdges());
-    // Resolve each walked vertex through the seed index. On the first miss, index every snapshot
-    // once (another pod may have published it) instead of scanning all snapshots per vertex.
-    Set<String> resolvedKeys = new LinkedHashSet<>();
+    // Publish into the seeds' snapshot when one holds them. Partial snapshots overlap: a snapshot
+    // built from another seed (an ancestor lookup from a term, say) can hold part of this walk's
+    // subtree, so the walked vertices may resolve to several keys even though the walk is one
+    // tree. Such a walk goes to its seeds' snapshot, or to a new one when no snapshot holds its
+    // seeds; the overlapping snapshots keep serving the coverage they recorded. Only seeds held
+    // by different snapshots are rejected. With no seed indexed, a walk whose vertices resolve to
+    // exactly one snapshot joins it. On the first miss, index every snapshot once (another pod may
+    // have published it) instead of scanning all snapshots per vertex.
+    final Set<String> seeds = canonicalVertices(writeBack.getSeeds(), List.of());
+    final Set<String> seedKeys = new LinkedHashSet<>();
+    final Set<String> vertexKeys = new LinkedHashSet<>();
     final Map<String, Optional<EntityGraphView>> candidateViews = new HashMap<>();
     boolean scannedSnapshots = false;
-    for (String vertex : closureVertices(writeBack.getSeeds(), walkedEdges)) {
+    for (String vertex : canonicalVertices(writeBack.getSeeds(), walkedEdges)) {
+      final boolean isSeed = seeds.contains(vertex);
+      if (!isSeed && (!seedKeys.isEmpty() || vertexKeys.size() > 1)) {
+        break;
+      }
       Optional<String> key = findIndexedCacheKey(writeBack, vertex, candidateViews);
       if (key.isEmpty() && !scannedSnapshots) {
         indexSnapshotsForSource(writeBack.getGraphId(), writeBack.getSource());
@@ -625,11 +637,13 @@ public class EntityGraphDistributedStore {
         candidateViews.clear();
         key = findIndexedCacheKey(writeBack, vertex, candidateViews);
       }
-      key.ifPresent(resolvedKeys::add);
-      if (resolvedKeys.size() > 1) {
+      key.ifPresent(isSeed ? seedKeys::add : vertexKeys::add);
+      if (seedKeys.size() > 1) {
         return FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS;
       }
     }
+    final Set<String> resolvedKeys =
+        !seedKeys.isEmpty() ? seedKeys : vertexKeys.size() == 1 ? vertexKeys : Set.of();
     boolean create = resolvedKeys.isEmpty();
     if (create && walkedEdges.isEmpty()) {
       return FullWalkPublishResult.REJECTED_EMPTY_CREATE;
@@ -734,8 +748,9 @@ public class EntityGraphDistributedStore {
     return outcome[0];
   }
 
+  /** Seeds first, then the walked vertices, so seeds resolve before any other vertex. */
   @Nonnull
-  private static Set<String> closureVertices(
+  private static Set<String> canonicalVertices(
       @Nonnull Set<String> seeds, @Nonnull List<DirectedEdge> walkedEdges) {
     Set<String> vertices = new LinkedHashSet<>();
     for (String seed : seeds) {

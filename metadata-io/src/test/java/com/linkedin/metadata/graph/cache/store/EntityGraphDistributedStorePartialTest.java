@@ -303,9 +303,10 @@ public class EntityGraphDistributedStorePartialTest {
   }
 
   @Test
-  public void publishFullWalkSpanningTwoIndexedSnapshotsReadsEachOnce() {
+  public void publishFullWalkSpanningTwoIndexedSnapshotsCreatesItsOwnSnapshot() {
+    final List<String> overlapped = new ArrayList<>();
     for (int i = 0; i < 2; i++) {
-      publishPair(i);
+      overlapped.add(publishPair(i));
     }
     snapshotReads.set(0);
 
@@ -320,8 +321,17 @@ public class EntityGraphDistributedStorePartialTest {
                     walkEdge("urn:li:glossaryNode:child1", "urn:li:glossaryNode:root1"),
                     walkEdge("urn:li:glossaryNode:root1", "urn:li:glossaryNode:top"))));
 
-    assertEquals(result, FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
-    assertTrue(snapshotReads.get() <= 2 + 2, "snapshot reads: " + snapshotReads.get());
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    // The overlapped snapshots are left as they were; the walk gets a snapshot of its own.
+    final String created =
+        store
+            .findCacheKeyForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:top"))
+            .orElseThrow();
+    assertFalse(overlapped.contains(created));
+    for (String key : overlapped) {
+      assertEquals(store.getSnapshot(key).getEdges().size(), 1);
+    }
   }
 
   @Test
@@ -351,7 +361,7 @@ public class EntityGraphDistributedStorePartialTest {
   }
 
   @Test
-  public void publishFullWalkWithColdSeedIndexRejectsWalkSpanningTwoSnapshots() {
+  public void publishFullWalkWithColdSeedIndexPublishesWalkSpanningTwoSnapshots() {
     publishPair(0);
     publishPair(1);
     EntityGraphDistributedStore coldStore =
@@ -366,7 +376,7 @@ public class EntityGraphDistributedStorePartialTest {
                     walkEdge("urn:li:glossaryNode:root0", "urn:li:glossaryNode:top"),
                     walkEdge("urn:li:glossaryNode:root1", "urn:li:glossaryNode:top"))));
 
-    assertEquals(result, FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
   }
 
   @Test

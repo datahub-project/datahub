@@ -852,7 +852,7 @@ public class EntityGraphFullWalkWriteBackTest {
   }
 
   @Test
-  public void disconnectedOrCrossComponentWalkIsRejected() {
+  public void disconnectedWalkIsRejectedAndOverlappingWalkJoinsItsSeedSnapshot() {
     assertEquals(
         service.publishFullWalk(
             writeBack(
@@ -890,8 +890,11 @@ public class EntityGraphFullWalkWriteBackTest {
                 List.of(walkEdge(CHILD, SEED), walkEdge(GRANDCHILD, SEED)),
                 false,
                 0L)),
-        FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
-    assertEquals(store.getSnapshot(left).getGeneration(), 1L);
+        FullWalkPublishResult.PUBLISHED);
+    // The walk joins the snapshot holding its seed even though one walked vertex is also held by
+    // another snapshot, which is left unchanged.
+    assertTrue(hasEdge(store.getSnapshot(left), GRANDCHILD, SEED));
+    assertEquals(store.getSnapshot(left).getGeneration(), 2L);
     assertEquals(store.getSnapshot(right).getGeneration(), 1L);
   }
 
