@@ -37,7 +37,11 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
     if (current.source != claims) {
       Map<String, Claim> byKey = new HashMap<>();
       for (PlatformInstanceRegistryCache.Claim claim : claims) {
-        if (SnapshotPlatformInstanceRegistry.isWithdrawn(claim.getState(), claim.getInstance())) {
+        // A conflicted claim is left out of /snapshot too: recipes disagree on the instance, so
+        // events from that server build their URNs as if no claim existed.
+        if (claim.isConflicted()
+            || SnapshotPlatformInstanceRegistry.isWithdrawn(
+                claim.getState(), claim.getInstance())) {
           continue;
         }
         byKey.put(
