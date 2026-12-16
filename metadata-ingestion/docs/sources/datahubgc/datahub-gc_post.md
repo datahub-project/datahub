@@ -197,9 +197,10 @@ Takes deleted ingestion sources off the [platform instance](../../../../docs/pla
 ##### Features
 
 - Checks every pipeline on a claim that is named after an ingestion source. That is the default for a recipe run from the UI, unless the recipe sets its own `pipeline_name`.
-- Releases a source that no longer exists, the same way the source's own run would. A source that cannot be looked up is left alone.
+- Releases a source that no longer exists, the same way the source's own run would. A source that cannot be looked up is left alone, and if DataHub reports a claim it has just listed as missing, nothing is released that run.
 - Reports the claims whose recipes still disagree, and the pipelines on them that are not ingestion sources. DataHub cannot tell whether such a recipe was deleted or has not run yet, so release it with `datahub platform-instance release` if it is gone.
 - Supports `dry_run`.
+- Runs only when the GC recipe's CLI version includes this step; an older version skips it.
 
 ##### Configuration
 

@@ -10,6 +10,7 @@ from datahub.ingestion.connection_registry.claims import (
     ClaimsGraph,
     is_conflicted,
     release_pipeline_claim,
+    without_pipeline,
 )
 from datahub.ingestion.graph.client import StoredConnectionClaim
 from datahub.metadata.schema_classes import DataPlatformConnectionInfoClass
@@ -72,6 +73,7 @@ class PlatformInstanceClaimsCleanup:
         self.report = report
         self.dry_run = dry_run
         self._source_exists: Dict[str, bool] = {}
+        self._lookups_work: Optional[bool] = None
 
     def run(self) -> None:
         claims = self.graph.get_platform_instance_claims()
@@ -95,12 +97,15 @@ class PlatformInstanceClaimsCleanup:
     def _clean(self, claim: StoredConnectionClaim) -> None:
         info: DataPlatformConnectionInfoClass = claim.info
         for pipeline in _pipelines(info):
-            if not self._is_deleted_source(pipeline):
+            if not self._is_deleted_source(pipeline) or not self._lookups_confirmed(
+                claim.urn
+            ):
                 continue
             entry = f"{pipeline} from {claim.urn}"
             if self.dry_run:
                 logger.info(f"Dry run: would release {entry}")
                 self.report.platform_instance_claims_released.append(entry)
+                info = without_pipeline(info, pipeline) or info
                 continue
             written = release_pipeline_claim(self.graph, claim.urn, pipeline)
             if written is not None:
@@ -123,9 +128,28 @@ class PlatformInstanceClaimsCleanup:
             self._source_exists[pipeline] = self.graph.exists(pipeline)
         return not self._source_exists[pipeline]
 
+    def _lookups_confirmed(self, claim_urn: str) -> bool:
+        """Whether a lookup finds an entity that exists: the claim just listed. A server
+        that answers every lookup with not-found, such as one behind a misrouted gateway,
+        would otherwise make every ingestion source look deleted."""
+        if self._lookups_work is None:
+            self._lookups_work = self.graph.exists(claim_urn)
+            if not self._lookups_work:
+                self.report.warning(
+                    title="Platform instance claims not cleaned up",
+                    message="DataHub reported a platform instance claim it had just "
+                    "listed as missing, so lookups cannot tell a deleted ingestion "
+                    "source from a live one. No claim was changed.",
+                    context=claim_urn,
+                )
+        return self._lookups_work
+
 
 def _pipelines(info: DataPlatformConnectionInfoClass) -> List[str]:
-    return list(info.claimedBy) + [c.pipeline for c in info.conflicts]
+    # A pipeline listed both ways is handled, and reported, once.
+    return list(
+        dict.fromkeys(list(info.claimedBy) + [c.pipeline for c in info.conflicts])
+    )
 
 
 def _source_urn(pipeline: str) -> Optional[DataHubIngestionSourceUrn]:

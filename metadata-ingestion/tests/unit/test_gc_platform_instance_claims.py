@@ -55,6 +55,7 @@ class _FakeGraph:
         self.sources = sources
         self.written: List[MetadataChangeProposalWrapper] = []
         self.lookup_fails = False
+        self.misrouted = False
 
     def get_platform_instance_claims(
         self, include_soft_deleted: bool = False
@@ -64,7 +65,9 @@ class _FakeGraph:
     def exists(self, entity_urn: str) -> bool:
         if self.lookup_fails:
             raise RuntimeError("GMS unavailable")
-        return entity_urn in self.sources
+        if self.misrouted:
+            return False
+        return entity_urn in self.sources or entity_urn in self.stored
 
     def get_aspect_with_version(
         self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
@@ -172,6 +175,23 @@ def test_dry_run_reports_without_writing() -> None:
 
     assert graph.written == []
     assert len(report.platform_instance_claims_released) == 1
+    # Reported as the claim would be after the release, which no longer disagrees.
+    assert list(report.platform_instance_claims_conflicted) == []
+
+
+def test_nothing_is_released_when_lookups_miss_a_claim_just_listed() -> None:
+    # A misrouted server answers every lookup with not-found: every source would look
+    # deleted.
+    graph = _FakeGraph(
+        _claim([NEW_SOURCE], {OLD_SOURCE: "other_name"}), sources={NEW_SOURCE}
+    )
+    graph.misrouted = True
+
+    report = _clean(graph)
+
+    assert graph.written == []
+    assert list(report.platform_instance_claims_released) == []
+    assert len(report.warnings) == 1
 
 
 def test_a_source_that_cannot_be_looked_up_is_not_taken_for_deleted() -> None:
