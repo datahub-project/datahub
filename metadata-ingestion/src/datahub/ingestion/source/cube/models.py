@@ -154,6 +154,7 @@ class CoreMetaResponse(BaseModel):
 class CloudColumnRef(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    data_source: Optional[str] = None
     schema_name: Optional[str] = Field(default=None, alias="schema")
     table: Optional[str] = None
     column: Optional[str] = None
@@ -162,6 +163,7 @@ class CloudColumnRef(BaseModel):
 class CloudTableRef(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    data_source: Optional[str] = None
     schema_name: Optional[str] = Field(default=None, alias="schema")
     table: str
 
@@ -374,6 +376,8 @@ class CloudWorkbooksResponse(BaseModel):
 
 class CubeTableReference(BaseModel):
     # A cube's upstream warehouse table (no column component).
+    # The Cube data source the table lives in, when the API reports it.
+    data_source: Optional[str] = None
     schema_name: Optional[str] = None
     table: str
 
@@ -600,6 +604,7 @@ class CubeEntity(BaseModel):
                 ],
                 column_references=[
                     CubeColumnReference(
+                        data_source=ref.data_source,
                         schema_name=ref.schema_name,
                         table=ref.table,
                         column=ref.column,
@@ -619,7 +624,11 @@ class CubeEntity(BaseModel):
             measures=[_convert(m, True) for m in entity.measures],
             dimensions=[_convert(d, False) for d in entity.dimensions],
             table_references=[
-                CubeTableReference(schema_name=ref.schema_name, table=ref.table)
+                CubeTableReference(
+                    data_source=ref.data_source,
+                    schema_name=ref.schema_name,
+                    table=ref.table,
+                )
                 for ref in entity.table_references
             ],
             cube_references=[

@@ -32,6 +32,33 @@ The Metadata API requires a metadata-scoped JWT. You can either:
 
 If the Metadata API cannot be reached, the connector logs a warning and continues with `/v1/meta` only (structural metadata and view-to-cube lineage, but no warehouse lineage). If a single entity in its response cannot be parsed, only that entity is skipped and reported; the others keep their lineage. The skip is reported as a failure, which skips stale removal, when `include_private` is set or when `/v1/meta` does not return that entity. Empty (`null`) items in the response are counted and ignored.
 
+#### Multiple data sources
+
+A Cube deployment can read from several data sources, and each cube picks one with `data_source`. The connector finds each cube's data source and builds its warehouse lineage against that data source's warehouse:
+
+- On Cube Cloud with the Metadata API, each table and column reference names its data source, so no extra requests are made.
+- Otherwise, when Cube Cloud lists more than one data source, or `data_source_warehouses` names a data source other than `default`, the connector sends one `/v1/sql` request per cube. Cube compiles the query to SQL and reports its data source without running it against the warehouse. If the request fails, the cube's lineage uses the top-level `warehouse_*` settings and the failure is counted in the report.
+
+The `default` data source uses the top-level `warehouse_*` settings. Any other data source gets the platform and database that Cube Cloud reports for it, `warehouse_env`, and no platform instance. On Cube Core, which does not list its data sources, set `platform` for each one. Override these per data source with `data_source_warehouses`:
+
+```yaml
+source:
+  type: cube
+  config:
+    api_url: "https://example.cubecloud.dev/cubejs-api"
+    api_token: "${CUBE_API_TOKEN}"
+    deployment_type: CLOUD
+    warehouse_platform_instance: main_account # the default data source
+    data_source_warehouses:
+      sales: # a second Snowflake account
+        platform_instance: sales_account
+      bigquery_src:
+        platform: bigquery
+        database: my-gcp-project
+```
+
+If `warehouse_platform` is set explicitly, the connector lists the Cube Cloud data sources only when `data_source_warehouses` is also set. A data source with no known platform falls back to the top-level settings, with a warning. Set `resolve_data_sources: false` to use the top-level settings for every cube.
+
 #### Reports and workbooks (Cube Cloud Platform API)
 
 Reports and workbooks are read from the Cube Cloud [Platform API](https://docs.cube.dev/api-reference/introduction), which is authenticated with a Cube Cloud API key as a `Bearer` token. Set `cloud_api_key` and `deployment_id` to enable this (`environment_id` is _not_ required for reports/workbooks — it is only needed when minting a Metadata API token). When these are absent, or for Cube Core, report/workbook ingestion is skipped silently. A failed Platform API call logs a warning and does not abort the run.

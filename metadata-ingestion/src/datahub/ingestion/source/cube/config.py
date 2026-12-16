@@ -5,7 +5,7 @@ from typing import Annotated, Dict, Optional
 from pydantic import Field, SecretStr, field_validator, model_validator
 
 from datahub.configuration._config_enum import ConfigEnum
-from datahub.configuration.common import AllowDenyPattern, Enables
+from datahub.configuration.common import AllowDenyPattern, ConfigModel, Enables
 from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.api.incremental_lineage_helper import (
@@ -25,6 +25,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.mapping import Constants
+from datahub.utilities.stats_collections import TopKDict, int_top_k_dict
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,35 @@ logger = logging.getLogger(__name__)
 class CubeDeploymentType(ConfigEnum):
     CORE = "CORE"
     CLOUD = "CLOUD"
+
+
+class CubeDataSourceWarehouseConfig(ConfigModel):
+    platform: Optional[str] = Field(
+        default=None,
+        description=(
+            "DataHub platform of this data source's warehouse. Defaults to the "
+            "platform mapped from the data source type reported by Cube Cloud."
+        ),
+    )
+    platform_instance: Optional[str] = Field(
+        default=None,
+        description="Platform instance of this data source's warehouse.",
+    )
+    env: Optional[str] = Field(
+        default=None,
+        description="Environment of this data source's warehouse datasets. Defaults to `warehouse_env`.",
+    )
+    database: Optional[str] = Field(
+        default=None,
+        description=(
+            "Database to prepend to this data source's table references. "
+            "Defaults to the database Cube Cloud reports for the data source."
+        ),
+    )
+    convert_lineage_urns_to_lowercase: Optional[bool] = Field(
+        default=None,
+        description="Defaults to the top-level `convert_lineage_urns_to_lowercase`.",
+    )
 
 
 class CubeSourceConfig(
@@ -239,6 +269,30 @@ class CubeSourceConfig(
         ),
     )
 
+    resolve_data_sources: bool = Field(
+        default=True,
+        description=(
+            "Resolve the Cube data source of each cube, so lineage of cubes on a "
+            "non-default data source points at that data source's warehouse. "
+            "Cube Cloud's Metadata API reports the data source on each reference. "
+            "Otherwise, when Cube Cloud lists more than one data source or "
+            "`data_source_warehouses` names a non-default one, one `/v1/sql` "
+            "request per cube asks Cube which data source the cube uses. When "
+            "disabled, all warehouse lineage uses the top-level `warehouse_*` "
+            "settings."
+        ),
+    )
+    data_source_warehouses: Dict[str, CubeDataSourceWarehouseConfig] = Field(
+        default_factory=dict,
+        description=(
+            "Warehouse settings per Cube data source name, for deployments whose "
+            "cubes use several data sources. The `default` data source uses the "
+            "top-level `warehouse_*` settings, overridden by any entry here. "
+            "Another data source with no entry gets the platform and database "
+            "Cube Cloud reports for it, `warehouse_env`, and no platform instance."
+        ),
+    )
+
     deployment_url: Optional[str] = Field(
         default=None,
         description=(
@@ -434,6 +488,10 @@ class CubeSourceReport(StaleEntityRemovalSourceReport):
     api_calls_count: int = 0
     data_sources_scanned: int = 0
     sql_parsing_failures: int = 0
+    cubes_per_data_source: TopKDict[str, int] = dataclass_field(
+        default_factory=int_top_k_dict
+    )
+    data_source_resolution_failures: int = 0
     filtered_cubes: LossyList[str] = dataclass_field(default_factory=LossyList)
     filtered_views: LossyList[str] = dataclass_field(default_factory=LossyList)
     semantic_models_emitted: int = 0

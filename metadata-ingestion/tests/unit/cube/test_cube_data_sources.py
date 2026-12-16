@@ -1,0 +1,186 @@
+import json
+from typing import Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
+
+import requests_mock as rm
+
+from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.cube.config import CubeSourceConfig, CubeSourceReport
+from datahub.ingestion.source.cube.cube import CubeSource
+from datahub.ingestion.source.cube.cube_lineage import CubeLineageBuilder
+from datahub.ingestion.source.cube.models import (
+    CloudDataSource,
+    CubeColumnReference,
+    CubeEntity,
+)
+from datahub.metadata.schema_classes import UpstreamLineageClass
+
+_API_URL = "https://demo.cubecloud.dev/cubejs-api"
+
+_DATA_SOURCES = [
+    CloudDataSource(name="default", type="snowflake", database="main_db"),
+    CloudDataSource(name="sales", type="snowflake", database="sales_db"),
+    CloudDataSource(name="bigquery_src", type="bigquery", database="proj"),
+    CloudDataSource(name="legacy", type="some_new_db"),
+]
+
+
+def _config(**overrides: object) -> CubeSourceConfig:
+    base: Dict[str, object] = {"api_url": _API_URL, "api_token": "t"}
+    base.update(overrides)
+    return CubeSourceConfig.model_validate(base)
+
+
+def _cube(name: str, data_source: Optional[str]) -> CubeEntity:
+    return CubeEntity(
+        name=name,
+        table_references=[
+            CubeColumnReference(
+                data_source=data_source, schema_name="public", table=name
+            )
+        ],
+    )
+
+
+def _upstreams(lineage: Optional[UpstreamLineageClass]) -> List[str]:
+    assert lineage is not None
+    return [u.dataset for u in lineage.upstreams]
+
+
+def test_reference_data_source_selects_its_warehouse() -> None:
+    config = _config(
+        warehouse_platform_instance="main_acct",
+        data_source_warehouses={"sales": {"platform_instance": "sales_acct"}},
+    )
+    builder = CubeLineageBuilder(
+        config=config,
+        ctx=PipelineContext(run_id="test"),
+        warehouse_platform="snowflake",
+        warehouse_database="main_db",
+        report=CubeSourceReport(),
+        data_sources=_DATA_SOURCES,
+    )
+
+    assert _upstreams(builder.build(_cube("orders", "default"))) == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,main_acct.main_db.public.orders,PROD)"
+    ]
+    assert _upstreams(builder.build(_cube("leads", "sales"))) == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_acct.sales_db.public.leads,PROD)"
+    ]
+    assert _upstreams(builder.build(_cube("events", "bigquery_src"))) == [
+        "urn:li:dataset:(urn:li:dataPlatform:bigquery,proj.public.events,PROD)"
+    ]
+    assert dict(builder.report.cubes_per_data_source) == {
+        "default": 1,
+        "sales": 1,
+        "bigquery_src": 1,
+    }
+
+
+def test_unmapped_data_source_uses_default_warehouse_and_warns_once() -> None:
+    builder = CubeLineageBuilder(
+        config=_config(),
+        ctx=PipelineContext(run_id="test"),
+        warehouse_platform="snowflake",
+        warehouse_database="main_db",
+        report=CubeSourceReport(),
+        data_sources=_DATA_SOURCES,
+    )
+
+    for name in ("a", "b"):
+        assert _upstreams(builder.build(_cube(name, "legacy"))) == [
+            f"urn:li:dataset:(urn:li:dataPlatform:snowflake,main_db.public.{name},PROD)"
+        ]
+    titles = [w.title for w in builder.report.warnings]
+    assert titles == ["No warehouse platform for Cube data source"]
+
+
+def _mock_deployment(
+    m: rm.Mocker, data_sources: List[Dict[str, str]], sql_data_sources: Dict[str, str]
+) -> None:
+    cubes = [
+        {
+            "name": name,
+            "type": "cube",
+            "sql": f"SELECT * FROM public.{name}",
+            "measures": [{"name": f"{name}.count", "type": "number"}],
+        }
+        for name in ("orders", "events", "broken")
+    ]
+    m.get(f"{_API_URL}/v1/meta", json={"cubes": cubes})
+    m.get(f"{_API_URL}/v1/data-sources", json={"data": {"data_sources": data_sources}})
+
+    def sql_response(request: rm.request._RequestObjectProxy, context: object) -> Dict:
+        query = json.loads(parse_qs(urlparse(request.url).query)["query"][0])
+        cube = query["measures"][0].split(".")[0]
+        if cube not in sql_data_sources:
+            context.status_code = 400  # type: ignore[attr-defined]
+            return {"error": "compile error"}
+        return {"sql": {"sql": ["SELECT 1", []]}, "dataSource": sql_data_sources[cube]}
+
+    m.get(f"{_API_URL}/v1/sql", json=sql_response)
+
+
+def _lineage_by_cube(source: CubeSource) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {}
+    for wu in source.get_workunits_internal():
+        aspect = wu.metadata.aspect  # type: ignore[union-attr]
+        if isinstance(aspect, UpstreamLineageClass):
+            urn = str(wu.metadata.entityUrn)  # type: ignore[union-attr]
+            out[urn.split(",")[1]] = [u.dataset for u in aspect.upstreams]
+    return out
+
+
+def test_cube_data_source_resolved_via_sql_api() -> None:
+    source = CubeSource(
+        _config(deployment_type="CLOUD", use_metadata_api=False),
+        PipelineContext(run_id="test"),
+    )
+    with rm.Mocker() as m:
+        _mock_deployment(
+            m,
+            data_sources=[
+                {"name": "default", "type": "postgres", "database": "analytics"},
+                {"name": "bigquery_src", "type": "bigquery", "database": "proj"},
+            ],
+            sql_data_sources={"orders": "default", "events": "bigquery_src"},
+        )
+        lineage = _lineage_by_cube(source)
+        sql_requests = [r for r in m.request_history if r.path.endswith("/v1/sql")]
+
+    assert lineage["orders"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.public.orders,PROD)"
+    ]
+    assert lineage["events"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:bigquery,proj.public.events,PROD)"
+    ]
+    # A failed lookup falls back to the default warehouse.
+    assert lineage["broken"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.public.broken,PROD)"
+    ]
+    assert len(sql_requests) == 3
+    assert source.report.data_source_resolution_failures == 1
+    assert dict(source.report.cubes_per_data_source) == {
+        "default": 2,
+        "bigquery_src": 1,
+    }
+
+
+def test_single_data_source_makes_no_sql_requests() -> None:
+    source = CubeSource(
+        _config(deployment_type="CLOUD", use_metadata_api=False),
+        PipelineContext(run_id="test"),
+    )
+    with rm.Mocker() as m:
+        _mock_deployment(
+            m,
+            data_sources=[{"name": "default", "type": "postgres"}],
+            sql_data_sources={},
+        )
+        lineage = _lineage_by_cube(source)
+        assert not [r for r in m.request_history if r.path.endswith("/v1/sql")]
+
+    assert lineage["events"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,public.events,PROD)"
+    ]
+    assert source.report.data_source_resolution_failures == 0
