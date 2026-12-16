@@ -51,6 +51,7 @@ from datahub.ingestion.source.powerbi.m_query.odbc import (
     DB2_PLATFORM,
     INFORMIX_PLATFORM,
     TERADATA_PLATFORM,
+    extract_database,
     extract_dsn,
     extract_platform,
     extract_server,
@@ -2609,14 +2610,35 @@ class OdbcLineage(AbstractLineage):
             server_name = "unknown"
 
         platform_detail = self._resolve_platform_detail(server_name, platform_pair)
+        # A DSN-mapped string replaced server_name with the DSN above; the
+        # endpoint host is still in its Server= part.
+        endpoint_server = extract_server(connect_string) or server_name
+        fabric_endpoint = (
+            fabric_sql_endpoint_host(endpoint_server) is not None
+            and platform_pair.datahub_data_platform_name
+            == SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
+        )
 
         # Odbc.Query always carries SQL, so it must not fall into navigation when
         # the SQL is not a bare SELECT (e.g. UNION, CALL, or unparseable SQL).
         if data_access_func_detail.data_access_function_name == (
             FunctionName.ODBC_QUERY.value
         ) or self.is_sql_query(query, platform_pair.datahub_data_platform_name):
+            # The OneLake swap needs database.schema.table: on an endpoint the
+            # warehouse is the connect string's Database= and an unqualified
+            # table lives in dbo, as for Sql.Database(..., [Query=...]).
             lineage = self.query_lineage(
-                query, platform_pair, server_name, dsn, platform_detail
+                query,
+                platform_pair,
+                server_name,
+                dsn,
+                platform_detail,
+                default_database=(
+                    extract_database(connect_string) if fabric_endpoint else None
+                ),
+                default_schema=(
+                    MSSqlLineage.DEFAULT_SCHEMA if fabric_endpoint else None
+                ),
             )
         else:
             lineage = self.expression_lineage(
@@ -2627,11 +2649,9 @@ class OdbcLineage(AbstractLineage):
                 dsn,
                 platform_detail,
             )
-        # A DSN-mapped string replaced server_name with the DSN above; the
-        # endpoint host is still in its Server= part.
         self._add_fabric_endpoint_references_from_urns(
             lineage,
-            extract_server(connect_string) or server_name,
+            endpoint_server,
             platform_pair,
             platform_detail,
         )
@@ -2662,6 +2682,8 @@ class OdbcLineage(AbstractLineage):
         server_name: str,
         dsn: str,
         platform_detail: Optional[PlatformDetail] = None,
+        default_database: Optional[str] = None,
+        default_schema: Optional[str] = None,
     ) -> Lineage:
         if not query:
             # Odbc.Query always routes here, so its SQL argument is None when it
@@ -2681,8 +2703,8 @@ class OdbcLineage(AbstractLineage):
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
         dsn_levels = self._resolve_dsn_database_schema(dsn)
-        database = dsn_levels.database
-        schema = dsn_levels.schema
+        database = dsn_levels.database or default_database
+        schema = dsn_levels.schema or default_schema
         if platform_pair.datahub_data_platform_name == ORACLE_PLATFORM:
             # Same rule as navigation: Oracle URNs carry a database only when
             # default_database opts into database.schema.table, and then the

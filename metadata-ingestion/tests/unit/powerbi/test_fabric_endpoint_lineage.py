@@ -653,6 +653,42 @@ def test_odbc_query_over_endpoint_is_swapped(connect: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "connect",
+    [
+        pytest.param(
+            "driver={ODBC Driver 18 for SQL Server};"
+            f"server={ENDPOINT_HOST};database=Claims_Warehouse",
+            id="database",
+        ),
+        pytest.param(
+            "driver={ODBC Driver 18 for SQL Server};"
+            f"server={ENDPOINT_HOST};Initial Catalog={{Claims_Warehouse}}",
+            id="initial_catalog",
+        ),
+        pytest.param(
+            f"dsn=Sales;server={ENDPOINT_HOST};database=Claims_Warehouse",
+            id="dsn_mapped",
+        ),
+    ],
+)
+@pytest.mark.parametrize("table", ["dbo.claims", "claims"])
+def test_odbc_query_takes_database_from_connect_string(
+    connect: str, table: str
+) -> None:
+    """The warehouse is named only in the connect string and the SQL leaves out
+    the database (and the dbo schema)."""
+    mapper = _mapper(dsn_to_platform_name={"Sales": "mssql"})
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _query_m(f'Odbc.Query("{connect}", "SELECT claim_id FROM {table}")'),
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
+@pytest.mark.parametrize(
     "server_to_platform_instance",
     [
         pytest.param({}, id="no_instance"),

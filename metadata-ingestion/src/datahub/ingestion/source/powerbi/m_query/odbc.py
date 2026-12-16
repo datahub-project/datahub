@@ -146,6 +146,22 @@ def extract_dsn(connection_string: str) -> Union[str, None]:
     return None
 
 
+database_patterns = [
+    r"(?:^|;)\s*(?:DATABASE|INITIAL CATALOG)\s*=\s*\{([^}]*)\}",
+    r"(?:^|;)\s*(?:DATABASE|INITIAL CATALOG)\s*=\s*([^;]*)",
+]
+
+
+def extract_database(connection_string: str) -> Optional[str]:
+    """The database a connect string opens (``Database=`` or ``Initial
+    Catalog=``), or None when it names none."""
+    for pattern in database_patterns:
+        match = re.search(pattern, connection_string, re.IGNORECASE)
+        if match and match.group(1).strip():
+            return match.group(1).strip()
+    return None
+
+
 def extract_server(connection_string: str) -> Union[str, None]:
     """
     Parse an ODBC connection string and extract the server name.
