@@ -24,6 +24,7 @@ from datahub.metadata.schema_classes import (
     AssertionRunEventClass,
     AssertionRunStatusClass,
     AssertionTypeClass,
+    AttributedPropertyValuesClass,
     CustomAssertionInfoClass,
     EntityTypeInfoClass,
     MetadataAttributionClass,
@@ -446,6 +447,9 @@ def test_structured_property_search(
             StructuredPropertyValueAssignmentClass(
                 propertyUrn=f"urn:li:structuredProperty:io.datahubproject.test.{field_property_name}",
                 values=["2020-10-01"],
+                attributedValues=[
+                    AttributedPropertyValuesClass(values=["2020-10-01"])
+                ],
             )
         ]
     )
