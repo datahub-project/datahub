@@ -18,7 +18,6 @@ from databricks.sdk.service.catalog import (
     ColumnInfo,
     DataSourceFormat,
     ForeignKeyConstraint,
-    GetMetastoreSummaryResponse,
     PrimaryKeyConstraint,
     SchemaInfo,
     TableConstraint,
@@ -74,7 +73,6 @@ from tests.unit.unity.conftest import (
 
 RunSource = Callable[..., SourceRun]
 
-METASTORE = "primary"
 CATALOG = "main"
 SCHEMA = "sales"
 NOTEBOOK_ID = 42
@@ -173,12 +171,9 @@ def _tag_rows(query: str) -> List[Any]:
 
 @pytest.fixture
 def ws(workspace_client: MagicMock) -> MagicMock:
-    """One metastore / catalog / schema with a managed table, a view, an
+    """One catalog / schema with a managed table, a view, an
     external Delta table and a table the table_pattern denies; plus a nameless
     catalog and a denied schema that must be skipped."""
-    workspace_client.metastores.summary.return_value = GetMetastoreSummaryResponse(
-        name=METASTORE
-    )
     workspace_client.catalogs.list.return_value = [
         CatalogInfo(name=CATALOG, owner=GROUP_NAME, comment="main catalog"),
         CatalogInfo(name=None),
@@ -294,21 +289,19 @@ def _config(**extra: Any) -> UnityCatalogSourceConfig:
 
 def _dataset_urn(run: SourceRun, name: str) -> str:
     """URN the source itself would mint for a table in the ingested schema."""
-    metastore = METASTORE if run.source.config.include_metastore else None
     return run.source.gen_dataset_urn(
-        TableReference(metastore=metastore, catalog=CATALOG, schema=SCHEMA, table=name)
+        TableReference(catalog=CATALOG, schema=SCHEMA, table=name)
     )
 
 
 # --------------------------------------------------------------------------- #
-# Full metadata run: metastore, ownership, notebooks, HTTP lineage, tags, FKs  #
+# Full metadata run: ownership, notebooks, HTTP lineage, tags, FKs            #
 # --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
 def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
     config = _config(
-        include_metastore=True,
         include_ownership=True,
         include_notebooks=True,
         include_table_lineage=True,
@@ -325,21 +318,18 @@ def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
     return run_source(ws, config, tag_rows=_tag_rows)
 
 
-def test_containers_are_nested_metastore_catalog_schema(full_run: SourceRun) -> None:
+def test_containers_are_nested_catalog_schema(full_run: SourceRun) -> None:
     report = full_run.source.report
-    assert list(report.metastores.processed_entities) == [METASTORE]
-    assert list(report.catalogs.processed_entities) == [f"{METASTORE}.{CATALOG}"]
-    assert list(report.schemas.processed_entities) == [
-        f"{METASTORE}.{CATALOG}.{SCHEMA}"
-    ]
-    assert list(report.schemas.dropped_entities) == [f"{METASTORE}.{CATALOG}.denied"]
+    assert list(report.catalogs.processed_entities) == [CATALOG]
+    assert list(report.schemas.processed_entities) == [f"{CATALOG}.{SCHEMA}"]
+    assert list(report.schemas.dropped_entities) == [f"{CATALOG}.denied"]
     # A catalog without a name is skipped, not emitted as an empty container.
     assert report.num_catalogs_missing_name == 1
 
     containers = {
         u for u in full_run.urns(StatusClass) if u.startswith("urn:li:container")
     }
-    assert len(containers) == 3
+    assert len(containers) == 2
     orders = full_run.aspect(_dataset_urn(full_run, "orders"), ContainerClass)
     assert orders.container in containers
 
@@ -347,12 +337,12 @@ def test_containers_are_nested_metastore_catalog_schema(full_run: SourceRun) -> 
 def test_table_pattern_and_notebook_pattern_drop_entities(full_run: SourceRun) -> None:
     report = full_run.source.report
     assert sorted(report.tables.processed_entities) == [
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.orders",
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.orders_external",
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.orders_view",
+        f"{CATALOG}.{SCHEMA}.orders",
+        f"{CATALOG}.{SCHEMA}.orders_external",
+        f"{CATALOG}.{SCHEMA}.orders_view",
     ]
     assert list(report.tables.dropped_entities) == [
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.internal_scratch"
+        f"{CATALOG}.{SCHEMA}.internal_scratch"
     ]
     assert list(report.notebooks.processed_entities) == [NOTEBOOK_PATH]
     assert list(report.notebooks.dropped_entities) == ["/Shared/ignored"]
@@ -671,18 +661,6 @@ def test_usage_via_query_history_api_pages_and_aggregates(
 # --------------------------------------------------------------------------- #
 
 
-def test_missing_metastore_fails_the_run_before_any_catalog(
-    ws: MagicMock, run_source: RunSource
-) -> None:
-    ws.metastores.summary.return_value = GetMetastoreSummaryResponse(name=None)
-
-    run = run_source(ws, _config(include_metastore=True, include_tags=False))
-
-    assert run.workunits == []
-    assert "Metastore not found" in failure_messages(run.source.report)
-    ws.catalogs.list.assert_not_called()
-
-
 def test_pinned_catalogs_are_fetched_by_name_and_missing_ones_skipped(
     ws: MagicMock, run_source: RunSource
 ) -> None:
@@ -870,9 +848,7 @@ def hive_connection() -> Iterator[MagicMock]:
 
 def _hive_urn(run: SourceRun, table: str) -> str:
     return run.source.gen_dataset_urn(
-        TableReference(
-            metastore=None, catalog=HIVE_METASTORE, schema=HIVE_SCHEMA, table=table
-        )
+        TableReference(catalog=HIVE_METASTORE, schema=HIVE_SCHEMA, table=table)
     )
 
 

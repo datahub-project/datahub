@@ -127,7 +127,6 @@ def extract(
     source: UnityCatalogSource,
     space: Optional[GenieSpace] = None,
     *,
-    metastore: Optional[str] = None,
     client: Optional[GenieSpaceClient] = None,
     preserve_urn: Optional[Callable[[str], None]] = None,
     preserve_all_urns: Optional[Callable[[], None]] = None,
@@ -143,8 +142,7 @@ def extract(
             client=client,
             report=source.report,
             table_urn_builder=source.gen_dataset_urn,
-            platform_instance=source.platform_instance_name,
-            metastore=metastore,
+            platform_instance=source.config.platform_instance,
             preserve_urn=preserve_urn or (lambda urn: None),
             preserve_all_urns=preserve_all_urns or (lambda: None),
         ).get_workunits()
@@ -172,14 +170,13 @@ def test_empty_instruction_entries_preserve_space_and_lineage(
 
 
 @pytest.mark.parametrize("metric_views", [False, True])
-@pytest.mark.parametrize("metastore", [None, "metastore"])
 def test_declared_lineage_and_agent_metadata(
-    source: UnityCatalogSource, metric_views: bool, metastore: Optional[str]
+    source: UnityCatalogSource, metric_views: bool
 ) -> None:
     space = space_with_sources(
         ["catalog.`schema.with.dots`.orders"] * 2, metric_views=metric_views
     )
-    workunits = extract(source, space, metastore=metastore)
+    workunits = extract(source, space)
     assert aspect_names(workunits) == AGENT_ASPECTS
     info = aspect_of(workunits, AIAgentInfoClass)
     assert info.source and info.source.type == "EXTERNAL"
@@ -197,10 +194,9 @@ def test_declared_lineage_and_agent_metadata(
     assert len(lineage.upstreams) == 1
     upstream = lineage.upstreams[0]
     assert upstream.auditStamp and upstream.auditStamp.time == 0
-    prefix = "metastore." if metastore else ""
     assert (
         upstream.dataset
-        == f"urn:li:dataset:(urn:li:dataPlatform:databricks,workspace.{prefix}catalog.schema.with.dots.orders,DEV)"
+        == "urn:li:dataset:(urn:li:dataPlatform:databricks,workspace.catalog.schema.with.dots.orders,DEV)"
     )
 
 

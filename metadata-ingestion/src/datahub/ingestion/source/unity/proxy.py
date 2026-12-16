@@ -19,7 +19,6 @@ from typing import (
     Sequence,
     Set,
     Tuple,
-    Union,
     cast,
 )
 from unittest.mock import patch
@@ -32,8 +31,6 @@ from databricks.sdk.service.catalog import (
     CatalogInfo,
     ColumnInfo,
     ConnectionInfo,
-    GetMetastoreSummaryResponse,
-    MetastoreInfo,
     ModelVersionInfo,
     RegisteredModelInfo,
     SchemaInfo,
@@ -76,7 +73,6 @@ from datahub.ingestion.source.unity.proxy_types import (
     Column,
     CustomCatalogType,
     ExternalTableReference,
-    Metastore,
     Model,
     ModelRunDetails,
     ModelSignature,
@@ -558,13 +554,9 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         )
         return True
 
-    def assigned_metastore(self) -> Optional[Metastore]:
-        response = self._workspace_client.metastores.summary()
-        return self._create_metastore(response)
-
-    def catalogs(self, metastore: Optional[Metastore]) -> Iterable[Catalog]:
+    def catalogs(self) -> Iterable[Catalog]:
         if self.hive_metastore_proxy:
-            yield self.hive_metastore_proxy.hive_metastore_catalog(metastore)
+            yield self.hive_metastore_proxy.hive_metastore_catalog()
 
         response = self._workspace_client.catalogs.list(
             include_browse=True, max_results=self.databricks_api_page_size
@@ -573,20 +565,18 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             logger.info("Catalogs not found")
             return
         for catalog in response:
-            optional_catalog = self._create_catalog(metastore, catalog)
+            optional_catalog = self._create_catalog(catalog)
             if optional_catalog:
                 yield optional_catalog
 
-    def catalog(
-        self, catalog_name: str, metastore: Optional[Metastore]
-    ) -> Optional[Catalog]:
+    def catalog(self, catalog_name: str) -> Optional[Catalog]:
         response = self._workspace_client.catalogs.get(
             catalog_name, include_browse=True
         )
         if not response:
             logger.info(f"Catalog {catalog_name} not found")
             return None
-        optional_catalog = self._create_catalog(metastore, response)
+        optional_catalog = self._create_catalog(response)
         if optional_catalog:
             return optional_catalog
 
@@ -1321,9 +1311,6 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             if parts is not None and len(parts) == 3:
                 catalog_name, schema_name, table_name = parts[0], parts[1], parts[2]
                 table_ref = TableReference(
-                    metastore=table.schema.catalog.metastore.id
-                    if table.schema.catalog.metastore
-                    else None,
                     catalog=catalog_name,
                     schema=schema_name,
                     table=table_name,
@@ -1379,9 +1366,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
 
         for item in response.get("upstreams") or []:
             if "tableInfo" in item:
-                table_ref = TableReference.create_from_lineage(
-                    item["tableInfo"], table.schema.catalog.metastore
-                )
+                table_ref = TableReference.create_from_lineage(item["tableInfo"])
                 if table_ref:
                     table.upstreams[table_ref] = {}
             elif "fileInfo" in item:
@@ -1457,10 +1442,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                 lineage_by_column.setdefault(name.casefold(), []).extend(items)
             for column_name in column_names:
                 for item in lineage_by_column.get(column_name.casefold()) or []:
-                    table_ref = TableReference.create_from_lineage(
-                        item,
-                        table.schema.catalog.metastore,
-                    )
+                    table_ref = TableReference.create_from_lineage(item)
                     if table_ref:
                         upstream_column = self._stored_column_name(
                             table_ref.qualified_table_name, item["name"]
@@ -1513,34 +1495,14 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
     def _escape_sequence(value: str) -> str:
         return escape_unity_name(value)
 
-    @staticmethod
-    def _create_metastore(
-        obj: Union[GetMetastoreSummaryResponse, MetastoreInfo],
-    ) -> Optional[Metastore]:
-        if not obj.name:
-            return None
-        return Metastore(
-            name=obj.name,
-            id=UnityCatalogApiProxy._escape_sequence(obj.name),
-            global_metastore_id=obj.global_metastore_id,
-            metastore_id=obj.metastore_id,
-            owner=obj.owner,
-            region=obj.region,
-            cloud=obj.cloud,
-            comment=None,
-        )
-
-    def _create_catalog(
-        self, metastore: Optional[Metastore], obj: CatalogInfo
-    ) -> Optional[Catalog]:
+    def _create_catalog(self, obj: CatalogInfo) -> Optional[Catalog]:
         if not obj.name:
             self.report.num_catalogs_missing_name += 1
             return None
         catalog_name = self._escape_sequence(obj.name)
         return Catalog(
             name=obj.name,
-            id=f"{metastore.id}.{catalog_name}" if metastore else catalog_name,
-            metastore=metastore,
+            id=catalog_name,
             comment=obj.comment,
             owner=obj.owner,
             type=obj.catalog_type,

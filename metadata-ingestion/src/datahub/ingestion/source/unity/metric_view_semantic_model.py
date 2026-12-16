@@ -99,7 +99,7 @@ class MetricViewEntityContext:
     """Per-view metadata the source already resolves for its datasets."""
 
     schema_container_urn: str
-    # Platform instance, metastore, catalog and schema entries, in that order.
+    # Platform instance, catalog and schema entries, in that order.
     parent_browse_path: List[BrowsePathEntryClass]
     owners: Optional[List[OwnerClass]] = None
     tags: Optional[List[TagAssociationClass]] = None
@@ -521,7 +521,6 @@ class UnityMetricViewSemanticModelMapper:
         # part of the path, as the Snowflake source does.
         parts = [
             self.platform_instance,
-            view_ref.metastore,
             view_ref.catalog,
             view_ref.schema,
         ]

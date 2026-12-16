@@ -44,6 +44,21 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
+### Unity Catalog: `include_metastore`, `workspace_name` and `ingest_data_platform_instance_aspect` removed ([#PRNUM](https://github.com/datahub-project/datahub/pull/PRNUM))
+
+**(Ingestion / Databricks Unity Catalog)**
+
+- **`include_metastore`:** a recipe that sets it to `true` now fails validation. `false` only warns.
+  After you remove it, every Databricks URN changes: no workspace-name platform instance, no
+  metastore id in dataset names, and no metastore container. With stateful ingestion the new
+  entities replace the old ones, and the old ones (with any metadata added in the UI) are
+  soft-deleted. If `fail_safe_threshold` stops the run, raise it for that one run. No setting
+  reproduces the old URNs. Set `platform_instance` if you ingest several metastores or workspaces.
+- **`workspace_name`:** removed; it only applied with `include_metastore`. The recipe still
+  loads, with a warning.
+- **`ingest_data_platform_instance_aspect`:** removed. Tables, views and notebooks now always
+  carry the platform instance aspect. The recipe still loads, with a warning.
+
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
 **(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
