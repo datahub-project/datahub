@@ -545,6 +545,9 @@ class Mapper:
         self.__counted_fabric_endpoint_references: Set[
             Tuple[str, str, str, Optional[str], str]
         ] = set()
+        # Dataset urns whose lineage was withheld for a failed dataflow,
+        # counted once however many reports and tiles map the model.
+        self.__dataflow_lineage_withheld_urns: Set[str] = set()
         # Refresh Operations are decided once per dataset and emitted on each
         # of its tables, so counters and warnings fire per dataset.
         self.__refresh_plans: Dict[str, List[_RefreshOperationPlan]] = {}
@@ -922,7 +925,7 @@ class Mapper:
         if resolution.dataflow_failed:
             # A dataflow this table reads failed this run; an aspect without
             # its edge would replace the one an earlier run stored.
-            self.__reporter.dataflow_lineage_withheld += 1
+            self._count_dataflow_lineage_withheld(ds_urn)
             return mcps
 
         composite_resolved = self._add_composite_model_lineage(
@@ -1157,6 +1160,11 @@ class Mapper:
             )
         lineage.column_lineage = column_lineage
 
+    def _count_dataflow_lineage_withheld(self, ds_urn: str) -> None:
+        if ds_urn not in self.__dataflow_lineage_withheld_urns:
+            self.__dataflow_lineage_withheld_urns.add(ds_urn)
+            self.__reporter.dataflow_lineage_withheld += 1
+
     def _add_upstreams_from_m_lineage(
         self,
         upstream_lineage: List[
@@ -1385,7 +1393,7 @@ class Mapper:
         )
         if resolution.dataflow_failed:
             # A chained dataflow failed this run; keep the stored lineage.
-            self.__reporter.dataflow_lineage_withheld += 1
+            self._count_dataflow_lineage_withheld(ds_urn)
             return []
         if not upstream:
             return []
