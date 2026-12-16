@@ -203,7 +203,8 @@ DATAHUB_SYSTEM_ACTOR = "urn:li:corpuser:__datahub_system"
 LAKE_FORMATION_TAG_ORIGIN = "lake-formation"
 
 # Custom properties naming the shared table a Lake Formation resource link points at, so the UI
-# can tell a shared copy from its origin and link back to it.
+# can tell a shared copy from its origin and link back to it. The UI reads these keys by name
+# (datahub-web-react/src/app/sharedV2/sharedCopy/sharedCopy.utils.ts): rename them in both places.
 SHARED_COPY_ORIGIN_URN_PROP = "shared_copy_origin_urn"
 SHARED_COPY_ORIGIN_ACCOUNT_PROP = "shared_copy_origin_account"
 SHARED_COPY_ORIGIN_DATABASE_PROP = "shared_copy_origin_database"

@@ -1,7 +1,10 @@
 import { CustomPropertiesEntry, Maybe } from '@types';
 
 // Written by ingestion on a shared copy of a dataset (e.g. a Glue / Lake Formation resource link)
-// to name the origin dataset it points at. The origin itself carries none of them.
+// to name the origin dataset it points at. The origin itself carries none of them. The keys must
+// match the SHARED_COPY_ORIGIN_*_PROP constants in
+// metadata-ingestion/src/datahub/ingestion/source/aws/glue.py. Ingestion also writes
+// shared_copy_origin_region, which the badge does not show.
 export const SHARED_COPY_ORIGIN_URN_KEY = 'shared_copy_origin_urn';
 export const SHARED_COPY_ORIGIN_ACCOUNT_KEY = 'shared_copy_origin_account';
 export const SHARED_COPY_ORIGIN_DATABASE_KEY = 'shared_copy_origin_database';
