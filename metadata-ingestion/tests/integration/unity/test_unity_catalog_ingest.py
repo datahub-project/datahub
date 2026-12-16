@@ -637,7 +637,20 @@ def mock_hive_sql(query):
 @time_machine.travel(
     datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
 )
-def test_ingestion(pytestconfig, tmp_path, requests_mock):
+@pytest.mark.parametrize(
+    "platform_instance, mce_golden_file",
+    [
+        pytest.param(None, "unity_catalog_mces_golden.json", id="default"),
+        pytest.param(
+            "my_instance",
+            "unity_catalog_platform_instance_mces_golden.json",
+            id="platform_instance",
+        ),
+    ],
+)
+def test_ingestion(
+    pytestconfig, tmp_path, requests_mock, platform_instance, mce_golden_file
+):
     test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
 
     register_mock_api(request_mock=requests_mock)
@@ -669,6 +682,7 @@ def test_ingestion(pytestconfig, tmp_path, requests_mock):
                 "config": {
                     "workspace_url": "https://dummy.cloud.databricks.com",
                     "token": "fake",
+                    "platform_instance": platform_instance,
                     "include_ownership": True,
                     "include_hive_metastore": True,
                     "include_usage_statistics": False,
@@ -695,8 +709,6 @@ def test_ingestion(pytestconfig, tmp_path, requests_mock):
         pipeline = Pipeline.create(config_dict)
         pipeline.run()
         pipeline.raise_from_status()
-
-        mce_golden_file: str = "unity_catalog_mces_golden.json"
 
         mce_helpers.check_golden_file(
             pytestconfig,
