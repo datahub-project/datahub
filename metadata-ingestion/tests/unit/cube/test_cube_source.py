@@ -216,7 +216,7 @@ def test_chart_inputs_use_logical_datasets_when_sm_enabled() -> None:
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders_view.orders,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)",
     }
@@ -294,7 +294,7 @@ def test_chart_inputs_omit_skipped_semantic_model_view() -> None:
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)",
     }
 
@@ -335,11 +335,12 @@ def test_chart_input_omits_dangling_urn_when_semantic_model_emission_crashes() -
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,orders,PROD)",
     }
     assert "urn:li:dataset:(urn:li:dataPlatform:cube,broken_view,PROD)" not in (
-        info.inputs or []  # type: ignore[attr-defined]
+        e.destinationUrn
+        for e in info.inputEdges or []  # type: ignore[attr-defined]
     )
 
 
@@ -384,11 +385,12 @@ def test_chart_input_omits_dangling_urn_for_view_filtered_by_pattern() -> None:
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,orders,PROD)",
     }
     assert "urn:li:dataset:(urn:li:dataPlatform:cube,filtered_view,PROD)" not in (
-        info.inputs or []  # type: ignore[attr-defined]
+        e.destinationUrn
+        for e in info.inputEdges or []  # type: ignore[attr-defined]
     )
 
 
@@ -520,7 +522,7 @@ def test_build_chart_sets_inputs_and_owner() -> None:
 
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders_view,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)",
     }
