@@ -153,8 +153,8 @@ another container; until then every run fails.
 
 A bucket that a path spec names but that no longer exists is now skipped with the
 warning `Missing bucket`, and stale-metadata removal soft-deletes its datasets. If no
-bucket the path specs name can be read, because each one is missing or failed to list,
-the run fails with `None of the named buckets could be read` and nothing is soft-deleted.
+bucket the path specs name can be read, because each one is missing or its listings failed
+before returning anything, the run fails with `None of the named buckets could be read` and nothing is soft-deleted.
 That usually means the endpoint, region or credentials point at a different store.
 
 **Action:** If you deleted a bucket that is the only one a recipe names, remove it from
