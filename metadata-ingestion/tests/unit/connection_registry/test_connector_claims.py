@@ -448,9 +448,14 @@ def test_redshift_claims_without_a_namespace_id_when_the_query_fails() -> None:
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 
-def _athena_source(role_arn: Optional[str] = None) -> AthenaSource:
+def _athena_source(
+    role_arn: Optional[str] = None,
+    region: str = "eu-west-1",
+    catalog_name: str = "awsdatacatalog",
+) -> AthenaSource:
     config = AthenaConfig(
-        aws_region="eu-west-1",
+        aws_region=region,
+        catalog_name=catalog_name,
         aws_role_arn=role_arn,
         query_result_location="s3://results/",
         work_group="primary",
@@ -497,18 +502,58 @@ def test_athena_reads_the_account_from_sts_without_a_role() -> None:
     assert "athena://eu-west-1:210987654321" in stored
 
 
-def test_athena_claims_the_account_its_connection_session_reads_from() -> None:
-    # The role comes from connect_args, not aws_role_arn: only the session PyAthena opened
-    # knows which account the tables are read from.
-    source = _athena_source(role_arn="arn:aws:iam::123456789012:role/ingest")
-    sts = MagicMock(**{"get_caller_identity.return_value": {"Account": "333333333333"}})
+def _athena_inspector(account: str, region_name: Optional[str] = None) -> MagicMock:
+    sts = MagicMock(**{"get_caller_identity.return_value": {"Account": account}})
     athena_connection = MagicMock(spec=AthenaConnection)
+    athena_connection.region_name = region_name
+    athena_connection.session.region_name = None
     athena_connection.session.client.return_value = sts
     inspector = MagicMock()
     inspector.bind = MagicMock(spec=Connection)
     inspector.bind.connection.dbapi_connection = athena_connection
+    return inspector
 
-    stored = _athena_claims(source, inspector)
+
+def test_athena_claims_the_region_its_connection_queries_in() -> None:
+    # options.connect_args.region_name overrides aws_region for the queries.
+    source = _athena_source(region="us-east-1")
+
+    stored = _athena_claims(source, _athena_inspector("123456789012", "us-west-2"))
+
+    assert set(stored) == {
+        "athena://us-west-2:123456789012",
+        "athena://athena.us-west-2.amazonaws.com",
+    }
+
+
+def test_athena_claims_the_china_endpoint_under_its_own_suffix() -> None:
+    source = _athena_source(
+        role_arn="arn:aws-cn:iam::123456789012:role/ingest", region="cn-north-1"
+    )
+
+    stored = _athena_claims(source)
+
+    assert "athena://athena.cn-north-1.amazonaws.com.cn" in stored
+
+
+def test_athena_on_an_s3_tables_catalog_claims_nothing() -> None:
+    # Its platform instance defaults to the catalog name, which does not name the account.
+    source = _athena_source(
+        role_arn="arn:aws:iam::123456789012:role/ingest",
+        catalog_name="s3tablescatalog/my-bucket",
+    )
+
+    stored = _athena_claims(source)
+
+    assert stored == {}
+    assert source.report.platform_instance_claims.claims_skipped is not None
+
+
+def test_athena_claims_the_account_its_connection_session_reads_from() -> None:
+    # The role comes from connect_args, not aws_role_arn: only the session PyAthena opened
+    # knows which account the tables are read from.
+    source = _athena_source(role_arn="arn:aws:iam::123456789012:role/ingest")
+    stored = _athena_claims(source, _athena_inspector("333333333333"))
 
     assert "athena://eu-west-1:333333333333" in stored
     assert "athena://eu-west-1:123456789012" not in stored
