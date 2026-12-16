@@ -57,17 +57,18 @@ public class StructuredPropertyGraphEdgeExtractor {
    * Build the set of graph edges that should exist for the given {@code structuredProperties}
    * aspect value assigned to {@code entityUrn}.
    *
-   * @param opContext operation context (also used as the aspect retriever fingerprint)
    * @param entityUrn the entity the property is assigned to (edge source)
    * @param structuredProperties the assignment aspect value (may be null, yields no edges)
+   * @param propertyAspects the assigned properties' definitions and settings, from {@link
+   *     #resolvePropertyAspects}
    * @param systemMetadata system metadata of the aspect version, used for audit timestamps
    * @return edges to materialize; empty if nothing qualifies
    */
   @Nonnull
   public static List<Edge> extractEdges(
-      @Nonnull final OperationContext opContext,
       @Nonnull final Urn entityUrn,
       @Nullable final StructuredProperties structuredProperties,
+      @Nonnull final Map<Urn, Map<String, Aspect>> propertyAspects,
       @Nullable final SystemMetadata systemMetadata) {
     if (structuredProperties == null || !structuredProperties.hasProperties()) {
       return Collections.emptyList();
@@ -77,9 +78,6 @@ public class StructuredPropertyGraphEdgeExtractor {
         systemMetadata != null && systemMetadata.hasLastObserved()
             ? systemMetadata.getLastObserved()
             : null;
-
-    final Map<Urn, Map<String, Aspect>> propertyAspects =
-        resolvePropertyAspects(opContext, structuredProperties);
 
     final List<Edge> edges = new ArrayList<>();
     for (StructuredPropertyValueAssignment assignment : structuredProperties.getProperties()) {
@@ -170,15 +168,17 @@ public class StructuredPropertyGraphEdgeExtractor {
   }
 
   /**
-   * Resolve the definition and settings of every assigned property in one retrieval. This runs on
-   * the MCL consumer hot path, so the cost must not scale with the number of assignments.
+   * Resolve the definition and settings of every property assigned in any of {@code values} in one
+   * retrieval. This runs on the MCL consumer hot path, so the cost must not scale with the number
+   * of assignments.
    */
   @Nonnull
-  private static Map<Urn, Map<String, Aspect>> resolvePropertyAspects(
-      @Nonnull final OperationContext opContext,
-      @Nonnull final StructuredProperties structuredProperties) {
+  public static Map<Urn, Map<String, Aspect>> resolvePropertyAspects(
+      @Nonnull final OperationContext opContext, @Nonnull final List<StructuredProperties> values) {
     final Set<Urn> propertyUrns =
-        structuredProperties.getProperties().stream()
+        values.stream()
+            .filter(StructuredProperties::hasProperties)
+            .flatMap(value -> value.getProperties().stream())
             .map(StructuredPropertyValueAssignment::getPropertyUrn)
             .collect(Collectors.toCollection(LinkedHashSet::new));
     if (propertyUrns.isEmpty()) {

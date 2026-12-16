@@ -1,5 +1,6 @@
 package com.linkedin.metadata.graph.search;
 
+import static com.linkedin.metadata.Constants.FORCE_INDEXING_KEY;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
@@ -13,11 +14,13 @@ import static org.testng.Assert.assertEquals;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
+import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.graph.RelatedEntitiesResult;
 import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
@@ -32,12 +35,14 @@ import com.linkedin.metadata.models.registry.SnapshotEntityRegistry;
 import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
+import com.linkedin.metadata.service.StructuredPropertyGraphEdgeExtractor;
 import com.linkedin.metadata.service.UpdateGraphIndicesService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -52,6 +57,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
 import org.testng.annotations.BeforeClass;
@@ -243,6 +249,49 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   @Test
+  public void testForcedReindexReplacesStalePropertyEdgesAndKeepsNativeOnes() throws Exception {
+    Urn staleDest =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.stale,PROD)");
+    Urn nativeDest =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.native,PROD)");
+    graphService.addEdge(
+        opContext,
+        new Edge(
+            SOURCE_DATASET,
+            staleDest,
+            REL_TYPE_URN.toString(),
+            null,
+            null,
+            null,
+            null,
+            Map.of(
+                StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_PROPERTY,
+                StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_VALUE),
+            REL_PROPERTY_URN,
+            null));
+    graphService.addEdge(
+        opContext,
+        new Edge(
+            SOURCE_DATASET, nativeDest, REL_PROPERTY_URN.toString(), null, null, null, null, null));
+    syncAfterWrite();
+    assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 2);
+
+    updateService.handleChangeEvent(
+        opContext,
+        assignment(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString())
+            .setSystemMetadata(
+                new SystemMetadata()
+                    .setProperties(new StringMap(Map.of(FORCE_INDEXING_KEY, "true")))));
+    syncAfterWrite();
+
+    assertEquals(
+        findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getEntities().stream()
+            .map(RelatedEntity::getUrn)
+            .collect(Collectors.toSet()),
+        Set.of(DEST_DATASET.toString(), nativeDest.toString()));
+  }
+
+  @Test
   public void testNonRelationshipAndNonUrnPropertiesProduceNoEdge() throws Exception {
     // URN-valued but isRelationship == false -> no edge
     assign(SOURCE_DATASET, NON_REL_PROPERTY_URN, DEST_DATASET.toString());
@@ -259,15 +308,16 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
 
   private void assign(
       UpdateGraphIndicesService service, Urn entityUrn, Urn propertyUrn, String value) {
-    StructuredProperties newValue = singleAssignment(propertyUrn, value);
-    service.handleChangeEvent(
-        opContext,
-        new MetadataChangeLog()
-            .setChangeType(ChangeType.UPSERT)
-            .setEntityType(entityUrn.getEntityType())
-            .setEntityUrn(entityUrn)
-            .setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
-            .setAspect(GenericRecordUtils.serializeAspect(newValue)));
+    service.handleChangeEvent(opContext, assignment(entityUrn, propertyUrn, value));
+  }
+
+  private static MetadataChangeLog assignment(Urn entityUrn, Urn propertyUrn, String value) {
+    return new MetadataChangeLog()
+        .setChangeType(ChangeType.UPSERT)
+        .setEntityType(entityUrn.getEntityType())
+        .setEntityUrn(entityUrn)
+        .setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
+        .setAspect(GenericRecordUtils.serializeAspect(singleAssignment(propertyUrn, value)));
   }
 
   private void deleteProperty(Urn propertyUrn) {

@@ -250,6 +250,18 @@ public interface GraphService {
         "Removing edges by lifecycleOwner is not supported by this graph service implementation.");
   }
 
+  /**
+   * Removes every edge from {@code urn} whose {@code properties.source} is {@code edgeSource},
+   * whatever its relationship type.
+   */
+  default void removeOutgoingEdgesBySource(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final String edgeSource) {
+    throw new UnsupportedOperationException(
+        "Removing edges by source is not supported by this graph service implementation.");
+  }
+
   default void configure() {}
 
   /** Removes all edges and nodes from the graph. */
