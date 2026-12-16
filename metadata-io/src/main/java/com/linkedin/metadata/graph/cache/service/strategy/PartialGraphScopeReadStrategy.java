@@ -80,19 +80,25 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
     if (normalizedRoots.isEmpty()) {
       return GraphReadResult.miss(ReadMissReason.INVALID_REQUEST);
     }
-    String cacheKey = null;
-    for (String root : normalizedRoots) {
-      Optional<String> resolved =
-          partialBackend
-              .shared()
-              .findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root), direction);
-      if (resolved.isEmpty()) {
-        return GraphReadResult.miss(ReadMissReason.ABSENT);
-      }
-      if (cacheKey == null) {
-        cacheKey = resolved.get();
-      } else if (!cacheKey.equals(resolved.get())) {
-        return GraphReadResult.miss(ReadMissReason.INSUFFICIENT_COVERAGE);
+    String cacheKey =
+        partialBackend
+            .shared()
+            .findCacheKeyForSeeds(definition.getGraphId(), source, normalizedRoots, direction)
+            .orElse(null);
+    if (cacheKey == null) {
+      for (String root : normalizedRoots) {
+        Optional<String> resolved =
+            partialBackend
+                .shared()
+                .findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root), direction);
+        if (resolved.isEmpty()) {
+          return GraphReadResult.miss(ReadMissReason.ABSENT);
+        }
+        if (cacheKey == null) {
+          cacheKey = resolved.get();
+        } else if (!cacheKey.equals(resolved.get())) {
+          return GraphReadResult.miss(ReadMissReason.INSUFFICIENT_COVERAGE);
+        }
       }
     }
     ReadMissReason freshnessMiss =

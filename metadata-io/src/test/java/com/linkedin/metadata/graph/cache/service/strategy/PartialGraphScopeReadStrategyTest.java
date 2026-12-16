@@ -124,6 +124,82 @@ public class PartialGraphScopeReadStrategyTest {
   }
 
   @Test
+  public void expandFullPathServesRootsHeldTogetherEvenWhenEachRootResolvesToADifferentCopy() {
+    DirectedEdge edge =
+        DirectedEdge.builder()
+            .sourceUrn(ROOT)
+            .destinationUrn(CHILD)
+            .relationshipType("IsPartOf")
+            .build();
+    TraversalCoverage coverage =
+        TraversalCoverage.builder()
+            .direction(
+                TraversalCoverage.DirectionCoverage.builder()
+                    .direction(TraversalDirection.FORWARD)
+                    .explored(true)
+                    .exploredDepth(1)
+                    .configuredMaxDepth(15)
+                    .complete(true)
+                    .trustedSeeds(List.of(ROOT))
+                    .trustedEdgeLines(List.of(edge.canonicalLine()))
+                    .build())
+            .build();
+    GraphComponentContext component =
+        new GraphComponentContext(new EntityGraphView(List.of(edge)), coverage, "together");
+    PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
+    GraphReadBackend shared = mock(GraphReadBackend.class);
+    when(partialBackend.shared()).thenReturn(shared);
+    when(shared.rootsFrom(Set.of(ROOT, CHILD))).thenReturn(Set.of(ROOT, CHILD));
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(ROOT, CHILD), TraversalDirection.FORWARD))
+        .thenReturn(Optional.of("together"));
+    when(shared.resolveComponent(DEFINITION, "together")).thenReturn(component);
+    when(shared.expandAtDepth(
+            eq(DEFINITION),
+            eq(TraversalDirection.FORWARD),
+            eq(Set.of(ROOT, CHILD)),
+            eq(100),
+            eq(15),
+            any(),
+            eq(15),
+            any()))
+        .thenReturn(GraphReadResult.fromVertices(Set.of(ROOT, CHILD)));
+
+    PartialGraphScopeReadStrategy strategy = new PartialGraphScopeReadStrategy(partialBackend);
+    GraphReadResult result =
+        strategy.expandFullPath(
+            DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT, CHILD), 100, 15);
+
+    assertTrue(result.isHit());
+    assertEquals(result.verticesOrEmpty(), Set.of(ROOT, CHILD));
+  }
+
+  @Test
+  public void expandFullPathMissesInsufficientCoverageWhenRootsResolveToDifferentCopies() {
+    PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
+    GraphReadBackend shared = mock(GraphReadBackend.class);
+    when(partialBackend.shared()).thenReturn(shared);
+    when(shared.rootsFrom(Set.of(ROOT, CHILD))).thenReturn(Set.of(ROOT, CHILD));
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(ROOT, CHILD), TraversalDirection.FORWARD))
+        .thenReturn(Optional.empty());
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
+        .thenReturn(Optional.of("rootCopy"));
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(CHILD), TraversalDirection.FORWARD))
+        .thenReturn(Optional.of("childCopy"));
+
+    PartialGraphScopeReadStrategy strategy = new PartialGraphScopeReadStrategy(partialBackend);
+    GraphReadResult result =
+        strategy.expandFullPath(
+            DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT, CHILD), 100, 15);
+
+    assertTrue(result.isMiss());
+    assertEquals(((GraphReadResult.Miss) result).reason(), ReadMissReason.INSUFFICIENT_COVERAGE);
+  }
+
+  @Test
   public void walkCachedWarmsRootBeforeLookup() {
     PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
     GraphReadBackend shared = mock(GraphReadBackend.class);
