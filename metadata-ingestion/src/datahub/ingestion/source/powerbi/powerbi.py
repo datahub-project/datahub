@@ -3126,7 +3126,7 @@ class Mapper:
             reporter.report_pages_inputs_fallback += 1
             reporter.warning(
                 title=Constant.PAGE_INPUTS_FELL_BACK,
-                message="None of the page's field references names a table of the fetched model (the model is unresolved or every referenced table is missing), so the page keeps every table of the model as its inputs.",
+                message="None of the page's field references names a table of the fetched model (every referenced table is missing from the model), so the page keeps every table of the model as its inputs.",
                 context=f"report={report.name}, page={page.name}",
             )
         return resolved
@@ -3364,10 +3364,14 @@ class Mapper:
             reporter.report_visuals_without_fields += 1
         elif resolved.mcp is None:
             reporter.report_visuals_fields_unresolved += 1
-        # Always written, empty when nothing resolved: InputFields is upserted
-        # whole, so an absent aspect would leave fields from an earlier run that
-        # disagree with the now-empty ChartInfo.inputs.
-        input_fields_mcp = resolved.mcp or MetadataChangeProposalWrapper(
+        # Always written, empty when nothing resolved or the model was not
+        # emitted: InputFields is upserted whole, so an absent aspect would
+        # leave fields from an earlier run that disagree with the now-empty
+        # ChartInfo.inputs, and field edges into a model that was not emitted
+        # (filter_dataset_endorsements) would disagree with its table inputs.
+        input_fields_mcp = (
+            resolved.mcp if ds_input else None
+        ) or MetadataChangeProposalWrapper(
             entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
         )
         return [
@@ -3444,11 +3448,15 @@ class Mapper:
                 aspect=chart_info_instance,
             )
 
-            input_fields_mcp = resolved.mcp
-            if input_fields_mcp is None and page.field_references:
-                # The definition named fields but none matched the schema:
-                # write an empty InputFields (upserted whole) so fields from an
-                # earlier run do not outlive the page's narrowed inputs.
+            # No field edges into a model that was not emitted: they would
+            # disagree with the page's (empty) table inputs.
+            input_fields_mcp = resolved.mcp if ds_input else None
+            if input_fields_mcp is None and ds_input and page.field_usage_complete:
+                # The page's field usage was fully read and nothing resolved
+                # (or it reads no field any more): write an empty InputFields
+                # (upserted whole) so fields from an earlier run do not outlive
+                # the page's current inputs. An unresolved model or a partial
+                # read keeps what an earlier run stored.
                 input_fields_mcp = MetadataChangeProposalWrapper(
                     entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
                 )

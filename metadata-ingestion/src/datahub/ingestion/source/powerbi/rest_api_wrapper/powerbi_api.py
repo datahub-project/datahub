@@ -1593,9 +1593,14 @@ class PowerBiAPI:
                 part in REPORT_DEFINITION_PATHS for part in definition.failed_parts
             )
         self.reporter.report_filters_parsed += len(parsed.filters)
-        # A part or filter that failed to parse may hold fields any page
-        # reads, so no page's field usage is complete then.
-        definition_complete = not failed_parts and not parsed.failed_filters
+        # A missing report.json, or a part or filter that failed to parse, may
+        # hold fields any page reads, so no page's field usage is complete then.
+        definition_complete = (
+            parsed.report_filters_complete
+            and not failed_parts
+            and not parsed.failed_filters
+            and not parsed.failed_visual_filters
+        )
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
             if parsed_page is None and page.displayName:

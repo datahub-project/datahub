@@ -1275,13 +1275,27 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
     assert not api.reporter.failures
 
 
-@pytest.mark.parametrize("visual_text, complete", [(None, True), ("{", False)])
+@pytest.mark.parametrize(
+    "visual_text, broken, complete",
+    [
+        pytest.param(None, None, True, id="complete"),
+        pytest.param("{", None, False, id="visual_part_unparseable"),
+        # report.json may hold report-level filters every page reads.
+        pytest.param(None, "no_report_json", False, id="report_json_missing"),
+        pytest.param(None, "visual_filter", False, id="visual_filter_unparseable"),
+    ],
+)
 def test_page_field_usage_is_complete_only_when_its_definition_parsed(
-    visual_text: Optional[str], complete: bool
+    visual_text: Optional[str], broken: Optional[str], complete: bool
 ) -> None:
     visual_part = visual_text or json.dumps(
         {
             "name": "v1",
+            **(
+                {"filterConfig": "not a filter block"}
+                if broken == "visual_filter"
+                else {}
+            ),
             "visual": {
                 "visualType": "card",
                 "query": {
@@ -1296,17 +1310,17 @@ def test_page_field_usage_is_complete_only_when_its_definition_parsed(
             },
         }
     )
-    definition = ItemDefinition(
-        format="PBIR",
-        parts=[
-            DefinitionPart("definition/report.json", json.dumps({})),
-            DefinitionPart(
-                "definition/pages/p1/page.json",
-                json.dumps({"name": "p1", "displayName": "Overview"}),
-            ),
-            DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual_part),
-        ],
-    )
+    parts = [
+        DefinitionPart("definition/report.json", json.dumps({})),
+        DefinitionPart(
+            "definition/pages/p1/page.json",
+            json.dumps({"name": "p1", "displayName": "Overview"}),
+        ),
+        DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual_part),
+    ]
+    if broken == "no_report_json":
+        parts = parts[1:]
+    definition = ItemDefinition(format="PBIR", parts=parts)
     api = _api(
         definitions={"r1": definition},
         config=_config(extract_report_field_usage=True),

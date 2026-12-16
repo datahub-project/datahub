@@ -1884,7 +1884,10 @@ def test_filters_become_custom_properties_on_page_chart_and_report_dashboard() -
     )
 
     chart_mcps = mapper.pages_to_chart(
-        [page], workspace=_workspace(), ds_mcps=[], report=report
+        [page],
+        workspace=_workspace(),
+        ds_mcps=_model_mcps(mapper, report),
+        report=report,
     )
     chart_info = next(
         mcp.aspect for mcp in chart_mcps if isinstance(mcp.aspect, ChartInfoClass)
@@ -2343,6 +2346,55 @@ def test_page_with_unmatched_fields_writes_empty_input_fields() -> None:
     assert aspects["InputFieldsClass"].fields == []
 
 
+@pytest.mark.parametrize(
+    "field_references, field_usage_complete, model_emitted, writes_empty",
+    [
+        # Every data-bound visual and filter removed from a fully read page.
+        pytest.param([], True, True, True, id="all_fields_removed"),
+        # A partial read lists a subset of what the page reads.
+        pytest.param(
+            [PageFieldReference("Claims", "Gone", "column")],
+            False,
+            True,
+            False,
+            id="partial_field_usage",
+        ),
+        # The model did not resolve this run (or was filtered out).
+        pytest.param(
+            [PageFieldReference("Claims", "Gone", "column")],
+            True,
+            False,
+            False,
+            id="model_not_emitted",
+        ),
+    ],
+)
+def test_page_empty_input_fields_only_when_usage_is_complete_and_model_emitted(
+    field_references: List[PageFieldReference],
+    field_usage_complete: bool,
+    model_emitted: bool,
+    writes_empty: bool,
+) -> None:
+    """An empty InputFields replaces what an earlier run stored, so it is
+    written only when this run fully knows the page's fields."""
+    mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
+    report = _three_table_report()
+    report.pages[0].field_references = field_references
+    report.pages[0].field_usage_complete = field_usage_complete
+    workspace = _workspace()
+    chart_mcps = mapper.pages_to_chart(
+        report.pages,
+        workspace=workspace,
+        ds_mcps=_model_mcps(mapper, report) if model_emitted else [],
+        report=report,
+    )
+    aspects = _aspects_of(chart_mcps, PAGE_URN)
+    if writes_empty:
+        assert aspects["InputFieldsClass"].fields == []
+    else:
+        assert "InputFieldsClass" not in aspects
+
+
 def test_page_fallback_is_not_reported_when_the_model_was_not_emitted() -> None:
     mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
     report = _three_table_report()
@@ -2449,6 +2501,7 @@ def test_report_tile_inputs_stay_the_whole_model_without_narrowing(
     )
     report = _three_table_report(with_field_references=False)
     report.pages[0].field_references = field_references
+    report.pages[0].field_usage_complete = extract_report_field_usage
     assert report.dataset is not None
     infos = _tile_chart_infos(
         mapper, [_tile("t1", report.dataset, report, "From report")]
@@ -2510,14 +2563,20 @@ def test_filtered_out_model_leaves_page_tile_and_visual_without_inputs() -> None
     )
     claims = Table(name="Claims", full_name="Model.Claims", columns=[_column("Status")])
     report = _report_with_visuals(_dataset([policies, claims]))
+    report.pages[0].field_usage_complete = True
     assert report.dataset is not None
     ds_mcps = mapper.to_datahub_dataset(report.dataset, workspace)
     assert ds_mcps == []
     chart_mcps = mapper.pages_to_chart(
         report.pages, workspace=workspace, ds_mcps=ds_mcps, report=report
     )
-    assert _aspects_of(chart_mcps, PAGE_URN)["ChartInfoClass"].inputs == []
-    assert _aspects_of(chart_mcps, BAR_URN)["ChartInfoClass"].inputs == []
+    page = _aspects_of(chart_mcps, PAGE_URN)
+    bar = _aspects_of(chart_mcps, BAR_URN)
+    assert page["ChartInfoClass"].inputs == []
+    assert bar["ChartInfoClass"].inputs == []
+    # No field edges into the model's schema fields either.
+    assert "InputFieldsClass" not in page
+    assert bar["InputFieldsClass"].fields == []
     tiles = _tile_chart_infos(
         mapper, [_tile("t1", report.dataset, report, "From report")]
     )
