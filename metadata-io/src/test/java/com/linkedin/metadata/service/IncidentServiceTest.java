@@ -129,7 +129,7 @@ public class IncidentServiceTest {
   }
 
   @Test
-  public void testGetIncidentsSummaryRunId() throws Exception {
+  public void testGetIncidentsSummaryWithRun() throws Exception {
     final SystemEntityClient mockClient = createMockEntityClient();
     final IncidentService service = new IncidentService(mockClient);
     when(mockClient.getV2(
@@ -149,10 +149,19 @@ public class IncidentServiceTest {
                                 .setValue(new Aspect(mockIncidentSummary().data()))
                                 .setSystemMetadata(new SystemMetadata().setRunId("load-run"))))));
 
-    Assert.assertEquals(
-        service.getIncidentsSummaryRunId(mockOperationContext(), TEST_DATASET_URN), "load-run");
+    final IncidentService.IncidentsSummaryWithRun summary =
+        service.getIncidentsSummaryWithRun(mockOperationContext(), TEST_DATASET_URN);
+    Assert.assertEquals(summary.summary(), mockIncidentSummary());
+    Assert.assertEquals(summary.runId(), "load-run");
     Assert.assertNull(
-        service.getIncidentsSummaryRunId(mockOperationContext(), TEST_NON_EXISTENT_DATASET_URN));
+        service.getIncidentsSummaryWithRun(mockOperationContext(), TEST_NON_EXISTENT_DATASET_URN));
+  }
+
+  @Test
+  public void testGetIncidentsSummaryWithRunNotWrittenByARun() throws Exception {
+    final IncidentService service = new IncidentService(createMockEntityClient());
+    Assert.assertNull(
+        service.getIncidentsSummaryWithRun(mockOperationContext(), TEST_DATASET_URN).runId());
   }
 
   @Test

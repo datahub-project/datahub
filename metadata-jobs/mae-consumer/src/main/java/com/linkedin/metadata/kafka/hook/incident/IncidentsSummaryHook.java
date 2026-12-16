@@ -179,8 +179,13 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
 
       // 3. For each urn, resolve the entity incidents aspect and add to active or resolved
       // incidents.
-      // The summary is derived from the incident, so it is written under the incident's run.
-      final String runId = IncidentService.runIdOf(event.getSystemMetadata());
+      // The summary is derived from the incident, so it is written under the incident's run. A
+      // RESTATE replays the incident with its original system metadata; it must not hand the
+      // summary to the run that first loaded the incident.
+      final String runId =
+          ChangeType.RESTATE.equals(event.getChangeType())
+              ? null
+              : IncidentService.runIdOf(event.getSystemMetadata());
       for (Urn entityUrn : incidentEntities) {
         addIncidentToSummary(operationContext, incidentUrn, entityUrn, incidentInfo, runId);
       }
@@ -200,10 +205,12 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
     // 1. Fetch the latest incident summary for the entity. With none there is nothing to remove,
     // and writing an empty one would recreate a summary a soft rollback just reverted, owned by
     // no run, which would then keep the entity on a later hard rollback.
-    IncidentsSummary summary = incidentService.getIncidentsSummary(operationContext, entityUrn);
-    if (summary == null) {
+    final IncidentService.IncidentsSummaryWithRun current =
+        incidentService.getIncidentsSummaryWithRun(operationContext, entityUrn);
+    if (current == null) {
       return;
     }
+    final IncidentsSummary summary = current.summary();
 
     // 2. Remove the incident from active and resolved incidents
     IncidentsSummaryUtils.removeIncidentFromResolvedSummary(incidentUrn, summary);
@@ -211,25 +218,7 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
 
     // 3. Emit the change back! A removal keeps the summary's run: a run's own soft rollback
     // removes its incidents, and must not make the summary look written by someone else.
-    updateIncidentSummary(
-        operationContext,
-        entityUrn,
-        summary,
-        getIncidentsSummaryRunId(operationContext, entityUrn));
-  }
-
-  @Nullable
-  private String getIncidentsSummaryRunId(
-      @Nonnull OperationContext operationContext, @Nonnull final Urn entityUrn) {
-    try {
-      return incidentService.getIncidentsSummaryRunId(operationContext, entityUrn);
-    } catch (Exception e) {
-      log.warn(
-          "Failed to read the run of the incidents summary for entity with urn {}; writing it without a run",
-          entityUrn,
-          e);
-      return null;
-    }
+    updateIncidentSummary(operationContext, entityUrn, summary, current.runId());
   }
 
   /**

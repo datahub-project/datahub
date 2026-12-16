@@ -8,6 +8,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.incident.IncidentAssigneeArray;
 import com.linkedin.incident.IncidentInfo;
@@ -69,15 +70,8 @@ public class IncidentService extends BaseService {
   @Nullable
   public IncidentsSummary getIncidentsSummary(
       @Nonnull OperationContext opContext, @Nonnull final Urn entityUrn) {
-    Objects.requireNonNull(entityUrn, "entityUrn must not be null");
-    final EntityResponse response = getIncidentsSummaryResponse(opContext, entityUrn);
-    if (response != null
-        && response.getAspects().containsKey(Constants.INCIDENTS_SUMMARY_ASPECT_NAME)) {
-      return new IncidentsSummary(
-          response.getAspects().get(Constants.INCIDENTS_SUMMARY_ASPECT_NAME).getValue().data());
-    }
-    // No aspect found
-    return null;
+    final IncidentsSummaryWithRun summary = getIncidentsSummaryWithRun(opContext, entityUrn);
+    return summary == null ? null : summary.summary();
   }
 
   /**
@@ -115,20 +109,29 @@ public class IncidentService extends BaseService {
   }
 
   /**
-   * The ingestion run that last wrote the entity's incidents summary, or null when there is none or
-   * it was not written by a run.
+   * An entity's incidents summary and the ingestion run that last wrote it, null when the summary
+   * was not written by a run.
+   */
+  public record IncidentsSummaryWithRun(
+      @Nonnull IncidentsSummary summary, @Nullable String runId) {}
+
+  /**
+   * The entity's incidents summary with the run that last wrote it, read together so both come from
+   * the same version; null if the entity has no summary.
    */
   @Nullable
-  public String getIncidentsSummaryRunId(
+  public IncidentsSummaryWithRun getIncidentsSummaryWithRun(
       @Nonnull OperationContext opContext, @Nonnull final Urn entityUrn) {
+    Objects.requireNonNull(entityUrn, "entityUrn must not be null");
     final EntityResponse response = getIncidentsSummaryResponse(opContext, entityUrn);
     if (response == null
         || !response.getAspects().containsKey(Constants.INCIDENTS_SUMMARY_ASPECT_NAME)) {
       return null;
     }
-    final SystemMetadata systemMetadata =
-        response.getAspects().get(Constants.INCIDENTS_SUMMARY_ASPECT_NAME).getSystemMetadata();
-    return runIdOf(systemMetadata);
+    final EnvelopedAspect aspect =
+        response.getAspects().get(Constants.INCIDENTS_SUMMARY_ASPECT_NAME);
+    return new IncidentsSummaryWithRun(
+        new IncidentsSummary(aspect.getValue().data()), runIdOf(aspect.getSystemMetadata()));
   }
 
   /** The run id of {@code systemMetadata}, or null when absent or the default for no run. */
