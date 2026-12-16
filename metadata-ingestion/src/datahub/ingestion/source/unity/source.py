@@ -1599,10 +1599,12 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return UnityVolumeKey(**schema_key.model_dump(), volume=volume.name)
 
     def gen_ml_model_urn(self, name: str) -> str:
-        # The platform instance is deliberately not part of ML model group and
-        # version URNs: adding it would change every existing URN, and no ML
-        # source does it (MLflow and SageMaker have no platform instance, Vertex
-        # AI namespaces by project id). It is only set in dataPlatformInstance.
+        # The platform instance is deliberately not part of the ML model group URN
+        # built here, nor of the version URN the SDK MLModel builds: adding it would
+        # change every existing URN, and the ML URN builders and keys have no instance
+        # field. Other ML sources agree: MLflow and SageMaker have no platform
+        # instance, and Vertex AI also sets it only in dataPlatformInstance. Both
+        # entities carry it there (process_ml_model, process_ml_model_version).
         return make_ml_model_group_urn(
             platform=self.platform,
             group_name=name,
@@ -2481,7 +2483,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         mapper.settle_unmapped_view(table.ref, kept)
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
-        # Containers only: AutoBrowsePathV2Processor prepends the platform instance.
         container_urns = [
             self.gen_catalog_key(schema.catalog).as_urn(),
             self.gen_schema_key(schema).as_urn(),

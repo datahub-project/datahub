@@ -444,18 +444,20 @@ def test_semantic_model_browse_paths_start_with_the_instance_once(
         (model_urn,) = _aspects(workunits, SemanticModelInfoClass)
         paths = final_browse_paths(source, workunits)
 
-    expected_instances = (
-        [make_dataplatform_instance_urn("databricks", platform_instance)]
-        if platform_instance
-        else []
-    )
     logical = [urn for urn, aspect in paths.items() if aspect.path[-1].urn == model_urn]
     assert len(logical) == 6  # three logical datasets and three metrics
     for urn in (model_urn, *logical):
-        entries = [entry.urn or "" for entry in paths[urn].path]
-        instances = [e for e in entries if e.startswith("urn:li:dataPlatformInstance")]
-        assert instances == expected_instances
-        assert entries[: len(instances)] == instances
+        urns = [entry.urn for entry in paths[urn].path]
+        if platform_instance:
+            instance_urn = make_dataplatform_instance_urn(
+                "databricks", platform_instance
+            )
+            assert urns[0] == instance_urn
+            assert urns.count(instance_urn) == 1
+        else:
+            assert not any(
+                u and u.startswith("urn:li:dataPlatformInstance") for u in urns
+            )
 
 
 def test_unqualified_join_condition_is_not_guessed(

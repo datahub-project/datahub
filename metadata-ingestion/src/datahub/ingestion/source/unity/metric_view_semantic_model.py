@@ -99,7 +99,7 @@ class MetricViewEntityContext:
     """Per-view metadata the source already resolves for its datasets."""
 
     schema_container_urn: str
-    # Platform instance, catalog and schema entries, in that order.
+    # Catalog and schema entries; AutoBrowsePathV2Processor prepends the platform instance.
     parent_browse_path: List[BrowsePathEntryClass]
     owners: Optional[List[OwnerClass]] = None
     tags: Optional[List[TagAssociationClass]] = None

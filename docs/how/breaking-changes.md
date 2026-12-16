@@ -67,7 +67,9 @@ the consuming workspace for a shared model, change it to the owning workspace.
 **(Ingestion / Databricks Unity Catalog)**
 
 - Notebooks are now browsed by the folders that hold them, under the platform instance when one is
-  set, such as `my_instance / Users / someone / etl`. They used to sit directly at the top level.
+  set, such as `my_instance / Users / someone / etl`. They used to sit directly under the platform
+  instance, or at the top level when none was set. Browse paths include the platform instance only
+  when `generate_browse_path_v2` is on, which is the default.
 - ML model groups and versions now report the configured `platform_instance` (or none) in their
   platform instance aspect, instead of their schema name. Their URNs do not change.
 

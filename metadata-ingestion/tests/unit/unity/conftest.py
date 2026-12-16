@@ -37,6 +37,7 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import WorkunitProcessorContext
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.unity.config import (
     LineageDataSource,
     UnityCatalogSourceConfig,
@@ -73,6 +74,14 @@ def unity_config(**extra: Any) -> UnityCatalogSourceConfig:
             **extra,
         }
     )
+
+
+def unity_source(**config: Any) -> UnityCatalogSource:
+    """A source over ``unity_config(**config)`` with no workspace client."""
+    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+        return UnityCatalogSource(
+            ctx=PipelineContext(run_id="test-run"), config=unity_config(**config)
+        )
 
 
 def sa_rows(columns: List[str], values: List[Tuple[Any, ...]]) -> Rows:
@@ -287,6 +296,7 @@ def run_source() -> Callable[..., SourceRun]:
         ws: MagicMock,
         config: UnityCatalogSourceConfig,
         tag_rows: Optional[TagRows] = None,
+        graph: Optional[DataHubGraph] = None,
     ) -> SourceRun:
         fake_cursor = MagicMock()
         fake_cursor.fetchall.side_effect = lambda: (
@@ -307,7 +317,9 @@ def run_source() -> Callable[..., SourceRun]:
                 return_value=fake_connection,
             ),
         ):
-            source = UnityCatalogSource(ctx=PipelineContext(run_id="t"), config=config)
+            source = UnityCatalogSource(
+                ctx=PipelineContext(run_id="t", graph=graph), config=config
+            )
             workunits = list(source.get_workunits_internal())
             source.close()
         return SourceRun(source=source, workunits=workunits)
@@ -315,11 +327,11 @@ def run_source() -> Callable[..., SourceRun]:
     return run
 
 
-def final_browse_paths(
+def with_browse_path_processor(
     source: UnityCatalogSource, workunits: Iterable[MetadataWorkUnit]
-) -> Dict[str, BrowsePathsV2Class]:
-    """The browse paths a pipeline emits: the source's work units passed
-    through the processor that prepends the platform instance."""
+) -> List[MetadataWorkUnit]:
+    """The source's work units as a pipeline emits them: through the processor
+    that builds browse paths and prepends the platform instance."""
     processor = AutoBrowsePathV2Processor.create(
         WorkunitProcessorContext(
             source_report=source.report,
@@ -328,8 +340,14 @@ def final_browse_paths(
             platform=source.platform,
         )
     )
+    return list(processor.process(workunits))
+
+
+def final_browse_paths(
+    source: UnityCatalogSource, workunits: Iterable[MetadataWorkUnit]
+) -> Dict[str, BrowsePathsV2Class]:
     paths: Dict[str, BrowsePathsV2Class] = {}
-    for wu in processor.process(workunits):
+    for wu in with_browse_path_processor(source, workunits):
         aspect = wu.get_aspect_of_type(BrowsePathsV2Class)
         if aspect is not None:
             paths[wu.get_urn()] = aspect
