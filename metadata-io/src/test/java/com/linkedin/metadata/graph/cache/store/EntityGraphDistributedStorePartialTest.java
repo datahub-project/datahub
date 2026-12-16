@@ -430,6 +430,41 @@ public class EntityGraphDistributedStorePartialTest {
     assertTrue(indexed.contains(liveKey), "indexed: " + indexed);
   }
 
+  @Test
+  public void evictedSnapshotLeavesSeedIndex() throws InterruptedException {
+    java.util.concurrent.atomic.AtomicReference<EntityGraphDistributedStore> self =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    store =
+        new EntityGraphDistributedStore(
+            hazelcast, registry, key -> self.get().refreshPartialSeedIndex(key));
+    self.set(store);
+    String evictedKey = publishPair(0);
+    assertTrue(
+        store
+            .partialSeedIndex
+            .indexedCacheKeys("glossary", GraphSnapshotSource.GRAPH)
+            .contains(evictedKey));
+
+    hazelcast
+        .<String, EntityGraphSnapshot>getMap(
+            EntityGraphCacheProperties.partialSnapshotsMapName("glossary"))
+        .evict(evictedKey);
+
+    long deadline = System.currentTimeMillis() + 5_000L;
+    while (store
+            .partialSeedIndex
+            .indexedCacheKeys("glossary", GraphSnapshotSource.GRAPH)
+            .contains(evictedKey)
+        && System.currentTimeMillis() < deadline) {
+      Thread.sleep(20);
+    }
+    assertFalse(
+        store
+            .partialSeedIndex
+            .indexedCacheKeys("glossary", GraphSnapshotSource.GRAPH)
+            .contains(evictedKey));
+  }
+
   private String publishPair(int i) {
     String cacheKey =
         EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp" + i);

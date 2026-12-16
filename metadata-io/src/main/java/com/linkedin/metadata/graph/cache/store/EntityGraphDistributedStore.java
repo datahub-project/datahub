@@ -5,6 +5,8 @@ import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 import com.hazelcast.map.listener.EntryAddedListener;
+import com.hazelcast.map.listener.EntryEvictedListener;
+import com.hazelcast.map.listener.EntryExpiredListener;
 import com.hazelcast.map.listener.EntryRemovedListener;
 import com.hazelcast.map.listener.EntryUpdatedListener;
 import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties;
@@ -106,7 +108,9 @@ public class EntityGraphDistributedStore {
   private static final class SnapshotChangeListener
       implements EntryAddedListener<String, EntityGraphSnapshot>,
           EntryUpdatedListener<String, EntityGraphSnapshot>,
-          EntryRemovedListener<String, EntityGraphSnapshot> {
+          EntryRemovedListener<String, EntityGraphSnapshot>,
+          EntryEvictedListener<String, EntityGraphSnapshot>,
+          EntryExpiredListener<String, EntityGraphSnapshot> {
 
     private final Consumer<String> onSnapshotUpdated;
 
@@ -126,6 +130,18 @@ public class EntityGraphDistributedStore {
 
     @Override
     public void entryRemoved(@Nonnull EntryEvent<String, EntityGraphSnapshot> event) {
+      onSnapshotUpdated.accept(event.getKey());
+    }
+
+    // Partial maps evict at their per-node cap and may expire by TTL; without these the seed index
+    // keeps pointing at snapshots that are gone.
+    @Override
+    public void entryEvicted(@Nonnull EntryEvent<String, EntityGraphSnapshot> event) {
+      onSnapshotUpdated.accept(event.getKey());
+    }
+
+    @Override
+    public void entryExpired(@Nonnull EntryEvent<String, EntityGraphSnapshot> event) {
       onSnapshotUpdated.accept(event.getKey());
     }
   }
