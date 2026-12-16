@@ -2,6 +2,8 @@ import json
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
 from click.testing import CliRunner
 
 from datahub.cli.platform_instance_cli import platform_instance
@@ -392,9 +394,36 @@ def test_graph_scrolls_every_claim_page_and_reads_soft_deletion() -> None:
     assert graph._session.get.call_args_list[1].kwargs["params"]["scrollId"] == "next"
 
 
-def test_graph_returns_none_on_a_server_without_the_registry() -> None:
+@pytest.mark.parametrize(
+    "status, text",
+    [
+        (404, ""),
+        (
+            400,
+            '{"error":"Failed to find entity with name dataplatformconnection'
+            ' in EntityRegistry"}',
+        ),
+    ],
+)
+def test_graph_returns_none_on_a_server_without_the_registry(
+    status: int, text: str
+) -> None:
     graph = MagicMock()
     graph._gms_server = "http://gms:8080"
-    graph._session.get.return_value = _response(404)
+    response = _response(status)
+    response.text = text
+    graph._session.get.return_value = response
 
     assert DataHubGraph.get_platform_instance_claims(graph) is None
+
+
+def test_graph_raises_on_another_bad_request() -> None:
+    graph = MagicMock()
+    graph._gms_server = "http://gms:8080"
+    response = _response(400)
+    response.text = '{"error":"Invalid scrollId"}'
+    response.raise_for_status.side_effect = requests.HTTPError("400")
+    graph._session.get.return_value = response
+
+    with pytest.raises(requests.HTTPError):
+        DataHubGraph.get_platform_instance_claims(graph)

@@ -395,8 +395,8 @@ def _describe_release(pipeline: str, before: ClaimRow, after: ClaimRow) -> str:
     lines = [f"Removed {pipeline}, {role} {after.namespace}."]
     if after.state != before.state:
         lines.append(
-            "No pipeline presents the claim any more, so it is retired; the next "
-            "recipe that reaches the server claims it."
+            "No pipeline holds the claim any more, so it is retired; the next recipe "
+            "that reaches the server with an instance claims it."
         )
     if after.conflicted:
         others = ", ".join(
