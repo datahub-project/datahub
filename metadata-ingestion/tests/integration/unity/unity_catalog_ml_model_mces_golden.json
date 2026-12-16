@@ -2018,8 +2018,7 @@
     "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
-            "platform": "urn:li:dataPlatform:databricks",
-            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:databricks,bronze_kambi)"
+            "platform": "urn:li:dataPlatform:databricks"
         }
     },
     "systemMetadata": {
@@ -3014,8 +3013,7 @@
     "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
-            "platform": "urn:li:dataPlatform:databricks",
-            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:databricks,quickstart_schema)"
+            "platform": "urn:li:dataPlatform:databricks"
         }
     },
     "systemMetadata": {

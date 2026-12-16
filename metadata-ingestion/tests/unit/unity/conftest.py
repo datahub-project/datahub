@@ -11,6 +11,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     Iterator,
     List,
     Optional,
@@ -35,6 +36,7 @@ from databricks.sdk.service.sql import (
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.api.workunit_processor import WorkunitProcessorContext
 from datahub.ingestion.source.unity.config import (
     LineageDataSource,
     UnityCatalogSourceConfig,
@@ -48,6 +50,10 @@ from datahub.ingestion.source.unity.proxy_types import (
 )
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.source import UnityCatalogSource
+from datahub.ingestion.workunit_processors.auto_browse_path_v2 import (
+    AutoBrowsePathV2Processor,
+)
+from datahub.metadata.schema_classes import BrowsePathsV2Class
 
 WORKSPACE_URL = "https://my-workspace.cloud.databricks.com"
 WAREHOUSE_ID = "wh-1"
@@ -307,3 +313,24 @@ def run_source() -> Callable[..., SourceRun]:
         return SourceRun(source=source, workunits=workunits)
 
     return run
+
+
+def final_browse_paths(
+    source: UnityCatalogSource, workunits: Iterable[MetadataWorkUnit]
+) -> Dict[str, BrowsePathsV2Class]:
+    """The browse paths a pipeline emits: the source's work units passed
+    through the processor that prepends the platform instance."""
+    processor = AutoBrowsePathV2Processor.create(
+        WorkunitProcessorContext(
+            source_report=source.report,
+            pipeline_context=source.ctx,
+            source_config=source.config,
+            platform=source.platform,
+        )
+    )
+    paths: Dict[str, BrowsePathsV2Class] = {}
+    for wu in processor.process(workunits):
+        aspect = wu.get_aspect_of_type(BrowsePathsV2Class)
+        if aspect is not None:
+            paths[wu.get_urn()] = aspect
+    return paths

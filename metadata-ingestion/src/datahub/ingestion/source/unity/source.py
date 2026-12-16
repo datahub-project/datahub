@@ -171,7 +171,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     BrowsePathEntryClass,
-    BrowsePathsClass,
+    BrowsePathsV2Class,
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
     DatasetPropertiesClass,
@@ -321,6 +321,12 @@ def _parse_metric_view_source(
         schema=schema,
         table=name,
     )
+
+
+def _notebook_folder_browse_path(path: str) -> List[BrowsePathEntryClass]:
+    # The folders holding the notebook, not the notebook itself, as for datasets.
+    folders = [part for part in path.split("/") if part][:-1]
+    return [BrowsePathEntryClass(id=folder) for folder in folders]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -861,7 +867,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     ),
                 ),
                 SubTypesClass(typeNames=[DatasetSubTypes.NOTEBOOK]),
-                BrowsePathsClass(paths=notebook.path.split("/")),
+                BrowsePathsV2Class(path=_notebook_folder_browse_path(notebook.path)),
                 self._create_data_platform_instance_aspect(),
             ],
         )
@@ -1334,7 +1340,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             id=ml_model.id,
             name=ml_model.name,
             platform=self.platform,
-            platform_instance=schema.name,
+            platform_instance=self.config.platform_instance,
             env=self.config.env,
             description=ml_model.description,
             created=ml_model.created_at,
@@ -1380,6 +1386,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             description=ml_model_version.description,
             model_group=ml_model_urn,
             platform=self.platform,
+            platform_instance=self.config.platform_instance,
             env=self.config.env,
             last_modified=ml_model_version.updated_at,
             training_metrics=cast(
@@ -1592,6 +1599,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return UnityVolumeKey(**schema_key.model_dump(), volume=volume.name)
 
     def gen_ml_model_urn(self, name: str) -> str:
+        # The platform instance is deliberately not part of ML model group and
+        # version URNs: adding it would change every existing URN, and no ML
+        # source does it (MLflow and SageMaker have no platform instance, Vertex
+        # AI namespaces by project id). It is only set in dataPlatformInstance.
         return make_ml_model_group_urn(
             platform=self.platform,
             group_name=name,
@@ -2470,18 +2481,12 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         mapper.settle_unmapped_view(table.ref, kept)
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
-        entries: List[BrowsePathEntryClass] = []
-        if self.config.platform_instance:
-            instance_urn = make_dataplatform_instance_urn(
-                self.platform, self.config.platform_instance
-            )
-            entries.append(BrowsePathEntryClass(id=instance_urn, urn=instance_urn))
+        # Containers only: AutoBrowsePathV2Processor prepends the platform instance.
         container_urns = [
             self.gen_catalog_key(schema.catalog).as_urn(),
             self.gen_schema_key(schema).as_urn(),
         ]
-        entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
-        return entries
+        return [BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns]
 
     def _unreadable_metric_view_consequence(self) -> LiteralString:
         if self._metric_view_semantic_model_mapper is not None:

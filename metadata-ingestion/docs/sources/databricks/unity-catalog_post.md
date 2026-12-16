@@ -288,6 +288,8 @@ To ingest Unity Catalog information schema
   - Ingest usage from only one workspace (you lose usage from other workspace)
   - Use filters to only ingest each catalog once, but shouldn’t be necessary
 
+`platform_instance` is part of the URN of tables, views, notebooks and containers. ML model groups and versions only report it in their platform instance aspect: their URNs leave it out, as in other ML sources, so two workspaces sharing a metastore ingest the same models.
+
 ### Limitations
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.

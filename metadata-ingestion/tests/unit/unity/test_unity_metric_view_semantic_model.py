@@ -5,7 +5,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from datahub.emitter.mce_builder import make_schema_field_urn
+from datahub.emitter.mce_builder import (
+    make_dataplatform_instance_urn,
+    make_schema_field_urn,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -47,6 +50,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
 from datahub.sdk.semantic_model import SemanticModel
+from tests.unit.unity.conftest import final_browse_paths
 
 VIEW = "c.s.revenue"
 
@@ -427,6 +431,31 @@ def test_logical_dataset_browse_path_stops_at_semantic_model(
         aspect = browse_paths[_dataset(alias)]
         assert isinstance(aspect, BrowsePathsV2Class)
         assert aspect.path[-1].urn == model_urn
+
+
+@pytest.mark.parametrize("platform_instance", [None, "my_instance"])
+def test_semantic_model_browse_paths_start_with_the_instance_once(
+    platform_instance: Optional[str],
+) -> None:
+    with _source(
+        emit_semantic_model_entities=True, platform_instance=platform_instance
+    ) as source:
+        workunits = _emit(source, STAR_SCHEMA)
+        (model_urn,) = _aspects(workunits, SemanticModelInfoClass)
+        paths = final_browse_paths(source, workunits)
+
+    expected_instances = (
+        [make_dataplatform_instance_urn("databricks", platform_instance)]
+        if platform_instance
+        else []
+    )
+    logical = [urn for urn, aspect in paths.items() if aspect.path[-1].urn == model_urn]
+    assert len(logical) == 6  # three logical datasets and three metrics
+    for urn in (model_urn, *logical):
+        entries = [entry.urn or "" for entry in paths[urn].path]
+        instances = [e for e in entries if e.startswith("urn:li:dataPlatformInstance")]
+        assert instances == expected_instances
+        assert entries[: len(instances)] == instances
 
 
 def test_unqualified_join_condition_is_not_guessed(
