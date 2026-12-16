@@ -55,7 +55,8 @@ the consuming workspace for a shared model, change it to the owning workspace.
   and no metastore container. With stateful ingestion the new
   entities replace the old ones, and the old ones (with any metadata added in the UI) are
   soft-deleted. If `fail_safe_threshold` stops the run, raise it for that one run. No setting
-  reproduces the old URNs. Set `platform_instance` if you ingest several metastores or workspaces.
+  reproduces the old URNs. Set `platform_instance` if you ingest several metastores; workspaces
+  that share a metastore must use the same `platform_instance`, or every table gets two URNs.
 - **`workspace_name`:** removed; it only applied with `include_metastore`. The recipe still
   loads, with a warning.
 - **`ingest_data_platform_instance_aspect`:** removed. Tables, views and notebooks now always

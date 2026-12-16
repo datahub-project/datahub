@@ -266,7 +266,8 @@ class UnityCatalogPipelineExpectationsConfig(ConfigModel):
 
 INCLUDE_METASTORE_REMOVED_MESSAGE = (
     "`include_metastore` was removed. Remove it from the recipe and set "
-    "`platform_instance` if you ingest several metastores or workspaces. "
+    "`platform_instance` if you ingest several metastores; workspaces that "
+    "share a metastore must use the same `platform_instance`. "
     "Databricks URNs change; see the breaking-changes note."
 )
 
