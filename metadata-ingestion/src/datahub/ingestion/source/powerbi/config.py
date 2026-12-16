@@ -1,11 +1,8 @@
 import logging
 from dataclasses import dataclass, field as dataclass_field
-from enum import Enum
 from typing import (
     Annotated,
-    Callable,
     Dict,
-    Iterable,
     List,
     Literal,
     Optional,
@@ -34,14 +31,31 @@ from datahub.ingestion.agent.verdicts import Verdict, VerdictContext, ancestors_
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
+from datahub.ingestion.source.common.m_query import config as m_query_config
+
+# The M-Query platform types now live in the shared engine; they are
+# re-exported here (``X as X``) because callers historically imported them from
+# this module.
+from datahub.ingestion.source.common.m_query.config import (
+    BigQueryExternalQueryPlatformDetail as BigQueryExternalQueryPlatformDetail,
+    DataBricksPlatformDetail as DataBricksPlatformDetail,
+    DataPlatformPair as DataPlatformPair,
+    OraclePlatformDetail as OraclePlatformDetail,
+    PowerBIPlatformDetail as PowerBIPlatformDetail,
+    SupportedDataPlatform as SupportedDataPlatform,
+    _strip_and_reject_blank,
+    reject_case_insensitive_duplicate_dsn_keys,
+    validate_dsn_to_database_schema,
+    validate_external_query_requires_flags,
+)
+from datahub.ingestion.source.common.m_query.odbc import (
+    ODBC_ONLY_MODELED_PLATFORMS,
+    normalize_dsn_key,
+)
+from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 from datahub.ingestion.source.common.subtypes import (
     BIAssetSubTypes,
     BIContainerSubTypes,
-)
-from datahub.ingestion.source.powerbi.m_query.odbc import (
-    ODBC_ONLY_MODELED_PLATFORMS,
-    normalize_dsn_key,
-    normalize_platform_name,
 )
 from datahub.ingestion.source.powerbi.powerbi_selection import (
     ACTIVE_WORKSPACE_STATE,
@@ -56,7 +70,6 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.utilities.global_warning_util import add_global_warning
 from datahub.utilities.lossy_collections import LossyList
-from datahub.utilities.perf_timer import PerfTimer
 
 logger = logging.getLogger(__name__)
 
@@ -165,10 +178,12 @@ class Constant:
     APP_SUB_TYPE = "App"
     STATE = "state"
     ACTIVE = ACTIVE_WORKSPACE_STATE
-    SQL_PARSING_FAILURE = "SQL Parsing Failure"
-    EXTERNAL_QUERY_NOT_MAPPED = "BigQuery EXTERNAL_QUERY connection not mapped"
-    M_QUERY_NAVIGATION_UNRESOLVED = "M-Query navigation not resolved to a table"
-    M_QUERY_NULL = '"null"'
+    # Aliases of the shared engine's constants: the engine emits these titles,
+    # so Power BI code that matches on them must not hold its own copy.
+    SQL_PARSING_FAILURE = m_query_config.SQL_PARSING_FAILURE
+    EXTERNAL_QUERY_NOT_MAPPED = m_query_config.EXTERNAL_QUERY_NOT_MAPPED
+    M_QUERY_NAVIGATION_UNRESOLVED = m_query_config.M_QUERY_NAVIGATION_UNRESOLVED
+    M_QUERY_NULL = m_query_config.M_QUERY_NULL
     REPORT_WEB_URL = "reportWebUrl"
     USERS = "users"
     TILES = "tiles"
@@ -207,89 +222,7 @@ class Constant:
 
 
 @dataclass
-class DataPlatformPair:
-    datahub_data_platform_name: str
-    powerbi_data_platform_name: str
-
-
-@dataclass
-class PowerBIPlatformDetail:
-    data_platform_pair: DataPlatformPair
-    data_platform_server: str
-
-
-class SupportedDataPlatform(Enum):
-    POSTGRES_SQL = DataPlatformPair(
-        powerbi_data_platform_name="PostgreSQL", datahub_data_platform_name="postgres"
-    )
-
-    ORACLE = DataPlatformPair(
-        powerbi_data_platform_name="Oracle", datahub_data_platform_name="oracle"
-    )
-
-    SNOWFLAKE = DataPlatformPair(
-        powerbi_data_platform_name="Snowflake", datahub_data_platform_name="snowflake"
-    )
-
-    MS_SQL = DataPlatformPair(
-        powerbi_data_platform_name="Sql", datahub_data_platform_name="mssql"
-    )
-
-    GOOGLE_BIGQUERY = DataPlatformPair(
-        powerbi_data_platform_name="GoogleBigQuery",
-        datahub_data_platform_name="bigquery",
-    )
-
-    AMAZON_ATHENA = DataPlatformPair(
-        powerbi_data_platform_name="Amazon Athena",
-        datahub_data_platform_name="athena",
-    )
-
-    AMAZON_REDSHIFT = DataPlatformPair(
-        powerbi_data_platform_name="AmazonRedshift",
-        datahub_data_platform_name="redshift",
-    )
-
-    DATABRICKS_SQL = DataPlatformPair(
-        powerbi_data_platform_name="Databricks", datahub_data_platform_name="databricks"
-    )
-
-    DatabricksMultiCloud_SQL = DataPlatformPair(
-        powerbi_data_platform_name="DatabricksMultiCloud",
-        datahub_data_platform_name="databricks",
-    )
-
-    MYSQL = DataPlatformPair(
-        powerbi_data_platform_name="MySQL",
-        datahub_data_platform_name="mysql",
-    )
-
-    HIVE = DataPlatformPair(
-        powerbi_data_platform_name="Hive",
-        datahub_data_platform_name="hive",
-    )
-
-    ODBC = DataPlatformPair(
-        powerbi_data_platform_name="Odbc",
-        datahub_data_platform_name="odbc",
-    )
-
-    # Starburst's Power BI connectors target Trino-protocol clusters, ingested
-    # under the "trino" platform (there is no separate "starburst" platform).
-    STARBURST_TRINO = DataPlatformPair(
-        powerbi_data_platform_name="Starburst",
-        datahub_data_platform_name="trino",
-    )
-
-    # Fabric OneLake for DirectLake lineage (Lakehouse/Warehouse tables)
-    FABRIC_ONELAKE = DataPlatformPair(
-        powerbi_data_platform_name="FabricOneLake",
-        datahub_data_platform_name="fabric-onelake",
-    )
-
-
-@dataclass
-class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
+class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineageReport):
     all_workspace_count: int = 0
     filtered_workspace_names: LossyList[str] = dataclass_field(
         default_factory=LossyList
@@ -302,34 +235,6 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     charts_scanned: int = 0
     filtered_dashboards: LossyList[str] = dataclass_field(default_factory=LossyList)
     filtered_charts: LossyList[str] = dataclass_field(default_factory=LossyList)
-
-    m_query_parse_timer: PerfTimer = dataclass_field(default_factory=PerfTimer)
-    m_query_parse_attempts: int = 0
-    m_query_parse_successes: int = 0
-    m_query_parse_timeouts: int = 0
-    m_query_native_query_skipped: int = 0
-    # Expressions that reached the parser but are not M-Query at all
-    # (e.g. DAX computed-table expressions, empty strings, label rows).
-    # These fail with MQueryParseError but are expected and logged at INFO.
-    m_query_non_mquery_expressions: int = 0
-    m_query_parse_validation_errors: int = 0
-    m_query_parse_unexpected_character_errors: int = 0
-    # Genuine M-Query expressions that the parser could not handle.
-    m_query_parse_unknown_errors: int = 0
-    m_query_resolver_errors: int = 0
-    m_query_resolver_no_lineage: int = 0
-    m_query_resolver_successes: int = 0
-    # Per EXTERNAL_QUERY connection (not per upstream table URN).
-    m_query_external_query_connections_resolved: int = 0
-    m_query_external_query_connections_unmapped: int = 0
-    m_query_external_query_failures: int = 0
-    # Indexes into athena_table_platform_override of overrides that matched at
-    # least one upstream (whether or not a higher-priority entry won); used to warn
-    # once per run about overrides that never matched.
-    # The leading underscore keeps these meaningless indexes out of the report.
-    _athena_table_platform_overrides_matched: Set[int] = dataclass_field(
-        default_factory=set
-    )
 
     # workspace_apis mode (Fabric item definitions)
     fabric_definitions_fetched: int = 0
@@ -373,18 +278,6 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     def report_charts_dropped(self, view: str) -> None:
         self.filtered_charts.append(view)
 
-    def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None:
-        self._athena_table_platform_overrides_matched.update(indexes)
-
-    def unmatched_athena_overrides(
-        self, overrides: Sequence["AthenaPlatformOverride"]
-    ) -> List["AthenaPlatformOverride"]:
-        return [
-            override
-            for index, override in enumerate(overrides)
-            if index not in self._athena_table_platform_overrides_matched
-        ]
-
 
 # Lookup of PowerBI datasourceType -> DataPlatformPair; safe to share globally.
 POWERBI_TYPE_TO_DATA_PLATFORM_PAIR: Dict[str, DataPlatformPair] = {
@@ -410,77 +303,6 @@ def default_for_dataset_type_mapping() -> Dict[str, str]:
         powerbi_name: pair.datahub_data_platform_name
         for powerbi_name, pair in POWERBI_TYPE_TO_DATA_PLATFORM_PAIR.items()
     }
-
-
-class DataBricksPlatformDetail(PlatformDetail):
-    """
-    metastore is an additional field used in Databricks connector to generate the dataset urn
-    """
-
-    metastore: str = pydantic.Field(
-        description="Databricks Unity Catalog metastore name.",
-    )
-
-
-def _strip_and_reject_blank(value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
-    stripped = value.strip()
-    if not stripped:
-        raise ValueError("must not be empty or whitespace")
-    return stripped
-
-
-class OraclePlatformDetail(PlatformDetail):
-    default_schema: Optional[str] = pydantic.Field(
-        default=None,
-        description=(
-            "Owner/schema applied to unqualified table references inside "
-            '``Oracle.Database(…, Query="…")`` inline native SQL, so they resolve '
-            "to your ingested Oracle datasets. Also used for ODBC SQL queries "
-            "(``Odbc.Query``) when dsn_to_database_schema gives the DSN no schema. "
-            "Not used by hierarchical navigation."
-        ),
-    )
-    default_database: Optional[str] = pydantic.Field(
-        default=None,
-        description=(
-            "Database segment prepended to the table name to opt into 3-part "
-            "``database.schema.table`` Oracle URNs. Used on three paths: (1) native "
-            "``Oracle.Database`` SQL when the connection is a bare TNS alias or "
-            "descriptor (which carries no database), (2) ODBC hierarchical "
-            "navigation when the navigation does not itself supply a database node, "
-            "and (3) ODBC SQL queries (``Odbc.Query``). On the ODBC paths a "
-            "navigation database wins, then the database segment of a "
-            "dsn_to_database_schema value (including a one-part value), and only "
-            "then default_database; without default_database, ODBC URNs carry no "
-            "database. Set this to match the "
-            "database segment your Oracle ingestion uses, only when that ingestion "
-            "emits 3-part ``database.schema.table`` URNs "
-            "(``add_database_name_to_urn: true``); leave unset for the default "
-            "2-part URNs and for EZ-Connect ``host:port/service`` connections."
-        ),
-    )
-
-    @field_validator("default_schema", "default_database")
-    @classmethod
-    def _validate_optional_str(cls, value: Optional[str]) -> Optional[str]:
-        return _strip_and_reject_blank(value)
-
-    # Requires at least one knob. This is also relied on to disambiguate
-    # OraclePlatformDetail from a plain PlatformDetail in the
-    # server_to_platform_instance Union: a plain {platform_instance} entry fails
-    # this check, so it is never a valid OraclePlatformDetail candidate —
-    # independent of pydantic's union-resolution order.
-    @model_validator(mode="after")
-    def _require_at_least_one_default(self) -> "OraclePlatformDetail":
-        if self.default_schema is None and self.default_database is None:
-            raise ValueError(
-                "OraclePlatformDetail requires 'default_schema' and/or "
-                "'default_database'; use a plain platform-instance mapping if "
-                "you need neither."
-            )
-        return self
 
 
 class OwnershipMapping(ConfigModel):
@@ -583,54 +405,6 @@ class AthenaPlatformOverride(ConfigModel):
                 f"env must be one of {builder.ALL_ENV_TYPES}, found {value}"
             )
         return value.upper()
-
-
-class BigQueryExternalQueryPlatformDetail(PlatformDetail):
-    """Maps a BigQuery ``EXTERNAL_QUERY`` connection to the external source it federates to.
-
-    BigQuery federation (``EXTERNAL_QUERY(connection, sql)``) runs the inner SQL on an
-    external engine such as Cloud SQL or AlloyDB (which expose MySQL/PostgreSQL). The
-    connection id (``project.region.connection``) does not reveal the external platform,
-    so this mapping supplies it, letting PowerBI lineage point at the real upstream table
-    on that platform instead of failing to resolve a URN. ``platform`` must be a
-    recognized DataHub platform (see ``SupportedDataPlatform``).
-    """
-
-    platform: str = pydantic.Field(
-        min_length=1,
-        description="Target DataHub platform of the external source the EXTERNAL_QUERY "
-        "federates to (e.g. 'postgres', 'mysql', 'snowflake').",
-    )
-    default_database: Optional[str] = pydantic.Field(
-        default=None,
-        description="Database prepended to unqualified or 2-part table names in the "
-        "federated (inner) SQL. The EXTERNAL_QUERY connection id does not carry the "
-        "external database name, so set this when your external source's ingestion emits "
-        "3-part database.schema.table URNs so the lineage URNs match.",
-    )
-    default_schema: Optional[str] = pydantic.Field(
-        default=None,
-        description="Schema applied to unqualified table references in the federated "
-        "(inner) SQL.",
-    )
-
-    @field_validator("platform")
-    @classmethod
-    def _validate_known_platform(cls, value: str) -> str:
-        known_platforms = {
-            item.value.datahub_data_platform_name for item in SupportedDataPlatform
-        }
-        if value not in known_platforms:
-            raise ValueError(
-                f"platform '{value}' is not a recognized DataHub platform. "
-                f"Known platforms: {sorted(known_platforms)}."
-            )
-        return value
-
-    @field_validator("default_schema", "default_database")
-    @classmethod
-    def _validate_optional_str(cls, value: Optional[str]) -> Optional[str]:
-        return _strip_and_reject_blank(value)
 
 
 # Workspace ``type`` values returned by the PowerBI admin API for personal
@@ -1204,25 +978,12 @@ class PowerBiDashboardSourceConfig(
     def validate_external_query_requires_advanced_sql(
         self,
     ) -> "PowerBiDashboardSourceConfig":
-        # Federation resolution only runs while extracting lineage inside
-        # parse_custom_sql, which requires all of these flags. Fail fast so a configured
-        # mapping cannot silently no-op.
-        if not self.bigquery_external_query_connection_to_platform:
-            return self
-        missing = [
-            flag
-            for flag in (
-                "extract_lineage",
-                "native_query_parsing",
-                "enable_advance_lineage_sql_construct",
-            )
-            if not getattr(self, flag)
-        ]
-        if missing:
-            raise ValueError(
-                "bigquery_external_query_connection_to_platform requires these "
-                f"flags enabled: {missing}"
-            )
+        validate_external_query_requires_flags(
+            self.bigquery_external_query_connection_to_platform,
+            extract_lineage=self.extract_lineage,
+            native_query_parsing=self.native_query_parsing,
+            enable_advance_lineage_sql_construct=self.enable_advance_lineage_sql_construct,
+        )
         return self
 
     @field_validator("server_to_platform_instance", mode="after")
@@ -1301,34 +1062,7 @@ class PowerBiDashboardSourceConfig(
 
     @model_validator(mode="after")
     def validate_dsn_to_database_schema(self) -> "PowerBiDashboardSourceConfig":
-        if self.dsn_to_database_schema is not None:
-            dsn_mapping = self.dsn_to_database_schema
-            if not isinstance(dsn_mapping, dict):
-                raise ValueError("dsn_to_database_schema must contain key-value pairs")
-
-            for _key, value in dsn_mapping.items():
-                if not isinstance(value, str):
-                    raise ValueError(
-                        "dsn_to_database_schema mapping values must be strings"
-                    )
-                parts = value.split(".")
-                if len(parts) != 1 and len(parts) != 2:
-                    raise ValueError(
-                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
-                        "expected 'database' or 'database.schema'"
-                    )
-                # Reject blank segments (e.g. "project.", ".dataset", "."); an empty
-                # segment would otherwise backfill an empty database/schema level and
-                # produce malformed qualified names like "project..table".
-                if any(not part.strip() for part in parts):
-                    raise ValueError(
-                        f"dsn_to_database_schema invalid mapping value: {value!r} — "
-                        "segments must not be blank or whitespace-only"
-                    )
-                # Normalise so downstream lookups need not re-strip; also collapses
-                # e.g. "prod . data" to "prod.data".
-                dsn_mapping[_key] = ".".join(part.strip() for part in parts)
-
+        validate_dsn_to_database_schema(self.dsn_to_database_schema)
         return self
 
     # Defined after validate_dsn_to_database_schema so shape errors win and the
@@ -1337,39 +1071,11 @@ class PowerBiDashboardSourceConfig(
     def _reject_case_insensitive_duplicate_dsn_keys(
         self,
     ) -> "PowerBiDashboardSourceConfig":
-        # Windows ODBC DSNs are case-insensitive, so DSN lookups fall back to a
-        # case- and brace-insensitive key match. Keys differing only in case or
-        # braces are allowed when they map to the same value (recipes written
-        # before that fallback had to list every spelling), but conflicting values
-        # would be picked by dict order. Values are compared the way they are consumed: platform names by
-        # exactly what normalize_platform_name resolves them to (e.g. "Amazon
-        # Redshift" and "AmazonRedshift" are both redshift; unrecognised names all
-        # resolve to None and are skipped identically), database/schema values
-        # ignoring case when lineage URNs are lowercased.
-        def platform(mapped: str) -> Optional[str]:
-            return normalize_platform_name(mapped)[0]
-
-        def database_schema(mapped: str) -> str:
-            return mapped.lower() if self.convert_lineage_urns_to_lowercase else mapped
-
-        checks: List[Tuple[str, Dict[str, str], Callable[[str], Optional[str]]]] = [
-            ("dsn_to_platform_name", self.dsn_to_platform_name, platform),
-            ("dsn_to_database_schema", self.dsn_to_database_schema, database_schema),
-        ]
-        for field_name, mapping, comparable in checks:
-            seen: Dict[str, str] = {}
-            for key, mapped in mapping.items():
-                folded = normalize_dsn_key(key)
-                if folded in seen and comparable(mapping[seen[folded]]) != comparable(
-                    mapped
-                ):
-                    raise ValueError(
-                        f"{field_name} maps keys that name the same DSN to "
-                        f"different values: {seen[folded]!r} and {key!r}. DSN names "
-                        "are case-insensitive and may be written with or without "
-                        "braces, so give each DSN a single value."
-                    )
-                seen.setdefault(folded, key)
+        reject_case_insensitive_duplicate_dsn_keys(
+            self.dsn_to_platform_name,
+            self.dsn_to_database_schema,
+            self.convert_lineage_urns_to_lowercase,
+        )
         return self
 
     def get_from_dataset_type_mapping(
