@@ -22,9 +22,11 @@ place the model or its tables in the report or dashboard's workspace.
 
 **Now:** Semantic model containers and table browse paths use the model's owning workspace.
 Tables also use the owning workspace as their container when semantic model grouping is off.
-Entity URNs do not change.
+`profile_pattern` is matched against the owning workspace's name, and DirectLake lineage is
+resolved in the owning workspace. Entity URNs do not change.
 
-**Action:** Rerun Power BI ingestion to correct workspace placement.
+**Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
+the consuming workspace for a shared model, change it to the owning workspace.
 
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
