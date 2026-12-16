@@ -2488,9 +2488,10 @@ class Mapper:
             return narrowed or ds_input
         return ds_input
 
-    @staticmethod
-    def _tile_title(tile: powerbi_data_classes.Tile, position: int) -> str:
-        return tile.title or Constant.TILE_TITLE_FALLBACK.format(position=position)
+    def _tile_title(self, tile: powerbi_data_classes.Tile, position: int) -> str:
+        if tile.title or not self.__config.name_untitled_tiles:
+            return tile.title or ""
+        return Constant.TILE_TITLE_FALLBACK.format(position=position)
 
     def to_datahub_chart_mcp(
         self,
@@ -3440,7 +3441,9 @@ class Mapper:
                 title=page.displayName or "",
                 description=page.displayName or "",
                 lastModified=ChangeAuditStamps(),
-                chartUrl=self._page_url(report, page),
+                chartUrl=self._page_url(report, page)
+                if self.__config.extract_report_page_urls
+                else None,
                 inputs=ds_input,
                 customProperties=custom_properties,
             )

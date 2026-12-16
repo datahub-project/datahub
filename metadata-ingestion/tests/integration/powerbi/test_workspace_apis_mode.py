@@ -561,6 +561,8 @@ def test_workspace_apis_ingest_with_enrichment(
             extract_model_properties=True,
             extract_composite_model_lineage=True,
             extract_dataflows=True,
+            name_untitled_tiles=True,
+            extract_report_page_urls=True,
         ),
     )
     pipeline.raise_from_status()

@@ -183,22 +183,22 @@ column names (column-level edges from Power BI keep the source's column casing) 
 it already ingested. Setting `convert_lineage_urns_to_lowercase: false` in the Power BI recipe only
 covers table navigations and DirectLake, not SQL queries.
 
-### Power BI: untitled tiles get names, and page and tile charts list only the tables they read ([#20885](https://github.com/datahub-project/datahub/pull/20885))
+### Power BI: page and tile charts list only the tables they read ([#20885](https://github.com/datahub-project/datahub/pull/20885))
 
-**Before:** a dashboard tile without a title had an empty name, and with `extract_report_field_usage`
-enabled a report page chart and a tile pinned from a report listed every table of the semantic
-model as an input.
+**Before:** with `extract_report_field_usage` enabled, a report page chart and a tile pinned from a
+report listed every table of the semantic model as an input.
 
-**Now:** in both `metadata_api_mode` settings, an untitled tile is named `Tile <n>`, after its
-1-based position in the dashboard's tile list, and each report page chart links to the page in the
-Power BI service. With `extract_report_field_usage` enabled, a page chart and a tile pinned from a
-report list as inputs only the model tables their fields read, so chart-to-table lineage edges to
-tables those charts do not read are removed on the next run. Only tables emitted in the same run
-count, so a model left out by `filter_dataset_endorsements` gives its charts no table inputs.
+**Now:** with `extract_report_field_usage` enabled, a page chart and a tile pinned from a report list
+as inputs only the model tables their fields read, so chart-to-table lineage edges to tables those
+charts do not read are removed on the next run. Only tables emitted in the same run count, so a
+model left out by `filter_dataset_endorsements` gives its charts no table inputs. Two new flags,
+both off by default and usable in either `metadata_api_mode`, add more: `name_untitled_tiles` names
+an untitled tile `Tile <n>` after its 1-based position in the dashboard's tile list, and
+`extract_report_page_urls` links each report page chart to the page in the Power BI service.
 
-**Action:** none, unless you match charts by an empty title; the new names appear on the next run.
-Because a tile's number follows its position, reordering a dashboard's tiles can rename its untitled
-tiles; the chart URNs do not change.
+**Action:** none if you do not use `extract_report_field_usage`. If you turn on
+`name_untitled_tiles`, note that reordering a dashboard's tiles can rename its untitled tiles; the
+chart URNs do not change.
 
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 

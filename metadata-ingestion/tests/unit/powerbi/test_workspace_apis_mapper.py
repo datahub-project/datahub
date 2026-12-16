@@ -2253,19 +2253,33 @@ def test_page_inputs_are_the_tables_its_fields_read_with_field_usage() -> None:
     assert report.dataset is not None
     policies, claims, _ = report.dataset.tables
     assert info.inputs == [_urn(mapper, policies), _urn(mapper, claims)]
-    assert info.chartUrl == "https://app.powerbi.com/groups/ws-1/reports/r1/p1"
     assert reporter.report_field_references_resolved == 2
     assert reporter.report_field_references_unresolved == 0
 
 
-def test_page_inputs_stay_the_whole_model_without_field_usage() -> None:
-    mapper = _mapper(_config(platform_instance="prod"))
+@pytest.mark.parametrize(
+    "extract_report_page_urls,chart_url",
+    [
+        pytest.param(
+            True, "https://app.powerbi.com/groups/ws-1/reports/r1/p1", id="urls_on"
+        ),
+        pytest.param(False, None, id="urls_off"),
+    ],
+)
+def test_page_inputs_stay_the_whole_model_without_field_usage(
+    extract_report_page_urls: bool, chart_url: Optional[str]
+) -> None:
+    mapper = _mapper(
+        _config(
+            platform_instance="prod", extract_report_page_urls=extract_report_page_urls
+        )
+    )
     report = _three_table_report(with_field_references=False)
     info, reporter = _page_chart_info(mapper, report)
     assert report.dataset is not None
     assert info.inputs == [_urn(mapper, t) for t in report.dataset.tables]
     # The page URL does not depend on field usage.
-    assert info.chartUrl == "https://app.powerbi.com/groups/ws-1/reports/r1/p1"
+    assert info.chartUrl == chart_url
     assert reporter.report_field_references_resolved == 0
 
 
@@ -2527,8 +2541,19 @@ def test_report_tile_inputs_never_name_tables_outside_the_tile_model() -> None:
     ]
 
 
-def test_untitled_tile_is_named_by_its_order_in_the_tile_list() -> None:
-    mapper = _mapper(_config(platform_instance="prod"))
+@pytest.mark.parametrize(
+    "name_untitled_tiles,untitled_title",
+    [
+        pytest.param(True, "Tile 2", id="named"),
+        pytest.param(False, "", id="left_empty"),
+    ],
+)
+def test_untitled_tile_is_named_by_its_order_in_the_tile_list(
+    name_untitled_tiles: bool, untitled_title: str
+) -> None:
+    mapper = _mapper(
+        _config(platform_instance="prod", name_untitled_tiles=name_untitled_tiles)
+    )
     report = _three_table_report(with_field_references=False)
     infos = _tile_chart_infos(
         mapper,
@@ -2539,8 +2564,8 @@ def test_untitled_tile_is_named_by_its_order_in_the_tile_list() -> None:
     )
     assert infos["urn:li:chart:(powerbi,prod.charts.t1)"].title == "Titled"
     untitled = infos["urn:li:chart:(powerbi,prod.charts.t2)"]
-    assert untitled.title == "Tile 2"
-    assert untitled.description == "Tile 2"
+    assert untitled.title == untitled_title
+    assert untitled.description == untitled_title
 
 
 def test_filtered_out_model_leaves_page_tile_and_visual_without_inputs() -> None:

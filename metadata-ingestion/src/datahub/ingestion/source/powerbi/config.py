@@ -1155,6 +1155,19 @@ class PowerBiDashboardSourceConfig(
         "the report dashboard even though its chart is soft-deleted; run once with "
         "`patch_metadata: false` to rewrite the list.",
     )
+    name_untitled_tiles: bool = pydantic.Field(
+        default=False,
+        description="Name a dashboard tile that has no title `Tile <n>`, after its "
+        "1-based position in the dashboard's tile list, instead of leaving the "
+        "chart's title empty. Reordering a dashboard's tiles can rename its untitled "
+        "tiles; the chart URNs do not change. Works in both metadata API modes.",
+    )
+    extract_report_page_urls: bool = pydantic.Field(
+        default=False,
+        description="Set each report page chart's `chartUrl` to the page's URL in the "
+        "Power BI service (the report URL plus the page name). Works in both "
+        "metadata API modes.",
+    )
     extract_refresh_history: bool = pydantic.Field(
         default=False,
         description="Fetch each dataset's recent refreshes and configured refresh "
