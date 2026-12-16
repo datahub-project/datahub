@@ -812,15 +812,28 @@ class S3Source(StatefulIngestionSourceBase):
         )
 
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
-        for folder in resolve_templated_folders(
-            prefix,
-            self.source_config.aws_config,
-            on_listing_error=self._report_listing_error,
-        ):
-            # A prefix without a wildcard comes back unlisted, so it proves nothing.
-            if folder != prefix:
-                self._read_buckets.add(get_bucket_name(folder))
-            yield folder
+        listed: List[str] = []
+        failed: Set[str] = set()
+
+        def on_listing_error(uri: str, e: Exception) -> None:
+            failed.add(uri)
+            self._report_listing_error(uri, e)
+
+        try:
+            yield from resolve_templated_folders(
+                prefix,
+                self.source_config.aws_config,
+                on_listing=listed.append,
+                on_listing_error=on_listing_error,
+            )
+        finally:
+            # A listing of the walk's own that worked shows the store holds the
+            # bucket, even when nothing under it matched or every deeper one failed.
+            # A prefix without a wildcard is never listed here, so it proves nothing.
+            if self.is_s3_platform():
+                for uri in listed:
+                    if uri not in failed and get_bucket_name(uri):
+                        self._read_buckets.add(get_bucket_name(uri))
 
     def _record_read(self, uri: str, entries: Iterable[_T]) -> Iterator[_T]:
         # Marked only once the listing ran to the end, empty or not: a store that
