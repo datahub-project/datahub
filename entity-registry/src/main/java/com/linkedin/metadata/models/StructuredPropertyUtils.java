@@ -20,7 +20,7 @@ import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
-import com.linkedin.structured.AttributedPropertyValues;
+import com.linkedin.structured.AttributedPropertyValue;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.PropertyCardinality;
@@ -715,14 +715,14 @@ public class StructuredPropertyUtils {
   private static final String PROPAGATED_KEY = "propagated";
 
   /**
-   * What each attribution source assigned to the property of {@code entry}: its {@code
-   * attributedValues}, or for an entry written without them, its values under the source of its
-   * attribution. Returns copies, so callers may change them.
+   * Every value each attribution source assigned to the property of {@code entry}, one item per
+   * value: its {@code attributedValues}, or for an entry written without them, one item per value
+   * carrying its attribution when that has a source. Returns copies, so callers may change them.
    */
   @Nonnull
-  public static List<AttributedPropertyValues> getAttributedValues(
+  public static List<AttributedPropertyValue> getAttributedValues(
       @Nullable StructuredPropertyValueAssignment entry) {
-    final List<AttributedPropertyValues> result = new ArrayList<>();
+    final List<AttributedPropertyValue> result = new ArrayList<>();
     if (entry == null) {
       return result;
     }
@@ -730,23 +730,32 @@ public class StructuredPropertyUtils {
       entry.getAttributedValues().forEach(item -> result.add(copy(item)));
       return result;
     }
-    if (entry.getValues().isEmpty()) {
-      return result;
+    final MetadataAttribution attribution =
+        entry.hasAttribution() && entry.getAttribution().hasSource()
+            ? entry.getAttribution()
+            : null;
+    for (PrimitivePropertyValue value : new LinkedHashSet<>(entry.getValues())) {
+      final AttributedPropertyValue implied = new AttributedPropertyValue().setValue(value);
+      if (attribution != null) {
+        implied.setAttribution(copy(attribution));
+      }
+      result.add(implied);
     }
-    final AttributedPropertyValues implied =
-        new AttributedPropertyValues()
-            .setValues(new PrimitivePropertyValueArray(new ArrayList<>(entry.getValues())));
-    if (entry.hasAttribution() && entry.getAttribution().hasSource()) {
-      implied.setAttribution(copy(entry.getAttribution()));
-    }
-    result.add(implied);
     return result;
   }
 
-  /** The attribution source of {@code item}, or null when its values were set directly. */
+  /** The attribution source of {@code item}, or null when its value was set directly. */
   @Nullable
-  public static Urn getSource(@Nonnull AttributedPropertyValues item) {
+  public static Urn getSource(@Nonnull AttributedPropertyValue item) {
     return item.hasAttribution() ? item.getAttribution().getSource() : null;
+  }
+
+  /** Whether {@code item} is the value {@code value} assigned by {@code source}. */
+  public static boolean isItem(
+      @Nonnull AttributedPropertyValue item,
+      @Nullable Urn source,
+      @Nonnull PrimitivePropertyValue value) {
+    return Objects.equals(source, getSource(item)) && value.equals(item.getValue());
   }
 
   public static boolean isPropagated(@Nullable MetadataAttribution attribution) {
@@ -762,22 +771,24 @@ public class StructuredPropertyUtils {
    * propagated ones; within each, the most recent first.
    */
   @Nonnull
-  public static List<AttributedPropertyValues> sortByPrecedence(
-      @Nonnull Collection<AttributedPropertyValues> items) {
-    final List<AttributedPropertyValues> sorted = new ArrayList<>(items);
+  public static List<AttributedPropertyValue> sortByPrecedence(
+      @Nonnull Collection<AttributedPropertyValue> items) {
+    final List<AttributedPropertyValue> sorted = new ArrayList<>(items);
     sorted.sort(
         Comparator.comparingInt(StructuredPropertyUtils::precedenceRank)
-            .thenComparing(
-                item -> item.hasAttribution() ? item.getAttribution().getTime() : 0L,
-                Comparator.reverseOrder()));
+            .thenComparing(StructuredPropertyUtils::attributionTime, Comparator.reverseOrder()));
     return sorted;
   }
 
-  private static int precedenceRank(@Nonnull AttributedPropertyValues item) {
+  private static int precedenceRank(@Nonnull AttributedPropertyValue item) {
     if (getSource(item) == null) {
       return 1;
     }
     return isPropagated(item.getAttribution()) ? 3 : 2;
+  }
+
+  public static long attributionTime(@Nonnull AttributedPropertyValue item) {
+    return item.hasAttribution() ? item.getAttribution().getTime() : 0L;
   }
 
   public static boolean isMultiValued(@Nonnull StructuredPropertyDefinition definition) {
@@ -785,18 +796,15 @@ public class StructuredPropertyUtils {
   }
 
   /**
-   * The values that apply, given what each source assigned: for a multi-valued property, every
-   * source's values; for a single-valued one, the values of the source that takes precedence.
+   * The values that apply, given every value each source assigned: for a multi-valued property, all
+   * of them; for a single-valued one, the value that takes precedence.
    */
   @Nonnull
   public static PrimitivePropertyValueArray getAppliedValues(
-      @Nonnull Collection<AttributedPropertyValues> items, boolean multiValued) {
+      @Nonnull Collection<AttributedPropertyValue> items, boolean multiValued) {
     final Set<PrimitivePropertyValue> applied = new LinkedHashSet<>();
-    for (AttributedPropertyValues item : sortByPrecedence(items)) {
-      if (item.getValues().isEmpty()) {
-        continue;
-      }
-      applied.addAll(item.getValues());
+    for (AttributedPropertyValue item : sortByPrecedence(items)) {
+      applied.add(item.getValue());
       if (!multiValued) {
         break;
       }
@@ -804,31 +812,23 @@ public class StructuredPropertyUtils {
     return new PrimitivePropertyValueArray(new ArrayList<>(applied));
   }
 
-  /**
-   * Whether two lists record the same values and attribution for every source, ignoring order and
-   * sources without values.
-   */
+  /** Whether two lists hold the same values with the same attribution, ignoring order. */
   public static boolean sameAttributedValues(
-      @Nonnull Collection<AttributedPropertyValues> left,
-      @Nonnull Collection<AttributedPropertyValues> right) {
-    return attributedValuesBySource(left).equals(attributedValuesBySource(right));
+      @Nonnull Collection<AttributedPropertyValue> left,
+      @Nonnull Collection<AttributedPropertyValue> right) {
+    return itemKeys(left).equals(itemKeys(right));
   }
 
-  private static Map<Optional<Urn>, Pair<Set<PrimitivePropertyValue>, AttributionKey>>
-      attributedValuesBySource(@Nonnull Collection<AttributedPropertyValues> items) {
-    final Map<Optional<Urn>, Pair<Set<PrimitivePropertyValue>, AttributionKey>> bySource =
-        new HashMap<>();
-    for (AttributedPropertyValues item : items) {
-      if (item.getValues().isEmpty()) {
-        continue;
-      }
-      bySource.put(
-          Optional.ofNullable(getSource(item)),
+  private static Set<Pair<PrimitivePropertyValue, AttributionKey>> itemKeys(
+      @Nonnull Collection<AttributedPropertyValue> items) {
+    final Set<Pair<PrimitivePropertyValue, AttributionKey>> keys = new HashSet<>();
+    for (AttributedPropertyValue item : items) {
+      keys.add(
           Pair.of(
-              new HashSet<>(item.getValues()),
+              item.getValue(),
               attributionKey(item.hasAttribution() ? item.getAttribution() : null)));
     }
-    return bySource;
+    return keys;
   }
 
   /** Whether two attributions are the same, reading an absent sourceDetail as empty. */
@@ -853,7 +853,7 @@ public class StructuredPropertyUtils {
       @Nullable Urn source, Urn actor, Long time, Map<String, String> sourceDetail) {}
 
   @Nonnull
-  public static AttributedPropertyValues copy(@Nonnull AttributedPropertyValues item) {
+  public static AttributedPropertyValue copy(@Nonnull AttributedPropertyValue item) {
     try {
       return item.copy();
     } catch (CloneNotSupportedException e) {

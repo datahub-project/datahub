@@ -239,7 +239,7 @@ This event is emitted when a Structured Property has been added to an entity on 
     "propertyUrn": "urn:li:structuredProperty:prop1",
     "propertyValues": "[\"value1\"]",
     "sourceDetails": "{}",
-    "attributedValues": "[{\"source\":null,\"operation\":\"ADD\",\"values\":[\"value1\"]}]"
+    "attributedValues": "[{\"source\":null,\"value\":\"value1\",\"operation\":\"ADD\"}]"
   },
   "version": 0,
   "auditStamp": {
@@ -280,9 +280,10 @@ applied values change, and also when only a stored value that is not applied cha
 `propertyValues` is unchanged.
 
 - `propertyValues`: the applied values.
-- `attributedValues`: one object per source, with its `source` (`null` for values set without
-  one) and `values`. The sources this change touched also carry an `operation` of `ADD`, `MODIFY`
-  or `REMOVE`; a removed source is listed with the values it held.
+- `attributedValues`: one object per value each source holds, with its `source` (`null` for a
+  value set without one), its `value`, and its `sourceDetails` when it has any. The values this
+  change added or removed also carry an `operation` of `ADD` or `REMOVE`; a removed value is listed
+  with the source that held it.
 - `sourceDetails`: the source details of the source that changed, and empty when several sources
   changed at once.
 
@@ -302,7 +303,7 @@ values that applied before the property was removed.
     "propertyUrn": "urn:li:structuredProperty:prop1",
     "propertyValues": "[\"value1\"]",
     "sourceDetails": "{}",
-    "attributedValues": "[{\"source\":null,\"values\":[\"value1\"]},{\"source\":\"urn:li:dataHubAction:my_action\",\"operation\":\"ADD\",\"values\":[\"value2\"]}]"
+    "attributedValues": "[{\"source\":null,\"value\":\"value1\"},{\"source\":\"urn:li:dataHubAction:my_action\",\"value\":\"value2\",\"operation\":\"ADD\"}]"
   },
   "version": 0,
   "auditStamp": {

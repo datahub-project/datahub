@@ -36,8 +36,8 @@ import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
-import com.linkedin.structured.AttributedPropertyValues;
-import com.linkedin.structured.AttributedPropertyValuesArray;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -1097,11 +1097,8 @@ public class PatchItemImplTest {
         .getProperties()
         .get(0)
         .setAttributedValues(
-            new AttributedPropertyValuesArray(
-                new AttributedPropertyValues()
-                    .setValues(
-                        new PrimitivePropertyValueArray(
-                            PrimitivePropertyValue.create("30 days")))));
+            new AttributedPropertyValueArray(
+                new AttributedPropertyValue().setValue(PrimitivePropertyValue.create("30 days"))));
 
     StructuredPropertyValueAssignment entry =
         applyStructuredPropertiesPatch(stored, patch).getProperties().get(0);

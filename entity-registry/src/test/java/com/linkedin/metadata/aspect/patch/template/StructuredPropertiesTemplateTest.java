@@ -325,15 +325,12 @@ public class StructuredPropertiesTemplateTest {
   private static Map<String, List<String>> bySource(StructuredPropertyValueAssignment entry) {
     return entry.getAttributedValues().stream()
         .collect(
-            Collectors.toMap(
+            Collectors.groupingBy(
                 item ->
                     item.hasAttribution() && item.getAttribution().hasSource()
                         ? item.getAttribution().getSource().toString()
                         : "none",
-                item ->
-                    item.getValues().stream()
-                        .map(PrimitivePropertyValue::getString)
-                        .collect(Collectors.toList())));
+                Collectors.mapping(item -> item.getValue().getString(), Collectors.toList())));
   }
 
   @Test
@@ -376,6 +373,24 @@ public class StructuredPropertiesTemplateTest {
     Assert.assertEquals(attribution.getSource().toString(), SOURCE);
     Assert.assertEquals(attribution.getActor().toString(), "urn:li:corpuser:bot");
     Assert.assertEquals(attribution.getTime().longValue(), 7L);
+  }
+
+  @Test
+  public void testSourceAddReplacesEveryValueOfThatSource() throws Exception {
+    StructuredProperties stored =
+        TEMPLATE.applyPatch(
+            legacyEntry("30 days"),
+            ops(add("/properties/" + PROP + "/" + SOURCE, values("a", "b", "a"))));
+    Assert.assertEquals(
+        bySource(stored.getProperties().get(0)),
+        Map.of("none", List.of("30 days"), SOURCE, List.of("a", "b")));
+
+    StructuredPropertyValueAssignment entry =
+        TEMPLATE
+            .applyPatch(stored, ops(add("/properties/" + PROP + "/" + SOURCE, values("c"))))
+            .getProperties()
+            .get(0);
+    Assert.assertEquals(bySource(entry), Map.of("none", List.of("30 days"), SOURCE, List.of("c")));
   }
 
   @Test

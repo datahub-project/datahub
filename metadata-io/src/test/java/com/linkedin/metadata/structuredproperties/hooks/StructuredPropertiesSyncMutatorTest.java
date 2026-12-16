@@ -26,8 +26,8 @@ import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTe
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
-import com.linkedin.structured.AttributedPropertyValues;
-import com.linkedin.structured.AttributedPropertyValuesArray;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.PropertyCardinality;
@@ -37,6 +37,7 @@ import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import jakarta.json.JsonPatch;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -122,13 +123,13 @@ public class StructuredPropertiesSyncMutatorTest {
     StructuredPropertyValueAssignment previous =
         assignment(RETENTION, List.of("7 days"))
             .setAttributedValues(
-                new AttributedPropertyValuesArray(
-                    item(List.of("7 days"), propagated(attribution(AUTOMATION, 1L)))));
+                new AttributedPropertyValueArray(
+                    item("7 days", propagated(attribution(AUTOMATION, 1L)))));
     StructuredPropertyValueAssignment proposed = copy(previous);
     proposed.setAttributedValues(
-        new AttributedPropertyValuesArray(
-            item(List.of("7 days"), propagated(attribution(AUTOMATION, 1L))),
-            item(List.of("14 days"), attribution(INGESTION, 2L))));
+        new AttributedPropertyValueArray(
+            item("7 days", propagated(attribution(AUTOMATION, 1L))),
+            item("14 days", attribution(INGESTION, 2L))));
 
     StructuredProperties result = write(aspect(previous), aspect(proposed));
 
@@ -151,6 +152,42 @@ public class StructuredPropertiesSyncMutatorTest {
         sourceValues(entry),
         Map.of("none", List.of("a", "d"), AUTOMATION.toString(), List.of("c")),
         "a removed value leaves every source; an added one goes to the writer");
+  }
+
+  @Test
+  public void testEachValueKeepsTheAttributionOfTheWriteThatAddedIt() {
+    StructuredProperties stored =
+        write(
+            null,
+            aspect(assignment(LABELS, List.of("a")).setAttribution(attribution(AUTOMATION, 1L))));
+    StructuredProperties result =
+        write(
+            stored,
+            aspect(
+                assignment(LABELS, List.of("a", "b")).setAttribution(attribution(AUTOMATION, 2L))));
+
+    StructuredPropertyValueAssignment entry = entry(result, LABELS);
+    assertEquals(
+        entry.getAttributedValues().stream()
+            .map(item -> item.getValue().getString() + "@" + item.getAttribution().getTime())
+            .toList(),
+        List.of("b@2", "a@1"));
+    assertEquals(entry.getAttribution().getTime(), 2L, "the source's newest item");
+  }
+
+  @Test
+  public void testSourceHoldingSomeAppliedValuesLeavesAttributionUnset() throws Exception {
+    StructuredProperties stored =
+        write(
+            null,
+            aspect(assignment(LABELS, List.of("a")).setAttribution(attribution(AUTOMATION, 1L))));
+    assertEquals(entry(stored, LABELS).getAttribution().getSource(), AUTOMATION);
+
+    stored = write(stored, withSource(stored, LABELS, INGESTION, List.of("b")));
+
+    StructuredPropertyValueAssignment entry = entry(stored, LABELS);
+    assertEquals(strings(entry.getValues()), List.of("a", "b"));
+    assertFalse(entry.hasAttribution());
   }
 
   @Test
@@ -188,7 +225,7 @@ public class StructuredPropertiesSyncMutatorTest {
     StructuredProperties stored = patch(null, builder().setStringProperty(RETENTION, "30 days"));
     StructuredPropertyValueAssignment proposed = copy(entry(stored, RETENTION));
     proposed.setValues(strings("60 days"));
-    proposed.setAttributedValues(new AttributedPropertyValuesArray(item(List.of("45 days"), null)));
+    proposed.setAttributedValues(new AttributedPropertyValueArray(item("45 days", null)));
 
     assertThrows(ValidationException.class, () -> write(stored, aspect(proposed)));
   }
@@ -198,8 +235,8 @@ public class StructuredPropertiesSyncMutatorTest {
     StructuredPropertyValueAssignment previous =
         assignment(DELETED, List.of("x"))
             .setAttributedValues(
-                new AttributedPropertyValuesArray(
-                    item(List.of("x"), null), item(List.of("y"), attribution(AUTOMATION, 1L))));
+                new AttributedPropertyValueArray(
+                    item("x", null), item("y", attribution(AUTOMATION, 1L))));
 
     StructuredProperties removed = write(aspect(previous), aspect());
     assertNull(entry(removed, DELETED), "the definition's cleanup removes every value");
@@ -237,9 +274,9 @@ public class StructuredPropertiesSyncMutatorTest {
       throws Exception {
     StructuredProperties proposed = stored.copy();
     StructuredPropertyValueAssignment entry = entry(proposed, propertyUrn);
-    List<AttributedPropertyValues> items = StructuredPropertyUtils.getAttributedValues(entry);
-    items.add(item(values, attribution(source, 1L)));
-    entry.setAttributedValues(new AttributedPropertyValuesArray(items));
+    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAttributedValues(entry);
+    values.forEach(value -> items.add(item(value, attribution(source, 1L))));
+    entry.setAttributedValues(new AttributedPropertyValueArray(items));
     return proposed;
   }
 
@@ -268,10 +305,10 @@ public class StructuredPropertiesSyncMutatorTest {
         .setValues(strings(values.toArray(new String[0])));
   }
 
-  private static AttributedPropertyValues item(
-      List<String> values, @Nullable MetadataAttribution attribution) {
-    AttributedPropertyValues item =
-        new AttributedPropertyValues().setValues(strings(values.toArray(new String[0])));
+  private static AttributedPropertyValue item(
+      String value, @Nullable MetadataAttribution attribution) {
+    AttributedPropertyValue item =
+        new AttributedPropertyValue().setValue(PrimitivePropertyValue.create(value));
     if (attribution != null) {
       item.setAttribution(attribution);
     }
@@ -302,12 +339,13 @@ public class StructuredPropertiesSyncMutatorTest {
     assertTrue(entry.hasAttributedValues());
     return entry.getAttributedValues().stream()
         .collect(
-            Collectors.toMap(
+            Collectors.groupingBy(
                 item -> {
                   Urn source = StructuredPropertyUtils.getSource(item);
                   return source == null ? "none" : source.toString();
                 },
-                item -> strings(item.getValues())));
+                LinkedHashMap::new,
+                Collectors.mapping(item -> item.getValue().getString(), Collectors.toList())));
   }
 
   @Nullable

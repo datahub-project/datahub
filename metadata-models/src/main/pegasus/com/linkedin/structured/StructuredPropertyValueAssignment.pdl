@@ -29,33 +29,18 @@ record StructuredPropertyValueAssignment {
   /**
    * Information about who, why, and how this metadata was applied.
    * Deprecated: read attributedValues instead. This is set only when a single source holds all
-   * of the applied values.
+   * of the applied values. Search indexes the attribution of each item of attributedValues.
    */
-  @Searchable = {
-    "/time": {
-        "fieldName": "structuredPropertyAttributionDates",
-        "fieldType": "DATETIME",
-        "queryByDefault": false,
-      },
-    "/actor": {
-        "fieldName": "structuredPropertyAttributionActors",
-        "fieldType": "URN",
-        "queryByDefault": false,
-      },
-    "/source": {
-        "fieldName": "structuredPropertyAttributionSources",
-        "fieldType": "URN",
-        "queryByDefault": false,
-      },
-  }
   @deprecated = "Read attributedValues instead."
   attribution: optional MetadataAttribution
 
   /**
-   * What each attribution source assigned. At most one entry per attribution source. May hold
-   * values that are not applied. Kept in sync with values by a mutation hook.
+   * Every value each attribution source assigned, one item per value, with the attribution of the
+   * source that assigned it. At most one item per source and value, and for a single-valued
+   * property at most one item per source. May hold values that are not applied. Kept in sync with
+   * values by a mutation hook.
    */
-  attributedValues: optional array[AttributedPropertyValues]
+  attributedValues: optional array[AttributedPropertyValue]
 }
 
 

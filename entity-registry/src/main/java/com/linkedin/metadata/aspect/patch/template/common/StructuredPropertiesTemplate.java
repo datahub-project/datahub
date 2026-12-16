@@ -13,8 +13,8 @@ import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.template.ArrayMergingTemplate;
 import com.linkedin.metadata.aspect.patch.template.TemplateUtil;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
-import com.linkedin.structured.AttributedPropertyValues;
-import com.linkedin.structured.AttributedPropertyValuesArray;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
@@ -28,6 +28,7 @@ import jakarta.json.JsonValue;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,9 +42,9 @@ import javax.annotation.Nullable;
  * <ul>
  *   <li>{@code add /properties/<urn>} (also with an empty last segment): sets the property's
  *       applied values, keeping what each source assigned.
- *   <li>{@code add /properties/<urn>/<source>}: sets what {@code <source>} assigned, applied or
- *       not.
- *   <li>{@code remove /properties/<urn>/<source>}: drops what {@code <source>} assigned.
+ *   <li>{@code add /properties/<urn>/<source>}: replaces every value {@code <source>} assigned,
+ *       applied or not.
+ *   <li>{@code remove /properties/<urn>/<source>}: drops every value {@code <source>} assigned.
  *   <li>{@code remove /properties/<urn>}: removes the property.
  * </ul>
  *
@@ -182,24 +183,31 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
     aspect.setProperties(new StructuredPropertyValueAssignmentArray(entries));
   }
 
+  /**
+   * Replaces every value {@code source} assigned with one item per value in the assignment-shaped
+   * {@code value}, each carrying its attribution.
+   */
   private static void setSourceValues(
       StructuredProperties aspect, Urn propertyUrn, Urn source, @Nullable JsonValue value) {
     JsonObject object = requireObject(value);
-    JsonObjectBuilder itemJson = Json.createObjectBuilder();
-    itemJson.add(
-        VALUES_FIELD_NAME,
-        object.containsKey(VALUES_FIELD_NAME)
-            ? object.get(VALUES_FIELD_NAME)
-            : Json.createArrayBuilder().build());
+    JsonObjectBuilder assignmentJson =
+        Json.createObjectBuilder()
+            .add(URN_FIELD_NAME, propertyUrn.toString())
+            .add(
+                VALUES_FIELD_NAME,
+                object.containsKey(VALUES_FIELD_NAME)
+                    ? object.get(VALUES_FIELD_NAME)
+                    : Json.createArrayBuilder().build());
     if (object.containsKey(ATTRIBUTION_FIELD_NAME)
         && object.get(ATTRIBUTION_FIELD_NAME).getValueType() == JsonValue.ValueType.OBJECT) {
-      itemJson.add(ATTRIBUTION_FIELD_NAME, object.get(ATTRIBUTION_FIELD_NAME));
+      assignmentJson.add(ATTRIBUTION_FIELD_NAME, object.get(ATTRIBUTION_FIELD_NAME));
     }
-    AttributedPropertyValues item =
-        RecordUtils.toRecordTemplate(AttributedPropertyValues.class, itemJson.build().toString());
+    StructuredPropertyValueAssignment assignment =
+        RecordUtils.toRecordTemplate(
+            StructuredPropertyValueAssignment.class, assignmentJson.build().toString());
     // Clients older than per-source values send the source only in the path.
     MetadataAttribution attribution =
-        item.hasAttribution() ? item.getAttribution() : new MetadataAttribution();
+        assignment.hasAttribution() ? assignment.getAttribution() : new MetadataAttribution();
     attribution.setSource(source);
     if (!attribution.hasActor()) {
       attribution.setActor(UrnUtils.getUrn(SYSTEM_ACTOR));
@@ -207,13 +215,18 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
     if (!attribution.hasTime()) {
       attribution.setTime(System.currentTimeMillis());
     }
-    item.setAttribution(attribution);
 
     StructuredPropertyValueAssignment entry = findOrCreate(aspect, propertyUrn);
-    List<AttributedPropertyValues> items = StructuredPropertyUtils.getAttributedValues(entry);
+    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAttributedValues(entry);
     items.removeIf(existing -> source.equals(StructuredPropertyUtils.getSource(existing)));
-    items.add(item);
-    entry.setAttributedValues(new AttributedPropertyValuesArray(items));
+    new LinkedHashSet<>(assignment.getValues())
+        .forEach(
+            assigned ->
+                items.add(
+                    new AttributedPropertyValue()
+                        .setValue(assigned)
+                        .setAttribution(StructuredPropertyUtils.copy(attribution))));
+    entry.setAttributedValues(new AttributedPropertyValueArray(items));
   }
 
   private static void removeSourceValues(StructuredProperties aspect, Urn propertyUrn, Urn source) {
@@ -221,9 +234,9 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
     if (entry == null) {
       return;
     }
-    List<AttributedPropertyValues> items = StructuredPropertyUtils.getAttributedValues(entry);
+    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAttributedValues(entry);
     if (items.removeIf(existing -> source.equals(StructuredPropertyUtils.getSource(existing)))) {
-      entry.setAttributedValues(new AttributedPropertyValuesArray(items));
+      entry.setAttributedValues(new AttributedPropertyValueArray(items));
     }
   }
 

@@ -24,7 +24,7 @@ from datahub.metadata.schema_classes import (
     AssertionRunEventClass,
     AssertionRunStatusClass,
     AssertionTypeClass,
-    AttributedPropertyValuesClass,
+    AttributedPropertyValueClass,
     CustomAssertionInfoClass,
     EntityTypeInfoClass,
     MetadataAttributionClass,
@@ -447,9 +447,7 @@ def test_structured_property_search(
             StructuredPropertyValueAssignmentClass(
                 propertyUrn=f"urn:li:structuredProperty:io.datahubproject.test.{field_property_name}",
                 values=["2020-10-01"],
-                attributedValues=[
-                    AttributedPropertyValuesClass(values=["2020-10-01"])
-                ],
+                attributedValues=[AttributedPropertyValueClass(value="2020-10-01")],
             )
         ]
     )
@@ -677,10 +675,11 @@ def test_dataset_structured_property_patch_over_existing_value(
 def _values_by_source(
     assignment: StructuredPropertyValueAssignmentClass,
 ) -> Dict[Optional[str], List[Union[str, float]]]:
-    return {
-        (item.attribution.source if item.attribution else None): list(item.values)
-        for item in assignment.attributedValues or []
-    }
+    by_source: Dict[Optional[str], List[Union[str, float]]] = {}
+    for item in assignment.attributedValues or []:
+        source = item.attribution.source if item.attribution else None
+        by_source.setdefault(source, []).append(item.value)
+    return by_source
 
 
 def _retention(

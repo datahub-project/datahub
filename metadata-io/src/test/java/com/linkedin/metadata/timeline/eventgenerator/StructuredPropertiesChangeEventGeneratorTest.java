@@ -11,13 +11,14 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.timeline.data.ChangeEvent;
 import com.linkedin.metadata.timeline.data.ChangeOperation;
 import com.linkedin.mxe.SystemMetadata;
-import com.linkedin.structured.AttributedPropertyValues;
-import com.linkedin.structured.AttributedPropertyValuesArray;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -546,24 +547,29 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
   private static final String RETENTION = "urn:li:structuredProperty:io.acryl.retention";
   private static final String AUTOMATION = "urn:li:dataHubAction:automation";
 
+  @SafeVarargs
   private static StructuredPropertyValueAssignment withSources(
-      StructuredPropertyValueAssignment entry, AttributedPropertyValues... items) {
-    return entry.setAttributedValues(new AttributedPropertyValuesArray(Arrays.asList(items)));
+      StructuredPropertyValueAssignment entry, List<AttributedPropertyValue>... items) {
+    return entry.setAttributedValues(
+        new AttributedPropertyValueArray(Arrays.stream(items).flatMap(List::stream).toList()));
   }
 
-  private static AttributedPropertyValues sourceValues(String source, String... values)
+  private static List<AttributedPropertyValue> sourceValues(String source, String... values)
       throws Exception {
-    AttributedPropertyValues item =
-        new AttributedPropertyValues().setValues(buildAssignment(RETENTION, values).getValues());
-    if (source != null) {
-      item.setAttribution(
-          new MetadataAttribution()
-              .setSource(Urn.createFromString(source))
-              .setActor(Urn.createFromString("urn:li:corpuser:__datahub_system"))
-              .setTime(0L)
-              .setSourceDetail(new StringMap(Map.of("rule", "r1"))));
+    List<AttributedPropertyValue> items = new ArrayList<>();
+    for (PrimitivePropertyValue value : buildAssignment(RETENTION, values).getValues()) {
+      AttributedPropertyValue item = new AttributedPropertyValue().setValue(value);
+      if (source != null) {
+        item.setAttribution(
+            new MetadataAttribution()
+                .setSource(Urn.createFromString(source))
+                .setActor(Urn.createFromString("urn:li:corpuser:__datahub_system"))
+                .setTime(0L)
+                .setSourceDetail(new StringMap(Map.of("rule", "r1"))));
+      }
+      items.add(item);
     }
-    return item;
+    return items;
   }
 
   private static List<ChangeEvent> diff(StructuredProperties from, StructuredProperties to)
@@ -601,10 +607,11 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
     assertEquals("[\"30 days\"]", parameters.get("propertyValues"));
     assertEquals("{\"rule\":\"r1\"}", parameters.get("sourceDetails"));
     assertEquals(
-        "[{\"source\":null,\"values\":[\"30 days\"]},"
+        "[{\"source\":null,\"value\":\"30 days\"},"
             + "{\"source\":\""
             + AUTOMATION
-            + "\",\"operation\":\"ADD\",\"values\":[\"90 days\"]}]",
+            + "\",\"value\":\"90 days\",\"operation\":\"ADD\","
+            + "\"sourceDetails\":{\"rule\":\"r1\"}}]",
         parameters.get("attributedValues"));
   }
 
@@ -630,8 +637,32 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
     assertEquals(
         "[{\"source\":\""
             + AUTOMATION
-            + "\",\"values\":[\"90 days\"]},"
-            + "{\"source\":null,\"operation\":\"REMOVE\",\"values\":[\"30 days\"]}]",
+            + "\",\"value\":\"90 days\",\"sourceDetails\":{\"rule\":\"r1\"}},"
+            + "{\"source\":null,\"value\":\"30 days\",\"operation\":\"REMOVE\"}]",
+        parameters.get("attributedValues"));
+  }
+
+  @Test
+  public void testChangedValueOfOneSourceIsAnAddAndARemove() throws Exception {
+    StructuredProperties before =
+        buildStructuredProperties(
+            withSources(buildAssignment(RETENTION, "a"), sourceValues(AUTOMATION, "a")));
+    StructuredProperties after =
+        buildStructuredProperties(
+            withSources(buildAssignment(RETENTION, "b"), sourceValues(AUTOMATION, "b")));
+
+    List<ChangeEvent> events = diff(before, after);
+
+    assertEquals(1, events.size());
+    Map<String, Object> parameters = events.get(0).getParameters();
+    assertEquals("{\"rule\":\"r1\"}", parameters.get("sourceDetails"));
+    assertEquals(
+        "[{\"source\":\""
+            + AUTOMATION
+            + "\",\"value\":\"b\",\"operation\":\"ADD\",\"sourceDetails\":{\"rule\":\"r1\"}},"
+            + "{\"source\":\""
+            + AUTOMATION
+            + "\",\"value\":\"a\",\"operation\":\"REMOVE\",\"sourceDetails\":{\"rule\":\"r1\"}}]",
         parameters.get("attributedValues"));
   }
 }

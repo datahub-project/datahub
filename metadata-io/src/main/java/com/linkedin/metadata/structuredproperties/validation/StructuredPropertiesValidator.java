@@ -38,8 +38,8 @@ import com.linkedin.metadata.models.LogicalValueType;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.DataPlatformInstanceUtils;
-import com.linkedin.structured.AttributedPropertyValues;
-import com.linkedin.structured.AttributedPropertyValuesArray;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.PropertyCardinality;
@@ -60,6 +60,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -259,20 +260,23 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
                   new StructuredPropertyValueAssignment()
                       .setPropertyUrn(urn)
                       .setValues(new PrimitivePropertyValueArray()));
-      List<AttributedPropertyValues> items =
+      List<AttributedPropertyValue> items =
           entry.hasAttributedValues()
               ? new ArrayList<>(entry.getAttributedValues())
               : new ArrayList<>();
       items.removeIf(item -> source.equals(StructuredPropertyUtils.getSource(item)));
-      items.add(
-          new AttributedPropertyValues()
-              .setValues(assignment.getValues())
-              .setAttribution(
-                  new MetadataAttribution()
-                      .setSource(source)
-                      .setActor(UrnUtils.getUrn(SYSTEM_ACTOR))
-                      .setTime(0L)));
-      entry.setAttributedValues(new AttributedPropertyValuesArray(items));
+      new LinkedHashSet<>(assignment.getValues())
+          .forEach(
+              value ->
+                  items.add(
+                      new AttributedPropertyValue()
+                          .setValue(value)
+                          .setAttribution(
+                              new MetadataAttribution()
+                                  .setSource(source)
+                                  .setActor(UrnUtils.getUrn(SYSTEM_ACTOR))
+                                  .setTime(0L))));
+      entry.setAttributedValues(new AttributedPropertyValueArray(items));
     }
     return new ArrayList<>(entries.values());
   }
@@ -492,8 +496,9 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * At most one {@code attributedValues} item per source, and every item's values pass the checks
-   * applied values pass, whether they apply or not.
+   * At most one {@code attributedValues} item per source and value, and per source for a
+   * single-valued property; every item's value passes the checks applied values pass, whether it
+   * applies or not.
    */
   private static List<AspectValidationException> validateAttributedValues(
       @Nonnull BatchItem item,
@@ -505,39 +510,47 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       return List.of();
     }
     Urn propertyUrn = assignment.getPropertyUrn();
+    boolean singleValued = definition.getCardinality() == PropertyCardinality.SINGLE;
     List<AspectValidationException> failures = new ArrayList<>();
-    Set<Optional<Urn>> sources = new HashSet<>();
-    for (AttributedPropertyValues attributed : assignment.getAttributedValues()) {
-      Urn source = StructuredPropertyUtils.getSource(attributed);
-      if (!sources.add(Optional.ofNullable(source))) {
+    Set<Pair<Optional<Urn>, PrimitivePropertyValue>> seen = new HashSet<>();
+    Map<Optional<Urn>, Set<PrimitivePropertyValue>> valuesBySource = new LinkedHashMap<>();
+    for (AttributedPropertyValue attributed : assignment.getAttributedValues()) {
+      Optional<Urn> source = Optional.ofNullable(StructuredPropertyUtils.getSource(attributed));
+      PrimitivePropertyValue value = attributed.getValue();
+      if (!seen.add(Pair.of(source, value))) {
         failures.add(
             AspectValidationException.forItem(
                 item,
                 String.format(
-                    "Property: %s has more than one attributedValues entry for source %s",
-                    propertyUrn, source)));
+                    "Property: %s has more than one attributedValues item for source %s and"
+                        + " value %s",
+                    propertyUrn, source.orElse(null), value)));
       }
-      if (definition.getCardinality() == PropertyCardinality.SINGLE
-          && attributed.getValues().size() > 1) {
-        failures.add(
-            AspectValidationException.forItem(
-                item,
-                String.format(
-                    "Property: %s has cardinality 1, but source %s assigned multiple values: %s",
-                    propertyUrn, source, attributed.getValues())));
-      }
-      for (PrimitivePropertyValue value : attributed.getValues()) {
-        validateType(item, propertyUrn, definition, value).ifPresent(failures::add);
-        validateAllowedValues(item, propertyUrn, definition, value).ifPresent(failures::add);
-        validateKeywordByteLength(
-                item,
-                propertyUrn,
-                definition,
-                value,
-                keywordMaxLength,
-                dropOversizedKeywordValuesFromIndex)
-            .ifPresent(failures::add);
-      }
+      valuesBySource.computeIfAbsent(source, key -> new LinkedHashSet<>()).add(value);
+      validateType(item, propertyUrn, definition, value).ifPresent(failures::add);
+      validateAllowedValues(item, propertyUrn, definition, value).ifPresent(failures::add);
+      validateKeywordByteLength(
+              item,
+              propertyUrn,
+              definition,
+              value,
+              keywordMaxLength,
+              dropOversizedKeywordValuesFromIndex)
+          .ifPresent(failures::add);
+    }
+    if (singleValued) {
+      valuesBySource.forEach(
+          (source, values) -> {
+            if (values.size() > 1) {
+              failures.add(
+                  AspectValidationException.forItem(
+                      item,
+                      String.format(
+                          "Property: %s has cardinality 1, but source %s assigned multiple"
+                              + " values: %s",
+                          propertyUrn, source.orElse(null), values)));
+            }
+          });
     }
     return failures;
   }

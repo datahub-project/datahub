@@ -29,8 +29,8 @@ import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
-import com.linkedin.structured.AttributedPropertyValues;
-import com.linkedin.structured.AttributedPropertyValuesArray;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.PropertyCardinality;
@@ -1322,18 +1322,14 @@ public class StructuredPropertiesValidatorTest {
 
   private static final Urn SOURCE_A = UrnUtils.getUrn("urn:li:dataHubAction:a");
 
-  private static AttributedPropertyValues attributed(@Nullable Urn source, Object... values) {
-    AttributedPropertyValues item =
-        new AttributedPropertyValues()
-            .setValues(
-                new PrimitivePropertyValueArray(
-                    Arrays.stream(values)
-                        .map(
-                            v ->
-                                v instanceof String
-                                    ? PrimitivePropertyValue.create((String) v)
-                                    : PrimitivePropertyValue.create((Double) v))
-                        .collect(Collectors.toList())));
+  private static PrimitivePropertyValue primitive(Object value) {
+    return value instanceof String
+        ? PrimitivePropertyValue.create((String) value)
+        : PrimitivePropertyValue.create((Double) value);
+  }
+
+  private static AttributedPropertyValue attributed(@Nullable Urn source, Object value) {
+    AttributedPropertyValue item = new AttributedPropertyValue().setValue(primitive(value));
     if (source != null) {
       item.setAttribution(
           new MetadataAttribution()
@@ -1345,14 +1341,18 @@ public class StructuredPropertiesValidatorTest {
   }
 
   private static StructuredProperties withAttributedValues(
-      Urn propertyUrn, List<Object> applied, AttributedPropertyValues... items) {
+      Urn propertyUrn, List<Object> applied, AttributedPropertyValue... items) {
     return new StructuredProperties()
         .setProperties(
             new StructuredPropertyValueAssignmentArray(
                 new StructuredPropertyValueAssignment()
                     .setPropertyUrn(propertyUrn)
-                    .setValues(attributed(null, applied.toArray()).getValues())
-                    .setAttributedValues(new AttributedPropertyValuesArray(Arrays.asList(items)))));
+                    .setValues(
+                        new PrimitivePropertyValueArray(
+                            applied.stream()
+                                .map(StructuredPropertiesValidatorTest::primitive)
+                                .collect(Collectors.toList())))
+                    .setAttributedValues(new AttributedPropertyValueArray(Arrays.asList(items)))));
   }
 
   @Test
@@ -1384,22 +1384,37 @@ public class StructuredPropertiesValidatorTest {
                     propertyUrn,
                     List.of(30.0),
                     attributed(null, 30.0),
-                    attributed(SOURCE_A, 60.0, 90.0)),
+                    attributed(SOURCE_A, 60.0),
+                    attributed(SOURCE_A, 90.0)),
                 propertyUrn,
                 numberDef)
             > 0,
         "a single-valued property allows one value per source");
+    assertEquals(
+        validate(
+            withAttributedValues(
+                propertyUrn,
+                List.of(30.0, 60.0, 90.0),
+                attributed(null, 30.0),
+                attributed(SOURCE_A, 60.0),
+                attributed(SOURCE_A, 90.0)),
+            propertyUrn,
+            new StructuredPropertyDefinition()
+                .setValueType(Urn.createFromString("urn:li:type:datahub.number"))
+                .setCardinality(PropertyCardinality.MULTIPLE)),
+        0L,
+        "a multi-valued property allows several values per source");
     assertTrue(
         validate(
                 withAttributedValues(
                     propertyUrn,
                     List.of(30.0),
                     attributed(SOURCE_A, 30.0),
-                    attributed(SOURCE_A, 60.0)),
+                    attributed(SOURCE_A, 30.0)),
                 propertyUrn,
                 numberDef)
             > 0,
-        "a source holds at most one entry");
+        "a source holds a value at most once");
   }
 
   @Test
