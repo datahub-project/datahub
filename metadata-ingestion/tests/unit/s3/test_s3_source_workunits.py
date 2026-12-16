@@ -1,4 +1,5 @@
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Type
 from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
@@ -600,6 +601,43 @@ def test_a_bucket_whose_walk_listed_it_counts_as_read_when_nothing_below_matched
     titles = [f.title for f in source.report.failures]
     assert "None of the named buckets could be read" not in titles
     assert titles == ["Nothing ingested after failed listings"]
+
+
+def test_a_bucket_whose_listing_fails_after_its_first_page_counts_as_read(
+    s3_client: S3Client,
+) -> None:
+    s3_client.create_bucket(Bucket="bkt")
+    source = S3Source.create(
+        config_dict={
+            "path_specs": [
+                {"include": "s3://bkt/data/*.csv"},
+                {"include": "s3://gone/data/*.csv"},
+            ],
+            "aws_config": AWS_CONFIG,
+        },
+        ctx=PipelineContext(run_id="test-s3"),
+    )
+
+    def first_page_then_fail(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
+        if path.startswith("s3://bkt/"):
+            yield MagicMock(
+                bucket_name="bkt",
+                key="data/a.csv",
+                size=1,
+                last_modified=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            )
+            raise ConnectionClosedError(endpoint_url="https://bkt")
+        yield from list_objects_recursive_path(path, *args, **kwargs)
+
+    with patch(
+        "datahub.ingestion.source.s3.source.list_objects_recursive_path",
+        side_effect=first_page_then_fail,
+    ):
+        list(source.get_workunits_internal())
+
+    assert "None of the named buckets could be read" not in [
+        f.title for f in source.report.failures
+    ]
 
 
 def test_a_missing_bucket_named_by_two_path_specs_counts_for_both(

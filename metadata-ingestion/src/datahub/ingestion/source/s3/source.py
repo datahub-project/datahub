@@ -836,10 +836,13 @@ class S3Source(StatefulIngestionSourceBase):
                         self._read_buckets.add(get_bucket_name(uri))
 
     def _record_read(self, uri: str, entries: Iterable[_T]) -> Iterator[_T]:
-        # Marked only once the listing ran to the end, empty or not: a store that
-        # fails part way has not shown it holds this bucket.
-        yield from entries
-        self._read_buckets.add(get_bucket_name(uri))
+        # A page that came back, or an empty listing that completed, shows the store
+        # holds this bucket, even when a later page then fails.
+        bucket = get_bucket_name(uri)
+        for entry in entries:
+            self._read_buckets.add(bucket)
+            yield entry
+        self._read_buckets.add(bucket)
 
     def _report_listing_error(self, uri: str, e: Exception) -> None:
         # A rejected credential or a configuration error fails every path the same
