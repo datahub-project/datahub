@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 
 /** Pod-local inverted index from vertex URN to PARTIAL snapshot cache keys. */
@@ -17,48 +18,90 @@ final class PartialSeedIndex {
       new ConcurrentHashMap<>();
   private final Map<String, Set<String>> verticesByCacheKey = new ConcurrentHashMap<>();
 
+  /**
+   * Indexes {@code snapshot}'s vertices. An unchanged vertex set leaves the index untouched, and a
+   * changed one is applied as a diff, so concurrent lookups never see a still-present vertex lose
+   * its key. Updates for one cache key are serialized by {@link Map#compute}.
+   */
   void indexSnapshot(@Nonnull EntityGraphSnapshot snapshot) {
     String graphId = snapshot.getGraphId();
     String cacheKey = snapshot.getCacheKey();
-    removeCacheKey(cacheKey);
     Set<String> vertices = verticesFromSnapshot(snapshot);
     if (vertices.isEmpty()) {
+      removeCacheKey(cacheKey);
       return;
     }
-    verticesByCacheKey.put(cacheKey, vertices);
-    Map<String, Set<String>> vertexToKeys =
-        vertexToKeysByGraphId.computeIfAbsent(graphId, ignored -> new ConcurrentHashMap<>());
-    for (String vertex : vertices) {
-      vertexToKeys.computeIfAbsent(vertex, ignored -> ConcurrentHashMap.newKeySet()).add(cacheKey);
-    }
+    verticesByCacheKey.compute(
+        cacheKey,
+        (key, previous) -> {
+          if (vertices.equals(previous)) {
+            return previous;
+          }
+          Map<String, Set<String>> vertexToKeys =
+              vertexToKeysByGraphId.computeIfAbsent(graphId, ignored -> new ConcurrentHashMap<>());
+          for (String vertex : vertices) {
+            if (previous == null || !previous.contains(vertex)) {
+              addKey(vertexToKeys, vertex, key);
+            }
+          }
+          if (previous != null) {
+            for (String vertex : previous) {
+              if (!vertices.contains(vertex)) {
+                removeKey(vertexToKeys, vertex, key);
+              }
+            }
+          }
+          return vertices;
+        });
   }
 
   void removeCacheKey(@Nonnull String cacheKey) {
-    Set<String> vertices = verticesByCacheKey.remove(cacheKey);
-    if (vertices == null || vertices.isEmpty()) {
-      return;
-    }
     String graphId = EntityGraphCacheKeys.graphIdFromCacheKey(cacheKey);
-    if (graphId == null) {
-      return;
-    }
-    Map<String, Set<String>> vertexToKeys = vertexToKeysByGraphId.get(graphId);
-    if (vertexToKeys == null) {
-      return;
-    }
-    for (String vertex : vertices) {
-      Set<String> keys = vertexToKeys.get(vertex);
-      if (keys == null) {
-        continue;
-      }
-      keys.remove(cacheKey);
-      if (keys.isEmpty()) {
-        vertexToKeys.remove(vertex);
-      }
-    }
-    if (vertexToKeys.isEmpty()) {
-      vertexToKeysByGraphId.remove(graphId);
-    }
+    verticesByCacheKey.computeIfPresent(
+        cacheKey,
+        (key, vertices) -> {
+          Map<String, Set<String>> vertexToKeys =
+              graphId == null ? null : vertexToKeysByGraphId.get(graphId);
+          if (vertexToKeys != null) {
+            for (String vertex : vertices) {
+              removeKey(vertexToKeys, vertex, key);
+            }
+          }
+          return null;
+        });
+  }
+
+  /** Cache keys currently indexed for {@code graphId} and {@code source}. */
+  @Nonnull
+  Set<String> indexedCacheKeys(@Nonnull String graphId, @Nonnull GraphSnapshotSource source) {
+    return verticesByCacheKey.keySet().stream()
+        .filter(key -> EntityGraphCacheKeys.cacheKeyMatchesSource(key, graphId, source))
+        .collect(Collectors.toSet());
+  }
+
+  private static void addKey(
+      @Nonnull Map<String, Set<String>> vertexToKeys,
+      @Nonnull String vertex,
+      @Nonnull String cacheKey) {
+    vertexToKeys.compute(
+        vertex,
+        (ignored, keys) -> {
+          Set<String> updated = keys == null ? ConcurrentHashMap.newKeySet() : keys;
+          updated.add(cacheKey);
+          return updated;
+        });
+  }
+
+  private static void removeKey(
+      @Nonnull Map<String, Set<String>> vertexToKeys,
+      @Nonnull String vertex,
+      @Nonnull String cacheKey) {
+    vertexToKeys.computeIfPresent(
+        vertex,
+        (ignored, keys) -> {
+          keys.remove(cacheKey);
+          return keys.isEmpty() ? null : keys;
+        });
   }
 
   void removeGraph(@Nonnull String graphId) {
@@ -92,7 +135,7 @@ final class PartialSeedIndex {
       Set<String> matching =
           keysForSeed.stream()
               .filter(key -> EntityGraphCacheKeys.cacheKeyMatchesSource(key, graphId, source))
-              .collect(java.util.stream.Collectors.toCollection(HashSet::new));
+              .collect(Collectors.toCollection(HashSet::new));
       if (matching.isEmpty()) {
         return Set.of();
       }

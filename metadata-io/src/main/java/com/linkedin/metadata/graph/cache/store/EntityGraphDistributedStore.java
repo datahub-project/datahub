@@ -1,5 +1,6 @@
 package com.linkedin.metadata.graph.cache.store;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
@@ -29,6 +30,7 @@ import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage.DirectionCov
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -62,7 +64,7 @@ public class EntityGraphDistributedStore {
   private final IMap<String, Long> invalidationGenerations;
   private final IMap<String, long[]> visibilityWatermarks;
   private final Map<String, CachedWatermarks> watermarkCache = new ConcurrentHashMap<>();
-  private final PartialSeedIndex partialSeedIndex = new PartialSeedIndex();
+  @VisibleForTesting final PartialSeedIndex partialSeedIndex = new PartialSeedIndex();
   private final Consumer<String> onSnapshotUpdated;
 
   public EntityGraphDistributedStore(
@@ -577,6 +579,21 @@ public class EntityGraphDistributedStore {
     if (definition.getBuildSource() != writeBack.getSource()) {
       return FullWalkPublishResult.REJECTED_SOURCE;
     }
+    // Without a start time the walk may have read the index before a write that has since become
+    // searchable. A walk is bounded by invalidation.maxWalkSeconds (the rebuild lease when unset),
+    // so only writes that became searchable within that window can be missed. A write still
+    // pending is handled by the build time alone: the walk finishes before it and is superseded
+    // when it lands.
+    if (writeBack.getWalkStartedAtMillis() <= 0
+        && definition.usesInvalidationVisibility()
+        && visibilityRecentlyPassed(definition.getGraphId(), maxWalkMillis(definition))) {
+      return FullWalkPublishResult.REJECTED_START_UNKNOWN;
+    }
+    // Checked again inside compute below; rejecting here first skips the key resolution.
+    if (getInvalidationGeneration(writeBack.getGraphId())
+        != writeBack.getInvalidationGenerationAtStart()) {
+      return FullWalkPublishResult.REJECTED_GENERATION;
+    }
     List<DirectedEdge> walkedEdges = toDirectedEdges(writeBack.getEdges());
     // Resolve each walked vertex through the seed index. On the first miss, index every snapshot
     // once (another pod may have published it) instead of scanning all snapshots per vertex.
@@ -619,16 +636,6 @@ public class EntityGraphDistributedStore {
     int maxVertices = definition.getBounds().getMaxVertices();
     int maxEdges = definition.getBounds().getMaxEdges().orElse(Integer.MAX_VALUE);
     int configuredMaxDepth = definition.getScope().getMaxDepth();
-    // Without a start time the walk may have read the index before a write that has since become
-    // searchable. A walk is bounded by invalidation.maxWalkSeconds (the rebuild lease when unset),
-    // so only writes that became searchable within that window can be missed. A write still
-    // pending is handled by the build time alone: the walk finishes before it and is superseded
-    // when it lands.
-    if (writeBack.getWalkStartedAtMillis() <= 0
-        && definition.usesInvalidationVisibility()
-        && visibilityRecentlyPassed(definition.getGraphId(), maxWalkMillis(definition))) {
-      return FullWalkPublishResult.REJECTED_START_UNKNOWN;
-    }
     long[] watermarks =
         definition.usesInvalidationVisibility()
             ? getVisibilityWatermarks(definition.getGraphId())
@@ -853,12 +860,25 @@ public class EntityGraphDistributedStore {
     return Optional.empty();
   }
 
+  /**
+   * Indexes every snapshot of {@code graphId} and {@code source}, and drops indexed keys whose
+   * snapshot is gone. Evicted and expired entries fire no listener, so this is where they leave the
+   * index.
+   */
   private void indexSnapshotsForSource(
       @Nonnull String graphId, @Nonnull GraphSnapshotSource source) {
+    final Set<String> seen = new HashSet<>();
     for (Map.Entry<String, EntityGraphSnapshot> entry : snapshotEntriesForGraph(graphId)) {
       if (entry.getValue() != null
           && EntityGraphCacheKeys.cacheKeyMatchesSource(entry.getKey(), graphId, source)) {
+        seen.add(entry.getKey());
         partialSeedIndex.indexSnapshot(entry.getValue());
+      }
+    }
+    for (String cacheKey : partialSeedIndex.indexedCacheKeys(graphId, source)) {
+      // A key missing from the scan may have been published since it started.
+      if (!seen.contains(cacheKey) && !snapshotsForKey(cacheKey).containsKey(cacheKey)) {
+        partialSeedIndex.removeCacheKey(cacheKey);
       }
     }
   }

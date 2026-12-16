@@ -369,6 +369,67 @@ public class EntityGraphDistributedStorePartialTest {
     assertEquals(result, FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
   }
 
+  @Test
+  public void publishFullWalkWithStaleGenerationReadsNoSnapshots() {
+    publishPair(0);
+    snapshotReads.set(0);
+
+    FullWalkPublishResult result =
+        store.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walkBuilder(
+                    "urn:li:glossaryNode:new",
+                    List.of(walkEdge("urn:li:glossaryNode:leaf", "urn:li:glossaryNode:new")))
+                .invalidationGenerationAtStart(1L)
+                .build());
+
+    assertEquals(result, FullWalkPublishResult.REJECTED_GENERATION);
+    assertEquals(snapshotReads.get(), 0);
+  }
+
+  @Test
+  public void publishFullWalkWithUnknownStartReadsNoSnapshots() {
+    EntityGraphDefinition definition = registry.getDefinition("glossary");
+    when(definition.usesInvalidationVisibility()).thenReturn(true);
+    when(definition.getInvalidationMaxWalkSeconds()).thenReturn(120);
+    publishPair(0);
+    store.recordVisibilityWatermark("glossary", System.currentTimeMillis() - 1_000L);
+    snapshotReads.set(0);
+
+    FullWalkPublishResult result =
+        store.publishFullWalk(
+            definition,
+            walkBuilder(
+                    "urn:li:glossaryNode:new",
+                    List.of(walkEdge("urn:li:glossaryNode:leaf", "urn:li:glossaryNode:new")))
+                .walkStartedAtMillis(0L)
+                .build());
+
+    assertEquals(result, FullWalkPublishResult.REJECTED_START_UNKNOWN);
+    assertEquals(snapshotReads.get(), 0);
+  }
+
+  @Test
+  public void fullWalkScanDropsEvictedSnapshotsFromSeedIndex() {
+    String evictedKey = publishPair(0);
+    String liveKey = publishPair(1);
+    hazelcast
+        .<String, EntityGraphSnapshot>getMap(
+            EntityGraphCacheProperties.partialSnapshotsMapName("glossary"))
+        .evict(evictedKey);
+
+    store.publishFullWalk(
+        registry.getDefinition("glossary"),
+        walk(
+            "urn:li:glossaryNode:new",
+            List.of(walkEdge("urn:li:glossaryNode:leaf", "urn:li:glossaryNode:new"))));
+
+    Set<String> indexed =
+        store.partialSeedIndex.indexedCacheKeys("glossary", GraphSnapshotSource.GRAPH);
+    assertFalse(indexed.contains(evictedKey), "indexed: " + indexed);
+    assertTrue(indexed.contains(liveKey), "indexed: " + indexed);
+  }
+
   private String publishPair(int i) {
     String cacheKey =
         EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp" + i);
@@ -387,14 +448,18 @@ public class EntityGraphDistributedStorePartialTest {
   }
 
   private static FullWalkWriteBack walk(String seed, List<FullWalkEdge> edges) {
+    return walkBuilder(seed, edges).build();
+  }
+
+  private static FullWalkWriteBack.FullWalkWriteBackBuilder walkBuilder(
+      String seed, List<FullWalkEdge> edges) {
     return FullWalkWriteBack.builder()
         .graphId("glossary")
         .source(GraphSnapshotSource.GRAPH)
         .direction(TraversalDirection.REVERSE)
         .seeds(Set.of(seed))
         .edges(edges)
-        .walkStartedAtMillis(System.currentTimeMillis())
-        .build();
+        .walkStartedAtMillis(System.currentTimeMillis());
   }
 
   private static FullWalkEdge walkEdge(String source, String destination) {
