@@ -918,6 +918,14 @@ plugins: Dict[str, Set[str]] = {
     "nifi": {"requests<3.0.0", "packaging<26.0.0", "requests-gssapi<2.0.0"},
     "powerbi": microsoft_common | m_query_common | {"more-itertools<11.0.0"},
     "powerbi-report-server": powerbi_report_server,
+    # Shares the Power BI M-query lineage engine, plus azure-identity for
+    # XMLA-over-HTTP auth and defusedxml for safe rowset parsing.
+    "azure-analysis-services": m_query_common
+    | {
+        "azure-identity>=1.21.0,<2.0.0",
+        "requests<3.0.0",
+        "defusedxml>=0.7.1,<0.8.0",
+    },
     "vertica": sql_common | {"sqlalchemy-vertica-python>=0.6.3,<0.7.0"},
     "unity-catalog": databricks_common | databricks | sql_common,
     # databricks is alias for unity-catalog and needs to be kept in sync
@@ -1110,6 +1118,7 @@ base_dev_requirements = {
             "aerospike",
             "airbyte",
             "athena",
+            "azure-analysis-services",
             "bigquery",
             "clickhouse",
             "clickhouse-usage",
@@ -1274,6 +1283,7 @@ entry_points = {
         "sqlalchemy = datahub.ingestion.source.sql.sql_generic:SQLAlchemyGenericSource",
         "airbyte = datahub.ingestion.source.airbyte.source:AirbyteSource",
         "athena = datahub.ingestion.source.sql.athena:AthenaSource",
+        "azure-analysis-services = datahub.ingestion.source.azure_analysis_services.source:AzureAnalysisServicesSource",
         "azure-ad = datahub.ingestion.source.identity.azure_ad:AzureADSource",
         "azure-data-factory = datahub.ingestion.source.azure_data_factory.adf_source:AzureDataFactorySource",
         "fabric-onelake = datahub.ingestion.source.fabric.onelake.source:FabricOneLakeSource",
