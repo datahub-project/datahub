@@ -67,9 +67,10 @@ public final class ConnectionKeys {
   // each platform's key is spelled.
 
   private static final Pattern GLUE_ARN =
-      Pattern.compile("^(?:arn:)?aws:glue:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
+      Pattern.compile("^(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
   private static final Pattern ATHENA_ARN =
-      Pattern.compile("^(?:arn:)?aws:athena:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
+      Pattern.compile(
+          "^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
   // {region}:{account id}, the key of a Glue catalog and of an Athena account. Athena's endpoint
   // names only the region, so its host key is shared by every account there.
   private static final Pattern AWS_REGION_ACCOUNT = Pattern.compile("^[a-z0-9-]+:[0-9]{12}$");
