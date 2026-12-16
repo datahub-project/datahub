@@ -126,6 +126,10 @@ def register_secrets_for_masking(secrets: dict[str, str]) -> None:
 
 
 ENVELOPE_MIN_CLI_VERSION = (1, 5, 0, 15)
+# Source installs and dev wheels are versioned 0.0.0.devN, which sorts below
+# every release. They are built from current code and understand the
+# envelope; one built from a commit that predates it fails loudly on it.
+DEV_BUILD_VERSION = (0, 0, 0)
 
 
 def get_venv_datahub_version(venv_python: Path) -> Optional[tuple[int, ...]]:
@@ -156,9 +160,12 @@ def get_venv_datahub_version(venv_python: Path) -> Optional[tuple[int, ...]]:
 
 def supports_stdin_envelope(venv_python: Path) -> bool:
     """Whether the venv's `datahub ingest -c -` understands the JSON secrets
-    envelope (acryl-datahub >= 1.5.0.15); older CLIs parse it as a recipe."""
+    envelope (acryl-datahub >= 1.5.0.15 or a dev build); older CLIs parse it
+    as a recipe."""
     version = get_venv_datahub_version(venv_python)
-    return version is not None and version >= ENVELOPE_MIN_CLI_VERSION
+    return version is not None and (
+        version == DEV_BUILD_VERSION or version >= ENVELOPE_MIN_CLI_VERSION
+    )
 
 
 def check_cli_flag_support(datahub_binary: Path, flag: str) -> bool:
