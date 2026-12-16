@@ -895,6 +895,10 @@ public class EntityGraphDistributedStore {
       // A key missing from the scan may have been published since it started.
       if (!seen.contains(cacheKey) && !snapshotsForKey(cacheKey).containsKey(cacheKey)) {
         partialSeedIndex.removeCacheKey(cacheKey);
+        // Re-read after removing: a snapshot republished since the check is indexed again. One
+        // republished after this read is indexed by its own publish, which refreshes the index
+        // after its write.
+        refreshPartialSeedIndex(cacheKey);
       }
     }
   }
