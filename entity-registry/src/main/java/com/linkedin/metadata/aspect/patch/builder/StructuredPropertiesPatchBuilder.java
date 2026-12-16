@@ -2,6 +2,7 @@ package com.linkedin.metadata.aspect.patch.builder;
 
 import static com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.SYSTEM_ACTOR;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -34,23 +35,25 @@ public class StructuredPropertiesPatchBuilder
   private static final String LAST_MODIFIED_KEY = "lastModified";
   private static final String TIME_KEY = "time";
   private static final String ACTOR_KEY = "actor";
+  private static final String ATTRIBUTION_KEY = "attribution";
+  private static final String SOURCE_KEY = "source";
   private static final String ATTRIBUTION_SOURCE_KEY = "attribution\u241fsource";
 
   /**
-   * The server keeps at most one entry per property, so sets and whole-property removes are keyed
-   * on the property urn alone: a set replaces the existing entry whoever wrote it.
+   * Sets and whole-property removes are keyed on the property urn alone: they address the
+   * property's applied values, whichever source assigned them.
    */
   private static final Map<String, List<String>> PROPERTY_APK =
       Collections.singletonMap("properties", Collections.singletonList(URN_KEY));
 
-  /** A source-scoped remove keys on the source too, so it only matches that source's entry. */
-  private static final Map<String, List<String>> SOURCE_REMOVE_APK =
+  /** Source-scoped operations key on the source too: they address what that source assigned. */
+  private static final Map<String, List<String>> SOURCE_APK =
       Collections.singletonMap(
           "properties",
           Collections.unmodifiableList(Arrays.asList(URN_KEY, ATTRIBUTION_SOURCE_KEY)));
 
-  /** The source-scoped removes in {@link #pathValues}, which otherwise keeps every op in order. */
-  private final Set<ImmutableTriple<String, String, JsonNode>> sourceRemoveOps =
+  /** The source-scoped ops in {@link #pathValues}, which otherwise keeps every op in order. */
+  private final Set<ImmutableTriple<String, String, JsonNode>> sourceScopedOps =
       Collections.newSetFromMap(new IdentityHashMap<>());
 
   /**
@@ -68,11 +71,12 @@ public class StructuredPropertiesPatchBuilder
   }
 
   /**
-   * Removes the property only if {@code attributionSource} wrote it.
+   * Removes the values {@code attributionSource} assigned to the property. If they applied, the
+   * values another source assigned, if any, apply instead.
    *
-   * <p>This needs a different {@code arrayPrimaryKeys} from the other operations, so {@link
-   * #build()} rejects a builder given both; use {@link #buildAll()}, which sends them as separate
-   * MCPs in call order.
+   * <p>This needs a different {@code arrayPrimaryKeys} from the operations without a source, so
+   * {@link #build()} rejects a builder given both; use {@link #buildAll()}, which sends them as
+   * separate MCPs in call order.
    */
   public StructuredPropertiesPatchBuilder removeProperty(
       @Nonnull Urn propertyUrn, @Nonnull Urn attributionSource) {
@@ -86,15 +90,19 @@ public class StructuredPropertiesPatchBuilder
                 + encodeValue(attributionSource.toString()),
             null);
     pathValues.add(op);
-    sourceRemoveOps.add(op);
+    sourceScopedOps.add(op);
     return this;
   }
 
   /**
-   * @deprecated the attribution source is not recorded on the stored value, so this behaves like
-   *     {@link #setStringProperty(Urn, String)}.
+   * Sets the value {@code attributionSource} assigns to the property. Values another source
+   * assigned are kept; whether this value applies depends on the property's cardinality and on
+   * which source takes precedence. A value set without a source, for example in the UI, takes
+   * precedence over it on a single-valued property.
+   *
+   * <p>This needs a different {@code arrayPrimaryKeys} from the operations without a source, so
+   * {@link #build()} rejects a builder given both; use {@link #buildAll()}.
    */
-  @Deprecated
   public StructuredPropertiesPatchBuilder setStringProperty(
       @Nonnull Urn propertyUrn, @Nullable String propertyValue, @Nonnull Urn attributionSource) {
     ObjectNode newProperty = instance.objectNode();
@@ -106,11 +114,23 @@ public class StructuredPropertiesPatchBuilder
     valuesNode.add(propertyValueNode);
     newProperty.set(VALUES_KEY, valuesNode);
 
-    pathValues.add(
+    ObjectNode attribution = instance.objectNode();
+    attribution.put(SOURCE_KEY, attributionSource.toString());
+    attribution.put(ACTOR_KEY, SYSTEM_ACTOR);
+    attribution.put(TIME_KEY, System.currentTimeMillis());
+    newProperty.set(ATTRIBUTION_KEY, attribution);
+
+    ImmutableTriple<String, String, JsonNode> op =
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
-            newProperty));
+            BASE_PATH
+                + "/"
+                + encodeValueUrn(propertyUrn)
+                + "/"
+                + encodeValue(attributionSource.toString()),
+            newProperty);
+    pathValues.add(op);
+    sourceScopedOps.add(op);
     return this;
   }
 
@@ -232,7 +252,7 @@ public class StructuredPropertiesPatchBuilder
   /**
    * Builds a single patch MCP.
    *
-   * @throws IllegalStateException if source-scoped removes are mixed with other operations; use
+   * @throws IllegalStateException if source-scoped operations are mixed with other operations; use
    *     {@link #buildAll()} then
    */
   @Override
@@ -241,8 +261,8 @@ public class StructuredPropertiesPatchBuilder
   }
 
   /**
-   * Builds one MCP per {@code arrayPrimaryKeys}: the writes and plain removes in one, the
-   * source-scoped removes in another. Operations on different properties commute, so each joins the
+   * Builds one MCP per {@code arrayPrimaryKeys}: the operations without a source in one, the
+   * source-scoped ones in another. Operations on different properties commute, so each joins the
    * earliest MCP with its key that keeps it after every earlier operation on the same property; an
    * extra MCP is only needed when one property alternates between the two kinds.
    */
@@ -255,7 +275,7 @@ public class StructuredPropertiesPatchBuilder
     List<Boolean> groupIsSourceScoped = new ArrayList<>();
     Map<String, Integer> lastGroupForProperty = new HashMap<>();
     for (ImmutableTriple<String, String, JsonNode> op : pathValues) {
-      boolean sourceScoped = sourceRemoveOps.contains(op);
+      boolean sourceScoped = sourceScopedOps.contains(op);
       String property = propertySegment(op.getMiddle());
       int target = -1;
       for (int i = lastGroupForProperty.getOrDefault(property, 0); i < groups.size(); i++) {
@@ -278,7 +298,7 @@ public class StructuredPropertiesPatchBuilder
     try {
       for (int i = 0; i < groups.size(); i++) {
         pathValues = groups.get(i);
-        arrayPrimaryKeysOverride = groupIsSourceScoped.get(i) ? SOURCE_REMOVE_APK : null;
+        arrayPrimaryKeysOverride = groupIsSourceScoped.get(i) ? SOURCE_APK : null;
         result.add(super.build());
       }
     } finally {
@@ -300,15 +320,15 @@ public class StructuredPropertiesPatchBuilder
 
   // Runs a single-envelope build with the key that matches the ops; mixed ops need buildAll().
   private <R> R withSingleRun(Supplier<R> buildEnvelope) {
-    if (sourceRemoveOps.isEmpty()) {
+    if (sourceScopedOps.isEmpty()) {
       return buildEnvelope.get();
     }
-    if (sourceRemoveOps.size() != pathValues.size()) {
+    if (sourceScopedOps.size() != pathValues.size()) {
       throw new IllegalStateException(
-          "Cannot build a single patch that mixes source-scoped removes with other structured "
+          "Cannot build a single patch that mixes source-scoped operations with other structured "
               + "property operations; they need different arrayPrimaryKeys. Use buildAll().");
     }
-    arrayPrimaryKeysOverride = SOURCE_REMOVE_APK;
+    arrayPrimaryKeysOverride = SOURCE_APK;
     try {
       return buildEnvelope.get();
     } finally {

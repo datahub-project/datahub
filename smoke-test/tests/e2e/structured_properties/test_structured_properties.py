@@ -4,7 +4,7 @@ import re
 import tempfile
 import time
 from random import randint
-from typing import Iterable, List, Optional, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 import pydantic
 import pytest
@@ -573,10 +573,9 @@ def test_dataset_structured_property_patch_over_existing_value(
     ingest_cleanup_data, graph_client
 ):
     """An attributed patch, the way an action writes one, over a property whose value was set
-    in the UI (no attribution), together with properties that have no value yet. With the
-    property urn plus the source as the patch key, the patch added a second value assignment for
-    the UI-set property; the server rejected it, and the properties that had no value yet were
-    not written either."""
+    in the UI (no attribution), together with properties that have no value yet. The action's
+    value for the UI-set property is stored but not applied, and the properties that had no
+    value yet are written."""
     suffix = randint(10, 100000)
     already_exists = f"this_already_exists_{suffix}"
     names = [
@@ -650,11 +649,16 @@ def test_dataset_structured_property_patch_over_existing_value(
         (assignment,) = [
             p for p in structured_properties.properties if p.propertyUrn == urns[name]
         ]
-        assert assignment.values == [value]
-        assert assignment.attribution is not None
-        assert assignment.attribution.source == action_urn
+        assert _values_by_source(assignment)[action_urn] == [value]
+        if name == already_exists:
+            assert assignment.values == ["set-earlier"]
+            assert assignment.attribution is None
+        else:
+            assert assignment.values == [value]
+            assert assignment.attribution is not None
+            assert assignment.attribution.source == action_urn
 
-    # A plain set from another writer replaces the attributed value the same way.
+    # A plain set replaces the applied value.
     dataset_patcher = DatasetPatchBuilder(urn=target_urn)
     dataset_patcher.set_structured_property(urns[already_exists], "bar")
     for mcp in dataset_patcher.build():
@@ -664,6 +668,84 @@ def test_dataset_structured_property_patch_over_existing_value(
     assert get_property_from_entity(
         target_urn, f"{default_namespace}.{already_exists}", graph=graph_client
     ) == ["bar"]
+
+
+def _values_by_source(
+    assignment: StructuredPropertyValueAssignmentClass,
+) -> Dict[Optional[str], List[Union[str, float]]]:
+    return {
+        (item.attribution.source if item.attribution else None): list(item.values)
+        for item in assignment.attributedValues or []
+    }
+
+
+def _retention(
+    graph: DataHubGraph, dataset_urn: str, property_urn: str
+) -> Optional[StructuredPropertyValueAssignmentClass]:
+    structured_properties = graph.get_aspect(dataset_urn, StructuredPropertiesClass)
+    if structured_properties is None:
+        return None
+    return next(
+        (p for p in structured_properties.properties if p.propertyUrn == property_urn),
+        None,
+    )
+
+
+def _patch(graph: DataHubGraph, builder: DatasetPatchBuilder) -> None:
+    for mcp in builder.build():
+        graph.emit(mcp)
+    wait_for_writes_to_sync(mcp_only=True)
+
+
+@pytest.mark.parametrize(
+    "person_first", [True, False], ids=["person-first", "automation-first"]
+)
+def test_structured_property_value_per_source(
+    ingest_cleanup_data, graph_client, person_first
+):
+    """A single-valued property set by a person and by an automation shows the person's value
+    and stores the automation's, which takes over once the person removes theirs."""
+    property_name = f"retention{unique_suffix()}"
+    property_urn = f"urn:li:structuredProperty:{default_namespace}.{property_name}"
+    automation = "urn:li:dataHubAction:smoke-test-retention"
+    dataset_urn = make_dataset_urn("snowflake", f"sp_per_source_{unique_suffix()}")
+    generated_urns.extend([dataset_urn, property_urn])
+    create_property_definition(property_name, graph_client)
+
+    by_person = DatasetPatchBuilder(dataset_urn).set_structured_property(
+        property_urn, "30 days"
+    )
+    by_automation = DatasetPatchBuilder(dataset_urn).set_structured_property(
+        property_urn, "90 days", attribution_source=automation
+    )
+    for builder in (
+        [by_person, by_automation] if person_first else [by_automation, by_person]
+    ):
+        _patch(graph_client, builder)
+
+    assignment = _retention(graph_client, dataset_urn, property_urn)
+    assert assignment is not None
+    assert assignment.values == ["30 days"]
+    assert _values_by_source(assignment) == {None: ["30 days"], automation: ["90 days"]}
+
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).remove_structured_property(property_urn),
+    )
+
+    assignment = _retention(graph_client, dataset_urn, property_urn)
+    assert assignment is not None
+    assert assignment.values == ["90 days"]
+    assert assignment.attribution is not None
+    assert assignment.attribution.source == automation
+
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).remove_structured_property(
+            property_urn, attribution_source=automation
+        ),
+    )
+    assert _retention(graph_client, dataset_urn, property_urn) is None
 
 
 def test_dataset_structured_property_soft_delete_validation(

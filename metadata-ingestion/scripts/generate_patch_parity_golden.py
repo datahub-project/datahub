@@ -18,6 +18,7 @@ from datahub.metadata.schema_classes import (
     MetadataAttributionClass,
     OwnerClass,
     OwnershipTypeClass,
+    StructuredPropertyValueAssignmentClass,
     TagAssociationClass,
 )
 from datahub.specific.dataset import DatasetPatchBuilder
@@ -261,11 +262,15 @@ def main() -> None:
     )
 
     # --- Structured properties: add with attribution ---
+    # set_structured_property(..., attribution_source=...) stamps the current time; the
+    # manual form takes a fixed attribution and sends the same op.
     builder = DatasetPatchBuilder(DATASET_URN)
-    builder.set_structured_property(
-        "urn:li:structuredProperty:io.acryl.testProperty",
-        "testValue",
-        attribution_source=ATTRIBUTION_SOURCE,
+    builder.set_structured_property_manual(
+        StructuredPropertyValueAssignmentClass(
+            propertyUrn="urn:li:structuredProperty:io.acryl.testProperty",
+            values=["testValue"],
+            attribution=attribution,
+        )
     )
     result["structuredProperties_add_attributed"] = extract_patch_payload(
         builder, "structuredProperties"
