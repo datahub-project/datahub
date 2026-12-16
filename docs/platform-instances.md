@@ -139,8 +139,9 @@ Athena is keyed on its AWS account and region, `athena://<region>:<account>`, th
 builds from an Athena ARN. Athena also claims its region endpoint, `athena.<region>.amazonaws.com`,
 which is all a JDBC URL or an OpenLineage namespace carries. Every account in a region shares that
 endpoint, so when two accounts in one region use different platform instances, the endpoint is
-treated as a disagreement and does not resolve; the account keys still do. A recipe whose account
-cannot be read (no `aws_role_arn`, and `sts:GetCallerIdentity` not allowed) claims nothing.
+treated as a disagreement and does not resolve; the account keys still do. Athena reads its account with `sts:GetCallerIdentity`, through the same AWS session its queries
+use, so a role set in `aws_role_arn` or in `options.connect_args` is followed. If that call is not
+allowed, Athena claims nothing.
 
 Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
 connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a

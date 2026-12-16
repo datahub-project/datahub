@@ -24,19 +24,26 @@ _ROLE_ARN_ACCOUNT = re.compile(r"^arn:[^:]+:iam::([0-9]{12}):", re.ASCII)
 
 
 def read_athena_account(
-    role_arn: Optional[str], read_account_id: Callable[[], Optional[str]]
+    read_account_id: Callable[[], Optional[str]], role_arn: Optional[str]
 ) -> Optional[str]:
-    """The account Athena queries run in: the account of ``aws_role_arn`` when the recipe
-    assumes a role, else the caller's own account from STS, else None."""
+    """The account Athena queries run in. ``read_account_id`` asks STS through the
+    connection's own session, which carries every credential setting the recipe passed
+    (``aws_role_arn``, or a ``role_arn`` or profile in ``options.connect_args``); it
+    returns None when there is no session. Only then is the account of ``aws_role_arn``
+    used. None when neither is known, or when STS fails: guessing from the recipe could
+    name another account than the one the tables are read from."""
+    try:
+        account = read_account_id()
+    except Exception as e:
+        logger.info(f"Could not read the AWS account id from STS: {e}")
+        return None
+    if account:
+        return account
     if role_arn:
         match = _ROLE_ARN_ACCOUNT.match(role_arn)
         if match:
             return match.group(1)
-    try:
-        return read_account_id()
-    except Exception as e:
-        logger.info(f"Could not read the AWS account id from STS: {e}")
-        return None
+    return None
 
 
 def build_athena_claims(
@@ -52,8 +59,9 @@ def build_athena_claims(
     empty, so a transient STS failure does not retire an earlier run's claims."""
     if not account:
         report.claims_incomplete = (
-            "Could not determine the AWS account Athena runs in (set aws_role_arn, or "
-            "allow sts:GetCallerIdentity): Athena was not claimed."
+            "Could not determine the AWS account Athena runs in (allow "
+            "sts:GetCallerIdentity for the credentials the recipe uses): Athena was not "
+            "claimed."
         )
         return []
     keys = [
