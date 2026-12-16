@@ -76,9 +76,13 @@ NORMALIZER_VERSION = _PLATFORMS.normalizer_version
 # take in Unicode digits, spaces and case folds that Java's do not, and the Java normalizer
 # must build the same key for every input. How an address is taken apart is
 # address_grammar's; what follows is how each platform's key is spelled.
-_GLUE_ARN = re.compile(r"^(?:arn:)?aws:glue:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII)
+# Any AWS partition (aws, aws-cn, aws-us-gov): the region already tells them apart, so the
+# key leaves the partition out.
+_GLUE_ARN = re.compile(
+    r"^(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII
+)
 _ATHENA_ARN = re.compile(
-    r"^(?:arn:)?aws:athena:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII
+    r"^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII
 )
 # A Glue catalog, like Athena, is one per account and region, so a key needs both. A bare
 # account id gets no key: as an alias it would map every region of the account to one

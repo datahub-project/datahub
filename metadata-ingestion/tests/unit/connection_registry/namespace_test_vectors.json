@@ -138,6 +138,14 @@
       "expected": "athena://eu-west-1:123456789012"
     },
     {
+      "input": "arn:aws-cn:athena:cn-north-1:123456789012:workgroup/primary",
+      "expected": "athena://cn-north-1:123456789012"
+    },
+    {
+      "input": "arn:aws-us-gov:glue:us-gov-west-1:123456789012",
+      "expected": "glue://us-gov-west-1:123456789012"
+    },
+    {
       "input": "athena://us-east-1:123456789012",
       "expected": "athena://us-east-1:123456789012"
     },
