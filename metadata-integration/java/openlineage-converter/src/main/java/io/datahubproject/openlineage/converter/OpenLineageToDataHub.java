@@ -116,9 +116,14 @@ public class OpenLineageToDataHub {
   public static final String TABLE_PREFIX = "table/";
   // Matches an OpenLineage Glue namespace (with or without the "arn:" prefix), capturing region
   // (group 1) and account (group 2) from arn:aws:glue:{region}:{account}. Both are needed to
-  // identify the catalog — account alone isn't unique across regions.
+  // identify the catalog — account alone isn't unique across regions. Any AWS partition (aws,
+  // aws-cn, aws-us-gov) matches: the region already tells them apart.
   private static final Pattern GLUE_ARN_PATTERN =
-      Pattern.compile("(?:arn:)?aws:glue:([^:]+):([^:]+)");
+      Pattern.compile("(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([^:]+)");
+  // An Athena ARN namespace, arn:aws:athena:{region}:{account}:..., which names the account its
+  // tables live in.
+  private static final Pattern ATHENA_ARN_PATTERN =
+      Pattern.compile("^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)");
   public static final String WAREHOUSE_PATH_PATTERN = "/warehouse/";
   public static final String DB_SUFFIX = ".db/";
 
@@ -149,8 +154,7 @@ public class OpenLineageToDataHub {
         if ("TABLE".equals(symlink.getType())) {
           // Before OpenLineage 0.17.1 the namespace started with "aws:glue:" and after that it was
           // changed to :arn:aws:glue:"
-          if (symlink.getNamespace().startsWith("aws:glue:")
-              || symlink.getNamespace().startsWith("arn:aws:glue:")) {
+          if (GLUE_ARN_PATTERN.matcher(symlink.getNamespace()).lookingAt()) {
             namespace = "glue";
           } else {
             namespace = mappingConfig.getHivePlatformAlias();
@@ -237,6 +241,10 @@ public class OpenLineageToDataHub {
         log.warn("Unable to create URI from namespace: {} and dataset {}.", namespace, datasetName);
         return Optional.empty();
       }
+    } else if (ATHENA_ARN_PATTERN.matcher(namespace).find()) {
+      // An ARN has no scheme, so the URI branch above cannot read it; its platform is Athena, and
+      // toConnectionKey keeps the account for the registry.
+      platform = "athena";
     } else {
       platform = namespace;
       // Bare-namespace FS datasets (e.g. "file", "dbfs") have no scheme, so they don't flow through
@@ -306,7 +314,8 @@ public class OpenLineageToDataHub {
    * <ul>
    *   <li>Glue arrives as an ARN ({@code arn:aws:glue:{region}:{account}}, or the pre-0.17.1 {@code
    *       aws:glue:...} form) rather than a {@code scheme://authority} URI — normalized to the
-   *       canonical ARN authority (account + region).
+   *       canonical ARN authority (account + region). An Athena ARN ({@code
+   *       arn:aws:athena:{region}:{account}:...}) is normalized the same way.
    *   <li>URI namespaces ({@code snowflake://...}, {@code postgres://host:port}, {@code
    *       kafka://...}, …) carry the connection authority directly and are used verbatim.
    *   <li>A bare platform name (e.g. {@code hive}, or the symlink-flattened {@code glue}) has no
@@ -323,6 +332,10 @@ public class OpenLineageToDataHub {
     Matcher glueArn = GLUE_ARN_PATTERN.matcher(olNamespace);
     if (glueArn.find()) {
       return "arn:aws:glue:" + glueArn.group(1) + ":" + glueArn.group(2);
+    }
+    Matcher athenaArn = ATHENA_ARN_PATTERN.matcher(olNamespace);
+    if (athenaArn.find()) {
+      return "arn:aws:athena:" + athenaArn.group(1) + ":" + athenaArn.group(2);
     }
     if (olNamespace.contains(SCHEME_SEPARATOR)) {
       return olNamespace;
