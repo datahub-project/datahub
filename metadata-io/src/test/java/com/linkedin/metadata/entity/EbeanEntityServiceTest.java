@@ -41,6 +41,7 @@ import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
@@ -1047,6 +1048,51 @@ public class EbeanEntityServiceTest
     assertEquals(
         _aspectDao.getVersionRange(opContext, dataset.toString(), "ownership").getSecond(), 0L);
     return latest.getMetadata();
+  }
+
+  @Test
+  public void testRollbackSideEffectsSkipAspectsTheRunStillOwns() {
+    // A cleanup write to an aspect the rolled-back run wrote all of would make the run no longer
+    // its only writer, and the rollback would keep the entity. Writes elsewhere still apply, and
+    // so does one to an aspect the rollback restores to another writer's version, which can still
+    // hold what the cleanup removes.
+    String run = "rb_side_effects-r1";
+    String other = "rb_side_effects-other";
+    Urn owned = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_owned,PROD)");
+    Urn rewritten =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_rewritten,PROD)");
+    Urn restored = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_restored,PROD)");
+    Urn foreign = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_foreign,PROD)");
+    Urn missing = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_se_missing,PROD)");
+    ingestOwnership(owned, run, "urn:li:corpuser:alice");
+    ingestOwnership(rewritten, run, "urn:li:corpuser:alice");
+    ingestOwnership(rewritten, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(restored, other, "urn:li:corpuser:alice");
+    ingestOwnership(restored, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(foreign, other, "urn:li:corpuser:alice");
+
+    List<MCPItem> sideEffects =
+        List.of(owned, rewritten, restored, foreign, missing).stream()
+            .map(
+                urn ->
+                    (MCPItem)
+                        ChangeItemImpl.builder()
+                            .urn(urn)
+                            .aspectName("ownership")
+                            .recordTemplate(
+                                new Ownership()
+                                    .setOwners(new OwnerArray())
+                                    .setLastModified(TEST_AUDIT_STAMP))
+                            .auditStamp(TEST_AUDIT_STAMP)
+                            .build(opContext.getAspectRetriever()))
+            .collect(Collectors.toList());
+
+    List<Urn> kept =
+        _entityServiceImpl.withoutWritesToRunOwnedAspects(opContext, sideEffects, run).stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(restored, foreign, missing));
   }
 
   private void ingestOwnership(Urn dataset, String runId, String... owners) {
