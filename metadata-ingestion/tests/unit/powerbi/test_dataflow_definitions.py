@@ -684,7 +684,9 @@ SNOWFLAKE_URN = (
 )
 
 
-def _warehouse_and_dataflow_lineage(dataflow_id: str) -> Lineage:
+def _warehouse_and_dataflow_lineage(
+    dataflow_id: str, workspace_id: Optional[str] = WORKSPACE_ID
+) -> Lineage:
     """M lineage that reads a warehouse table and a dataflow entity."""
     return Lineage(
         upstreams=[
@@ -693,7 +695,7 @@ def _warehouse_and_dataflow_lineage(dataflow_id: str) -> Lineage:
         column_lineage=[],
         dataflow_references=[
             DataflowReference(
-                workspace_id=WORKSPACE_ID, dataflow_id=dataflow_id, entity="Policies"
+                workspace_id=workspace_id, dataflow_id=dataflow_id, entity="Policies"
             )
         ],
     )
@@ -704,8 +706,9 @@ def _fill_with_failing_dataflow(
 ) -> None:
     """DATAFLOW_ID fetches; OTHER_DATAFLOW_ID fails the way *failure* says."""
     with requests_mock.Mocker() as m:
-        if failure == "listing":
-            m.get(ITEMS_URL, status_code=500, json={})
+        if failure.startswith("listing"):
+            status = 403 if failure == "listing_refused" else 500
+            m.get(ITEMS_URL, status_code=status, json={})
         else:
             _register_items(
                 m,
@@ -730,18 +733,21 @@ def _fill_with_failing_dataflow(
 
 
 @pytest.mark.parametrize(
-    "failure,withheld",
+    "failure,reference_workspace_id,withheld",
     [
-        pytest.param("500", True, id="definition_fetch_failed"),
-        pytest.param("mashup", True, id="mashup_not_parsed"),
-        pytest.param("listing", True, id="item_listing_failed"),
+        pytest.param("500", WORKSPACE_ID, True, id="definition_fetch_failed"),
+        pytest.param("mashup", WORKSPACE_ID, True, id="mashup_not_parsed"),
+        pytest.param("listing", WORKSPACE_ID, True, id="item_listing_failed"),
+        # A reference without a workspace may point into the one that failed.
+        pytest.param("listing", None, True, id="item_listing_failed_no_workspace"),
         # A refused call fails on every run; withholding would keep stale
         # edges forever, so the other sources are emitted.
-        pytest.param("403", False, id="definition_refused"),
+        pytest.param("403", WORKSPACE_ID, False, id="definition_refused"),
+        pytest.param("listing_refused", WORKSPACE_ID, False, id="listing_refused"),
     ],
 )
 def test_table_lineage_withheld_when_a_dataflow_it_reads_failed(
-    failure: str, withheld: bool
+    failure: str, reference_workspace_id: Optional[str], withheld: bool
 ) -> None:
     """A full-UPSERT aspect without the failed dataflow's edge would replace
     the edge an earlier run stored."""
@@ -753,7 +759,9 @@ def test_table_lineage_withheld_when_a_dataflow_it_reads_failed(
     mapper = _mapper(api)
     with mock.patch(
         "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
-        return_value=[_warehouse_and_dataflow_lineage(OTHER_DATAFLOW_ID)],
+        return_value=[
+            _warehouse_and_dataflow_lineage(OTHER_DATAFLOW_ID, reference_workspace_id)
+        ],
     ):
         mcps = mapper.extract_lineage(table, MODEL_TABLE_URN, workspace)
         # Mapped again for every report and tile that reads the model.
