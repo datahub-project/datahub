@@ -204,6 +204,10 @@ class Column:
     references: List[DaxFieldReference] = field(default_factory=list)
     has_row_context_iterators: bool = False
 
+    @property
+    def is_calculated(self) -> bool:
+        return is_calculated_column(self)
+
 
 @dataclass
 class Measure:
