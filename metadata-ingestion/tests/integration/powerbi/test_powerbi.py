@@ -25,7 +25,9 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Report,
     ReportType,
     Workspace,
+    WorkspaceKey,
 )
+from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
 from datahub.testing import mce_helpers
 from tests.integration.powerbi.powerbi_mocks import (
     default_source_config,
@@ -1543,16 +1545,41 @@ def test_powerbi_cross_workspace_reference_info_message(
 @pytest.mark.integration
 @pytest.mark.parametrize("group_tables", [True, False])
 @pytest.mark.parametrize("workspace_id_as_urn_part", [False, True])
+@pytest.mark.parametrize(
+    "workspace_containers, extract_dashboards, owner_phase2_fails",
+    [
+        pytest.param(True, False, False, id="report"),
+        pytest.param(False, False, False, id="no-workspace-containers"),
+        pytest.param(True, True, False, id="tile"),
+        pytest.param(True, False, True, id="owner-phase2-failure"),
+    ],
+)
 def test_powerbi_cross_workspace_report_dataset_containers(
     mock_msal: MagicMock,
     pytestconfig: pytest.Config,
     tmp_path: Path,
     requests_mock: Any,
+    monkeypatch: pytest.MonkeyPatch,
     group_tables: bool,
     workspace_id_as_urn_part: bool,
+    workspace_containers: bool,
+    extract_dashboards: bool,
+    owner_phase2_fails: bool,
 ) -> None:
     sales_workspace_id = "A8D655A6-F521-477E-8C22-255018583BF4"
     owner_workspace_id = "C5DA6EA8-625E-4AB1-90B6-CAEA0BF9F492"
+    if owner_phase2_fails:
+        fill_detail = PowerBiAPI.fill_regular_metadata_detail
+
+        def fail_owner_detail(api: PowerBiAPI, workspace: Workspace) -> None:
+            if workspace.id == owner_workspace_id:
+                raise RuntimeError("Owner workspace details unavailable")
+            fill_detail(api, workspace)
+
+        monkeypatch.setattr(
+            PowerBiAPI, "fill_regular_metadata_detail", fail_owner_detail
+        )
+
     register_mock_api(
         pytestconfig=pytestconfig,
         request_mock=requests_mock,
@@ -1566,10 +1593,10 @@ def test_powerbi_cross_workspace_report_dataset_containers(
     config.update(
         workspace_id_pattern={"allow": [sales_workspace_id, owner_workspace_id]},
         workspace_id_as_urn_part=workspace_id_as_urn_part,
-        extract_workspaces_to_containers=True,
+        extract_workspaces_to_containers=workspace_containers,
         extract_datasets_to_containers=group_tables,
-        extract_dashboards=False,
-        extract_reports=True,
+        extract_dashboards=extract_dashboards,
+        extract_reports=not extract_dashboards,
         extract_independent_datasets=True,
         emit_report_dataset_edges=True,
         patch_metadata=False,
@@ -1585,6 +1612,13 @@ def test_powerbi_cross_workspace_report_dataset_containers(
     pipeline.raise_from_status()
     events = json.loads(output.read_text())
 
+    if owner_phase2_fails:
+        assert isinstance(pipeline.source, PowerBiDashboardSource)
+        assert any(
+            entry.title == "Failed to Fetch Workspace Metadata"
+            for entry in pipeline.source.reporter.warnings
+        )
+
     container_urns = {
         event["aspect"]["json"]["name"]: event["entityUrn"]
         for event in events
@@ -1598,29 +1632,66 @@ def test_powerbi_cross_workspace_report_dataset_containers(
             if event.get("entityUrn") == urn and event.get("aspectName") == aspect_name
         ]
 
-    owner_urn = container_urns["Global Workspace"]
-    report_urn = (
-        "urn:li:dashboard:(powerbi,reports.983481db-b7dc-4cf2-a4b8-9b6f4678a0e0)"
-    )
-    report_info = aspects(report_urn, "dashboardInfo")
-    assert len(report_info) == 1
-    [table_edge] = report_info[0]["datasetEdges"]
-    table_urn = table_edge["destinationUrn"]
-    assert aspects(report_urn, "container") == [{"container": container_urns["Sales"]}]
+    owner_urn = WorkspaceKey(
+        platform="powerbi",
+        workspace=owner_workspace_id
+        if workspace_id_as_urn_part
+        else "Global Workspace",
+    ).as_urn()
+    if workspace_containers:
+        assert container_urns["Global Workspace"] == owner_urn
+        [owner_properties] = aspects(owner_urn, "containerProperties")
+        assert owner_properties["name"] == "Global Workspace"
+        if not owner_phase2_fails:
+            assert (
+                owner_properties["customProperties"]["workspace_id"]
+                == owner_workspace_id
+            )
+    else:
+        assert not aspects(owner_urn, "containerProperties")
 
-    table_container_urn = owner_urn
+    if extract_dashboards:
+        consumer_urn = (
+            "urn:li:chart:(powerbi,charts.945C2C2A-4588-45DE-8385-F24F5E39A57C)"
+        )
+        [chart_info] = aspects(consumer_urn, "chartInfo")
+        [table_input] = chart_info["inputs"]
+        table_urn = table_input["string"]
+    else:
+        consumer_urn = (
+            "urn:li:dashboard:(powerbi,reports.983481db-b7dc-4cf2-a4b8-9b6f4678a0e0)"
+        )
+        [report_info] = aspects(consumer_urn, "dashboardInfo")
+        [table_edge] = report_info["datasetEdges"]
+        table_urn = table_edge["destinationUrn"]
+    assert aspects(consumer_urn, "container") == (
+        [{"container": container_urns["Sales"]}] if workspace_containers else []
+    )
+
+    dataset_container_urn = None
     if group_tables:
-        table_container_urn = container_urns["base_records"]
+        dataset_container_urn = container_urns["base_records"]
         assert {
-            aspect["container"] for aspect in aspects(table_container_urn, "container")
-        } == {owner_urn}
-    assert {aspect["container"] for aspect in aspects(table_urn, "container")} == {
-        table_container_urn
-    }
-    assert {
-        (aspect["path"][0]["id"], aspect["path"][0]["urn"])
-        for aspect in aspects(table_urn, "browsePathsV2")
-    } == {("Global Workspace", owner_urn)}
+            aspect["container"]
+            for aspect in aspects(dataset_container_urn, "container")
+        } == ({owner_urn} if workspace_containers else set())
+
+    expected_table_container = dataset_container_urn or (
+        owner_urn if workspace_containers else None
+    )
+    assert {aspect["container"] for aspect in aspects(table_urn, "container")} == (
+        {expected_table_container} if expected_table_container else set()
+    )
+    expected_path = [
+        {"id": "Global Workspace", "urn": owner_urn},
+        {"id": "base_records"},
+    ]
+    if dataset_container_urn is not None:
+        expected_path[1]["urn"] = dataset_container_urn
+    table_paths = aspects(table_urn, "browsePathsV2")
+    assert table_paths and all(
+        aspect["path"] == expected_path for aspect in table_paths
+    )
 
 
 def common_app_ingest(

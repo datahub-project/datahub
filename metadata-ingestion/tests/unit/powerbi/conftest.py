@@ -271,17 +271,13 @@ def make_user(
 # --- mapper and M-Query -----------------------------------------------------
 
 
-def make_mapper(config: PowerBiDashboardSourceConfig, workspace: Workspace) -> Mapper:
-    mapper = Mapper(
+def make_mapper(config: PowerBiDashboardSourceConfig) -> Mapper:
+    return Mapper(
         ctx=PipelineContext(run_id="test"),
         config=config,
         reporter=PowerBiDashboardSourceReport(),
         dataplatform_instance_resolver=create_dataplatform_instance_resolver(config),
     )
-    # The source emits the workspace container first; that call also fixes
-    # the parent container key every later entity is attached to.
-    list(mapper.generate_container_for_workspace(workspace))
-    return mapper
 
 
 def m_query_lineages(
