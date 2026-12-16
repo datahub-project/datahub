@@ -86,7 +86,7 @@ def _scan_file(path: CorpusPath, obj: StoredObject, ctx: _ScanContext) -> Corpus
     )
 
 
-def _document_entries(
+def document_entries(
     entries: Iterable[ListedEntry], path_spec: PathSpec
 ) -> Iterator[ListedEntry]:
     # Table-format files under a spec that also names tables are cataloged as
@@ -101,7 +101,7 @@ def _scan_folder(uri: str, ctx: _ScanContext) -> CorpusResult:
     assert object_store is not None
     scan = scan_corpus(
         object_store.get_object_key(uri),
-        _document_entries(ctx.lister.list_entries(uri), ctx.path_spec),
+        document_entries(ctx.lister.list_entries(uri), ctx.path_spec),
         ctx.path_spec.unstructured,
         allowed=ctx.path_spec.folder_allowed,
         cataloged_urn=ctx.cataloged_urn,

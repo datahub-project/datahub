@@ -237,6 +237,14 @@ datahub recipe probe filter --recipe gcs.yml --kind Folder --from-run folders.js
 - `folders` lists the folders one level under a bucket and prefix, to write an include against.
   For an `emit_folders_only` path_spec, `datasets` lists nothing: list its folders with
   `path_spec_folders --path-spec N` and judge them with `probe filter --kind Folder`.
+- For an `unstructured` path_spec, `datasets` lists the files ingestion would catalog, chosen
+  the same way (depth limit, `exclude`, hidden paths and sampling), from listings alone. Each
+  row names its folder and whether that folder was sampled. `path_spec_folders` lists the
+  folders it matches. `probe filter --kind Table` judges a file (reporting
+  `unstructured.max_depth`, `exclude` or hidden paths), but cannot know which files sampling
+  will pick, so it warns when a folder may be sampled.
+  When the path_spec also names tables, `datasets` lists its tables as well, and
+  `probe filter` judges a table-format file by the table rules.
 - A listing denied while `datasets` or `path_spec_folders` walks a path_spec (resolving its
   wildcards, or listing its table folders) is reported as a failure, at any depth: ingestion
   stops the whole run on it, so later path_specs are not ingested either. The rows listed
