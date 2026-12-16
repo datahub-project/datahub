@@ -11,7 +11,8 @@ from typing import (
 
 from datahub.errors import ItemNotFoundError
 from datahub.metadata.schema_classes import EdgeClass
-from datahub.metadata.urns import CorpUserUrn
+from datahub.metadata.urns import CorpUserUrn, DatasetUrn
+from datahub.utilities.urns.error import InvalidUrnError
 
 # TODO: Change __ingestion to _ingestion.
 DEFAULT_ACTOR_URN = CorpUserUrn("__ingestion").urn()
@@ -95,3 +96,16 @@ def edges_without(
     if current is None:
         return None
     return [edge for edge in current if edge.destinationUrn not in urns]
+
+
+def is_dataset_urn(urn: str) -> bool:
+    """Whether ``urn`` parses as a dataset URN. Never raises.
+
+    A stored URN that does not parse counts as "not a dataset", so writes keep
+    its edge untouched and reads skip it instead of failing.
+    """
+    try:
+        DatasetUrn.from_string(urn)
+    except InvalidUrnError:
+        return False
+    return True

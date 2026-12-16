@@ -64,6 +64,7 @@ export const DEFAULT_APP_CONFIG = {
     },
     searchFlagsConfig: {
         defaultSkipHighlighting: false,
+        searchTemplatesEnabled: false,
     },
     homePageConfig: {
         firstInPersonalSidebar: PersonalSidebarSection.YourAssets,

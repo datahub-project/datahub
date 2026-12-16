@@ -8,7 +8,7 @@ import com.linkedin.common.CustomProperties
  */
 @Aspect = {
   "name": "documentInfo",
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 record DocumentInfo includes CustomProperties {
 

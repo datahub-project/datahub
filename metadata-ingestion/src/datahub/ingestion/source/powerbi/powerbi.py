@@ -7,8 +7,21 @@ import functools
 import json
 import logging
 import re
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 import more_itertools
 from dateutil import parser as date_parser
@@ -402,7 +415,21 @@ class Mapper:
         # ingested this run (PowerBiAPI.find_remote_model); None resolves
         # nothing, so no edge is ever emitted without it.
         self.__remote_model_lookup = remote_model_lookup
-        self.workspace_key: Optional[ContainerKey] = None
+        self._workspaces: Mapping[str, powerbi_data_classes.Workspace] = {}
+        self._emitted_workspace_urns: Set[str] = set()
+        self._missing_owner_containers: Dict[str, Tuple[ContainerKey, str]] = {}
+
+    @contextmanager
+    def workspace_context(
+        self, workspaces: Mapping[str, powerbi_data_classes.Workspace]
+    ) -> Iterator[None]:
+        self._workspaces = workspaces
+        try:
+            yield
+        finally:
+            self._workspaces = {}
+            self._emitted_workspace_urns.clear()
+            self._missing_owner_containers.clear()
 
     @staticmethod
     def urn_to_lowercase(value: str, flag: bool) -> str:
@@ -621,6 +648,12 @@ class Mapper:
                 f"No dependent artifact ID for DirectLake table {table.full_name}"
             )
             return mcps
+
+        if workspace.id != dataset.workspace_id:
+            owner_workspace = self._workspaces.get(dataset.workspace_id)
+            if owner_workspace is None:
+                return mcps
+            workspace = owner_workspace
 
         # Look up the Fabric artifact (Lakehouse/Warehouse) this dataset depends on.
         # The id can come from TMDL text, whose GUID casing need not match the
@@ -1355,8 +1388,34 @@ class Mapper:
             f"Mapping dataset={dataset.name}(id={dataset.id}) to datahub dataset"
         )
 
-        if self.__config.extract_datasets_to_containers:
-            dataset_mcps.extend(self.generate_container_for_dataset(dataset))
+        workspace_key = self.make_container_key_for_workspace(
+            workspace_id=dataset.workspace_id, workspace_name=dataset.workspace_name
+        )
+        workspace_container_key = self._workspace_container_key(
+            workspace_id=dataset.workspace_id, workspace_name=dataset.workspace_name
+        )
+        dataset_key = (
+            self.make_container_key_for_dataset(dataset)
+            if self.__config.extract_datasets_to_containers
+            else None
+        )
+        if workspace_container_key is not None and (
+            dataset_key is not None or dataset.tables
+        ):
+            owner_urn = workspace_container_key.as_urn()
+            if owner_urn not in self._emitted_workspace_urns:
+                self._missing_owner_containers[owner_urn] = (
+                    workspace_container_key,
+                    dataset.workspace_name,
+                )
+        if dataset_key is not None:
+            dataset_mcps.extend(
+                self.generate_container_for_dataset(
+                    dataset,
+                    dataset_key=dataset_key,
+                    workspace_key=workspace_container_key,
+                )
+            )
 
         for table in dataset.tables:
             # Create a URN for dataset
@@ -1440,13 +1499,13 @@ class Mapper:
                 aspect=BrowsePathsV2Class(
                     path=[
                         BrowsePathEntryClass(
-                            id=workspace.name,
-                            urn=self.make_container_urn_for_workspace(workspace),
+                            id=dataset.workspace_name,
+                            urn=workspace_key.as_urn(),
                         ),
                         BrowsePathEntryClass(
                             id=dataset.name or dataset.id,
-                            urn=self.make_container_urn_for_dataset(dataset)
-                            if self.__config.extract_datasets_to_containers
+                            urn=dataset_key.as_urn()
+                            if dataset_key is not None
                             else None,
                         ),
                     ]
@@ -1473,7 +1532,7 @@ class Mapper:
             self.append_container_mcp(
                 dataset_mcps,
                 ds_urn,
-                dataset,
+                dataset_key if dataset_key is not None else workspace_container_key,
             )
 
             self.append_tag_mcp(
@@ -1482,7 +1541,7 @@ class Mapper:
                 Constant.DATASET,
                 dataset.tags,
             )
-            self.extract_profile(dataset_mcps, workspace, dataset, table, ds_urn)
+            self.extract_profile(dataset_mcps, dataset, table, ds_urn)
 
         return dataset_mcps
 
@@ -1559,7 +1618,6 @@ class Mapper:
     def extract_profile(
         self,
         dataset_mcps: List[MetadataChangeProposalWrapper],
-        workspace: powerbi_data_classes.Workspace,
         dataset: powerbi_data_classes.PowerBIDataset,
         table: powerbi_data_classes.Table,
         ds_urn: str,
@@ -1569,7 +1627,7 @@ class Mapper:
             return
 
         if not self.__config.profile_pattern.allowed(
-            f"{workspace.name}.{dataset.name}.{table.name}"
+            f"{dataset.workspace_name}.{dataset.name}.{table.name}"
         ):
             logger.info(
                 f"Table {table.name} in {dataset.name}, not allowed for profiling"
@@ -1586,7 +1644,7 @@ class Mapper:
         ] = [*(table.columns or []), *(table.measures or [])]
         for column in columns:
             allowed_column = self.__config.profile_pattern.allowed(
-                f"{workspace.name}.{dataset.name}.{table.name}.{column.name}"
+                f"{dataset.workspace_name}.{dataset.name}.{table.name}.{column.name}"
             )
             if column.isHidden or not allowed_column:
                 logger.info(f"Column {column.name} not allowed for profiling")
@@ -1737,6 +1795,9 @@ class Mapper:
         self.append_container_mcp(
             result_mcps,
             chart_urn,
+            self._workspace_container_key(
+                workspace_id=workspace.id, workspace_name=workspace.name
+            ),
         )
 
         return result_mcps
@@ -1861,6 +1922,9 @@ class Mapper:
         self.append_container_mcp(
             list_of_mcps,
             dashboard_urn,
+            self._workspace_container_key(
+                workspace_id=workspace.id, workspace_name=workspace.name
+            ),
         )
 
         self.append_tag_mcp(
@@ -1876,16 +1940,10 @@ class Mapper:
         self,
         list_of_mcps: List[MetadataChangeProposalWrapper],
         entity_urn: str,
-        dataset: Optional[powerbi_data_classes.PowerBIDataset] = None,
+        container_key: Optional[ContainerKey],
     ) -> None:
-        if self.__config.extract_datasets_to_containers and isinstance(
-            dataset, powerbi_data_classes.PowerBIDataset
-        ):
-            container_key = self.make_container_key_for_dataset(dataset)
-        elif self.__config.extract_workspaces_to_containers and self.workspace_key:
-            container_key = self.workspace_key
-        else:
-            return None
+        if container_key is None:
+            return
 
         container_urn = container_key.as_urn()
         mcp = MetadataChangeProposalWrapper(
@@ -1897,14 +1955,16 @@ class Mapper:
     def generate_container_for_workspace(
         self, workspace: powerbi_data_classes.Workspace
     ) -> Iterable[MetadataWorkUnit]:
-        self.workspace_key = workspace.get_workspace_key(
-            platform_name=self.__config.platform_name,
-            platform_instance=self.__config.platform_instance,
-            env=self.__config.env,
-            workspace_id_as_urn_part=self.__config.workspace_id_as_urn_part,
+        workspace_key = self._workspace_container_key(
+            workspace_id=workspace.id, workspace_name=workspace.name
         )
-        container_work_units = gen_containers(
-            container_key=self.workspace_key,
+        if workspace_key is None:
+            return
+        workspace_urn = workspace_key.as_urn()
+        self._emitted_workspace_urns.add(workspace_urn)
+        self._missing_owner_containers.pop(workspace_urn, None)
+        yield from gen_containers(
+            container_key=workspace_key,
             name=workspace.name,
             sub_types=[workspace.type],
             external_url=workspace.webUrl,
@@ -1914,16 +1974,28 @@ class Mapper:
                 "workspace_type": workspace.type,
             },
         )
-        return container_work_units
+
+    def generate_missing_owner_containers(self) -> Iterable[MetadataWorkUnit]:
+        for key, name in self._missing_owner_containers.values():
+            for workunit in gen_containers(
+                container_key=key,
+                name=name,
+                sub_types=[BIContainerSubTypes.POWERBI_WORKSPACE],
+            ):
+                workunit.is_primary_source = False
+                yield workunit
 
     def generate_container_for_dataset(
-        self, dataset: powerbi_data_classes.PowerBIDataset
+        self,
+        dataset: powerbi_data_classes.PowerBIDataset,
+        *,
+        dataset_key: ContainerKey,
+        workspace_key: Optional[ContainerKey],
     ) -> Iterable[MetadataChangeProposalWrapper]:
-        dataset_key = self.make_container_key_for_dataset(dataset)
         container_work_units = gen_containers(
             container_key=dataset_key,
             name=dataset.name if dataset.name else dataset.id,
-            parent_container_key=self.workspace_key,
+            parent_container_key=workspace_key,
             sub_types=[BIContainerSubTypes.POWERBI_DATASET],
         )
 
@@ -2343,6 +2415,9 @@ class Mapper:
             self.append_container_mcp(
                 list_of_mcps,
                 chart_urn,
+                self._workspace_container_key(
+                    workspace_id=workspace.id, workspace_name=workspace.name
+                ),
             )
 
             return list_of_mcps
@@ -2462,6 +2537,9 @@ class Mapper:
         self.append_container_mcp(
             list_of_mcps,
             dashboard_urn,
+            self._workspace_container_key(
+                workspace_id=workspace.id, workspace_name=workspace.name
+            ),
         )
 
         self.append_tag_mcp(
@@ -2540,31 +2618,40 @@ class Mapper:
     def make_container_key_for_dataset(
         self, dataset: powerbi_data_classes.PowerBIDataset
     ) -> ContainerKey:
-        return dataset.get_dataset_key(
-            self.__config.platform_name,
-            platform_instance=self.__config.platform_instance,
+        return powerbi_data_classes.DatasetKey(
+            dataset=dataset.id,
+            platform=self.__config.platform_name,
+            instance=self.__config.platform_instance,
             env=self.__config.env,
         )
 
-    def make_container_urn_for_dataset(
-        self, dataset: powerbi_data_classes.PowerBIDataset
-    ) -> str:
-        return self.make_container_key_for_dataset(dataset).as_urn()
+    def _workspace_container_key(
+        self, *, workspace_id: str, workspace_name: str
+    ) -> Optional[ContainerKey]:
+        if not self.__config.extract_workspaces_to_containers:
+            return None
+        return self.make_container_key_for_workspace(
+            workspace_id=workspace_id, workspace_name=workspace_name
+        )
 
     def make_container_key_for_workspace(
-        self, workspace: powerbi_data_classes.Workspace
+        self, *, workspace_id: str, workspace_name: str
     ) -> ContainerKey:
-        return workspace.get_workspace_key(
-            platform_name=self.__config.platform_name,
-            platform_instance=self.__config.platform_instance,
+        return powerbi_data_classes.WorkspaceKey(
+            workspace=workspace_id
+            if self.__config.workspace_id_as_urn_part
+            else workspace_name,
+            platform=self.__config.platform_name,
+            instance=self.__config.platform_instance,
             env=self.__config.env,
-            workspace_id_as_urn_part=self.__config.workspace_id_as_urn_part,
         )
 
     def make_container_urn_for_workspace(
         self, workspace: powerbi_data_classes.Workspace
     ) -> str:
-        return self.make_container_key_for_workspace(workspace).as_urn()
+        return self.make_container_key_for_workspace(
+            workspace_id=workspace.id, workspace_name=workspace.name
+        ).as_urn()
 
     def make_dashboard_urn_for_report(self, report: powerbi_data_classes.Report) -> str:
         return builder.make_dashboard_urn(
@@ -2914,14 +3001,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
     def get_workspace_workunit(
         self, workspace: powerbi_data_classes.Workspace
     ) -> Iterable[MetadataWorkUnit]:
-        if self.source_config.extract_workspaces_to_containers:
-            workspace_workunits = self.mapper.generate_container_for_workspace(
-                workspace
-            )
-
-            for workunit in workspace_workunits:
-                # Return workunit to a Datahub Ingestion framework
-                yield workunit
+        yield from self.mapper.generate_container_for_workspace(workspace)
 
         yield from auto_workunit(self.emit_app(workspace=workspace))
 
@@ -3013,11 +3093,14 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         # instead of holding them all resident is what prevents OOMs on large
         # tenants. Cache size holds a scan batch plus buffer to avoid thrashing.
         ws_cache_size = min(max(self.source_config.scan_batch_size * 2, 10), 200)
-        with FileBackedDict[powerbi_data_classes.Workspace](
-            tablename="workspaces",
-            cache_max_size=ws_cache_size,
-            cache_eviction_batch_size=max(ws_cache_size // 2, 1),
-        ) as workspaces:
+        with (
+            FileBackedDict[powerbi_data_classes.Workspace](
+                tablename="workspaces",
+                cache_max_size=ws_cache_size,
+                cache_eviction_batch_size=max(ws_cache_size // 2, 1),
+            ) as workspaces,
+            self.mapper.workspace_context(workspaces),
+        ):
             for workspace in allowed_workspaces:
                 workspaces[workspace.id] = workspace
             del allowed_workspaces
@@ -3142,9 +3225,23 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                     # Maintain backward compatibility
                     yield from self.get_workspace_workunit(workspace)
 
-                # Fully emitted and never revisited; drop it to free its
-                # scan_result and parsed children.
-                del workspaces[workspace_id]
+                # Only owners with Fabric artifacts are needed for subsequent
+                # cross-workspace DirectLake lookups.
+                if workspace.fabric_artifacts:
+                    workspaces[workspace_id] = replace(
+                        workspace,
+                        scan_result={},
+                        datasets={},
+                        independent_datasets={},
+                        dashboards={},
+                        reports={},
+                        app=None,
+                    )
+                else:
+                    del workspaces[workspace_id]
+
+            # Wait until all full workspace containers have been emitted.
+            yield from self.mapper.generate_missing_owner_containers()
 
         self._report_unmatched_athena_table_platform_overrides()
 
