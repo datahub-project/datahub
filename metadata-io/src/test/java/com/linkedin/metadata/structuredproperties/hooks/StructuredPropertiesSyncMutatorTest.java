@@ -246,6 +246,25 @@ public class StructuredPropertiesSyncMutatorTest {
     assertEquals(entry(passed, DELETED), unchanged);
   }
 
+  @Test
+  public void testBackfilledListKeepsStoredValuesAndAttribution() throws Exception {
+    StructuredProperties stored =
+        aspect(
+            assignment(RETENTION, List.of("90 days")).setAttribution(attribution(AUTOMATION, 5L)),
+            assignment(LABELS, List.of("b", "a")).setAttribution(attribution(INGESTION, 3L)));
+    StructuredProperties migrated = stored.copy();
+    migrated
+        .getProperties()
+        .forEach(
+            entry ->
+                entry.setAttributedValues(
+                    new AttributedPropertyValueArray(
+                        StructuredPropertyUtils.getAttributedValues(entry))));
+    StructuredProperties expected = migrated.copy();
+
+    assertEquals(write(stored, migrated), expected);
+  }
+
   private StructuredProperties patch(
       @Nullable StructuredProperties stored, StructuredPropertiesPatchBuilder builder)
       throws Exception {
