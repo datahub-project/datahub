@@ -33,11 +33,24 @@ from datahub.sdk._shared import (
     parse_dataset_urn_input,
 )
 from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
-from datahub.sdk._utils import replace_edges
+from datahub.sdk._utils import is_dataset_urn, replace_edges
 from datahub.sdk.chart import Chart
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
+
+
+def _merged_urn_strs(
+    edges: Optional[List[models.EdgeClass]], legacy: Optional[List[str]]
+) -> List[str]:
+    """URNs from an edge list, then from its deprecated plain-URN list.
+
+    De-duplicated in order and left unparsed, so a stored URN that does not
+    parse cannot break a write. The server treats both lists as lineage.
+    """
+    urns = [edge.destinationUrn for edge in edges or []]
+    urns.extend(legacy or [])
+    return list(dict.fromkeys(urns))
 
 
 class Dashboard(
@@ -325,12 +338,27 @@ class Dashboard(
 
     @property
     def input_datasets(self) -> List[DatasetUrn]:
-        """Get the input datasets of the dashboard."""
+        """Get the input datasets of the dashboard.
+
+        Read from ``datasetEdges``, then from the deprecated ``datasets``
+        field for datasets not already listed.
+        """
+        return [DatasetUrn.from_string(urn) for urn in self._input_dataset_urn_strs()]
+
+    def _input_dataset_urn_strs(self) -> List[str]:
         props = self._ensure_dashboard_props()
-        return [
-            DatasetUrn.from_string(edge.destinationUrn)
-            for edge in (props.datasetEdges or [])
-        ]
+        # `datasets` is typed array[Urn], not array[DatasetUrn], so an older
+        # emitter could have stored another entity type there. Keep those out of
+        # reads and out of `datasetEdges`; the next write drops them with the field.
+        legacy = [urn for urn in props.datasets or [] if is_dataset_urn(urn)]
+        return _merged_urn_strs(props.datasetEdges, legacy)
+
+    def _set_input_dataset_urns(self, urns: Sequence[str]) -> None:
+        props = self._ensure_dashboard_props()
+        props.datasetEdges = replace_edges(props.datasetEdges, urns)
+        # Clear the deprecated field so it cannot keep lineage to datasets
+        # that were removed: the server indexes both fields as Consumes.
+        props.datasets = []
 
     def set_input_datasets(
         self, input_datasets: Sequence[Union[DatasetUrnOrStr, Dataset]]
@@ -346,8 +374,7 @@ class Dashboard(
             )
             for dataset in input_datasets
         ]
-        props = self._ensure_dashboard_props()
-        props.datasetEdges = replace_edges(props.datasetEdges, urns)
+        self._set_input_dataset_urns(urns)
 
     def add_input_dataset(self, input_dataset: Union[DatasetUrnOrStr, Dataset]) -> None:
         """Add an input dataset to the dashboard."""
@@ -357,14 +384,9 @@ class Dashboard(
             input_dataset_urn = parse_dataset_urn_input(
                 input_dataset, input_name="input_datasets"
             )
-        props = self._ensure_dashboard_props()
-        dataset_edges = props.datasetEdges or []
-        existing_urns = [edge.destinationUrn for edge in dataset_edges]
-        if str(input_dataset_urn) not in existing_urns:
-            dataset_edges.append(
-                models.EdgeClass(destinationUrn=str(input_dataset_urn))
-            )
-        props.datasetEdges = dataset_edges
+        self._set_input_dataset_urns(
+            [*self._input_dataset_urn_strs(), str(input_dataset_urn)]
+        )
 
     def remove_input_dataset(
         self, input_dataset: Union[DatasetUrnOrStr, Dataset]
@@ -376,20 +398,30 @@ class Dashboard(
             input_dataset_urn = parse_dataset_urn_input(
                 input_dataset, input_name="input_datasets"
             )
-        props = self._ensure_dashboard_props()
-        props.datasetEdges = [
-            edge
-            for edge in (props.datasetEdges or [])
-            if edge.destinationUrn != str(input_dataset_urn)
-        ]
+        current = self._input_dataset_urn_strs()
+        if str(input_dataset_urn) in current:
+            self._set_input_dataset_urns(
+                [urn for urn in current if urn != str(input_dataset_urn)]
+            )
 
     @property
     def charts(self) -> List[ChartUrn]:
-        """Get the charts of the dashboard."""
-        chart_edges = self._ensure_dashboard_props().chartEdges
-        if chart_edges is None:
-            return []
-        return [ChartUrn.from_string(edge.destinationUrn) for edge in chart_edges]
+        """Get the charts of the dashboard.
+
+        Read from ``chartEdges``, then from the deprecated ``charts`` field
+        for charts not already listed.
+        """
+        return [ChartUrn.from_string(urn) for urn in self._chart_urn_strs()]
+
+    def _chart_urn_strs(self) -> List[str]:
+        props = self._ensure_dashboard_props()
+        return _merged_urn_strs(props.chartEdges, props.charts)
+
+    def _set_chart_urns(self, urns: Sequence[str]) -> None:
+        props = self._ensure_dashboard_props()
+        props.chartEdges = replace_edges(props.chartEdges, urns)
+        # Clear the deprecated field, as for datasets above.
+        props.charts = []
 
     def set_charts(self, charts: Sequence[Union[ChartUrnOrStr, Chart]]) -> None:
         """Set the charts of the dashboard, replacing any existing ones."""
@@ -399,8 +431,7 @@ class Dashboard(
             str(chart.urn if isinstance(chart, Chart) else ChartUrn.from_string(chart))
             for chart in charts
         ]
-        props = self._ensure_dashboard_props()
-        props.chartEdges = replace_edges(props.chartEdges, urns)
+        self._set_chart_urns(urns)
 
     def add_chart(self, chart: Union[ChartUrnOrStr, Chart]) -> None:
         """Add a chart to the dashboard."""
@@ -408,16 +439,7 @@ class Dashboard(
             chart_urn = chart.urn
         else:
             chart_urn = ChartUrn.from_string(chart)
-        props = self._ensure_dashboard_props()
-        chart_edges = props.chartEdges or []
-        existing_urns = [
-            edge.destinationUrn
-            for edge in chart_edges
-            if edge.destinationUrn is not None
-        ]
-        if str(chart_urn) not in existing_urns:
-            chart_edges.append(models.EdgeClass(destinationUrn=str(chart_urn)))
-        props.chartEdges = chart_edges
+        self._set_chart_urns([*self._chart_urn_strs(), str(chart_urn)])
 
     def remove_chart(self, chart: Union[ChartUrnOrStr, Chart]) -> None:
         """Remove a chart from the dashboard."""
@@ -425,12 +447,9 @@ class Dashboard(
             chart_urn = chart.urn
         else:
             chart_urn = ChartUrn.from_string(chart)
-        props = self._ensure_dashboard_props()
-        props.chartEdges = [
-            edge
-            for edge in (props.chartEdges or [])
-            if edge.destinationUrn != str(chart_urn)
-        ]
+        current = self._chart_urn_strs()
+        if str(chart_urn) in current:
+            self._set_chart_urns([urn for urn in current if urn != str(chart_urn)])
 
     @property
     def dashboards(self) -> List[DashboardUrn]:
