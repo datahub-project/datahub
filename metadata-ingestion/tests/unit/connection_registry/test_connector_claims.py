@@ -7,13 +7,17 @@ from confluent_kafka.admin import BrokerMetadata, ClusterMetadata
 from sqlalchemy import create_engine
 from sqlalchemy.engine.url import make_url
 
-from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
+from datahub.emitter.mce_builder import (
+    make_dataplatform_instance_urn,
+    make_dataset_urn_with_platform_instance,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
     claim_platform_instance_connections,
+    is_conflicted,
 )
 from datahub.ingestion.source.aws.glue import GlueSource, GlueSourceConfig
 from datahub.ingestion.source.kafka.kafka_config import KafkaSourceConfig
@@ -22,6 +26,7 @@ from datahub.ingestion.source.kafka.kafka_connection_claims import (
 )
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.redshift.redshift import RedshiftSource
+from datahub.ingestion.source.sql.athena import AthenaConfig, AthenaSource
 from datahub.ingestion.source.sql.cockroachdb import (
     CockroachDBConfig,
     CockroachDBSource,
@@ -439,3 +444,94 @@ def test_redshift_claims_without_a_namespace_id_when_the_query_fails() -> None:
     assert isinstance(graph, _FakeGraph)
     assert _stored(graph)["redshift://main.us-east-1:5439"].fingerprints == []
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
+
+
+def _athena_source(role_arn: Optional[str] = None) -> AthenaSource:
+    config = AthenaConfig(
+        aws_region="eu-west-1",
+        aws_role_arn=role_arn,
+        query_result_location="s3://results/",
+        work_group="primary",
+        platform_instance="analytics",
+    )
+    source = AthenaSource(
+        config=config, ctx=PipelineContext(run_id="t", pipeline_name="athena-analytics")
+    )
+    source.ctx.graph = _FakeGraph()  # type: ignore[assignment]
+    return source
+
+
+def _athena_claims(source: AthenaSource) -> Dict[str, DataPlatformConnectionInfoClass]:
+    source._claim_platform_instance_connections()
+    graph = source.ctx.graph
+    assert isinstance(graph, _FakeGraph)
+    return _stored(graph)
+
+
+def test_athena_claims_its_account_and_the_region_endpoint() -> None:
+    # The ARN key is what a consumer with an Athena ARN builds; the endpoint key is what
+    # one with only a JDBC URL or OpenLineage namespace builds.
+    source = _athena_source(role_arn="arn:aws:iam::123456789012:role/ingest")
+
+    stored = _athena_claims(source)
+
+    assert set(stored) == {
+        "athena://eu-west-1:123456789012",
+        "athena://athena.eu-west-1.amazonaws.com",
+    }
+    for claim in stored.values():
+        assert claim.instance == make_dataplatform_instance_urn("athena", "analytics")
+        assert claim.fingerprints == ["aws:account:123456789012"]
+
+
+def test_athena_reads_the_account_from_sts_without_a_role() -> None:
+    source = _athena_source()
+
+    with patch.object(AthenaSource, "_read_account_id", return_value="210987654321"):
+        stored = _athena_claims(source)
+
+    assert "athena://eu-west-1:210987654321" in stored
+
+
+def test_athena_claims_nothing_when_the_account_cannot_be_read() -> None:
+    # A claim on the shared endpoint alone could not be told apart from another
+    # account's, so nothing is claimed and the run says why.
+    source = _athena_source()
+
+    with patch.object(
+        AthenaSource, "_read_account_id", side_effect=Exception("no credentials")
+    ):
+        stored = _athena_claims(source)
+
+    assert stored == {}
+    assert source.report.platform_instance_claims.claims_incomplete is not None
+
+
+def test_two_accounts_in_a_region_turn_the_endpoint_off() -> None:
+    graph = _FakeGraph()
+    for account, instance, pipeline in [
+        ("111111111111", "finance", "athena-finance"),
+        ("222222222222", "marketing", "athena-marketing"),
+    ]:
+        source = AthenaSource(
+            config=AthenaConfig(
+                aws_region="eu-west-1",
+                aws_role_arn=f"arn:aws:iam::{account}:role/ingest",
+                query_result_location="s3://results/",
+                work_group="primary",
+                platform_instance=instance,
+            ),
+            ctx=PipelineContext(run_id="t", pipeline_name=pipeline),
+        )
+        source.ctx.graph = graph  # type: ignore[assignment]
+        source._claim_platform_instance_connections()
+
+    stored = _stored(graph)
+    assert stored[
+        "athena://eu-west-1:111111111111"
+    ].instance == make_dataplatform_instance_urn("athena", "finance")
+    assert stored[
+        "athena://eu-west-1:222222222222"
+    ].instance == make_dataplatform_instance_urn("athena", "marketing")
+    endpoint = stored["athena://athena.eu-west-1.amazonaws.com"]
+    assert is_conflicted(endpoint)

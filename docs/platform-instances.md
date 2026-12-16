@@ -135,6 +135,13 @@ A Redshift cluster is keyed on its full endpoint, which includes the AWS account
 with a cluster of the same name in the same region do not collide. Redshift also claims the shorter
 `redshift://<cluster>.<region>:<port>` form that OpenLineage uses.
 
+Athena is keyed on its AWS account and region, `athena://<region>:<account>`, the key a consumer
+builds from an Athena ARN. Athena also claims its region endpoint, `athena.<region>.amazonaws.com`,
+which is all a JDBC URL or an OpenLineage namespace carries. Every account in a region shares that
+endpoint, so when two accounts in one region use different platform instances, the endpoint is
+treated as a disagreement and does not resolve; the account keys still do. A recipe whose account
+cannot be read (no `aws_role_arn`, and `sts:GetCallerIdentity` not allowed) claims nothing.
+
 Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
 connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a
 privacy control: host names are easy to guess, and the claim itself stores the namespace in plain
@@ -152,6 +159,7 @@ retire them; its run report says `Platform instance claims may not be readable`.
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | SQLAlchemy-based sources configured with `host_port` (Postgres, MySQL ...) | The server address. Postgres, MySQL and Oracle add a server id   |
 | Snowflake                                                                  | The account, under its account URL, org-account name and locator |
+| Athena                                                                     | The AWS account and region, and the region's endpoint            |
 
 Claiming is on by default and is turned off with `claim_platform_instance_connections: false`. A
 claim is written through the recipe's DataHub connection (the `datahub-rest` sink or
