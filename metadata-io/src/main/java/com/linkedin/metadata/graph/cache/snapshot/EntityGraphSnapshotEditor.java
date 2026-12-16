@@ -4,6 +4,8 @@ import com.linkedin.metadata.graph.cache.TraversalDirection;
 import com.linkedin.metadata.graph.cache.snapshot.EntityGraphSnapshot.DirectedEdge;
 import com.linkedin.metadata.graph.cache.snapshot.EntityGraphView.ClosureReplacement;
 import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage.DirectionCoverage;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -55,8 +57,8 @@ public final class EntityGraphSnapshotEditor {
 
   /**
    * Replaces the directional closure and stamps that direction as a trusted full walk for {@code
-   * seeds}. The cache key comes from {@code existing} when editing. The other direction's coverage
-   * is kept.
+   * seeds}, keeping the earlier trusted roots while their walk still agrees with the stored edges.
+   * The cache key comes from {@code existing} when editing. The other direction's coverage is kept.
    */
   @Nonnull
   public static FullWalkEdit applyFullWalk(
@@ -79,11 +81,20 @@ public final class EntityGraphSnapshotEditor {
     }
     TraversalCoverage prior = existing == null ? null : existing.getTraversalCoverage();
     DirectionCoverage previous = prior == null ? null : prior.getDirection(direction);
+    Set<String> trustedSeeds = new LinkedHashSet<>(seeds);
+    Set<String> trustedEdgeLines = new LinkedHashSet<>(replacement.getTrustedEdgeLines());
+    if (previous != null
+        && previous.isTrustedFullWalk()
+        && earlierTrustStillHolds(direction, previous, seeds, replacement)) {
+      EntityGraphView merged = new EntityGraphView(replacement.getEdges());
+      previous.getTrustedSeeds().stream().filter(merged::containsVertex).forEach(trustedSeeds::add);
+      trustedEdgeLines.addAll(previous.getTrustedEdgeLines());
+    }
     DirectionCoverage.DirectionCoverageBuilder stamped =
         DirectionCoverage.builder()
             .direction(direction)
-            .trustedSeeds(List.copyOf(seeds))
-            .trustedEdgeLines(replacement.getTrustedEdgeLines());
+            .trustedSeeds(List.copyOf(trustedSeeds))
+            .trustedEdgeLines(List.copyOf(trustedEdgeLines));
     if (previous != null) {
       stamped
           .explored(previous.isExplored())
@@ -114,5 +125,47 @@ public final class EntityGraphSnapshotEditor {
             generation,
             replacement.getEdges(),
             coverage));
+  }
+
+  /**
+   * Whether an earlier trusted walk in {@code direction} can stay trusted beside this one, so two
+   * roots in one stored component do not displace each other. The earlier stamp is only still here
+   * when nothing invalidated it since: a graph drop removes the snapshot, a vertex delete resets
+   * coverage, a superseded or expired snapshot is passed in as null, and a walk that raced an
+   * invalidation is not published. Edges this walk reached were replaced with what it read; every
+   * other edge is the one the earlier walk read. The union is kept only when both reads agree:
+   * every earlier trusted edge is still stored, and no earlier trusted edge leaves a vertex this
+   * walk read unless this walk read that edge too. Otherwise only this walk is trusted.
+   */
+  private static boolean earlierTrustStillHolds(
+      @Nonnull TraversalDirection direction,
+      @Nonnull DirectionCoverage previous,
+      @Nonnull Set<String> seeds,
+      @Nonnull ClosureReplacement replacement) {
+    Set<String> walkedLines = new HashSet<>(replacement.getTrustedEdgeLines());
+    Set<String> walkedVertices = new HashSet<>(seeds);
+    Set<String> storedLines = new HashSet<>();
+    for (DirectedEdge edge : replacement.getEdges()) {
+      storedLines.add(edge.canonicalLine());
+      if (walkedLines.contains(edge.canonicalLine())) {
+        walkedVertices.add(edge.getSourceUrn());
+        walkedVertices.add(edge.getDestinationUrn());
+      }
+    }
+    if (!storedLines.containsAll(previous.getTrustedEdgeLines())) {
+      return false;
+    }
+    Set<String> previousLines = new HashSet<>(previous.getTrustedEdgeLines());
+    for (DirectedEdge edge : replacement.getEdges()) {
+      String line = edge.canonicalLine();
+      String from =
+          direction == TraversalDirection.FORWARD ? edge.getSourceUrn() : edge.getDestinationUrn();
+      if (previousLines.contains(line)
+          && !walkedLines.contains(line)
+          && walkedVertices.contains(from)) {
+        return false;
+      }
+    }
+    return true;
   }
 }

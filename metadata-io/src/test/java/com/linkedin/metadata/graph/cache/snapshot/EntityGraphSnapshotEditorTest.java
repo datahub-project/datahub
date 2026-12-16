@@ -433,6 +433,157 @@ public class EntityGraphSnapshotEditorTest {
     assertNull(edit.getSnapshot());
   }
 
+  @Test
+  public void fullWalkKeepsAnEarlierSiblingRootTrusted() {
+    String a = "urn:li:glossaryTerm:a";
+    String b = "urn:li:glossaryTerm:b";
+    String parent = "urn:li:glossaryNode:parent";
+    String root = "urn:li:glossaryNode:root";
+    EntityGraphSnapshot existing =
+        EntityGraphSnapshot.builder()
+            .graphId("glossary")
+            .cacheKey("glossary@graph:siblings")
+            .buildSource("graph")
+            .builtAtMillis(1L)
+            .generation(1L)
+            .edges(List.of(edge(a, parent), edge(b, parent), edge(parent, root)))
+            .build();
+
+    EntityGraphSnapshot afterA =
+        forwardWalk(existing, a, List.of(edge(a, parent), edge(parent, root))).getSnapshot();
+    EntityGraphSnapshot afterB =
+        forwardWalk(afterA, b, List.of(edge(b, parent), edge(parent, root))).getSnapshot();
+
+    DirectionCoverage forward =
+        afterB.getTraversalCoverage().getDirection(TraversalDirection.FORWARD);
+    assertEquals(Set.copyOf(forward.getTrustedSeeds()), Set.of(a, b));
+    EntityGraphView view = new EntityGraphView(afterB.getEdges());
+    for (String trustedRoot : List.of(a, b)) {
+      assertTrue(
+          view.coversRoots(
+              TraversalDirection.FORWARD,
+              forward.getTrustedSeeds(),
+              Set.of(trustedRoot),
+              forward.getTrustedEdgeLines()));
+    }
+  }
+
+  @Test
+  public void fullWalkDropsAnEarlierRootThatIsNoLongerInTheGraph() {
+    String a = "urn:li:glossaryTerm:a";
+    String b = "urn:li:glossaryTerm:b";
+    String gone = "urn:li:glossaryTerm:gone";
+    String parent = "urn:li:glossaryNode:parent";
+    EntityGraphSnapshot existing =
+        trustedForward(
+            List.of(edge(a, parent), edge(b, parent)), List.of(a, gone), List.of(edge(a, parent)));
+
+    DirectionCoverage forward =
+        forwardWalk(existing, b, List.of(edge(b, parent)))
+            .getSnapshot()
+            .getTraversalCoverage()
+            .getDirection(TraversalDirection.FORWARD);
+
+    assertEquals(Set.copyOf(forward.getTrustedSeeds()), Set.of(a, b));
+  }
+
+  @Test
+  public void fullWalkDropsEarlierTrustWhenTheWalkNoLongerReadsAnEarlierEdge() {
+    String a = "urn:li:glossaryTerm:a";
+    String b = "urn:li:glossaryTerm:b";
+    String parent = "urn:li:glossaryNode:parent";
+    String oldRoot = "urn:li:glossaryNode:oldRoot";
+    String newRoot = "urn:li:glossaryNode:newRoot";
+    EntityGraphSnapshot existing =
+        trustedForward(
+            List.of(edge(a, parent), edge(b, parent), edge(parent, oldRoot)),
+            List.of(a),
+            List.of(edge(a, parent), edge(parent, oldRoot)));
+
+    DirectionCoverage forward =
+        forwardWalk(existing, b, List.of(edge(b, parent), edge(parent, newRoot)))
+            .getSnapshot()
+            .getTraversalCoverage()
+            .getDirection(TraversalDirection.FORWARD);
+
+    assertEquals(forward.getTrustedSeeds(), List.of(b));
+  }
+
+  @Test
+  public void fullWalkDropsEarlierTrustThatLeavesAVertexTheWalkRead() {
+    String a = "urn:li:glossaryTerm:a";
+    String b = "urn:li:glossaryTerm:b";
+    String parent = "urn:li:glossaryNode:parent";
+    String root = "urn:li:glossaryNode:root";
+    String oldParent = "urn:li:glossaryNode:oldParent";
+    // The walk from b reads parent with no outgoing edge, so parent->root must not become trusted.
+    EntityGraphSnapshot existing =
+        trustedForward(
+            List.of(edge(a, parent), edge(parent, root), edge(b, oldParent)),
+            List.of(a),
+            List.of(edge(a, parent), edge(parent, root)));
+
+    EntityGraphSnapshot updated = forwardWalk(existing, b, List.of(edge(b, parent))).getSnapshot();
+    DirectionCoverage forward =
+        updated.getTraversalCoverage().getDirection(TraversalDirection.FORWARD);
+
+    assertEquals(forward.getTrustedSeeds(), List.of(b));
+    assertEquals(
+        new EntityGraphView(updated.getEdges())
+            .expandWithResult(
+                TraversalDirection.FORWARD,
+                Set.of(b),
+                Integer.MAX_VALUE,
+                Integer.MAX_VALUE,
+                Set.copyOf(forward.getTrustedEdgeLines()))
+            .getVertices(),
+        Set.of(b, parent));
+  }
+
+  private static FullWalkEdit forwardWalk(
+      EntityGraphSnapshot existing, String seed, List<DirectedEdge> walked) {
+    FullWalkEdit edit =
+        EntityGraphSnapshotEditor.applyFullWalk(
+            existing,
+            "glossary",
+            existing.getCacheKey(),
+            "graph",
+            existing.getBuiltAtMillis() + 1L,
+            existing.getGeneration() + 1L,
+            TraversalDirection.FORWARD,
+            Set.of(seed),
+            walked,
+            25);
+    assertTrue(edit.isContainsAllSeeds());
+    return edit;
+  }
+
+  private static EntityGraphSnapshot trustedForward(
+      List<DirectedEdge> edges, List<String> trustedSeeds, List<DirectedEdge> trustedEdges) {
+    return EntityGraphSnapshot.builder()
+        .graphId("glossary")
+        .cacheKey("glossary@graph:trusted")
+        .buildSource("graph")
+        .builtAtMillis(1L)
+        .generation(1L)
+        .edges(edges)
+        .traversalCoverage(
+            TraversalCoverage.builder()
+                .direction(
+                    DirectionCoverage.builder()
+                        .direction(TraversalDirection.FORWARD)
+                        .explored(true)
+                        .exploredDepth(2)
+                        .configuredMaxDepth(25)
+                        .complete(true)
+                        .trustedSeeds(trustedSeeds)
+                        .trustedEdgeLines(
+                            trustedEdges.stream().map(DirectedEdge::canonicalLine).toList())
+                        .build())
+                .build())
+        .build();
+  }
+
   private static DirectedEdge edge(String source, String destination) {
     return DirectedEdge.builder()
         .sourceUrn(source)
