@@ -161,6 +161,13 @@ public class PoliciesConfig {
           "Manage Public Views",
           "Create, update, and delete any Public (shared) Views.");
 
+  public static final Privilege MANAGE_GLOBAL_SEARCH_TEMPLATES =
+      Privilege.of(
+          "MANAGE_GLOBAL_SEARCH_TEMPLATES",
+          "Manage Global Search Templates",
+          "Create, update, and delete any global (shared) search template, and make a personal search"
+              + " template you own global.");
+
   public static final Privilege MANAGE_GLOBAL_OWNERSHIP_TYPES =
       Privilege.of(
           "MANAGE_GLOBAL_OWNERSHIP_TYPES",
@@ -317,6 +324,7 @@ public class PoliciesConfig {
           CREATE_LOGICAL_MODELS_PRIVILEGE,
           CREATE_GLOBAL_ANNOUNCEMENTS_PRIVILEGE,
           MANAGE_GLOBAL_VIEWS,
+          MANAGE_GLOBAL_SEARCH_TEMPLATES,
           MANAGE_GLOBAL_OWNERSHIP_TYPES,
           MANAGE_GLOBAL_SETTINGS,
           CREATE_BUSINESS_ATTRIBUTE_PRIVILEGE,
@@ -1441,6 +1449,36 @@ public class PoliciesConfig {
                       .put(
                           ApiOperation.DELETE,
                           Disjunctive.disjoint(DELETE_ENTITY_PRIVILEGE, MANAGE_DOCUMENTS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              // Standard ENTITY privileges, plus MANAGE_GLOBAL_SEARCH_TEMPLATES for writes so a
+              // manager can write global templates through the entity API. Which templates a writer
+              // may change is decided per template by SearchTemplateValidator.
+              .put(
+                  Constants.SEARCH_TEMPLATE_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(
+                              CREATE_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.READ,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.READ))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(
+                              EDIT_ENTITY_PRIVILEGE, MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(
+                              DELETE_ENTITY_PRIVILEGE, MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.EXECUTE,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXECUTE))
                       .put(
                           ApiOperation.EXISTS,
                           API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))

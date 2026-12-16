@@ -48,6 +48,10 @@ if [ ! -x /usr/bin/java ] && [ -x "${JAVA_VM_HOME}/bin/java" ]; then
   ln -sf "${JAVA_VM_HOME}/bin/java" /usr/bin/java
 fi
 
+# JVM-wide Java deserialization filter (JEP 290): java_serial_filter.sh is copied next to this script
+# and holds the value; images with their own JRE run it directly.
+sh "$(dirname "$0")/java_serial_filter.sh" "$JAVA_VM_HOME"
+
 # Drop setuid/setgid on unix_chkpwd if present (scanner hygiene; same idea as datahub-actions).
 for f in /usr/bin/unix_chkpwd /usr/sbin/unix_chkpwd; do
   if [ -f "$f" ]; then chmod u-s,g-s "$f"; fi
