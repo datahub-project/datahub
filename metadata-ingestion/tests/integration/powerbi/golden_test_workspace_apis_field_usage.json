@@ -500,7 +500,7 @@
     "aspect": {
         "json": {
             "materialized": false,
-            "viewLogic": "let\n    Source = PowerPlatform.Dataflows(null),\n    Workspaces = Source{[Id=\"Workspaces\"]}[Data],\n    Workspace = Workspaces{[workspaceId=\"64ED5CAD-7C10-4684-8180-826122881108\"]}[Data],\n    Dataflow = Workspace{[dataflowId=\"8B9C0D1E-2F3A-4B4C-8D5E-6F7A8B9C0D1E\"]}[Data],\n    Policies = Dataflow{[entity=\"Policies\",version=\"\"]}[Data]\nin\n    Policies\n",
+            "viewLogic": "let\n    Source = PowerPlatform.Dataflows(null),\n    Workspaces = Source{[Id=\"Workspaces\"]}[Data],\n    Workspace = Workspaces{[workspaceId=\"64ED5CAD-7C10-4684-8180-826122881108\"]}[Data],\n    Dataflow = Workspace{[dataflowId=\"8B9C0D1E-2F3A-4B4C-8D5E-6F7A8B9C0D1E\"]}[Data],\n    Policies = Dataflow{[entity=\"Policies\",version=\"]}[Data]\nin\n    Policies\n",
             "viewLanguage": "m_query"
         }
     },
@@ -2223,7 +2223,7 @@
     "aspect": {
         "json": {
             "materialized": false,
-            "viewLogic": "let\n    Source = PowerPlatform.Dataflows(null),\n    Workspaces = Source{[Id=\"Workspaces\"]}[Data],\n    Workspace = Workspaces{[workspaceId=\"64ED5CAD-7C10-4684-8180-826122881108\"]}[Data],\n    Dataflow = Workspace{[dataflowId=\"8B9C0D1E-2F3A-4B4C-8D5E-6F7A8B9C0D1E\"]}[Data],\n    Policies = Dataflow{[entity=\"Policies\",version=\"\"]}[Data]\nin\n    Policies\n",
+            "viewLogic": "let\n    Source = PowerPlatform.Dataflows(null),\n    Workspaces = Source{[Id=\"Workspaces\"]}[Data],\n    Workspace = Workspaces{[workspaceId=\"64ED5CAD-7C10-4684-8180-826122881108\"]}[Data],\n    Dataflow = Workspace{[dataflowId=\"8B9C0D1E-2F3A-4B4C-8D5E-6F7A8B9C0D1E\"]}[Data],\n    Policies = Dataflow{[entity=\"Policies\",version=\"]}[Data]\nin\n    Policies\n",
             "viewLanguage": "m_query"
         }
     },
@@ -3783,7 +3783,7 @@
                         "time": 0,
                         "actor": "urn:li:corpuser:unknown"
                     },
-                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,64ed5cad-7c10-4684-8180-826122881108.9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.dbo.claims_by_state,PROD)",
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:mssql,claims_warehouse.dbo.claims_by_state,PROD)",
                     "type": "TRANSFORMED"
                 }
             ],
@@ -3791,7 +3791,7 @@
                 {
                     "upstreamType": "FIELD_SET",
                     "upstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,64ed5cad-7c10-4684-8180-826122881108.9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.dbo.claims_by_state,PROD),state)"
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mssql,claims_warehouse.dbo.claims_by_state,PROD),state)"
                     ],
                     "downstreamType": "FIELD",
                     "downstreams": [
@@ -3802,7 +3802,7 @@
                 {
                     "upstreamType": "FIELD_SET",
                     "upstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,64ed5cad-7c10-4684-8180-826122881108.9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.dbo.claims_by_state,PROD),claim_count)"
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mssql,claims_warehouse.dbo.claims_by_state,PROD),claim_count)"
                     ],
                     "downstreamType": "FIELD",
                     "downstreams": [

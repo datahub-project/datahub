@@ -1512,7 +1512,14 @@ class Mapper:
         bindings: Dict[str, str],
     ) -> List[MetadataChangeProposalWrapper]:
         ds_urn = self.make_dataset_urn_for_dataflow_entity(dataflow, entity)
-        mcps = [self._view_properties_mcp(ds_urn, entity.expression, materialized=True)]
+        # A dataflow entity keeps M's "" escape so its viewLogic stays valid M.
+        mcps = [
+            self._view_properties_mcp(
+                ds_urn,
+                native_sql_parser.expand_m_escapes(entity.expression),
+                materialized=True,
+            )
+        ]
         mcps.extend(
             self._dataset_identity_mcps(
                 ds_urn,
@@ -1586,16 +1593,15 @@ class Mapper:
         return mcps
 
     def _view_properties_mcp(
-        self, ds_urn: str, expression: str, materialized: bool
+        self, ds_urn: str, view_logic: str, materialized: bool
     ) -> MetadataChangeProposalWrapper:
-        # Convert PowerBI special characters (#(lf), (lf), #(tab)) to actual
-        # characters. This is done after all parsing is complete to avoid
-        # interfering with M-Query parsing.
+        # Callers expand M escapes such as #(lf) only after all parsing is
+        # done, so the conversion cannot interfere with M-Query parsing.
         return MetadataChangeProposalWrapper(
             entityUrn=ds_urn,
             aspect=ViewPropertiesClass(
                 materialized=materialized,
-                viewLogic=native_sql_parser.expand_m_escapes(expression),
+                viewLogic=view_logic,
                 viewLanguage=Constant.M_QUERY_LANGUAGE,
             ),
         )
@@ -2267,8 +2273,12 @@ class Mapper:
             logger.debug(f"dataset_urn={ds_urn}")
             if table.expression:
                 dataset_mcps.append(
+                    # A semantic-model table keeps the viewLogic it always
+                    # had, with "" collapsed to ", so its output is unchanged.
                     self._view_properties_mcp(
-                        ds_urn, table.expression, materialized=False
+                        ds_urn,
+                        native_sql_parser.remove_special_characters(table.expression),
+                        materialized=False,
                     )
                 )
             if self.__config.extract_dataset_schema:

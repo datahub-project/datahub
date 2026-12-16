@@ -59,7 +59,6 @@ from datahub.ingestion.source.common.m_query.data_classes import (
 )
 from datahub.ingestion.source.common.m_query.fabric_endpoint import (
     fabric_sql_endpoint_host,
-    is_fabric_sql_endpoint_host,
 )
 from datahub.ingestion.source.common.m_query.instance_resolver import (
     AbstractDataPlatformInstanceResolver,
@@ -639,6 +638,14 @@ class AbstractLineage(ABC):
             )
         )
 
+    def _fabric_endpoint_host(self, server: Optional[str]) -> Optional[str]:
+        """The Fabric SQL analytics endpoint host *server* names, or None when
+        it names none or extract_fabric_endpoint_lineage is off, so every
+        endpoint-specific default and warning stays behind the flag."""
+        if not server or not self.config.extract_fabric_endpoint_lineage:
+            return None
+        return fabric_sql_endpoint_host(server)
+
     def _add_fabric_endpoint_references_from_urns(
         self,
         lineage: Lineage,
@@ -655,7 +662,7 @@ class AbstractLineage(ABC):
         that was not resolved from `server` (an ODBC DSN); *database* is the
         one the connection named, kept whole when it contains a dot."""
         pair = platform_pair or self.get_platform_pair()
-        endpoint_host = fabric_sql_endpoint_host(server)
+        endpoint_host = self._fabric_endpoint_host(server)
         if endpoint_host is None or pair.datahub_data_platform_name != (
             SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
         ):
@@ -2027,7 +2034,7 @@ class MSSqlLineage(TwoStepDataAccessPattern):
         # It is a regular case of MS-SQL
         logger.debug("Handling with regular case")
         lineage = self.two_level_access_pattern(data_access_func_detail)
-        endpoint_host = fabric_sql_endpoint_host(server)
+        endpoint_host = self._fabric_endpoint_host(server)
         if endpoint_host:
             self._add_fabric_endpoint_reference_from_navigation(
                 lineage,
@@ -2097,7 +2104,7 @@ class MSSqlMultiDatabaseLineage(AbstractLineage):
         if server is None:
             logger.debug("Server not found in MSSQL Sql.Databases data access function")
             return Lineage.empty()
-        if is_fabric_sql_endpoint_host(server):
+        if self._fabric_endpoint_host(server) is not None:
             # Sql.Databases(host){[Name=...]} is not mapped to OneLake yet.
             self.reporter.fabric_endpoint_m_shapes_unsupported += 1
             self.reporter.warning(
@@ -2459,7 +2466,7 @@ class NativeQueryLineage(AbstractLineage):
         if (
             database_name is None
             and platform == SupportedDataPlatform.MS_SQL
-            and fabric_sql_endpoint_host(server)
+            and self._fabric_endpoint_host(server)
             and len(data_access_tokens) > 2
         ):
             # Sql.Database(host, database): a Fabric endpoint's database is
@@ -2491,7 +2498,7 @@ class NativeQueryLineage(AbstractLineage):
         default_schema = (
             MSSqlLineage.DEFAULT_SCHEMA
             if platform == SupportedDataPlatform.MS_SQL
-            and fabric_sql_endpoint_host(server)
+            and self._fabric_endpoint_host(server)
             else None
         )
         lineage = self.parse_custom_sql(
@@ -2596,7 +2603,7 @@ class OdbcLineage(AbstractLineage):
             # A Fabric SQL analytics endpoint is usually reached with only
             # Driver and Server; the host stands in for the DSN that keys the
             # dsn_* mappings.
-            dsn = fabric_sql_endpoint_host(server_name)
+            dsn = self._fabric_endpoint_host(server_name)
         if not dsn:
             self.reporter.warning(
                 title="Can not determine ODBC DSN",
@@ -2642,7 +2649,7 @@ class OdbcLineage(AbstractLineage):
         # endpoint host is still in its Server= part.
         endpoint_server = extract_server(connect_string) or server_name
         fabric_endpoint = (
-            fabric_sql_endpoint_host(endpoint_server) is not None
+            self._fabric_endpoint_host(endpoint_server) is not None
             and platform_pair.datahub_data_platform_name
             == SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
         )
