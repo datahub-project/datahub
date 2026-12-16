@@ -176,6 +176,19 @@ def _document_meta_key(topic: str, schema_text: str) -> Tuple[str, str]:
     return topic, md5(schema_text.encode()).hexdigest()
 
 
+_AvroResolutionKey = Tuple[
+    str, Tuple[Tuple[Optional[str], Optional[str], Optional[int]], ...]
+]
+
+
+def _avro_resolution_key(schema: Schema) -> _AvroResolutionKey:
+    # The same text can reference different subjects, so the references are part
+    # of the key.
+    return schema.schema_str or "", tuple(
+        (ref.name, ref.subject, ref.version) for ref in schema.references or []
+    )
+
+
 @dataclass
 class JsonSchemaWrapper:
     name: str
@@ -250,6 +263,9 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # small entry per topic, alongside the batch of schema fields fetched for
         # every topic before any is emitted.
         self._document_meta: Dict[Tuple[str, str], DocumentSchemaMeta] = {}
+        # Avro schemas with their registry references inlined, so the field parse
+        # and documentSchema/keySchema share one resolution (and its registry calls).
+        self._resolved_avro: Dict[_AvroResolutionKey, str] = {}
 
     @classmethod
     def create(
@@ -362,6 +378,29 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                     f"Not match for external schema type: {{name:{ref_name}, subject:{ref_subject}}} in schema:{schema_str}"
                 )
         return json.dumps(schema_node, separators=(",", ":"))
+
+    def _resolved_avro_schema_str(self, schema: Schema) -> str:
+        if not schema.references:
+            # Nothing to resolve, so nothing worth keeping.
+            return self.get_schema_str_replace_confluent_ref_avro(schema)
+        key = _avro_resolution_key(schema)
+        resolved = self._resolved_avro.get(key)
+        if resolved is None:
+            resolved = self.get_schema_str_replace_confluent_ref_avro(schema)
+            self._resolved_avro[key] = resolved
+        return resolved
+
+    def _stored_schema_str(self, schema: Schema) -> str:
+        """The schema text to store as documentSchema/keySchema.
+
+        The Kafka source re-parses it for the description, tags and profiling
+        decode, so an Avro schema with references is stored self-contained rather
+        than naming types that live in other registry subjects. Everything else is
+        stored as the registry returned it.
+        """
+        if schema.schema_type == "AVRO" and schema.references:
+            return self._resolved_avro_schema_str(schema)
+        return schema.schema_str or ""
 
     def get_schemas_from_confluent_ref_protobuf(
         self, schema: Schema, schema_seen: Optional[Set[str]] = None
@@ -499,15 +538,6 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                         context=f"entity={kafka_entity}, schema_type={schema_type_str or ''}, topic={topic}",
                     )
 
-        if schema is not None and schema.schema_type == "AVRO" and schema.references:
-            # The Kafka source re-parses documentSchema/keySchema for the description,
-            # tags and profiling decode, so they must be self-contained rather than
-            # naming types that live in other registry subjects.
-            schema = Schema(
-                schema_str=self.get_schema_str_replace_confluent_ref_avro(schema),
-                schema_type="AVRO",
-            )
-
         # Obtain the schema fields from schema for the topic.
         fields: List[SchemaField] = []
         if schema is not None:
@@ -582,7 +612,7 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # Parse the schema and convert it to SchemaFields.
         fields: List[SchemaField] = []
         if schema.schema_type == "AVRO":
-            cleaned_str: str = self.get_schema_str_replace_confluent_ref_avro(schema)
+            cleaned_str = self._resolved_avro_schema_str(schema)
             avro_schema = avro.schema.parse(
                 cleaned_str,
                 validate_names=False,
@@ -851,9 +881,11 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 hash=md5_hash,
                 platform=platform_urn,
                 platformSchema=KafkaSchema(
-                    documentSchema=(schema.schema_str or "") if schema else "",
+                    documentSchema=self._stored_schema_str(schema) if schema else "",
                     documentSchemaType=schema.schema_type if schema else None,
-                    keySchema=key_schema.schema_str if key_schema else None,
+                    keySchema=self._stored_schema_str(key_schema)
+                    if key_schema
+                    else None,
                     keySchemaType=key_schema.schema_type if key_schema else None,
                 ),
                 fields=key_fields + fields,
@@ -892,13 +924,15 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 hash=md5_hash,
                 platform=platform_urn,
                 platformSchema=KafkaSchema(
-                    documentSchema=value_schema.schema_str or ""
+                    documentSchema=self._stored_schema_str(value_schema)
                     if value_schema
                     else "",
                     documentSchemaType=value_schema.schema_type
                     if value_schema
                     else None,
-                    keySchema=key_schema.schema_str if key_schema else None,
+                    keySchema=self._stored_schema_str(key_schema)
+                    if key_schema
+                    else None,
                     keySchemaType=key_schema.schema_type if key_schema else None,
                 ),
                 fields=key_fields + value_fields,  # Combine key and value fields
