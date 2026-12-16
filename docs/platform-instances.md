@@ -274,6 +274,17 @@ the producing and consuming pipelines with the same CLI version to clear it.
 - **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
   again. Hard-delete it to let the next run claim the address anew.
 
+**Fixing a recipe's instance.** Change `platform_instance` in the recipe that set it, rather than
+creating a new recipe. The recipe keeps its `pipeline_name`, so when it is the only recipe on the
+server, its next run moves the claim and the server keeps resolving. A recipe run from the UI is
+named after its ingestion source unless it sets a `pipeline_name`, so edit that source rather than
+creating another one. If you do create a new recipe, the old one still holds the claim and the new
+one is listed as a conflict, so the server stops resolving. Then give the old recipe one last run
+without that server, or with `claim_platform_instance_connections: false`, before deleting it, or
+remove it with `datahub platform-instance release <address> --pipeline <old name>`. The new
+recipe's next run takes the claim over. Either way, changing the instance also changes the URNs of
+the recipe's own datasets; see the URN immutability section at the top of this page.
+
 A claim written by hand (origin `MANUAL`) takes precedence over claims made by connectors: a
 connector's claim never replaces it, even a retired one. Make one with the Python SDK, which
 computes the connection's key the way connectors do:
