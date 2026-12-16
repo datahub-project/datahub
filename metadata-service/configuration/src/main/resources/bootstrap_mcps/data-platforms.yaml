@@ -79,7 +79,7 @@
     name: alloydb
     displayName: AlloyDB
     type: RELATIONAL_DB
-    logoUrl: "assets/platforms/cloudsqllogo.png"
+    logoUrl: "assets/platforms/alloydblogo.svg"
 - entityUrn: urn:li:dataPlatform:cloudsql
   entityType: dataPlatform
   aspectName: dataPlatformInfo
