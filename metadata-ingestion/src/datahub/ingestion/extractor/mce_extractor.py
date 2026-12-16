@@ -1,8 +1,10 @@
 import logging
+import warnings
 from typing import Iterable, Union
 
-from datahub.configuration.common import ConfigModel
-from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
+from pydantic import model_validator
+
+from datahub.configuration.common import ConfigModel, ConfigurationWarning
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import RecordEnvelope
 from datahub.ingestion.api.source import Extractor, WorkUnit
@@ -11,6 +13,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
 )
+from datahub.utilities.global_warning_util import add_global_warning
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +30,17 @@ def _try_reformat_with_black(code: str) -> str:
 class WorkUnitRecordExtractorConfig(ConfigModel):
     unpack_mces_into_mcps: bool = False
 
-    _unpack_mces_into_mcps_deprecated = pydantic_field_deprecated(
-        "unpack_mces_into_mcps",
-        warn_if_value_is_not=False,
-        message="unpack_mces_into_mcps is deprecated and will be removed in a future "
-        "release. Use MetadataChangeProposalWrapper work units in your source instead.",
-    )
+    # After parsing, unlike pydantic_field_deprecated, so a "false" string does not warn.
+    @model_validator(mode="after")
+    def _warn_on_unpack_mces_into_mcps(self) -> "WorkUnitRecordExtractorConfig":
+        if self.unpack_mces_into_mcps:
+            message = (
+                "unpack_mces_into_mcps is deprecated and will be removed in a future "
+                "release. Use MetadataChangeProposalWrapper work units in your source instead."
+            )
+            add_global_warning(message)
+            warnings.warn(message, ConfigurationWarning, stacklevel=2)
+        return self
 
 
 class WorkUnitRecordExtractor(

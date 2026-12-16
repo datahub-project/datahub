@@ -779,15 +779,17 @@ def test_user_transformer_that_outputs_mces_warns_once(
     ] == [__file__]
 
 
-def test_unpack_mces_into_mcps_recipe_key_warns() -> None:
+@pytest.mark.parametrize("value", [True, "true"])
+def test_unpack_mces_into_mcps_recipe_key_warns(value: object) -> None:
     with pytest.warns(ConfigurationWarning, match="unpack_mces_into_mcps"):
-        WorkUnitRecordExtractorConfig.model_validate({"unpack_mces_into_mcps": True})
+        WorkUnitRecordExtractorConfig.model_validate({"unpack_mces_into_mcps": value})
 
 
-def test_unpack_mces_into_mcps_recipe_key_false_does_not_warn() -> None:
+@pytest.mark.parametrize("value", [False, "false"])
+def test_unpack_mces_into_mcps_recipe_key_false_does_not_warn(value: object) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConfigurationWarning)
-        WorkUnitRecordExtractorConfig.model_validate({"unpack_mces_into_mcps": False})
+        WorkUnitRecordExtractorConfig.model_validate({"unpack_mces_into_mcps": value})
 
 
 def test_unpack_mces_cli_flag_warns(tmp_path: pathlib.Path) -> None:
@@ -1034,3 +1036,19 @@ def test_multiple_aspect_transformer_on_an_mce() -> None:
         GlobalTagsClass(tags=[]),
         StatusClass(removed=True),
     ]
+
+
+def test_pgqueue_mixed_routes_warn_before_locking_any_rows() -> None:
+    consumer = _pg_consumer_polling_mce()
+    consumer.config.topic_routes = {"mcp": "mcp-topic", "MetadataChangeEvent": "topic"}
+    consumer.config.payload_kind_by_route_key = {
+        "mcp": "mcp",
+        "MetadataChangeEvent": "mce",
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DataHubDeprecationWarning)
+        with pytest.raises(DataHubDeprecationWarning):
+            consumer.poll_route_keys(["mcp", "MetadataChangeEvent"])
+    repo = consumer._repo
+    assert isinstance(repo, MagicMock)
+    repo.receive_batch_for_group.assert_not_called()

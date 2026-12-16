@@ -112,10 +112,7 @@ class DatahubPgQueueConsumer(Closeable):
         """Drain up to ``max_messages`` messages with acquired per-group leases."""
         if route_key not in self.config.topic_routes:
             raise ValueError(f"route_key {route_key!r} missing from topic_routes")
-        if self.config.payload_kind_by_route_key.get(route_key) == "mce":
-            # Before any row is locked: with warnings turned into errors, raising after the lock
-            # would leave the rows locked until the visibility timeout, on every poll.
-            warn_deprecated_once(deprecation_message(poll_mce_messages))
+        self._warn_on_mce_routes([route_key])
 
         topic_name = self.config.topic_routes[route_key]
         meta = self._repo.fetch_topic_row(self._conn, topic_name)
@@ -169,6 +166,7 @@ class DatahubPgQueueConsumer(Closeable):
         partition_ids: Optional[Sequence[int]] = None,
     ) -> List[PgQueueConsumedRecord]:
         """Drain each route key in order, up to ``max_messages`` per key."""
+        self._warn_on_mce_routes(route_keys)
         out: List[PgQueueConsumedRecord] = []
         any_cataloged = False
         for rk in route_keys:
@@ -219,6 +217,15 @@ class DatahubPgQueueConsumer(Closeable):
             lock_owner=self._lock_owner,
             extend_by=extend_by,
         )
+
+    def _warn_on_mce_routes(self, route_keys: Sequence[str]) -> None:
+        # Before any row is locked, for every route of the poll: with warnings turned into
+        # errors, raising after a lease would leave its rows locked until the visibility
+        # timeout, on every poll.
+        if any(
+            self.config.payload_kind_by_route_key.get(rk) == "mce" for rk in route_keys
+        ):
+            warn_deprecated_once(deprecation_message(poll_mce_messages))
 
     def _deserialize(
         self, route_key: str, topic_name: str, payload: bytes
