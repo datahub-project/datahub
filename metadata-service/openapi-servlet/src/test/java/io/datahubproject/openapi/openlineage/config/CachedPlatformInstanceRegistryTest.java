@@ -63,4 +63,17 @@ public class CachedPlatformInstanceRegistryTest {
             .lookup("postgres://pg.internal", "postgres")
             .isEmpty());
   }
+
+  @Test
+  public void testAConflictedClaimResolvesLikeNoClaim() {
+    PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
+    PlatformInstanceRegistryCache.Claim conflicted =
+        claim("postgres://pg.internal:5432", "pg_core").toBuilder().conflicted(true).build();
+    when(cache.getClaims()).thenReturn(List.of(conflicted));
+
+    assertTrue(
+        new CachedPlatformInstanceRegistry(cache)
+            .lookup("postgres://pg.internal", "postgres")
+            .isEmpty());
+  }
 }
