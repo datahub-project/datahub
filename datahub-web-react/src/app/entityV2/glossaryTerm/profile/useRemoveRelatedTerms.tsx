@@ -16,7 +16,7 @@ import { DataHubPageModuleType, TermRelationshipType } from '@types';
 
 function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationshipType, displayName: string) {
     const { t } = useTranslation('entity.types');
-    const { urn, entityType } = useEntityData();
+    const { urn, entityType, entityData } = useEntityData();
     const entityRegistry = useEntityRegistry();
     const { reloadByKeyType } = useReloadableContext();
     const refetch = useRefetch();
@@ -35,23 +35,23 @@ function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationsh
                 },
             },
         })
-            .catch((e) => {
-                toast.destroy();
-                toast.error(t('glossaryTerm.removeError', { error: e.message || '' }), { duration: 3 });
-            })
-            .finally(() => {
+            .then(() => {
                 toast.loading(t('glossaryTerm.removing'), { duration: 2 });
                 setTimeout(() => {
                     refetch();
                     // The Related Terms tab and its count read getRelatedTerms, which this mutation does not update.
                     refreshRelatedTerms(client);
-                    toast.success(t('glossaryTerm.removedSuccess'), { duration: 2 });
+                    toast.success(t('glossaryTerm.relationshipRemovedSuccess'), { duration: 2 });
                     // Reload modules
                     // RelatedTerms - update related terms module on term summary tab
                     reloadByKeyType([
                         getReloadableKeyType(ReloadableKeyTypeNamespace.MODULE, DataHubPageModuleType.RelatedTerms),
                     ]);
                 }, 2000);
+            })
+            .catch((e) => {
+                toast.destroy();
+                toast.error(t('glossaryTerm.removeError', { error: e.message || '' }), { duration: 3 });
             });
         setShowConfirmModal(false);
     }
@@ -65,9 +65,10 @@ function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationsh
             isOpen={showConfirmModal}
             handleClose={() => setShowConfirmModal(false)}
             handleConfirm={handleRemoveRelatedTerms}
-            modalTitle={t('glossaryTerm.removeConfirmTitle', { name: displayName })}
-            modalText={t('glossaryTerm.removeConfirmBody', {
-                entityType: entityRegistry.getEntityName(entityType),
+            modalTitle={t('glossaryTerm.removeRelationshipConfirmTitle')}
+            modalText={t('glossaryTerm.removeRelationshipConfirmBody', {
+                source: entityRegistry.getDisplayName(entityType, entityData),
+                target: displayName,
             })}
         />
     );

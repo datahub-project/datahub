@@ -657,11 +657,25 @@ def _collect_message_annotations(
         )
 
 
+def _descriptor_from_descriptor_set(
+    main_schema: ProtobufSchema, imported_schemas: List[ProtobufSchema]
+) -> FileDescriptor:
+    # A private pool, so the result never clashes with the global one grpc.protos uses.
+    file_set = _compile_with_source_info(main_schema, imported_schemas)
+    pool = descriptor_pool.DescriptorPool()
+    for file_proto in file_set.file:
+        pool.Add(file_proto)
+    return pool.FindFileByName(main_schema.name)
+
+
 def _from_protobuf_schema_to_descriptors(
     main_schema: ProtobufSchema, imported_schemas: Optional[List[ProtobufSchema]] = None
 ) -> Optional[FileDescriptor]:
     if imported_schemas is None:
         imported_schemas = []
+    # Before the main schema and google/type fallbacks are added below, so the
+    # descriptor-set fallback shares its protoc run with the annotation compile.
+    references = list(imported_schemas)
     imported_schemas.insert(0, main_schema)
 
     all_schema_content = "\n".join([schema.content for schema in imported_schemas])
@@ -720,6 +734,27 @@ def _from_protobuf_schema_to_descriptors(
 
             try:
                 descriptor = grpc.protos(main_schema.name).DESCRIPTOR
+                _DESCRIPTOR_CACHE[cache_key] = descriptor
+                return descriptor
+            except ImportError as e:
+                # grpc.protos imports generated modules, and protoc names a module after
+                # the schema's path with "-" turned into "_". A reference such as
+                # "shared-protos/x.proto" then imports a module that isn't on disk.
+                # A descriptor set doesn't go through Python imports, so read it instead.
+                logger.debug(
+                    f"Generated-module compile of {main_schema.name} failed ({e}); "
+                    "reading it from a protoc descriptor set"
+                )
+                try:
+                    descriptor = _descriptor_from_descriptor_set(
+                        main_schema, references
+                    )
+                except Exception as fallback_error:
+                    logger.warning(
+                        f"Failed to compile protobuf schema {main_schema.name}: "
+                        f"{fallback_error} (after the generated-module import failed: {e})"
+                    )
+                    descriptor = None
                 _DESCRIPTOR_CACHE[cache_key] = descriptor
                 return descriptor
             except Exception as e:

@@ -505,7 +505,6 @@ def test_dataflow_entity_over_endpoint_gets_onelake_edge() -> None:
     # same way as a semantic-model table, not left with an mssql edge.
     mapper = _mapper()
     workspace = _workspace([_warehouse()])
-    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
     dataflow = Dataflow(
         id="8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
         name="Claims Dataflow",

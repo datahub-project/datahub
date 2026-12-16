@@ -14,14 +14,12 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
-import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
-import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.BackfillHeaders;
@@ -33,7 +31,6 @@ import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.shared.ElasticSearchIndexed;
-import com.linkedin.metadata.systemmetadata.ElasticSearchSystemMetadataService;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
@@ -893,20 +890,13 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   }
 
   /**
-   * Returns true for indices that are not entity-scoped and require a global (all-entity) catch-up.
-   * These are the graph and system metadata indices.
+   * Returns true for indices that are not entity-scoped and require a global (all-entity) catch-up:
+   * the global indices (graph, system metadata) of the active Elasticsearch-indexed services. A
+   * store on another backend owns no global index here.
    */
   private boolean isGlobalIndex(String indexName) {
-    IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
-    String graphIndexName =
-        indexConvention.getIndexName(
-            opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
-    String systemMetadataIndexName =
-        indexConvention.getIndexName(
-            opContext,
-            SearchComponent.SYSTEM_METADATA,
-            ElasticSearchSystemMetadataService.INDEX_NAME);
-    return indexName.equals(graphIndexName) || indexName.equals(systemMetadataIndexName);
+    return indexedServices.stream()
+        .anyMatch(service -> service.getGlobalIndexNames(opContext).contains(indexName));
   }
 
   /** Whether the row's index was filled from primary storage, and so carries a migration mark. */
