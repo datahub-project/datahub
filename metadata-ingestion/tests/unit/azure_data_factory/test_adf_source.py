@@ -22,6 +22,7 @@ from azure.mgmt.datafactory import models as adf
 from azure.mgmt.datafactory.models import Activity
 
 from datahub.api.entities.dataprocess.dataprocess_instance import InstanceRunResult
+from datahub.configuration.common import ConfigurationWarning
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -888,27 +889,20 @@ class TestExpressionParameterResolution:
         )
         assert result == "prod_catalog"
 
-    def test_resolve_default_database_databricks_catalog_map_with_metastore(
-        self,
-    ) -> None:
-        """When a metastore is also configured for the mapping, it's
-        folded ahead of the catalog as "metastore.catalog" - a single
-        opaque segment that DataHub's own URN join treats no differently
-        than a plain catalog, producing
-        metastore.catalog.schema.table overall (matching the shape
-        DataHub's own Unity Catalog source uses with
-        include_metastore enabled)."""
-        source = self._make_source()
-        source.config.databricks_catalog_map = {
-            "MyDatabricksLS": DatabricksCatalogMapping(
-                catalog="prod_catalog", metastore="prod_metastore"
+    def test_databricks_catalog_map_ignores_removed_metastore(self) -> None:
+        """Old recipes that still set a metastore parse with a warning, and
+        the metastore no longer prefixes the catalog."""
+        with pytest.warns(ConfigurationWarning, match="metastore"):
+            mapping = DatabricksCatalogMapping.model_validate(
+                {"catalog": "prod_catalog", "metastore": "prod_metastore"}
             )
-        }
+        source = self._make_source()
+        source.config.databricks_catalog_map = {"MyDatabricksLS": mapping}
         linked_service = SimpleNamespace(properties=SimpleNamespace(domain=None))
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory", ls_ref_name="MyDatabricksLS"
         )
-        assert result == "prod_metastore.prod_catalog"
+        assert result == "prod_catalog"
 
     def test_resolve_default_database_databricks_catalog_map_falls_back_to_default(
         self,
@@ -1200,140 +1194,6 @@ class TestExpressionParameterResolution:
             "@pipeline().globalParameters.unknown_param", "rg/factory"
         )
         assert result is None
-
-    def test_derive_databricks_platform_instance_from_literal_domain(self) -> None:
-        """The workspace instance ID (e.g. "adb-1234567890123456") is the
-        first dot-separated label of the workspace URL's host - matching
-        how DataHub's Unity Catalog source derives its platform_instance
-        from workspace_url under include_metastore."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="https://adb-1234567890123456.4.azuredatabricks.net/"
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result == "adb-1234567890123456"
-
-    def test_derive_databricks_platform_instance_via_linked_service_default(
-        self,
-    ) -> None:
-        """A "parameterized" linked service's domain
-        ("@{linkedService().dbx_domain}") resolves via its own declared
-        parameter default, the same chain used for database names."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="@{linkedService().dbx_domain}",
-                parameters={
-                    "dbx_domain": SimpleNamespace(
-                        default_value="https://adb-1234567890123456.4.azuredatabricks.net/"
-                    )
-                },
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result == "adb-1234567890123456"
-
-    def test_derive_databricks_platform_instance_via_activity_global_parameter(
-        self,
-    ) -> None:
-        """Regression test: an activity commonly overrides a dataset's
-        domain-forwarding parameter with a reference to a factory-level
-        global parameter (e.g.
-        "@pipeline().globalParameters.databricks_workspace_url") rather
-        than a literal - this must resolve just as well as a literal
-        override, since global parameters are tenant-wide constants
-        available without any run history."""
-        source = self._make_source()
-        source._global_parameters_cache["rg/factory"] = {
-            "databricks_workspace_url": "https://adb-1234567890123456.4.azuredatabricks.net/"
-        }
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="@{linkedService().dbx_domain}",
-                parameters={
-                    "dbx_domain": SimpleNamespace(
-                        default_value="https://adb-9999999999999999.18.azuredatabricks.net/"
-                    )
-                },
-            )
-        )
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
-                linked_service_name=SimpleNamespace(
-                    parameters={
-                        "dbx_domain": {
-                            "value": "@dataset().workspace_url",
-                            "type": "Expression",
-                        }
-                    }
-                ),
-                parameters={"workspace_url": SimpleNamespace(default_value=None)},
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service,
-            "rg/factory",
-            dataset=dataset,
-            activity_dataset_parameters={
-                "workspace_url": {
-                    "value": "@pipeline().globalParameters.databricks_workspace_url",
-                    "type": "Expression",
-                }
-            },
-        )
-        assert result == "adb-1234567890123456"
-
-    def test_derive_databricks_platform_instance_unresolvable_returns_none(
-        self,
-    ) -> None:
-        """No default anywhere and no global parameter match - must not
-        guess, just leave platform_instance unset."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="@{linkedService().dbx_domain}",
-                parameters={"dbx_domain": SimpleNamespace(default_value=None)},
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result is None
-
-    @pytest.mark.parametrize(
-        "domain",
-        [
-            "@linkedService().dbx_domain",
-            {"value": "@{linkedService().dbx_domain}", "type": "Expression"},
-            {"value": "@linkedService().dbx_domain", "type": "Expression"},
-        ],
-    )
-    def test_derive_databricks_platform_instance_other_self_reference_shapes(
-        self, domain: Any
-    ) -> None:
-        """The domain self-reference resolves whether it's interpolated,
-        a whole-value expression, or Expression-wrapped."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain=domain,
-                parameters={
-                    "dbx_domain": SimpleNamespace(
-                        default_value="https://adb-1234567890123456.4.azuredatabricks.net/"
-                    )
-                },
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result == "adb-1234567890123456"
 
     def test_substitute_pipeline_run_parameters_accepts_resolved_value(
         self,

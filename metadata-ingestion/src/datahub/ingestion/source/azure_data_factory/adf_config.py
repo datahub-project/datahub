@@ -9,6 +9,7 @@ from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
+from datahub.configuration.validate_field_removal import pydantic_removed_field
 from datahub.ingestion.agent.verdicts import ancestors_in
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.common.subtypes import FlowContainerSubTypes
@@ -30,23 +31,13 @@ ADF_ACTIVITY_KIND = "Activity"
 
 class DatabricksCatalogMapping(ConfigModel):
     """Unity Catalog identity for one Databricks linked service, since
-    ADF's own API exposes neither a metastore nor a catalog name for
-    Databricks datasets or linked services."""
+    ADF's own API exposes no catalog name for Databricks datasets or
+    linked services."""
 
     catalog: str = Field(description="Unity Catalog catalog name for this workspace.")
-    metastore: Optional[str] = Field(
-        default=None,
-        description=(
-            "Unity Catalog metastore name for this workspace. Only set "
-            "this if the DataHub Unity Catalog source for this same "
-            "workspace was ingested with include_metastore enabled "
-            "(which folds the metastore name into the dataset name "
-            "ahead of catalog.schema.table) - otherwise leave unset to "
-            "emit catalog.schema.table. Setting it also uses the workspace "
-            "ID from the linked service's workspace URL (e.g. "
-            "'adb-1234567890123456') as the platform_instance, as that "
-            "source does; override it with platform_instance_map."
-        ),
+
+    _metastore_removed = pydantic_removed_field(
+        "metastore", month="December", year=2026
     )
 
 
@@ -157,10 +148,10 @@ class AzureDataFactoryConfig(
         default_factory=dict,
         description=(
             "Map a Databricks linked service name to its Unity Catalog "
-            "catalog (and optionally metastore) name, for tenants with "
+            "catalog name, for tenants with "
             "multiple Databricks workspaces that don't all share the same "
             "catalog. Example: {'MyDatabricksLS': {'catalog': "
-            "'prod_catalog', 'metastore': 'my_metastore'}}. Takes "
+            "'prod_catalog'}}. Takes "
             "precedence over databricks_default_catalog for linked "
             "services present in this map."
         ),

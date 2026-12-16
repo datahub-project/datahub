@@ -1,7 +1,9 @@
 import logging
+import warnings
 from dataclasses import dataclass, field as dataclass_field
 from typing import (
     Annotated,
+    Any,
     Dict,
     List,
     Literal,
@@ -19,6 +21,7 @@ from datahub.configuration.common import (
     AllowDenyPattern,
     ConfigEnum,
     ConfigModel,
+    ConfigurationWarning,
     Enables,
     Filters,
     HiddenFromDocs,
@@ -447,7 +450,7 @@ class PowerBiDashboardSourceConfig(
     )
     # PowerBI datasource's server to platform instance mapping
     server_to_platform_instance: Dict[
-        str, Union[OraclePlatformDetail, DataBricksPlatformDetail, PlatformDetail]
+        str, Union[OraclePlatformDetail, PlatformDetail]
     ] = pydantic.Field(
         default={},
         description="Mapping from a PowerBI datasource server to the DataHub platform instance "
@@ -456,7 +459,7 @@ class PowerBiDashboardSourceConfig(
         "non-standard ports); for Google BigQuery it is the project name, for Databricks Unity "
         "Catalog the workspace FQDN, and for Oracle the EZ-Connect host, bare TNS alias, or "
         "descriptor SERVICE_NAME (case-insensitive). The value is a platform-detail object; Oracle "
-        "servers may add `default_schema`/`default_database` and Databricks servers `metastore`.",
+        "servers may add `default_schema`/`default_database`.",
     )
     # ODBC DSN to platform mapping
     dsn_to_platform_name: Dict[str, str] = pydantic.Field(
@@ -922,6 +925,28 @@ class PowerBiDashboardSourceConfig(
             enable_advance_lineage_sql_construct=self.enable_advance_lineage_sql_construct,
         )
         return self
+
+    @field_validator("server_to_platform_instance", mode="before")
+    @classmethod
+    def _drop_removed_databricks_metastore(cls, value: Any) -> Any:
+        # Databricks entries used to take a `metastore` that prefixed the
+        # catalog in dataset names; the Unity Catalog source no longer emits
+        # that shape, so old recipes warn and the value is ignored.
+        if not isinstance(value, dict):
+            return value
+        cleaned: Dict[Any, Any] = {}
+        for server, detail in value.items():
+            if isinstance(detail, dict) and "metastore" in detail:
+                warnings.warn(
+                    "server_to_platform_instance: the Databricks `metastore` was "
+                    "removed on December 2026 and is ignored, please remove it "
+                    "from your recipe.",
+                    ConfigurationWarning,
+                    stacklevel=2,
+                )
+                detail = {k: v for k, v in detail.items() if k != "metastore"}
+            cleaned[server] = detail
+        return cleaned
 
     @field_validator("server_to_platform_instance", mode="after")
     @classmethod
