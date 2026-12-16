@@ -1,16 +1,25 @@
 package com.linkedin.metadata.search.utils;
 
+import static io.datahubproject.test.search.SearchTestUtils.TEST_OS_SEARCH_CONFIG;
+import static io.datahubproject.test.search.SearchTestUtils.TEST_SEARCH_SERVICE_CONFIG;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
+import com.linkedin.metadata.search.elasticsearch.query.ESSearchDAO;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
+import com.linkedin.metadata.search.hybrid.HybridSearchResultReranker;
 import com.linkedin.metadata.service.LifecycleStageTypeService;
+import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.HashMap;
@@ -29,6 +38,7 @@ public class ESUtilsNonLatestFilterTest {
 
   private static final String DRAFT = "urn:li:lifecycleStageType:DRAFT";
   private static final String ARCHIVED = "urn:li:lifecycleStageType:ARCHIVED";
+  private static final String RETIRED = "urn:li:lifecycleStageType:RETIRED";
 
   private LifecycleStageTypeService previousService;
 
@@ -36,7 +46,11 @@ public class ESUtilsNonLatestFilterTest {
   public void wireStages() {
     previousService = ESUtils.getLifecycleStageTypeService();
     LifecycleStageTypeService service = mock(LifecycleStageTypeService.class);
-    when(service.getHiddenStageUrns(Set.of("glossaryTerm"))).thenReturn(Set.of(DRAFT, ARCHIVED));
+    // Mirrors the service: every lookup includes the stages hidden for all entity types
+    when(service.getHiddenStageUrns(Set.of("glossaryTerm")))
+        .thenReturn(Set.of(DRAFT, ARCHIVED, RETIRED));
+    when(service.getHiddenStageUrns(Set.of("dataset"))).thenReturn(Set.of(RETIRED));
+    when(service.getHiddenStageUrns(Set.of())).thenReturn(Set.of(RETIRED));
     ESUtils.setLifecycleStageTypeService(service);
   }
 
@@ -52,7 +66,7 @@ public class ESUtilsNonLatestFilterTest {
 
     assertEquals(nonLatest.should().size(), 3, nonLatest.toString());
     assertAdmitsNonLatestInStages(
-        nonLatest.should().get(2), "lifecycleStage.keyword", DRAFT, ARCHIVED);
+        nonLatest.should().get(2), "lifecycleStage.keyword", DRAFT, ARCHIVED, RETIRED);
   }
 
   @Test
@@ -106,7 +120,7 @@ public class ESUtilsNonLatestFilterTest {
   }
 
   @Test
-  public void testNoExtraClauseWithoutEntityNames() {
+  public void testWithoutEntityNamesOnlyStagesHiddenForEveryTypeAreAdmitted() {
     OperationContext opContext =
         TestOperationContexts.systemContextNoSearchAuthorization()
             .withSearchFlags(
@@ -116,7 +130,46 @@ public class ESUtilsNonLatestFilterTest {
         ESUtils.buildFilterQuery(
             null, false, new HashMap<>(), opContext, QueryFilterRewriteChain.EMPTY);
 
-    assertEquals(((BoolQueryBuilder) query.must().get(0)).should().size(), 2, query.toString());
+    BoolQueryBuilder nonLatest = (BoolQueryBuilder) query.must().get(0);
+    assertEquals(nonLatest.should().size(), 3, query.toString());
+    String admitted = nonLatest.should().get(2).toString();
+    assertTrue(admitted.contains(RETIRED), admitted);
+    assertFalse(admitted.contains(DRAFT), admitted);
+  }
+
+  @Test
+  public void testDocCountOnV3MatchesTheStageOnTheKeywordRoot() {
+    OperationContext opContext =
+        TestOperationContexts.withFixedSearchClient(
+                TestOperationContexts.systemContextNoSearchAuthorization(),
+                mock(SearchClientShim.class))
+            .withSearchFlags(
+                flags ->
+                    flags.setFilterNonLatestVersions(true).setIncludeHiddenLifecycleStages(true));
+    ElasticSearchConfiguration v3Config =
+        TEST_OS_SEARCH_CONFIG.toBuilder()
+            .entityIndex(
+                EntityIndexConfiguration.builder()
+                    .v3(EntityIndexVersionConfiguration.builder().enabled(true).build())
+                    .build())
+            .build();
+    ESSearchDAO dao =
+        new ESSearchDAO(
+            false,
+            v3Config,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            false,
+            TEST_SEARCH_SERVICE_CONFIG,
+            new Sha256UrnEntityDocumentIdHasher(),
+            mock(HybridSearchResultReranker.class),
+            null);
+
+    String count = dao.buildDocCountRequest(opContext, "glossaryTerm", null).query().toString();
+
+    assertTrue(count.contains(DRAFT), count);
+    assertTrue(count.contains("\"lifecycleStage\""), count);
+    assertFalse(count.contains("lifecycleStage.keyword"), count);
   }
 
   @Test

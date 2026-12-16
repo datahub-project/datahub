@@ -2756,14 +2756,16 @@ public class ESSearchDAO {
     } else {
       templateSearch.shadowTemplates(opContext, List.of(entityName), "*", false);
       EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(entityName);
+      // The cached handler carries the V3 field resolver, so V3 indexes get V3 field names
       query =
-          SearchRequestHandler.getFilterQuery(
-              opContext,
-              List.of(entityName),
-              filter,
-              entitySpec.getSearchableFieldTypes(),
-              queryFilterRewriteChain,
-              searchConfiguration.getEntityIndex());
+          SearchRequestHandler.getBuilder(
+                  opContext,
+                  entitySpec,
+                  searchConfiguration,
+                  customSearchConfiguration,
+                  queryFilterRewriteChain,
+                  searchServiceConfig)
+              .getFilterQuery(opContext, filter);
     }
     return new CountRequest(entityIndexName(opContext, entityName)).query(query);
   }
