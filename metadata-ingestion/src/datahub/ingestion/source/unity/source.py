@@ -683,7 +683,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             with self.report.new_stage("Ingest notebooks"):
                 yield from self.process_notebooks()
 
-        yield from self.process_catalogs_and_genie()
+        yield from self.process_catalogs()
+        yield from self.process_genie_spaces()
         yield from self._gen_deferred_lineage()
 
         yield from self.get_view_lineage()
@@ -951,24 +952,23 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
         return kept
 
-    def process_catalogs_and_genie(self) -> Iterable[MetadataWorkUnit]:
-        yield from self.process_catalogs()
-        if self.config.include_genie_spaces:
-            with self.report.new_stage("Ingest Genie agents"):
-                yield from GenieSpaceExtractor(
-                    config=self.config,
-                    client=self.unity_catalog_api_proxy.genie,
-                    report=self.report,
-                    table_urn_builder=self.gen_dataset_urn,
-                    metric_view_urns_builder=(
-                        self._metric_view_semantic_model_mapper.logical_dataset_urns
-                        if self._metric_view_semantic_model_mapper is not None
-                        else None
-                    ),
-                    platform_instance=self.config.platform_instance,
-                    preserve_urn=self._preserve_genie_agent_urn,
-                    preserve_all_urns=self._preserve_all_genie_agent_urns,
-                ).get_workunits()
+    def process_genie_spaces(self) -> Iterable[MetadataWorkUnit]:
+        if not self.config.include_genie_spaces:
+            return
+        with self.report.new_stage("Ingest Genie agents"):
+            yield from GenieSpaceExtractor(
+                config=self.config,
+                client=self.unity_catalog_api_proxy.genie,
+                report=self.report,
+                table_urn_builder=self.gen_dataset_urn,
+                metric_view_urns_builder=(
+                    self._metric_view_semantic_model_mapper.logical_dataset_urns
+                    if self._metric_view_semantic_model_mapper is not None
+                    else None
+                ),
+                preserve_urn=self._preserve_genie_agent_urn,
+                preserve_all_urns=self._preserve_all_genie_agent_urns,
+            ).get_workunits()
 
     def process_catalogs(self) -> Iterable[MetadataWorkUnit]:
         for catalog in self._get_catalogs():
@@ -2400,7 +2400,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 UnityMetricViewSemanticModelMapper(
                     config=self.config,
                     report=self.report,
-                    platform_instance=self.config.platform_instance,
                     dataset_urn_builder=self.gen_dataset_urn,
                     resolve_source=lambda raw, table: _parse_metric_view_source(
                         raw,

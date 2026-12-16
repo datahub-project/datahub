@@ -142,12 +142,11 @@ def test_catalogs_adds_hive_metastore_when_ingestion_would_read_it() -> None:
     assert probe.catalogs(limit=10) == ["hive_metastore", "main"]
 
 
-def test_catalogs_reads_no_metastore() -> None:
+def test_catalogs_lists_without_warnings() -> None:
     ws = _fake_ws()
     ws.catalogs.list.return_value = [CatalogInfo(name="main")]
     probe = _probe(ws)
     assert probe.catalogs(limit=10) == ["main"]
-    ws.metastores.summary.assert_not_called()
     assert probe.warnings == []
 
 

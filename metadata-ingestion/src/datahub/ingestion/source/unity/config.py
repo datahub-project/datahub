@@ -5,7 +5,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Callable, Dict, List, Optional, Sequence, Union
 
 import pydantic
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from typing_extensions import Literal
 
 from datahub.configuration.common import (
@@ -265,10 +271,21 @@ INCLUDE_METASTORE_REMOVED_MESSAGE = (
 )
 
 
-def _is_true(value: Any) -> bool:
-    if isinstance(value, str):
-        return value.strip().lower() in ("true", "yes", "on", "1")
-    return bool(value)
+_BOOL_ADAPTER: TypeAdapter[bool] = TypeAdapter(bool)
+
+
+def _may_be_true(value: Any) -> bool:
+    """Whether pydantic would read the value as True, or cannot read it at all.
+
+    Parsed as pydantic parses a bool, so every spelling of true (`y`, `t`, `on`,
+    ...) is caught, and a value it cannot parse is refused rather than dropped.
+    """
+    if value is None:
+        return False
+    try:
+        return _BOOL_ADAPTER.validate_python(value)
+    except ValidationError:
+        return True
 
 
 class UnityCatalogSourceConfig(
@@ -286,14 +303,15 @@ class UnityCatalogSourceConfig(
         "include_metastore", month="December", year=2026
     )
 
-    # Pydantic runs "before" model validators last-defined first, so this one is
-    # defined after the removal above to see the field before it is dropped.
+    # Must run before _include_metastore_removed pops the key. Pydantic runs
+    # "before" model validators last-defined first, so it is defined after it;
+    # test_include_metastore_true_is_rejected fails if the order is swapped.
     @model_validator(mode="before")
     @classmethod
     def reject_include_metastore(cls, values: Any) -> Any:
         # Dropping it silently would move every URN, and stateful ingestion would
         # then soft-delete the entities (and UI-authored metadata) on the old ones.
-        if isinstance(values, dict) and _is_true(values.get("include_metastore")):
+        if isinstance(values, dict) and _may_be_true(values.get("include_metastore")):
             raise ValueError(INCLUDE_METASTORE_REMOVED_MESSAGE)
         return values
 

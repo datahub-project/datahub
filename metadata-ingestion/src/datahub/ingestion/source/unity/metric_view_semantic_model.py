@@ -205,13 +205,12 @@ class UnityMetricViewSemanticModelMapper:
         *,
         config: UnityCatalogSourceConfig,
         report: UnityCatalogReport,
-        platform_instance: Optional[str],
         dataset_urn_builder: Callable[[TableReference], str],
         resolve_source: SourceResolver,
     ) -> None:
         self.config = config
         self.report = report
-        self.platform_instance = platform_instance
+        self.platform_instance = config.platform_instance
         self._dataset_urn = dataset_urn_builder
         self._resolve_source = resolve_source
         # The metric view's own dataset URN, which this mode does not emit, ->

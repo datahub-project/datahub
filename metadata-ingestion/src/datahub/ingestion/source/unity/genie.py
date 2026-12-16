@@ -96,7 +96,6 @@ class GenieSpaceExtractor:
         client: GenieSpaceClient,
         report: UnityCatalogReport,
         table_urn_builder: Callable[[TableReference], str],
-        platform_instance: Optional[str],
         preserve_urn: Callable[[str], None],
         preserve_all_urns: Callable[[], None],
         metric_view_urns_builder: Optional[
@@ -107,7 +106,7 @@ class GenieSpaceExtractor:
         self.client = client
         self.report = report
         self.table_urn_builder = table_urn_builder
-        self.platform_instance = platform_instance
+        self.platform_instance = config.platform_instance
         self.preserve_urn = preserve_urn
         self.preserve_all_urns = preserve_all_urns
         # Set when metric views are emitted as semantic models: their dataset URN

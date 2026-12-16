@@ -142,7 +142,6 @@ def extract(
             client=client,
             report=source.report,
             table_urn_builder=source.gen_dataset_urn,
-            platform_instance=source.config.platform_instance,
             preserve_urn=preserve_urn or (lambda urn: None),
             preserve_all_urns=preserve_all_urns or (lambda: None),
         ).get_workunits()
@@ -260,8 +259,7 @@ def test_permission_failure_continues_and_filtered_spaces_are_not_fetched(
         PermissionDenied("No access"),
         space.model_dump(),
     ]
-    with patch.object(source, "process_catalogs", return_value=iter([])):
-        workunits = list(source.process_catalogs_and_genie())
+    workunits = list(source.process_genie_spaces())
     assert aspect_names(workunits) == AGENT_ASPECTS
     assert not source.report.failures
     assert [warning.message for warning in source.report.warnings] == [CAN_EDIT]
@@ -309,8 +307,7 @@ def test_repeated_page_token_fails_instead_of_looping() -> None:
 def test_genie_disabled_skips_listing(source: UnityCatalogSource) -> None:
     source.config.include_genie_spaces = False
     source.unity_catalog_api_proxy.genie = Mock(spec=GenieSpaceClient)
-    with patch.object(source, "process_catalogs", return_value=iter([])):
-        assert list(source.process_catalogs_and_genie()) == []
+    assert list(source.process_genie_spaces()) == []
     source.unity_catalog_api_proxy.genie.list_spaces.assert_not_called()
 
 
@@ -420,8 +417,7 @@ def test_partial_listing_failure_retains_completed_space_and_warns(
         PermissionDenied("Listing failed"),
     ]
     source.unity_catalog_api_proxy.genie = GenieSpaceClient(api)
-    with patch.object(source, "process_catalogs", return_value=iter([])):
-        workunits = list(source.process_catalogs_and_genie())
+    workunits = list(source.process_genie_spaces())
     assert aspect_names(workunits) == AGENT_ASPECTS
     assert not source.report.failures
     assert [w.message for w in source.report.warnings] == [

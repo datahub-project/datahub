@@ -347,7 +347,8 @@ class TestUnityCatalogSource:
                 "_start_warehouse_or_report_failure",
                 side_effect=[False, True],
             ),
-            patch.object(source, "process_catalogs_and_genie", return_value=[]),
+            patch.object(source, "process_catalogs", return_value=[]),
+            patch.object(source, "process_genie_spaces", return_value=[]),
             patch.object(source, "_gen_deferred_lineage", return_value=[]),
             patch.object(source, "get_view_lineage", return_value=[]),
         ):

@@ -21,15 +21,20 @@ def test_local_temp_path_must_be_an_existing_directory(
     assert unity_config(local_temp_path=str(tmp_path)).local_temp_path == tmp_path
 
 
-def test_include_metastore_true_is_rejected() -> None:
+@pytest.mark.parametrize(
+    "value", [True, "true", "True", "yes", "y", "t", 1, "not-a-bool"]
+)
+def test_include_metastore_true_is_rejected(value: object) -> None:
     with pytest.raises(ValueError, match="include_metastore"):
-        unity_config(include_metastore=True)
+        unity_config(include_metastore=value)
 
 
 @pytest.mark.parametrize(
     "removed",
     [
         {"include_metastore": False},
+        {"include_metastore": "false"},
+        {"include_metastore": "0"},
         {"ingest_data_platform_instance_aspect": True},
         {"workspace_name": "my_workspace"},
     ],
@@ -149,6 +154,9 @@ def _ctx(
     [
         ({}, DatasetContainerSubTypes.CATALOG, (), "main", False),
         ({}, DatasetContainerSubTypes.SCHEMA, ("main",), "main.sales", False),
+        # A metastore name from an old --parent habit is outermost, so ignored.
+        ({}, DatasetContainerSubTypes.SCHEMA, ("ms", "main"), "main.sales", False),
+        ({}, DatasetContainerSubTypes.CATALOG, ("ms",), "main", False),
         (
             {"catalogs": ["main"]},
             DatasetContainerSubTypes.SCHEMA,

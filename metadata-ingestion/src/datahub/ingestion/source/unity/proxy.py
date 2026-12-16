@@ -1491,15 +1491,11 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self.report.num_column_lineage_upstream_without_columns += 1
         return {c.name.casefold(): c.name for c in columns or [] if c.name}
 
-    @staticmethod
-    def _escape_sequence(value: str) -> str:
-        return escape_unity_name(value)
-
     def _create_catalog(self, obj: CatalogInfo) -> Optional[Catalog]:
         if not obj.name:
             self.report.num_catalogs_missing_name += 1
             return None
-        catalog_name = self._escape_sequence(obj.name)
+        catalog_name = escape_unity_name(obj.name)
         return Catalog(
             name=obj.name,
             id=catalog_name,
@@ -1522,7 +1518,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return None
         return Column(
             name=obj.name,
-            id=f"{table_id}.{self._escape_sequence(obj.name)}",
+            id=f"{table_id}.{escape_unity_name(obj.name)}",
             type_text=obj.type_text or "",
             type_name=obj.type_name,
             type_scale=obj.type_scale,
@@ -1540,7 +1536,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         if not obj.name:
             self.report.num_tables_missing_name += 1
             return None
-        table_id = f"{schema.id}.{self._escape_sequence(obj.name)}"
+        table_id = f"{schema.id}.{escape_unity_name(obj.name)}"
         full_name = qualified_table_name(schema.catalog.name, schema.name, obj.name)
         self._listed_tables.add(full_name)
         case = {
@@ -1673,7 +1669,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         if not obj.display_name or not obj.application_id:
             return None
         return ServicePrincipal(
-            id=f"{obj.id}.{self._escape_sequence(obj.display_name)}",
+            id=f"{obj.id}.{escape_unity_name(obj.display_name)}",
             display_name=obj.display_name,
             application_id=obj.application_id,
             active=obj.active,

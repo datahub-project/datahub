@@ -740,7 +740,6 @@ def test_genie_points_metric_views_at_logical_datasets(
             client=client,
             report=source.report,
             table_urn_builder=source.gen_dataset_urn,
-            platform_instance=None,
             preserve_urn=lambda urn: None,
             preserve_all_urns=lambda: None,
             metric_view_urns_builder=metric_view_urns,
