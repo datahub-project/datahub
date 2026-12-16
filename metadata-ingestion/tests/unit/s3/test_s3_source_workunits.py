@@ -574,6 +574,34 @@ def test_a_read_bucket_with_one_failed_folder_still_shows_the_endpoint_is_right(
     assert {"Missing bucket", "Failed to list S3 path"} <= warnings
 
 
+def test_a_bucket_whose_walk_listed_it_counts_as_read_when_nothing_below_matched(
+    s3_client: S3Client,
+) -> None:
+    # The bucket's own listing worked, though every folder under it then failed.
+    s3_client.create_bucket(Bucket="bkt")
+    s3_client.put_object(Bucket="bkt", Key="x/y/t/1.csv", Body=CSV_BODY)
+    source = S3Source.create(
+        config_dict={
+            "path_specs": [
+                {"include": "s3://bkt/*/*/{table}/*.csv", "table_name": "{table}"},
+                {"include": "s3://gone/data/{table}/*.csv", "table_name": "{table}"},
+            ],
+            "aws_config": AWS_CONFIG,
+        },
+        ctx=PipelineContext(run_id="test-s3"),
+    )
+
+    with patch(
+        "datahub.ingestion.source.aws.s3_listing.list_folders_path",
+        side_effect=_fail_listing_of("s3://bkt/x/"),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    titles = [f.title for f in source.report.failures]
+    assert "None of the named buckets could be read" not in titles
+    assert titles == ["Nothing ingested after failed listings"]
+
+
 def test_a_missing_bucket_named_by_two_path_specs_counts_for_both(
     s3_client: S3Client,
 ) -> None:

@@ -234,6 +234,29 @@ def test_a_missing_container_in_a_full_scan_is_a_failure() -> None:
     assert [f.title for f in source.report.failures] == ["Missing container"]
 
 
+def test_a_container_that_goes_missing_during_a_full_scan_still_ends_the_run() -> None:
+    # Tables were already used, so catching it would ingest some of their files.
+    source = _source("https://acct.blob.core.windows.net/media/data/*.csv")
+
+    def list_blobs(name_starts_with: str, results_per_page: int) -> Iterator:
+        yield SimpleNamespace(
+            name="data/a.csv", last_modified=datetime(2026, 1, 1), size=10
+        )
+        raise _missing_container()
+
+    service = MagicMock()
+    service.get_container_client.return_value.list_blobs.side_effect = list_blobs
+
+    with (
+        patch(
+            "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
+            return_value=service,
+        ),
+        pytest.raises(ResourceNotFoundError),
+    ):
+        list(source.abs_browser(source.source_config.path_specs[0], 100))
+
+
 def test_a_table_folder_is_summed_into_one_table() -> None:
     # Each table folder is reduced to its table while it is listed, not held as
     # one entry per blob.

@@ -166,7 +166,7 @@ class ABSSource(StatefulIngestionSourceBase):
         self.source_config = config
         self.report = DataLakeSourceReport()
         self.profiling_times_taken = []
-        # A missing container is left out: a mistyped container stays a warning.
+        # A missing container is left out: it is its own failure.
         self._listing_errors = 0
         config_report = {
             config_option: config.model_dump().get(config_option)
@@ -578,16 +578,19 @@ class ABSSource(StatefulIngestionSourceBase):
                 "No template in the pathspec can't do sampling, fallbacking to do full scan"
             )
             path_spec.sample_files = False
-            # Only a missing container is caught: other listing errors are not
-            # skipped, since blobs are used as they are listed and a listing that
-            # failed part-way would ingest tables with only some of their files.
+            # Only a missing container before the first blob is caught: blobs are
+            # used as they are listed, so any later error would leave tables with
+            # only some of their files, and still ends the run.
+            listed_any = False
             try:
-                yield from self._file_tables(
+                for table_data in self._file_tables(
                     path_spec,
                     self._listed_blobs(container_client, prefix),
-                )
+                ):
+                    listed_any = True
+                    yield table_data
             except AzureError as e:
-                if getattr(e, "error_code", None) != _CONTAINER_NOT_FOUND:
+                if listed_any or getattr(e, "error_code", None) != _CONTAINER_NOT_FOUND:
                     raise
                 self._report_listing_error(prefix, e)
 
