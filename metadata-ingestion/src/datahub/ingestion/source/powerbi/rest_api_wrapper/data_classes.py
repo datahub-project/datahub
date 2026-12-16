@@ -208,6 +208,10 @@ class Column:
     # populated from TMDL definitions (workspace_apis mode).
     model_properties: Optional["FieldModelProperties"] = None
 
+    @property
+    def is_calculated(self) -> bool:
+        return is_calculated_column(self)
+
 
 @dataclass
 class Measure:
