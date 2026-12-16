@@ -123,17 +123,6 @@ def test_disabled_path_specs_validate_as_before() -> None:
                 "auth_type": "workload_identity",
             },
         ),
-        (
-            AbsConfig,
-            {
-                "path_specs": [{"include": ABS_FOLDER}],
-                "azure_config": {
-                    "account_name": "acct",
-                    "container_name": "raw",
-                    "account_key": "key",
-                },
-            },
-        ),
     ],
 )
 def test_sources_reject_unstructured_until_wired(
@@ -143,3 +132,64 @@ def test_sources_reject_unstructured_until_wired(
         path_spec["unstructured"] = {"enabled": True}
     with pytest.raises(ValueError, match="not supported by this source yet"):
         config_class.model_validate(config)
+
+
+@pytest.mark.parametrize(
+    "include",
+    [
+        ABS_FOLDER,
+        "abfss://raw@acct.dfs.core.windows.net/filings/*/",
+        "abfss://raw@acct.dfs.core.windows.net/filings/report.pdf",
+    ],
+)
+def test_abs_accepts_unstructured_path_specs_in_any_azure_form(include: str) -> None:
+    config = AbsConfig.model_validate(
+        {
+            "path_specs": [{"include": include, "unstructured": {"enabled": True}}],
+            "azure_config": {
+                "account_name": "acct",
+                "container_name": "raw",
+                "token_authentication": "default",
+            },
+        }
+    )
+    assert config.platform == "abs"
+
+
+def test_abs_table_path_specs_still_need_blob_https_uris() -> None:
+    with pytest.raises(ValueError):
+        AbsConfig.model_validate(
+            {
+                "platform": "abs",
+                "path_specs": [
+                    {"include": "abfss://raw@acct.dfs.core.windows.net/t/*.csv"}
+                ],
+                "azure_config": {
+                    "account_name": "acct",
+                    "container_name": "raw",
+                    "account_key": "key",
+                },
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "include",
+    [
+        "abfs://raw@acct.dfs.core.windows.net/filings/",
+        "az://raw/filings/",
+        "https://acct.dfs.core.windows.net/raw/filings/",
+    ],
+)
+def test_abs_rejects_azure_forms_it_cannot_list(include: str) -> None:
+    with pytest.raises(ValueError):
+        AbsConfig.model_validate(
+            {
+                "path_specs": [{"include": include, "unstructured": {"enabled": True}}],
+                "azure_config": {
+                    "account_name": "acct",
+                    "container_name": "raw",
+                    "account_key": "key",
+                },
+            }
+        )
