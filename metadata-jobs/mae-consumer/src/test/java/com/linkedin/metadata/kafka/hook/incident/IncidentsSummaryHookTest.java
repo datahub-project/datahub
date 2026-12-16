@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.*;
 import static com.linkedin.metadata.kafka.hook.EntityRegistryTestUtil.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 
 import com.google.common.collect.ImmutableList;
@@ -26,6 +27,7 @@ import com.linkedin.incident.IncidentType;
 import com.linkedin.metadata.service.IncidentService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
@@ -180,10 +182,16 @@ public class IncidentsSummaryHookTest {
     // Ensure we ingested a new aspect.
     Mockito.verify(service, Mockito.times(1))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_URN), eq(expectedSummary));
+            any(OperationContext.class),
+            eq(TEST_DATASET_URN),
+            eq(expectedSummary),
+            nullable(String.class));
     Mockito.verify(service, Mockito.times(1))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_2_URN), eq(expectedSummary));
+            any(OperationContext.class),
+            eq(TEST_DATASET_2_URN),
+            eq(expectedSummary),
+            nullable(String.class));
   }
 
   @Test(dataProvider = "incidentsSummaryBaseProvider")
@@ -225,10 +233,16 @@ public class IncidentsSummaryHookTest {
     // Ensure we ingested a new aspect.
     Mockito.verify(service, Mockito.times(1))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_URN), eq(expectedSummary));
+            any(OperationContext.class),
+            eq(TEST_DATASET_URN),
+            eq(expectedSummary),
+            nullable(String.class));
     Mockito.verify(service, Mockito.times(1))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_2_URN), eq(expectedSummary));
+            any(OperationContext.class),
+            eq(TEST_DATASET_2_URN),
+            eq(expectedSummary),
+            nullable(String.class));
   }
 
   @Test(dataProvider = "incidentsSummaryBaseProvider")
@@ -249,6 +263,8 @@ public class IncidentsSummaryHookTest {
             info,
             prevIncidentInfo);
     hook.invoke(opContext, event);
+    // No summary to remove from: dataset 2 is left without one.
+    final int dataset2Updates = summary == null ? 0 : 1;
     if (summary == null) {
       summary = new IncidentsSummary();
     }
@@ -271,9 +287,12 @@ public class IncidentsSummaryHookTest {
 
     Mockito.verify(service, Mockito.times(1))
         .getIncidentInfo(any(OperationContext.class), eq(TEST_INCIDENT_URN));
-    Mockito.verify(service, Mockito.times(1))
+    Mockito.verify(service, Mockito.times(dataset2Updates))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_2_URN), eq(expectedSummaryDataset2));
+            any(OperationContext.class),
+            eq(TEST_DATASET_2_URN),
+            eq(expectedSummaryDataset2),
+            nullable(String.class));
 
     // then we update dataset 1
     Mockito.verify(service, Mockito.times(1))
@@ -297,7 +316,10 @@ public class IncidentsSummaryHookTest {
 
     Mockito.verify(service, Mockito.times(1))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_URN), eq(expectedSummary));
+            any(OperationContext.class),
+            eq(TEST_DATASET_URN),
+            eq(expectedSummary),
+            nullable(String.class));
   }
 
   @Test(dataProvider = "incidentsSummaryBaseProvider")
@@ -320,7 +342,10 @@ public class IncidentsSummaryHookTest {
         .getIncidentsSummary(any(OperationContext.class), eq(TEST_DATASET_2_URN));
 
     if (summary == null) {
-      summary = new IncidentsSummary();
+      // Nothing to remove from, and an empty summary must not be recreated.
+      Mockito.verify(service, Mockito.never())
+          .updateIncidentsSummary(any(), any(), any(), nullable(String.class));
+      return;
     }
     IncidentsSummary expectedSummary = new IncidentsSummary(summary.data());
     expectedSummary.setResolvedIncidentDetails(
@@ -337,10 +362,16 @@ public class IncidentsSummaryHookTest {
     // Ensure we ingested a new aspect.
     Mockito.verify(service, Mockito.times(1))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_URN), eq(expectedSummary));
+            any(OperationContext.class),
+            eq(TEST_DATASET_URN),
+            eq(expectedSummary),
+            nullable(String.class));
     Mockito.verify(service, Mockito.times(1))
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_2_URN), eq(expectedSummary));
+            any(OperationContext.class),
+            eq(TEST_DATASET_2_URN),
+            eq(expectedSummary),
+            nullable(String.class));
   }
 
   @Test
@@ -372,7 +403,10 @@ public class IncidentsSummaryHookTest {
         ArgumentCaptor.forClass(IncidentsSummary.class);
     Mockito.verify(service)
         .updateIncidentsSummary(
-            any(OperationContext.class), eq(TEST_DATASET_URN), summaryCaptor.capture());
+            any(OperationContext.class),
+            eq(TEST_DATASET_URN),
+            summaryCaptor.capture(),
+            nullable(String.class));
 
     IncidentsSummary capturedSummary = summaryCaptor.getValue();
     Assert.assertEquals(
@@ -398,6 +432,79 @@ public class IncidentsSummaryHookTest {
     Status status = new Status();
     status.setRemoved(true);
     return status;
+  }
+
+  @Test
+  public void testSummaryOfAnIncidentFromARunIsWrittenUnderThatRun() throws Exception {
+    // Rolling the run back then reverts the summary with the incident, instead of the summary
+    // keeping the entity as written by someone else.
+    IncidentInfo info = mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.ACTIVE);
+    IncidentService service = mockIncidentService(null, info);
+    IncidentsSummaryHook hook = new IncidentsSummaryHook(service, true, 100).init(opContext);
+    MetadataChangeLog event =
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, INCIDENT_INFO_ASPECT_NAME, ChangeType.UPSERT, info);
+    event.setSystemMetadata(new SystemMetadata().setRunId("load-run"));
+
+    hook.invoke(opContext, event);
+
+    Mockito.verify(service)
+        .updateIncidentsSummary(
+            any(OperationContext.class), eq(TEST_DATASET_URN), any(), eq("load-run"));
+  }
+
+  @Test
+  public void testRemovalKeepsTheRunThatWroteTheSummary() throws Exception {
+    // A run's own soft rollback removes its incident from the summary; the summary must stay the
+    // run's so a later hard rollback can still delete the entity.
+    IncidentInfo info =
+        mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.RESOLVED);
+    IncidentService service = mockIncidentService(summaryWithResolvedIncident(), info);
+    Mockito.when(
+            service.getIncidentsSummaryRunId(any(OperationContext.class), eq(TEST_DATASET_URN)))
+        .thenReturn("load-run");
+    IncidentsSummaryHook hook = new IncidentsSummaryHook(service, true, 100).init(opContext);
+    MetadataChangeLog event =
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, STATUS_ASPECT_NAME, ChangeType.UPSERT, mockIncidentSoftDeleted());
+
+    hook.invoke(opContext, event);
+
+    Mockito.verify(service)
+        .updateIncidentsSummary(
+            any(OperationContext.class), eq(TEST_DATASET_URN), any(), eq("load-run"));
+  }
+
+  @Test
+  public void testRemovalStillUpdatesTheSummaryWhenItsRunCannotBeRead() throws Exception {
+    IncidentInfo info =
+        mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.RESOLVED);
+    IncidentService service = mockIncidentService(summaryWithResolvedIncident(), info);
+    Mockito.when(
+            service.getIncidentsSummaryRunId(any(OperationContext.class), eq(TEST_DATASET_URN)))
+        .thenThrow(new RuntimeException("read failed"));
+    IncidentsSummaryHook hook = new IncidentsSummaryHook(service, true, 100).init(opContext);
+    MetadataChangeLog event =
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, STATUS_ASPECT_NAME, ChangeType.UPSERT, mockIncidentSoftDeleted());
+
+    hook.invoke(opContext, event);
+
+    Mockito.verify(service)
+        .updateIncidentsSummary(
+            any(OperationContext.class), eq(TEST_DATASET_URN), any(), Mockito.isNull());
+  }
+
+  private IncidentsSummary summaryWithResolvedIncident() {
+    return new IncidentsSummary()
+        .setActiveIncidentDetails(new IncidentSummaryDetailsArray())
+        .setResolvedIncidentDetails(
+            new IncidentSummaryDetailsArray(
+                ImmutableList.of(
+                    new IncidentSummaryDetails()
+                        .setUrn(TEST_INCIDENT_URN)
+                        .setType(TEST_INCIDENT_TYPE)
+                        .setCreatedAt(0L))));
   }
 
   private IncidentService mockIncidentService(IncidentsSummary summary, IncidentInfo info) {

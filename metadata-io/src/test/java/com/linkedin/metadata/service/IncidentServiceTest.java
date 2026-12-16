@@ -30,8 +30,10 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.AspectUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collections;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testcontainers.shaded.com.google.common.collect.ImmutableMap;
 import org.testng.Assert;
@@ -109,6 +111,57 @@ public class IncidentServiceTest {
     Mockito.verify(mockClient, Mockito.times(1))
         .ingestProposal(
             any(OperationContext.class), Mockito.eq(mockIncidentSummaryMcp()), Mockito.eq(false));
+  }
+
+  @Test
+  public void testUpdateIncidentsSummaryUnderARun() throws Exception {
+    final SystemEntityClient mockClient = createMockEntityClient();
+    final IncidentService service = new IncidentService(mockClient);
+    service.updateIncidentsSummary(
+        mockOperationContext(), TEST_DATASET_URN, mockIncidentSummary(), "load-run");
+
+    final ArgumentCaptor<MetadataChangeProposal> proposal =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    Mockito.verify(mockClient)
+        .ingestProposal(any(OperationContext.class), proposal.capture(), Mockito.eq(false));
+    Assert.assertEquals(proposal.getValue().getSystemMetadata().getRunId(), "load-run");
+    Assert.assertEquals(proposal.getValue().getAspect(), mockIncidentSummaryMcp().getAspect());
+  }
+
+  @Test
+  public void testGetIncidentsSummaryRunId() throws Exception {
+    final SystemEntityClient mockClient = createMockEntityClient();
+    final IncidentService service = new IncidentService(mockClient);
+    when(mockClient.getV2(
+            any(OperationContext.class),
+            Mockito.eq(DATASET_ENTITY_NAME),
+            Mockito.eq(TEST_DATASET_URN),
+            Mockito.eq(ImmutableSet.of(INCIDENTS_SUMMARY_ASPECT_NAME))))
+        .thenReturn(
+            new EntityResponse()
+                .setUrn(TEST_DATASET_URN)
+                .setEntityName(DATASET_ENTITY_NAME)
+                .setAspects(
+                    new EnvelopedAspectMap(
+                        ImmutableMap.of(
+                            INCIDENTS_SUMMARY_ASPECT_NAME,
+                            new EnvelopedAspect()
+                                .setValue(new Aspect(mockIncidentSummary().data()))
+                                .setSystemMetadata(new SystemMetadata().setRunId("load-run"))))));
+
+    Assert.assertEquals(
+        service.getIncidentsSummaryRunId(mockOperationContext(), TEST_DATASET_URN), "load-run");
+    Assert.assertNull(
+        service.getIncidentsSummaryRunId(mockOperationContext(), TEST_NON_EXISTENT_DATASET_URN));
+  }
+
+  @Test
+  public void testRunIdOfIgnoresTheDefaultRunId() {
+    Assert.assertEquals(
+        IncidentService.runIdOf(new SystemMetadata().setRunId("load-run")), "load-run");
+    Assert.assertNull(IncidentService.runIdOf(new SystemMetadata().setRunId(DEFAULT_RUN_ID)));
+    Assert.assertNull(IncidentService.runIdOf(new SystemMetadata()));
+    Assert.assertNull(IncidentService.runIdOf(null));
   }
 
   @Test

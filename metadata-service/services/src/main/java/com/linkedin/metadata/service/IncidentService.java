@@ -5,6 +5,7 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.IncidentsSummary;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.SystemEntityClient;
@@ -19,6 +20,9 @@ import com.linkedin.metadata.aspect.patch.builder.IncidentInfoPatchBuilder;
 import com.linkedin.metadata.entity.AspectUtils;
 import com.linkedin.metadata.key.IncidentKey;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.metadata.utils.SystemMetadataUtils;
+import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.Objects;
@@ -84,13 +88,57 @@ public class IncidentService extends BaseService {
       @Nonnull final Urn entityUrn,
       @Nonnull final IncidentsSummary newSummary)
       throws Exception {
+    updateIncidentsSummary(opContext, entityUrn, newSummary, null);
+  }
+
+  /**
+   * As {@link #updateIncidentsSummary(OperationContext, Urn, IncidentsSummary)}, written under
+   * {@code runId} when it is not null. The summary is derived from incidents, so a write caused by
+   * an ingestion run belongs to that run: rolling the run back reverts it, and a hard rollback can
+   * delete the entity instead of keeping it as written by someone else.
+   */
+  public void updateIncidentsSummary(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn entityUrn,
+      @Nonnull final IncidentsSummary newSummary,
+      @Nullable final String runId)
+      throws Exception {
     Objects.requireNonNull(entityUrn, "entityUrn must not be null");
     Objects.requireNonNull(newSummary, "newSummary must not be null");
-    this.entityClient.ingestProposal(
-        opContext,
+    final MetadataChangeProposal proposal =
         AspectUtils.buildMetadataChangeProposal(
-            entityUrn, Constants.INCIDENTS_SUMMARY_ASPECT_NAME, newSummary),
-        false);
+            entityUrn, Constants.INCIDENTS_SUMMARY_ASPECT_NAME, newSummary);
+    if (runId != null) {
+      proposal.setSystemMetadata(SystemMetadataUtils.createDefaultSystemMetadata(runId));
+    }
+    this.entityClient.ingestProposal(opContext, proposal, false);
+  }
+
+  /**
+   * The ingestion run that last wrote the entity's incidents summary, or null when there is none or
+   * it was not written by a run.
+   */
+  @Nullable
+  public String getIncidentsSummaryRunId(
+      @Nonnull OperationContext opContext, @Nonnull final Urn entityUrn) {
+    final EntityResponse response = getIncidentsSummaryResponse(opContext, entityUrn);
+    if (response == null
+        || !response.getAspects().containsKey(Constants.INCIDENTS_SUMMARY_ASPECT_NAME)) {
+      return null;
+    }
+    final SystemMetadata systemMetadata =
+        response.getAspects().get(Constants.INCIDENTS_SUMMARY_ASPECT_NAME).getSystemMetadata();
+    return runIdOf(systemMetadata);
+  }
+
+  /** The run id of {@code systemMetadata}, or null when absent or the default for no run. */
+  @Nullable
+  public static String runIdOf(@Nullable final SystemMetadata systemMetadata) {
+    if (systemMetadata == null) {
+      return null;
+    }
+    final String runId = systemMetadata.getRunId(GetMode.NULL);
+    return runId == null || Constants.DEFAULT_RUN_ID.equals(runId) ? null : runId;
   }
 
   /**

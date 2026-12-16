@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -178,8 +179,10 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
 
       // 3. For each urn, resolve the entity incidents aspect and add to active or resolved
       // incidents.
+      // The summary is derived from the incident, so it is written under the incident's run.
+      final String runId = IncidentService.runIdOf(event.getSystemMetadata());
       for (Urn entityUrn : incidentEntities) {
-        addIncidentToSummary(operationContext, incidentUrn, entityUrn, incidentInfo);
+        addIncidentToSummary(operationContext, incidentUrn, entityUrn, incidentInfo, runId);
       }
     } else {
       log.warn(
@@ -194,15 +197,39 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
       @Nonnull OperationContext operationContext,
       @Nonnull final Urn incidentUrn,
       @Nonnull final Urn entityUrn) {
-    // 1. Fetch the latest incident summary for the entity
-    IncidentsSummary summary = getIncidentsSummary(operationContext, entityUrn);
+    // 1. Fetch the latest incident summary for the entity. With none there is nothing to remove,
+    // and writing an empty one would recreate a summary a soft rollback just reverted, owned by
+    // no run, which would then keep the entity on a later hard rollback.
+    IncidentsSummary summary = incidentService.getIncidentsSummary(operationContext, entityUrn);
+    if (summary == null) {
+      return;
+    }
 
     // 2. Remove the incident from active and resolved incidents
     IncidentsSummaryUtils.removeIncidentFromResolvedSummary(incidentUrn, summary);
     IncidentsSummaryUtils.removeIncidentFromActiveSummary(incidentUrn, summary);
 
-    // 3. Emit the change back!
-    updateIncidentSummary(operationContext, entityUrn, summary);
+    // 3. Emit the change back! A removal keeps the summary's run: a run's own soft rollback
+    // removes its incidents, and must not make the summary look written by someone else.
+    updateIncidentSummary(
+        operationContext,
+        entityUrn,
+        summary,
+        getIncidentsSummaryRunId(operationContext, entityUrn));
+  }
+
+  @Nullable
+  private String getIncidentsSummaryRunId(
+      @Nonnull OperationContext operationContext, @Nonnull final Urn entityUrn) {
+    try {
+      return incidentService.getIncidentsSummaryRunId(operationContext, entityUrn);
+    } catch (Exception e) {
+      log.warn(
+          "Failed to read the run of the incidents summary for entity with urn {}; writing it without a run",
+          entityUrn,
+          e);
+      return null;
+    }
   }
 
   /**
@@ -213,7 +240,8 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
       @Nonnull OperationContext operationContext,
       @Nonnull final Urn incidentUrn,
       @Nonnull final Urn entityUrn,
-      @Nonnull final IncidentInfo info) {
+      @Nonnull final IncidentInfo info,
+      @Nullable final String runId) {
     // 1. Fetch the latest incident summary for the entity
     IncidentsSummary summary = getIncidentsSummary(operationContext, entityUrn);
     IncidentStatus status = info.getStatus();
@@ -236,7 +264,7 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
     }
 
     // 3. Emit the change back!
-    updateIncidentSummary(operationContext, entityUrn, summary);
+    updateIncidentSummary(operationContext, entityUrn, summary, runId);
   }
 
   @Nonnull
@@ -309,9 +337,10 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
   private void updateIncidentSummary(
       @Nonnull OperationContext operationContext,
       @Nonnull final Urn entityUrn,
-      @Nonnull final IncidentsSummary newSummary) {
+      @Nonnull final IncidentsSummary newSummary,
+      @Nullable final String runId) {
     try {
-      incidentService.updateIncidentsSummary(operationContext, entityUrn, newSummary);
+      incidentService.updateIncidentsSummary(operationContext, entityUrn, newSummary, runId);
     } catch (Exception e) {
       log.error(
           String.format(
