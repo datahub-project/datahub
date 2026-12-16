@@ -568,12 +568,6 @@
     "title": "Azure Blob Storage",
     "img_path": "img/logos/platforms/azure-ad.svg"
   },
-  "alloydb": {
-    "platform_type": "Database",
-    "connection_type": "Pull",
-    "description": "AlloyDB for PostgreSQL is Google Cloud's managed, PostgreSQL-compatible database. The AlloyDB source extracts databases, schemas, tables, views, columns and view lineage, leaving out AlloyDB's own system databases, schemas and extension views.",
-    "img_path": "img/logos/platforms/alloydb.svg"
-  },
   "cockroachdb": {
     "platform_type": "Database",
     "connection_type": "Pull",
@@ -905,8 +899,8 @@
     "img_path": "img/logos/platforms/azure-event-hubs.svg"
   },
   "alloydb": {
-    "api_connector": true,
     "platform_type": "Database",
+    "connection_type": "Pull",
     "title": "AlloyDB for PostgreSQL",
     "description": "Fully managed PostgreSQL-compatible database service on Google Cloud designed for demanding enterprise workloads.",
     "img_path": "img/logos/platforms/alloydb.svg"

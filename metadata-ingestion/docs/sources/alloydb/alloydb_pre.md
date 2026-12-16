@@ -14,7 +14,3 @@ GRANT CONNECT ON DATABASE <database> TO datahub;  -- once per database
 ```
 
 Profiling, usage and query-based lineage need more (`SELECT` on tables, `pg_read_all_stats`); see the [Postgres source](../postgres/README.md).
-
-#### Keeping URNs from the Postgres source
-
-This source emits datasets on the `alloydb` platform. If you already ingest AlloyDB with the `postgres` source, or emit lineage to `postgres` URNs for it, switching changes every URN. To keep them, stay on `type: postgres` and copy this source's default `database_pattern`, `schema_pattern` and `table_pattern` into that recipe.

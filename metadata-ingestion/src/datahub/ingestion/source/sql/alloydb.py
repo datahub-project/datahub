@@ -80,15 +80,17 @@ class AlloyDBConfig(PostgresConfig):
 )
 class AlloyDBSource(PostgresSource):
     """Google Cloud AlloyDB for PostgreSQL, ingested through the Postgres source
-    with AlloyDB's system schemas and extension views filtered out by default."""
+    with AlloyDB's system schemas and extension views filtered out by default.
+
+    Datasets keep the inherited `postgres` platform: BI and transformation tools
+    reach AlloyDB as Postgres and emit lineage to `postgres` URNs (see the Hex
+    source and the PowerBI platform mapping), so a separate platform would
+    split that lineage from the tables it points at."""
 
     config: AlloyDBConfig
 
     def __init__(self, config: AlloyDBConfig, ctx: PipelineContext):
         super().__init__(config, ctx)
-
-    def get_platform(self):
-        return "alloydb"
 
     @classmethod
     def create(cls, config_dict, ctx):

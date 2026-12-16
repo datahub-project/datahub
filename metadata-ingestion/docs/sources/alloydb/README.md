@@ -1,6 +1,8 @@
 ## Overview
 
-[AlloyDB for PostgreSQL](https://cloud.google.com/alloydb/docs) is Google Cloud's managed, PostgreSQL-compatible database. The `alloydb` source is the [Postgres source](../postgres/README.md) with AlloyDB defaults: the same extraction (databases, schemas, tables, views, columns, view lineage, optional profiling), emitted on the `alloydb` platform, with AlloyDB's internal databases, schemas and extension views left out.
+[AlloyDB for PostgreSQL](https://cloud.google.com/alloydb/docs) is Google Cloud's managed, PostgreSQL-compatible database. The `alloydb` source is the [Postgres source](../postgres/README.md) with AlloyDB defaults: the same extraction (databases, schemas, tables, views, columns, view lineage, optional profiling) with AlloyDB's internal databases, schemas and extension views left out.
+
+Datasets are emitted on the `postgres` platform, with the same URNs the Postgres source produces. Tools that reach AlloyDB as Postgres (Hex, Power BI, dbt and others) emit lineage to `postgres` URNs, so the two line up, and recipes can switch between `type: postgres` and `type: alloydb` without changing any URN. Set `platform_instance` to tell AlloyDB instances apart from each other and from other Postgres servers.
 
 ## Concept Mapping
 
