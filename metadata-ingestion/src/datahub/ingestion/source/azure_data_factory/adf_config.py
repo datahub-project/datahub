@@ -1,15 +1,20 @@
 """Configuration classes for Azure Data Factory connector."""
 
-from typing import Annotated, Optional, Sequence, Set
+import warnings
+from typing import Annotated, Any, Dict, Optional, Sequence, Set
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
-from datahub.configuration.common import AllowDenyPattern, ConfigModel, Filters
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigModel,
+    ConfigurationWarning,
+    Filters,
+)
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
-from datahub.configuration.validate_field_removal import pydantic_removed_field
 from datahub.ingestion.agent.verdicts import ancestors_in
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.common.subtypes import FlowContainerSubTypes
@@ -35,10 +40,6 @@ class DatabricksCatalogMapping(ConfigModel):
     linked services."""
 
     catalog: str = Field(description="Unity Catalog catalog name for this workspace.")
-
-    _metastore_removed = pydantic_removed_field(
-        "metastore", month="December", year=2026
-    )
 
 
 class AzureDataFactoryConfig(
@@ -156,6 +157,28 @@ class AzureDataFactoryConfig(
             "services present in this map."
         ),
     )
+
+    @field_validator("databricks_catalog_map", mode="before")
+    @classmethod
+    def _drop_removed_metastore(cls, value: Any) -> Any:
+        # `metastore` used to prefix the catalog to match Unity Catalog recipes
+        # with include_metastore, which was removed; old recipes warn and the
+        # value is ignored. Named per linked service, as factories have many.
+        if not isinstance(value, dict):
+            return value
+        cleaned: Dict[Any, Any] = {}
+        for linked_service, mapping in value.items():
+            if isinstance(mapping, dict) and "metastore" in mapping:
+                warnings.warn(
+                    f"databricks_catalog_map[{linked_service!r}]: `metastore` was "
+                    "removed on December 2026 and is ignored, please remove it "
+                    "from your recipe.",
+                    ConfigurationWarning,
+                    stacklevel=2,
+                )
+                mapping = {k: v for k, v in mapping.items() if k != "metastore"}
+            cleaned[linked_service] = mapping
+        return cleaned
 
     execution_history_days: int = Field(
         default=7,

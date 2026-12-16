@@ -69,11 +69,12 @@ the consuming workspace for a shared model, change it to the owning workspace.
 Unity Catalog's `include_metastore` has been deprecated since 0.13.0 and is removed in
 [#22282](https://github.com/datahub-project/datahub/pull/22282). The `metastore` setting in Azure
 Data Factory and Power BI only existed to match the URNs of Unity Catalog recipes with
-`include_metastore: true`, so it is removed too, for consistency. Ship this in the same release as
-#22282.
+`include_metastore: true`, so it is removed too, for consistency. Upgrade your Unity Catalog and
+Azure Data Factory or Power BI recipes together.
 
 - **Recipes that don't set `metastore`:** no change.
-- **Recipes that set `metastore`:** the setting is ignored, with a warning. It took the metastore
+- **Recipes that set `metastore`:** the setting is ignored, with a warning that names the linked
+  service or server. Unlike Unity Catalog's `include_metastore: true`, it does not fail the run. It took the metastore
   name, with spaces replaced by underscores, and only matched Unity Catalog recipes with
   `include_metastore: true`. Those Unity Catalog recipes now have to drop the flag (#22282), and
   their URNs become `catalog.schema.table` under their configured platform instance. Once both

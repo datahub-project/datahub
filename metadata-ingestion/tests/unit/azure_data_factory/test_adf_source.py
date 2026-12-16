@@ -890,14 +890,22 @@ class TestExpressionParameterResolution:
         assert result == "prod_catalog"
 
     def test_databricks_catalog_map_ignores_removed_metastore(self) -> None:
-        """Old recipes that still set a metastore parse with a warning, and
-        the metastore no longer prefixes the catalog."""
-        with pytest.warns(ConfigurationWarning, match="metastore"):
-            mapping = DatabricksCatalogMapping.model_validate(
-                {"catalog": "prod_catalog", "metastore": "prod_metastore"}
+        """Old recipes that still set a metastore parse with a warning naming
+        the linked service, and the metastore no longer prefixes the catalog."""
+        with pytest.warns(ConfigurationWarning, match="MyDatabricksLS"):
+            config = AzureDataFactoryConfig.model_validate(
+                {
+                    "subscription_id": "test-sub",
+                    "databricks_catalog_map": {
+                        "MyDatabricksLS": {
+                            "catalog": "prod_catalog",
+                            "metastore": "prod_metastore",
+                        }
+                    },
+                }
             )
         source = self._make_source()
-        source.config.databricks_catalog_map = {"MyDatabricksLS": mapping}
+        source.config.databricks_catalog_map = config.databricks_catalog_map
         linked_service = SimpleNamespace(properties=SimpleNamespace(domain=None))
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory", ls_ref_name="MyDatabricksLS"
