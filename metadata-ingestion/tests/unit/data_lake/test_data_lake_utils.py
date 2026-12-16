@@ -232,6 +232,25 @@ class TestAddPartitionColumnsToSchema:
             "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data/t1,PROD)",
             False,
         ),
+        # A table named above the skipped folder, e.g. `{table}/{dept}/`.
+        (
+            None,
+            "bkt/data/t1/dept_a",
+            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data/t1,PROD)",
+            True,
+        ),
+        (
+            "inst",
+            "bkt/data/t1/dept_a",
+            "urn:li:dataset:(urn:li:dataPlatform:s3,inst.bkt/data/t1,PROD)",
+            True,
+        ),
+        (
+            None,
+            "bkt/data/t1/dept_a",
+            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data/t10,PROD)",
+            False,
+        ),
         # Nothing was listed at all, so every dataset of the instance is kept.
         (None, "", "urn:li:dataset:(urn:li:dataPlatform:s3,other/t1,PROD)", True),
         (None, "bkt/data", "urn:li:container:0123456789abcdef", True),
