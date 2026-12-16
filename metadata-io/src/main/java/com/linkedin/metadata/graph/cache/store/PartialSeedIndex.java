@@ -16,7 +16,18 @@ final class PartialSeedIndex {
 
   private final Map<String, Map<String, Set<String>>> vertexToKeysByGraphId =
       new ConcurrentHashMap<>();
-  private final Map<String, Set<String>> verticesByCacheKey = new ConcurrentHashMap<>();
+  private final Map<String, Indexed> verticesByCacheKey = new ConcurrentHashMap<>();
+
+  /** Vertices indexed for one cache key, and the version of the snapshot they came from. */
+  private record Indexed(long generation, long builtAtMillis, Set<String> vertices) {
+    /**
+     * A snapshot read before the indexed one is older on both counts. Generation alone is not
+     * enough: it restarts at 1 when an evicted key is published again.
+     */
+    boolean isNewerThan(@Nonnull EntityGraphSnapshot snapshot) {
+      return generation > snapshot.getGeneration() && builtAtMillis >= snapshot.getBuiltAtMillis();
+    }
+  }
 
   /**
    * Indexes {@code snapshot}'s vertices. An unchanged vertex set leaves the index untouched, and a
@@ -34,24 +45,39 @@ final class PartialSeedIndex {
     verticesByCacheKey.compute(
         cacheKey,
         (key, previous) -> {
-          if (vertices.equals(previous)) {
+          if (previous != null && previous.isNewerThan(snapshot)) {
+            // A scan's copy can be older than what a publish already indexed.
             return previous;
           }
-          Map<String, Set<String>> vertexToKeys =
-              vertexToKeysByGraphId.computeIfAbsent(graphId, ignored -> new ConcurrentHashMap<>());
+          Indexed indexed =
+              new Indexed(snapshot.getGeneration(), snapshot.getBuiltAtMillis(), vertices);
+          Map<String, Set<String>> vertexToKeys = vertexToKeysByGraphId.get(graphId);
+          // A missing graph map means removeGraph dropped this graph's index: index everything.
+          Set<String> previousVertices =
+              previous == null || vertexToKeys == null ? null : previous.vertices();
+          if (vertices.equals(previousVertices)) {
+            return indexed;
+          }
+          if (vertexToKeys == null) {
+            vertexToKeys =
+                vertexToKeysByGraphId.computeIfAbsent(
+                    graphId, ignored -> new ConcurrentHashMap<>());
+          }
           for (String vertex : vertices) {
-            if (previous == null || !previous.contains(vertex)) {
+            if (previousVertices == null || !previousVertices.contains(vertex)) {
               addKey(vertexToKeys, vertex, key);
             }
           }
-          if (previous != null) {
-            for (String vertex : previous) {
+          if (previousVertices != null) {
+            for (String vertex : previousVertices) {
               if (!vertices.contains(vertex)) {
                 removeKey(vertexToKeys, vertex, key);
               }
             }
           }
-          return vertices;
+          // removeGraph may have dropped the map written to. It then either already removed this
+          // key or ran before this check; dropping the entry makes the next refresh index it fully.
+          return vertexToKeysByGraphId.get(graphId) == vertexToKeys ? indexed : null;
         });
   }
 
@@ -59,11 +85,11 @@ final class PartialSeedIndex {
     String graphId = EntityGraphCacheKeys.graphIdFromCacheKey(cacheKey);
     verticesByCacheKey.computeIfPresent(
         cacheKey,
-        (key, vertices) -> {
+        (key, indexed) -> {
           Map<String, Set<String>> vertexToKeys =
               graphId == null ? null : vertexToKeysByGraphId.get(graphId);
           if (vertexToKeys != null) {
-            for (String vertex : vertices) {
+            for (String vertex : indexed.vertices()) {
               removeKey(vertexToKeys, vertex, key);
             }
           }

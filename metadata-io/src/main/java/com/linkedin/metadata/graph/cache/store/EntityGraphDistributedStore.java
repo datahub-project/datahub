@@ -621,6 +621,8 @@ public class EntityGraphDistributedStore {
       if (key.isEmpty() && !scannedSnapshots) {
         indexSnapshotsForSource(writeBack.getGraphId(), writeBack.getSource());
         scannedSnapshots = true;
+        // Snapshots read before the scan may since have been published again.
+        candidateViews.clear();
         key = findIndexedCacheKey(writeBack, vertex, candidateViews);
       }
       key.ifPresent(resolvedKeys::add);
@@ -878,8 +880,8 @@ public class EntityGraphDistributedStore {
 
   /**
    * Indexes every snapshot of {@code graphId} and {@code source}, and drops indexed keys whose
-   * snapshot is gone. Evicted and expired entries fire no listener, so this is where they leave the
-   * index.
+   * snapshot is gone. Eviction and expiry listeners fire only on the member that owns the entry, so
+   * on other pods this is where evicted and expired keys leave the index.
    */
   private void indexSnapshotsForSource(
       @Nonnull String graphId, @Nonnull GraphSnapshotSource source) {

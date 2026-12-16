@@ -81,6 +81,23 @@ public class PartialSeedIndexTest {
         Set.of(CACHE_KEY));
   }
 
+  @Test
+  public void olderSnapshotCopyDoesNotRollBackTheIndex() {
+    PartialSeedIndex index = new PartialSeedIndex();
+    Set<String> extra = Set.of("urn:li:glossaryNode:extra");
+    index.indexSnapshot(star(3, true).toBuilder().generation(2).builtAtMillis(200).build());
+
+    // A scan that read generation 1 before the publish applies it afterwards.
+    index.indexSnapshot(star(3, false).toBuilder().generation(1).builtAtMillis(100).build());
+    assertEquals(
+        index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra),
+        Set.of(CACHE_KEY));
+
+    // The key was evicted and published again: generation restarts, the build time is newer.
+    index.indexSnapshot(star(3, false).toBuilder().generation(1).builtAtMillis(300).build());
+    assertTrue(index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra).isEmpty());
+  }
+
   private static EntityGraphSnapshot star(int leaves, boolean withExtra) {
     List<DirectedEdge> edges = new ArrayList<>();
     for (int i = 0; i < leaves; i++) {
