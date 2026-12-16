@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { useInView } from 'react-intersection-observer';
 
 import { DataProductEntity } from '@app/marketplace/marketplaceTypes';
@@ -62,7 +62,9 @@ export default function useDataProductRoots(skip = false) {
         notifyOnNetworkStatusChange: true,
     });
 
-    useEffect(() => {
+    // A layout effect, so the rows are in place before the browser paints. With useEffect, the
+    // render where loading turns false would paint the empty state for a frame.
+    useLayoutEffect(() => {
         if (skip) return;
         if (loading && scrollId === null) return;
         if (!scrollData?.scrollAcrossEntities?.searchResults) return;
