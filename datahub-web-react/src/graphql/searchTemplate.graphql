@@ -1,0 +1,24 @@
+fragment searchTemplateFields on SearchTemplate {
+    urn
+    name
+    description
+    type
+    system
+}
+
+query listSearchTemplates($input: ListSearchTemplatesInput!) {
+    listSearchTemplates(input: $input) {
+        start
+        count
+        total
+        searchTemplates {
+            ...searchTemplateFields
+        }
+    }
+}
+
+query getSearchTemplate($urn: String!) {
+    searchTemplate(urn: $urn) {
+        ...searchTemplateFields
+    }
+}

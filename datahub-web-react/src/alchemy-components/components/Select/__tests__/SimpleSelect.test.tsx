@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { ThemeProvider } from 'styled-components';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -100,5 +101,82 @@ describe('SimpleSelect empty state', () => {
 
         expect(screen.getByText('Nothing here')).toBeInTheDocument();
         expect(screen.queryByTestId('no-results-found')).not.toBeInTheDocument();
+    });
+});
+
+describe('SimpleSelect dropdown width', () => {
+    // jsdom lays nothing out, so give every element a layout width.
+    beforeEach(() => {
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320);
+    });
+
+    it('opens at least as wide as the field when it opens on mount', () => {
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" defaultOpen />
+            </ThemeProvider>,
+        );
+
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '320px' });
+    });
+
+    it('opens at least as wide as the field when clicked open', () => {
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" />
+            </ThemeProvider>,
+        );
+
+        toggle();
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '320px' });
+    });
+
+    it('follows the field while open, as a multi-select grows with pills', () => {
+        let resize: () => void = () => {};
+        vi.stubGlobal(
+            'ResizeObserver',
+            vi.fn((callback: () => void) => {
+                resize = callback;
+                return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() };
+            }),
+        );
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" />
+            </ThemeProvider>,
+        );
+        toggle();
+
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+        act(() => resize());
+
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '480px' });
+        vi.unstubAllGlobals();
+    });
+});
+
+describe('SimpleSelect outside clicks', () => {
+    it("stays open for clicks in a date picker's calendar, which portals outside the dropdown", () => {
+        const onOpenChange = vi.fn();
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect
+                    options={OPTIONS}
+                    placeholder="Select an asset"
+                    onOpenChange={onOpenChange}
+                    renderOptionsFooter={() =>
+                        createPortal(<div className="ant-picker-dropdown" data-testid="calendar" />, document.body)
+                    }
+                />
+            </ThemeProvider>,
+        );
+        toggle();
+        expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+        fireEvent.mouseDown(screen.getByTestId('calendar'));
+        expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+        fireEvent.mouseDown(document.body);
+        expect(onOpenChange).toHaveBeenLastCalledWith(false);
     });
 });

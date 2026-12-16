@@ -161,6 +161,13 @@ public class PoliciesConfig {
           "Manage Public Views",
           "Create, update, and delete any Public (shared) Views.");
 
+  public static final Privilege MANAGE_GLOBAL_SEARCH_TEMPLATES =
+      Privilege.of(
+          "MANAGE_GLOBAL_SEARCH_TEMPLATES",
+          "Manage Global Search Templates",
+          "Create, update, and delete any global (shared) search template, and make a personal search"
+              + " template you own global.");
+
   public static final Privilege MANAGE_GLOBAL_OWNERSHIP_TYPES =
       Privilege.of(
           "MANAGE_GLOBAL_OWNERSHIP_TYPES",
@@ -317,6 +324,7 @@ public class PoliciesConfig {
           CREATE_LOGICAL_MODELS_PRIVILEGE,
           CREATE_GLOBAL_ANNOUNCEMENTS_PRIVILEGE,
           MANAGE_GLOBAL_VIEWS,
+          MANAGE_GLOBAL_SEARCH_TEMPLATES,
           MANAGE_GLOBAL_OWNERSHIP_TYPES,
           MANAGE_GLOBAL_SETTINGS,
           CREATE_BUSINESS_ATTRIBUTE_PRIVILEGE,
@@ -798,7 +806,8 @@ public class PoliciesConfig {
           "dataProcessInstance",
           "Data Task/Pipeline Runs",
           "Data Tasks/Pipeline Runs indexed by DataHub",
-          COMMON_ENTITY_PRIVILEGES);
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
 
   // Tag Privileges
   public static final ResourcePrivileges TAG_PRIVILEGES =
@@ -1076,7 +1085,20 @@ public class PoliciesConfig {
   // ML Model Privileges
   public static final ResourcePrivileges ML_MODEL_PRIVILEGES =
       ResourcePrivileges.of(
-          "mlModel", "ML Models", "ML Models indexed by DataHub", COMMON_ENTITY_PRIVILEGES);
+          "mlModel",
+          "ML Models",
+          "ML Models indexed by DataHub",
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
+
+  // ML Model Group Privileges
+  public static final ResourcePrivileges ML_MODEL_GROUP_PRIVILEGES =
+      ResourcePrivileges.of(
+          "mlModelGroup",
+          "ML Model Groups",
+          "ML Model Groups indexed by DataHub",
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
 
   // ML Feature Privileges
   public static final ResourcePrivileges ML_FEATURE_PRIVILEGES =
@@ -1137,6 +1159,7 @@ public class PoliciesConfig {
           APPLICATION_PRIVILEGES,
           DATAHUB_VIEW_PRIVILEGES,
           ML_MODEL_PRIVILEGES,
+          ML_MODEL_GROUP_PRIVILEGES,
           ML_FEATURE_PRIVILEGES,
           ML_FEATURE_TABLE_PRIVILEGES,
           ASSERTION_PRIVILEGES);
@@ -1426,6 +1449,36 @@ public class PoliciesConfig {
                       .put(
                           ApiOperation.DELETE,
                           Disjunctive.disjoint(DELETE_ENTITY_PRIVILEGE, MANAGE_DOCUMENTS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              // Standard ENTITY privileges, plus MANAGE_GLOBAL_SEARCH_TEMPLATES for writes so a
+              // manager can write global templates through the entity API. Which templates a writer
+              // may change is decided per template by SearchTemplateValidator.
+              .put(
+                  Constants.SEARCH_TEMPLATE_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(
+                              CREATE_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.READ,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.READ))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(
+                              EDIT_ENTITY_PRIVILEGE, MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(
+                              DELETE_ENTITY_PRIVILEGE, MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.EXECUTE,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXECUTE))
                       .put(
                           ApiOperation.EXISTS,
                           API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))

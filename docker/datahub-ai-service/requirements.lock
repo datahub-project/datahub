@@ -267,8 +267,9 @@ pywin32==312 ; sys_platform == 'win32'
     # via
     #   docker
     #   mcp
-pyyaml==6.0.3
+pyyaml==6.0.5
     # via
+    #   -c docker/snippets/ingestion/constraints.txt
     #   acryl-datahub
     #   datahub-core-mcp-tools
     #   fastmcp-slim

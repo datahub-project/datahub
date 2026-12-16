@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
 
 import click
@@ -18,10 +18,13 @@ from datahub.cli.docker_check import (
 from datahub.cli.docker_cli import (
     _check_upgrade_and_show_instructions,
     _docker_compose_v2,
+    _echo_quickstart_mcp_hint,
     _ensure_upgrade_image,
     _keep_existing_opensearch2_install,
+    _opensearch2_kept_message,
     _opensearch2_overrides,
     _quickstart_honors_search_env,
+    _quickstart_mcp_url,
     _resolve_token_service_secrets,
     check,
     download_compose_files,
@@ -607,20 +610,20 @@ def _raise(error: Exception) -> None:
 
 
 @pytest.mark.parametrize(
-    "version, expected",
+    "composefile_git_ref, expected",
     [
-        (None, False),
-        ("default", False),
-        ("head", True),
-        ("quickstart", True),
-        ("HEAD", True),
-        ("stable", False),
-        ("v1.7.0", False),
-        ("v0.13.0", False),
+        ("master", True),
+        ("releases/v1.9.0", False),
+        ("v1.10.0", False),
+        ("v1.7.0.1", False),
     ],
 )
-def test_quickstart_honors_search_env(version: Optional[str], expected: bool) -> None:
-    assert _quickstart_honors_search_env(version) is expected
+def test_quickstart_honors_search_env(composefile_git_ref: str, expected: bool) -> None:
+    assert _quickstart_honors_search_env(composefile_git_ref) is expected
+
+
+def test_opensearch2_kept_message_default_omits_version() -> None:
+    assert "3. datahub docker quickstart\n" in _opensearch2_kept_message(None)
 
 
 def test_volume_has_named_entry_treats_docker_failure_as_unknown() -> None:
@@ -781,18 +784,25 @@ def _completed(returncode: int) -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    "pull_rc, inspect_rc, expected_rc, expected_calls",
+    "tag, pull_rc, inspect_rc, expected_rc, expected_calls",
     [
-        # Published tag: pull succeeds, no local lookup needed.
-        (0, None, 0, 1),
-        # Locally built tag (PR CI): pull fails, local image is used.
-        (1, 0, 0, 2),
-        # Tag neither published nor local: surface the pull failure.
-        (1, 1, 1, 2),
+        # Pull succeeds: no local lookup, whatever the tag.
+        ("quickstart", 0, None, 0, 1),
+        # Source-built tag (PR CI): pull fails, local image is used.
+        ("sha-abc1234", 1, 0, 0, 2),
+        # Source-built tag that is not local either: surface the pull failure.
+        ("sha-abc1234", 1, 1, 1, 2),
+        # Floating and release tags never fall back to a possibly stale local copy.
+        ("quickstart", 1, None, 1, 1),
+        ("v1.9.0", 1, None, 1, 1),
     ],
 )
 def test_ensure_upgrade_image(
-    pull_rc: int, inspect_rc: Optional[int], expected_rc: int, expected_calls: int
+    tag: str,
+    pull_rc: int,
+    inspect_rc: Optional[int],
+    expected_rc: int,
+    expected_calls: int,
 ) -> None:
     results = [_completed(pull_rc)]
     if inspect_rc is not None:
@@ -800,8 +810,46 @@ def test_ensure_upgrade_image(
     with patch(
         "datahub.cli.docker_cli.subprocess.run", side_effect=results
     ) as mock_run:
-        rc = _ensure_upgrade_image(
-            "sha-abc1234", "docker pull acryldata/datahub-upgrade:sha-abc1234"
-        )
+        rc = _ensure_upgrade_image(tag, f"docker pull acryldata/datahub-upgrade:{tag}")
     assert rc == expected_rc
     assert mock_run.call_count == expected_calls
+
+
+_V1_10_SERVICES = {"datahub-gms-quickstart", "datahub-ai-service-quickstart"}
+
+
+@pytest.mark.parametrize(
+    "services, env, expected",
+    [
+        (_V1_10_SERVICES, {}, "http://localhost:9002/mcp"),
+        (_V1_10_SERVICES, {"MCP_SERVER_ENABLED": "true"}, "http://localhost:9002/mcp"),
+        (
+            _V1_10_SERVICES,
+            {"DATAHUB_MAPPED_FRONTEND_PORT": "59002"},
+            "http://localhost:59002/mcp",
+        ),
+        # Compose files before v1.10.0 run no AI service.
+        ({"datahub-gms-quickstart"}, {}, None),
+        (_V1_10_SERVICES, {"MCP_SERVER_ENABLED": "False"}, None),
+        (_V1_10_SERVICES, {"DATAHUB_AI_MCP_ENABLED": "0"}, None),
+    ],
+)
+def test_quickstart_mcp_url(
+    services: Set[str], env: Dict[str, str], expected: Optional[str]
+) -> None:
+    assert _quickstart_mcp_url(services, env) == expected
+
+
+def test_quickstart_mcp_hint_printed_only_when_mcp_is_served(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("MCP_SERVER_ENABLED", raising=False)
+    monkeypatch.delenv("DATAHUB_AI_MCP_ENABLED", raising=False)
+    monkeypatch.setenv("DATAHUB_MAPPED_FRONTEND_PORT", "59002")
+
+    _echo_quickstart_mcp_hint(_V1_10_SERVICES)
+    out = capsys.readouterr().out
+    assert "claude mcp add --transport http datahub http://localhost:59002/mcp" in out
+
+    _echo_quickstart_mcp_hint({"datahub-gms-quickstart"})
+    assert capsys.readouterr().out == ""

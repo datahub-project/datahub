@@ -40,7 +40,8 @@ symlinking it (Nix, immutable filesystems, Windows, some containers).
 - `src/datahub/metadata/`: generated model classes, not checked in
 - `tests/unit/`, `tests/integration/`, `tests/performance/`: all tests; never under `src/`
 - `docs/sources/`: hand-authored connector docs; `docs/dev_guides/`: stateful ingestion,
-  profiling, classification, reporting and telemetry, URN casing, probes
+  profiling, classification, reporting and telemetry, URN casing, probes, and selective CI
+  (`docs/dev_guides/selective_ci.md`)
 - `developing.md`: published developer guide (code layout, style, dependency policy,
   config guidelines, testing, golden files). It is the canonical owner of those topics.
 - `scripts/`: build and docgen scripts; `examples/`: recipes and library examples

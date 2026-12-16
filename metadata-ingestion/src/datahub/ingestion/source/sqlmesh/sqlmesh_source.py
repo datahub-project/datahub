@@ -102,6 +102,10 @@ logger = logging.getLogger(__name__)
 @capability(
     SourceCapability.DESCRIPTIONS, "Supported when model descriptions are defined"
 )
+@capability(
+    SourceCapability.PLATFORM_INSTANCE,
+    "Supported via `sqlmesh_platform_instance` and `target_platform_instance`",
+)
 class SqlmeshSource(
     LineageMixin,
     AssertionMixin,

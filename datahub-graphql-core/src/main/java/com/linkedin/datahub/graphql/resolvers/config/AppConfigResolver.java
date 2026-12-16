@@ -54,6 +54,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
   private final boolean _isS3Enabled;
   private final SemanticSearchConfiguration _semanticSearchConfiguration;
   private final boolean _entityIndexV3Enabled;
+  private final boolean _searchTemplatesEnabled;
 
   public AppConfigResolver(
       final GitVersion gitVersion,
@@ -76,7 +77,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
       final SettingsService settingsService,
       final boolean isS3Enabled,
       final SemanticSearchConfiguration semanticSearchConfiguration,
-      final boolean entityIndexV3Enabled) {
+      final boolean entityIndexV3Enabled,
+      final boolean searchTemplatesEnabled) {
     _gitVersion = gitVersion;
     _isAnalyticsEnabled = isAnalyticsEnabled;
     _ingestionConfiguration = ingestionConfiguration;
@@ -98,6 +100,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
     _isS3Enabled = isS3Enabled;
     _semanticSearchConfiguration = semanticSearchConfiguration;
     _entityIndexV3Enabled = entityIndexV3Enabled;
+    _searchTemplatesEnabled = searchTemplatesEnabled;
   }
 
   @Override
@@ -246,6 +249,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
           final SearchFlagsConfig searchFlagsConfig = new SearchFlagsConfig();
           searchFlagsConfig.setDefaultSkipHighlighting(
               _searchFlagsConfig.getDefaultSkipHighlighting());
+          searchFlagsConfig.setSearchTemplatesEnabled(_searchTemplatesEnabled);
           appConfig.setSearchFlagsConfig(searchFlagsConfig);
 
           final HomePageConfig homePageConfig = new HomePageConfig();
@@ -304,6 +308,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setShowIngestionPageRedesign(true)
                   .setShowLineageExpandMore(_featureFlags.isShowLineageExpandMore())
                   .setShowLineageFilterNodes(_featureFlags.isShowLineageFilterNodes())
+                  .setLineageToolbarEnabled(_featureFlags.isLineageToolbarEnabled())
                   .setShowStatsTabRedesign(_featureFlags.isShowStatsTabRedesign())
                   .setShowDefaultExternalLinks(_featureFlags.isShowDefaultExternalLinks())
                   .setShowHomePageRedesign(_featureFlags.isShowHomePageRedesign())
@@ -551,6 +556,10 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
         .getResourceType()
         .equals(resourceType)) {
       return EntityType.MLMODEL;
+    } else if (com.linkedin.metadata.authorization.PoliciesConfig.ML_MODEL_GROUP_PRIVILEGES
+        .getResourceType()
+        .equals(resourceType)) {
+      return EntityType.MLMODEL_GROUP;
     } else if (com.linkedin.metadata.authorization.PoliciesConfig.ML_FEATURE_PRIVILEGES
         .getResourceType()
         .equals(resourceType)) {
