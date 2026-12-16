@@ -79,6 +79,17 @@ if `data/ev*/` was meant as the folders inside `data/ev/`, write `data/ev/*/`. R
 a path spec before the first run on the new version: with stale-metadata removal enabled,
 that run soft-deletes the datasets the old reading found and the new one does not.
 
+### S3 and GCS: a missing bucket's datasets are soft-deleted, and a recipe that can read none of its buckets fails ([#22228](https://github.com/datahub-project/datahub/pull/22228))
+
+A bucket that a path spec names but that no longer exists is now skipped with the
+warning `Missing bucket`, and stale-metadata removal soft-deletes its datasets. If no
+bucket the path specs name can be read, because each one is missing or failed to list,
+the run fails with `None of the named buckets could be read` and nothing is soft-deleted.
+That usually means the endpoint, region or credentials point at a different store.
+
+**Action:** If you deleted a bucket that is the only one a recipe names, remove it from
+the recipe; until then every run fails.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

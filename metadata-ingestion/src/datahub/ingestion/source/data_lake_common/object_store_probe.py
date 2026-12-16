@@ -203,7 +203,8 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             self.warnings.append(
                 f"{context}: no such bucket; ingestion warns 'Missing "
                 f"bucket', skips this bucket and leaves its datasets to "
-                f"stale-metadata removal"
+                f"stale-metadata removal, unless no bucket the recipe names can "
+                f"be read, which fails the run"
             )
             return
         if code == "NoSuchBucket":
