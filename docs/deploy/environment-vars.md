@@ -1162,6 +1162,14 @@ Reference Links:
 | `BOOTSTRAP_SYSTEM_UPDATE_DATA_JOB_NODE_CLL_DELAY_MS`   | `30000` | Data job node CLL delay in milliseconds | System Update |
 | `BOOTSTRAP_SYSTEM_UPDATE_DATA_JOB_NODE_CLL_LIMIT`      | `0`     | Data job node CLL limit                 | System Update |
 
+### Version Set Latest Repair Configuration
+
+| Environment Variable                                    | Default | Description                                                                                                                                                                                                               | Components    |
+| ------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_ENABLED`    | `false` | Enable the one-time repair of classic version sets: each set's latest becomes its newest visible version, so search results change. Skips sets with a HEAD. Reruns on each system update while any set can't be repaired. | System Update |
+| `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_BATCH_SIZE` | `100`   | Version set repair batch size                                                                                                                                                                                             | System Update |
+| `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_DELAY_MS`   | `1000`  | Version set repair delay between batches in milliseconds                                                                                                                                                                  | System Update |
+
 ### Domain Description Configuration
 
 | Environment Variable                                    | Default | Description                              | Components    |

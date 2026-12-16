@@ -32,6 +32,7 @@ import com.linkedin.datahub.upgrade.system.restoreindices.glossary.RestoreGlossa
 import com.linkedin.datahub.upgrade.system.retention.IngestRetentionPolicies;
 import com.linkedin.datahub.upgrade.system.schemafield.GenerateSchemaFieldsFromSchemaMetadata;
 import com.linkedin.datahub.upgrade.system.schemafield.MigrateSchemaFieldDocIds;
+import com.linkedin.datahub.upgrade.system.versioning.RepairVersionSetLatest;
 import com.linkedin.gms.factory.aws.AwsClientFactory;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.search.BaseElasticSearchComponentsFactory;
@@ -274,6 +275,25 @@ public class NonBlockingConfigs {
       @Value("${systemUpdate.datasetAliases.reprocess.enabled}") final boolean reprocessEnabled) {
     return new BackfillDatasetAliases(
         opContext, entityService, searchService, enabled, batchSize, delayMs, reprocessEnabled);
+  }
+
+  @Bean
+  public NonBlockingSystemUpgrade repairVersionSetLatest(
+      @Qualifier("systemOperationContext") final OperationContext opContext,
+      final EntityService<?> entityService,
+      final AspectDao aspectDao,
+      // BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_ENABLED
+      @Value("${systemUpdate.versionSetLatest.enabled}") final boolean enabled,
+      // BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_BATCH_SIZE
+      @Value("${systemUpdate.versionSetLatest.batchSize}") final Integer batchSize,
+      // BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_DELAY_MS
+      @Value("${systemUpdate.versionSetLatest.delayMs}") final Integer delayMs,
+      // BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_LIMIT
+      @Value("${systemUpdate.versionSetLatest.limit}") final Integer limit,
+      // BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_REPROCESS
+      @Value("${systemUpdate.versionSetLatest.reprocess.enabled}") final boolean reprocessEnabled) {
+    return new RepairVersionSetLatest(
+        opContext, entityService, aspectDao, enabled, batchSize, delayMs, limit, reprocessEnabled);
   }
 
   @Bean
