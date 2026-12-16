@@ -442,6 +442,7 @@ def test_semantic_model_browse_paths_start_with_the_instance_once(
     ) as source:
         workunits = _emit(source, STAR_SCHEMA)
         (model_urn,) = _aspects(workunits, SemanticModelInfoClass)
+        emitted = _aspects(workunits, BrowsePathsV2Class)
         paths = final_browse_paths(source, workunits)
 
     logical = [urn for urn, aspect in paths.items() if aspect.path[-1].urn == model_urn]
@@ -454,6 +455,10 @@ def test_semantic_model_browse_paths_start_with_the_instance_once(
             )
             assert urns[0] == instance_urn
             assert urns.count(instance_urn) == 1
+            # Also without the processor (generate_browse_path_v2: false).
+            raw = emitted[urn]
+            assert isinstance(raw, BrowsePathsV2Class)
+            assert raw.path[0].urn == instance_urn
         else:
             assert not any(
                 u and u.startswith("urn:li:dataPlatformInstance") for u in urns

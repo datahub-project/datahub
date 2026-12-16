@@ -2487,11 +2487,22 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         mapper.settle_unmapped_view(table.ref, kept)
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
+        # Semantic models, metrics and logical datasets have no container chain
+        # for the processor to walk, so the instance entry is added here too,
+        # keeping them apart per instance when generate_browse_path_v2 is off.
+        # AutoBrowsePathV2Processor skips prepending an entry that is already there.
+        entries: List[BrowsePathEntryClass] = []
+        if self.config.platform_instance:
+            instance_urn = make_dataplatform_instance_urn(
+                self.platform, self.config.platform_instance
+            )
+            entries.append(BrowsePathEntryClass(id=instance_urn, urn=instance_urn))
         container_urns = [
             self.gen_catalog_key(schema.catalog).as_urn(),
             self.gen_schema_key(schema).as_urn(),
         ]
-        return [BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns]
+        entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
+        return entries
 
     def _unreadable_metric_view_consequence(self) -> LiteralString:
         if self._metric_view_semantic_model_mapper is not None:
