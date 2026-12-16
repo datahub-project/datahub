@@ -1834,9 +1834,8 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
                 if global_param_match:
                     # Unlike a pipeline parameter (below), a global
                     # parameter is a tenant-wide literal constant, so it's
-                    # resolvable without any execution history - same
-                    # cache used for Databricks workspace URL resolution
-                    # (see _resolve_literal_or_global_parameter).
+                    # resolvable without any execution history (see
+                    # _resolve_literal_or_global_parameter).
                     resolved_global = self._global_parameters_cache.get(
                         factory_key, {}
                     ).get(global_param_match.group(1))
