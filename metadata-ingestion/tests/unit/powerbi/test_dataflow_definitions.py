@@ -813,6 +813,35 @@ def test_table_lineage_withheld_when_its_entity_may_be_an_unparsed_member(
         assert api.reporter.dataflow_lineage_withheld == 0
 
 
+def test_workspace_less_reference_to_a_listed_dataflow_ignores_other_listing_failures() -> (
+    None
+):
+    """A listed dataflow's own workspace listing succeeded, so another
+    workspace's listing outage is not why it did not resolve."""
+    api = _api()
+    workspace = _workspace()
+    other = make_workspace(workspace_id=OTHER_WORKSPACE_ID, name="other-workspace")
+    with requests_mock.Mocker() as m:
+        _register_items(m, [_item(OTHER_DATAFLOW_ID, "Refused")])
+        m.post(definition_url(OTHER_DATAFLOW_ID), status_code=403, json={})
+        m.get(
+            f"{FABRIC_BASE_URL}/workspaces/{OTHER_WORKSPACE_ID}/items",
+            status_code=500,
+            json={},
+        )
+        api.fill_metadata_from_definitions([workspace, other])
+    table = _model_table("let Source = Snowflake.Databases(...) in Source")
+
+    with mock.patch(
+        "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
+        return_value=[_warehouse_and_dataflow_lineage(OTHER_DATAFLOW_ID, None)],
+    ):
+        mcps = _mapper(api).extract_lineage(table, MODEL_TABLE_URN, workspace)
+
+    assert _lineage_by_urn(mcps) == {MODEL_TABLE_URN: [SNOWFLAKE_URN]}
+    assert api.reporter.dataflow_lineage_withheld == 0
+
+
 def test_chained_dataflow_entity_lineage_withheld_when_its_dataflow_failed() -> None:
     api = _api()
     workspace = _workspace()

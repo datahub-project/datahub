@@ -2471,9 +2471,12 @@ class PowerBiAPI:
         be discovered because its workspace's item listing failed, for a
         reason that does not repeat on every run. A refused call does: it
         would keep stale lineage forever. A reference that names no
-        workspace may point into any workspace whose listing failed."""
+        workspace may point into any workspace whose listing failed, unless
+        the dataflow was listed, which its workspace's listing did."""
         if dataflow_id.lower() in self.dataflows_failed:
             return True
+        if self.was_dataflow_listed(dataflow_id):
+            return False
         if workspace_id is None:
             return bool(self.dataflow_listing_transient_failed_workspaces)
         return workspace_id.lower() in self.dataflow_listing_transient_failed_workspaces
