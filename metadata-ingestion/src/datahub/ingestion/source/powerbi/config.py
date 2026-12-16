@@ -552,6 +552,10 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     # enrich_from_item_definitions: tables whose lineage was not emitted
     # because their model's definition failed transiently this run.
     definition_lineage_withheld: int = 0
+    # Tables and dataflow entities whose lineage was not emitted because a
+    # dataflow they read failed this run (definition fetch, mashup parse or
+    # workspace item listing), so stored edges to it are kept.
+    dataflow_lineage_withheld: int = 0
     composite_model_sources_resolved: int = 0
     composite_model_sources_not_ingested: int = 0
     composite_model_sources_ambiguous: int = 0

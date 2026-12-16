@@ -403,6 +403,11 @@ class PowerBiAPI:
         # Lower-cased ids of workspaces whose Fabric item listing failed, so
         # a dangling dataflow reference into one points at that failure.
         self.dataflow_listing_failed_workspaces: Set[str] = set()
+        # Lower-cased ids of dataflows that failed this run for a reason that
+        # does not repeat on every run (not a refused call): a failed
+        # definition fetch, an unparseable mashup or member. Lineage that
+        # reads one keeps what an earlier run stored.
+        self.dataflows_failed: Set[str] = set()
 
     def _new_fabric_resolver(
         self,
@@ -2459,6 +2464,10 @@ class PowerBiAPI:
             self.reporter.dataflow_definitions_fetched += 1
         except Exception as e:
             self._report_definition_failure(e, context, FABRIC_KIND_DATAFLOWS)
+            # A refused call fails on every run; withholding lineage then
+            # would keep stale edges forever.
+            if not data_resolver.is_permission_error(e):
+                self.dataflows_failed.add(item.id.lower())
             return None
 
         parsed = parse_dataflow_definition(definition.parts)
@@ -2469,6 +2478,7 @@ class PowerBiAPI:
                 message="The dataflow definition has no readable mashup.pq part, or none of its members could be parsed; its entities and lineage are missing from this run.",
                 context=f"{context}, parts={failed_parts or [MASHUP_PART_SUFFIX]}, members={parsed.failed_members}",
             )
+            self.dataflows_failed.add(item.id.lower())
             return None
         if failed_parts:
             self.reporter.warning(
@@ -2476,6 +2486,8 @@ class PowerBiAPI:
                 message="Some parts of the dataflow definition could not be decoded or parsed; entities are told apart from helper queries by the `shared` keyword alone.",
                 context=f"{context}, parts={failed_parts}",
             )
+        if parsed.failed_members:
+            self.dataflows_failed.add(item.id.lower())
         for failed_member in parsed.failed_members:
             self.reporter.dataflow_queries_unparseable += 1
             self.reporter.failure(
@@ -2510,6 +2522,14 @@ class PowerBiAPI:
         return (
             workspace_id is not None
             and workspace_id.lower() in self.dataflow_listing_failed_workspaces
+        )
+
+    def did_dataflow_fail(self, dataflow_id: str, workspace_id: Optional[str]) -> bool:
+        """Whether a dataflow could not be fully read this run for a reason
+        that does not repeat on every run, or its workspace's item listing
+        failed so it could not be discovered at all."""
+        return dataflow_id.lower() in self.dataflows_failed or (
+            self.was_dataflow_listing_failed(workspace_id)
         )
 
     def report_if_no_definitions_fetched(self) -> None:

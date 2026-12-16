@@ -497,6 +497,16 @@ def _in_iterator(
     return owner.has_row_context_iterators and reference.in_row_context
 
 
+@dataclass
+class MLineageResolution:
+    """How the dataflow references of parsed M lineage resolved:
+    *dataflow_resolved* when any became an edge, *dataflow_failed* when any
+    points at a dataflow that failed this run."""
+
+    dataflow_resolved: bool = False
+    dataflow_failed: bool = False
+
+
 class Mapper:
     """
     Transform PowerBi concepts Dashboard, Dataset and Tile to DataHub concepts Dashboard, Dataset and Chart
@@ -883,9 +893,14 @@ class Mapper:
 
         self._resolve_fabric_endpoint_references(upstream_lineage, workspace, ds_urn)
 
-        dataflow_resolved = self._add_upstreams_from_m_lineage(
+        resolution = self._add_upstreams_from_m_lineage(
             upstream_lineage, ds_urn, upstream, cll_lineage, column_lineage=True
         )
+        if resolution.dataflow_failed:
+            # A dataflow this table reads failed this run; an aspect without
+            # its edge would replace the one an earlier run stored.
+            self.__reporter.dataflow_lineage_withheld += 1
+            return mcps
 
         composite_resolved = self._add_composite_model_lineage(
             table, ds_urn, upstream, cll_lineage
@@ -896,7 +911,7 @@ class Mapper:
             (upstream or cll_lineage)
             and table.expression
             and not table.calculated_expression
-            and not dataflow_resolved
+            and not resolution.dataflow_resolved
             and not any(lineage.upstreams for lineage in upstream_lineage)
         ):
             # The M source resolved to nothing this run (parse failure, an
@@ -1128,12 +1143,11 @@ class Mapper:
         upstream: List[UpstreamClass],
         cll_lineage: List[FineGrainedLineage],
         column_lineage: bool,
-    ) -> bool:
+    ) -> MLineageResolution:
         """Turn parsed M lineage into upstream edges on *ds_urn*: external
         tables filtered by dataset_type_mapping, plus dataflow entities that
-        were ingested in this run. Returns whether any dataflow reference
-        resolved to an edge."""
-        dataflow_resolved = False
+        were ingested in this run."""
+        resolution = MLineageResolution()
         for lineage in upstream_lineage:
             mapped_upstreams = 0
             for upstream_dpt in lineage.upstreams:
@@ -1174,12 +1188,19 @@ class Mapper:
             for reference in lineage.dataflow_references:
                 entity_urn = self._ingested_dataflow_entity_urn(reference, ds_urn)
                 if entity_urn is None:
+                    if (
+                        self.__powerbi_client is not None
+                        and self.__powerbi_client.did_dataflow_fail(
+                            reference.dataflow_id, reference.workspace_id
+                        )
+                    ):
+                        resolution.dataflow_failed = True
                     continue
-                dataflow_resolved = True
+                resolution.dataflow_resolved = True
                 upstream.append(
                     UpstreamClass(entity_urn, DatasetLineageTypeClass.TRANSFORMED)
                 )
-        return dataflow_resolved
+        return resolution
 
     def _ingested_dataflow_entity_urn(
         self,
@@ -1336,9 +1357,13 @@ class Mapper:
         cll_lineage: List[FineGrainedLineage] = []
         # Dataflow entities carry no schema, so there is nothing for a
         # column-level edge to land on.
-        self._add_upstreams_from_m_lineage(
+        resolution = self._add_upstreams_from_m_lineage(
             upstream_lineage, ds_urn, upstream, cll_lineage, column_lineage=False
         )
+        if resolution.dataflow_failed:
+            # A chained dataflow failed this run; keep the stored lineage.
+            self.__reporter.dataflow_lineage_withheld += 1
+            return []
         if not upstream:
             return []
         return [
@@ -1465,7 +1490,7 @@ class Mapper:
             entityUrn=ds_urn,
             aspect=ViewPropertiesClass(
                 materialized=materialized,
-                viewLogic=native_sql_parser.remove_special_characters(expression),
+                viewLogic=native_sql_parser.expand_m_escapes(expression),
                 viewLanguage=Constant.M_QUERY_LANGUAGE,
             ),
         )
@@ -3790,7 +3815,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             )
             report_phase2(
                 title="Failed to Fetch Workspace Metadata",
-                message="Phase 2 metadata fetch failed for this workspace; only its container and dataflows are emitted.",
+                message="Phase 2 metadata fetch failed for this workspace; only Phase 1 entities (workspace container and dataflows, when enabled) are emitted.",
                 context=f"workspace={workspace.name} id={workspace.id}",
                 exc=e,
             )
