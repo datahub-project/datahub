@@ -61,6 +61,14 @@ describe('SharedFromBadge', () => {
         expect(details.querySelector('a')).toBeNull();
     });
 
+    it('names the origin by its account when the table name is missing', async () => {
+        const { getByTestId, findByTestId } = renderBadge(properties({ shared_copy_origin_account: '111122223333' }));
+
+        fireEvent.mouseEnter(getByTestId('shared-from-badge'));
+        const details = await findByTestId('shared-copy-origin');
+        expect(details.firstElementChild).toHaveTextContent('111122223333');
+    });
+
     it('renders nothing for a dataset that is not a shared copy', () => {
         const { queryByTestId } = renderBadge(properties({ classification: 'parquet' }));
 

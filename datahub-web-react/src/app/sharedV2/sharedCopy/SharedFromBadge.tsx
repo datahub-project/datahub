@@ -37,7 +37,6 @@ type Props = {
 function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
     const { t } = useTranslation('entity.shared.components');
     const entityRegistry = useEntityRegistry();
-    const originName = origin.name || origin.urn || '';
 
     return (
         <OriginDetails data-testid="shared-copy-origin">
@@ -46,13 +45,13 @@ function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
                     <Trans
                         t={t}
                         i18nKey="sharedCopy.copyOf"
-                        values={{ origin: originName }}
+                        values={{ origin: origin.displayName }}
                         components={{
                             originLink: <OriginLink to={entityRegistry.getEntityUrl(EntityType.Dataset, origin.urn)} />,
                         }}
                     />
                 ) : (
-                    t('sharedCopy.copyOfUnlinked', { origin: originName })
+                    t('sharedCopy.copyOfUnlinked', { origin: origin.displayName })
                 )}
             </span>
             {origin.account && (

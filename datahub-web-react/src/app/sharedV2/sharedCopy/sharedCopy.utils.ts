@@ -10,7 +10,8 @@ export const SHARED_COPY_ORIGIN_TABLE_KEY = 'shared_copy_origin_table';
 export type SharedCopyOrigin = {
     urn?: string;
     account?: string;
-    name?: string;
+    /** Never empty: the origin's database.table, else its table, URN or account. */
+    displayName: string;
 };
 
 export function getSharedCopyOrigin(customProperties?: Maybe<CustomPropertiesEntry[]>): SharedCopyOrigin | undefined {
@@ -18,12 +19,13 @@ export function getSharedCopyOrigin(customProperties?: Maybe<CustomPropertiesEnt
 
     const urn = getValue(SHARED_COPY_ORIGIN_URN_KEY);
     const account = getValue(SHARED_COPY_ORIGIN_ACCOUNT_KEY);
-    if (!urn && !account) {
+    const fallbackName = urn || account;
+    if (!fallbackName) {
         return undefined;
     }
 
     const database = getValue(SHARED_COPY_ORIGIN_DATABASE_KEY);
     const table = getValue(SHARED_COPY_ORIGIN_TABLE_KEY);
     const name = database && table ? `${database}.${table}` : table;
-    return { urn, account, name };
+    return { urn, account, displayName: name || fallbackName };
 }
