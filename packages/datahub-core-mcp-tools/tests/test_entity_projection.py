@@ -827,7 +827,7 @@ def test_domain_member_counts_come_back_without_being_named():
     hint = out["membersHint"]
     assert f"domain WITHIN '{DOMAIN_URN}'" in hint
     assert f"entity_type = dataProduct AND domain = '{DOMAIN_URN}'" in hint
-    assert f"parentDomain = '{DOMAIN_URN}'" in hint
+    assert f"parent_domain = '{DOMAIN_URN}'" in hint
 
 
 def test_parent_domain_with_assets_only_in_children_is_pointed_at_within():
@@ -854,7 +854,7 @@ def test_data_product_returns_a_count_not_unchecked_members():
     out = _members(_data_product(total=45))
 
     assert out["entities"] == {"total": 45}
-    assert f"dataProduct = '{DATA_PRODUCT_URN}'" in out["membersHint"]
+    assert f"data_product = '{DATA_PRODUCT_URN}'" in out["membersHint"]
 
 
 def test_domain_hint_says_an_empty_search_is_not_an_empty_domain():
