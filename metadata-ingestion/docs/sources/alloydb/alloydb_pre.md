@@ -1,3 +1,7 @@
+### Overview
+
+The `alloydb` module ingests metadata from AlloyDB for PostgreSQL through the Postgres source, with AlloyDB's system databases, schemas and extension views excluded by default. Datasets use the `postgres` platform.
+
 ### Prerequisites
 
 #### Connectivity
