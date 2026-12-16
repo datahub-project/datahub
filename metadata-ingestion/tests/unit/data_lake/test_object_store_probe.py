@@ -390,6 +390,22 @@ def test_a_failed_bucket_of_a_simple_spec_is_skipped_as_ingestion_does(
     assert "keeps its datasets from stale-metadata removal" in probe.failures[0]
 
 
+def test_a_skewed_clock_during_a_walk_stops_the_probe_as_it_stops_ingestion(
+    bucket: None,
+) -> None:
+    probe = _probe("s3://my-bucket/*/{table}/*.csv")
+    with (
+        mock.patch.object(
+            object_store_probe,
+            "list_folders_path",
+            side_effect=client_error("RequestTimeTooSkewed", 403),
+        ),
+        pytest.raises(ProbeConnectionError),
+    ):
+        probe.datasets(limit=10)
+    assert not probe.failures
+
+
 def test_a_missing_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None:
     with mock_aws():
         boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="bkt-b")

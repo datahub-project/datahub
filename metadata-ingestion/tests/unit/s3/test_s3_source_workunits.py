@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path
-from typing import Any, Iterable, Optional, Type
+from typing import Any, Dict, Iterable, Optional, Type
 from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 
 import pytest
@@ -484,7 +484,8 @@ def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
     # A mistyped bucket stays a warning even when it was the only thing to read.
     assert not source.report.failures
     assert [w.title for w in source.report.warnings] == ["Missing bucket"]
-    assert source.report.is_kept_from_stale_removal(
+    # The bucket is gone, so stale removal may clean up its datasets.
+    assert not source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:s3,missing/data/t1,PROD)"
     )
 
@@ -512,9 +513,11 @@ def test_a_denied_content_type_lookup_skips_only_the_content_type() -> None:
     )
 
     assert source._content_type(s3, "bkt", "data/a.csv") is None
+    assert source._content_type(s3, "bkt", "data/b.csv") is None
     assert [w.title for w in source.report.warnings] == [
         "Failed to read S3 object content type"
     ]
+    assert source.report.num_content_type_lookups_failed == 2
 
 
 def _fail_listing_of(prefix: str) -> Any:
@@ -571,6 +574,47 @@ def test_listing_error_in_one_bucket_skips_only_that_bucket(
     assert source.report.paths_skipped_on_listing_error == 1
     warning = _listing_warning(source)
     assert "s3://bkt-a/" in warning.context[0]
+
+
+def test_a_skipped_table_keeps_the_urn_the_source_emitted_for_it(
+    s3_client: S3Client,
+) -> None:
+    # The keep matcher is built from the skipped path, not from the URN, so this pins
+    # it to the URN the source really builds with a platform instance and lowercasing.
+    s3_client.create_bucket(Bucket="bkt")
+    for table in ("Events", "Orders"):
+        s3_client.put_object(Bucket="bkt", Key=f"Data/{table}/1.csv", Body=CSV_BODY)
+    config: Dict[str, Any] = {
+        "aws_config": AWS_CONFIG,
+        "platform_instance": "My_Instance",
+        "convert_urns_to_lowercase": True,
+    }
+    path_spec = {"include": "s3://bkt/Data/{table}/*.csv", "table_name": "{table}"}
+
+    first_run = make_s3_source(path_spec, **config)
+    [events_urn] = [
+        urn
+        for urn in dataset_urns(aspects_by_urn(first_run.get_workunits_internal()))
+        if "events" in urn
+    ]
+
+    second_run = make_s3_source(path_spec, **config)
+    get_folder_info = second_run.get_folder_info
+
+    def fail_events(spec: PathSpec, uri: str) -> Iterable[Any]:
+        if "/Events" in uri:
+            raise ConnectionClosedError(endpoint_url="https://bkt")
+        return get_folder_info(spec, uri)
+
+    with patch.object(second_run, "get_folder_info", side_effect=fail_events):
+        urns = dataset_urns(aspects_by_urn(second_run.get_workunits_internal()))
+
+    assert events_urn not in urns
+    assert second_run.report.is_kept_from_stale_removal(events_urn)
+    [orders_urn] = urns
+    assert not second_run.report.is_kept_from_stale_removal(
+        orders_urn.replace("orders", "gone")
+    )
 
 
 def test_listing_error_in_one_table_skips_only_that_table(s3_client: S3Client) -> None:

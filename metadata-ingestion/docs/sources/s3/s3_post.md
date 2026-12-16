@@ -390,8 +390,8 @@ datahub recipe probe run tags --recipe s3.yml --bucket my-bucket --key data/a.cs
   For an `emit_folders_only` path_spec, `datasets` lists nothing: list its folders with
   `path_spec_folders --path-spec N` and judge them with `probe filter --kind Folder`.
 - A listing that is denied or dropped while `datasets` or `path_spec_folders` walks a path_spec
-  is reported as a failure, and the walk carries on with the next bucket or folder, as ingestion
-  does. See [When a bucket or folder cannot be listed](#when-a-bucket-or-folder-cannot-be-listed)
+  is listed in the probe's failures, and the walk carries on with the next bucket or folder.
+  Ingestion warns on the same listing and carries on too. See [When a bucket or folder cannot be listed](#when-a-bucket-or-folder-cannot-be-listed)
   for what ingestion does in each case.
 - With `use_s3_content_type: true`, file extensions are not checked, the same as in ingestion.
 - `buckets` needs `s3:ListAllMyBuckets`, and so does a path_spec whose bucket is a wildcard. A
@@ -411,12 +411,15 @@ If ingestion fails, validate credentials, permissions, connectivity, and scope f
 
 One path spec can cover many buckets and folders. If one of them cannot be listed, ingestion skips only that one and carries on with the rest.
 
-| What happened                                                                                                                           | Result                                                          | Stale-metadata removal                                                                          |
-| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| One bucket or folder could not be listed (access denied, dropped connection, TLS error)                                                 | Warning `Failed to list S3 path`. Everything else is ingested.  | That bucket's or folder's datasets from the last run are kept. The rest is cleaned up as usual. |
-| A bucket does not exist                                                                                                                 | Warning `Missing bucket`, even if it was the only bucket.       | Its datasets from the last run are kept.                                                        |
-| No path spec ingested anything, and each one had a failed listing                                                                       | Failure `Nothing ingested after failed listings`.               | Nothing is soft-deleted.                                                                        |
-| The bucket list for a wildcard bucket such as `s3://*/data/` could not be read                                                          | Failure `Failed to list S3 buckets`. That path spec is skipped. | Nothing is soft-deleted.                                                                        |
-| Credentials were rejected or expired, the clock is more than 15 minutes off, or a request was invalid (such as a malformed bucket name) | The run stops.                                                  | Nothing is soft-deleted.                                                                        |
+| What happened                                                                                                                           | Result                                                                | Stale-metadata removal                                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| One bucket or folder could not be listed (access denied, dropped connection, TLS error)                                                 | Warning `Failed to list S3 path`. Everything else is ingested.        | That bucket's or folder's datasets from the last run are kept, and so are all folder and bucket containers. |
+| A bucket does not exist                                                                                                                 | Warning `Missing bucket`, even if it was the only bucket.             | Its datasets from the last run are soft-deleted as usual.                                                   |
+| No path spec ingested anything, and each one had a failed listing                                                                       | Failure `Nothing ingested after failed listings`.                     | Nothing is soft-deleted.                                                                                    |
+| With `aws_accounts`, nothing was ingested from one account, and each of its path specs had a failed listing                             | Failure `Nothing ingested from an AWS account after failed listings`. | Nothing is soft-deleted from any account.                                                                   |
+| The bucket list for a wildcard bucket such as `s3://*/data/` could not be read                                                          | Failure `Failed to list S3 buckets`. That path spec is skipped.       | Nothing is soft-deleted.                                                                                    |
+| Credentials were rejected or expired, the clock is more than 15 minutes off, or a request was invalid (such as a malformed bucket name) | The run stops.                                                        | Nothing is soft-deleted.                                                                                    |
 
 Datasets in a skipped bucket or folder were not seen in this run. They are kept so that stale-metadata removal does not soft-delete them. They are removed only after a later run lists that bucket or folder and no longer finds them. Stale-metadata removal only runs with `stateful_ingestion.remove_stale_metadata` enabled.
+
+Folder and bucket containers are named by a hash of their path, so a skipped one cannot be told apart from the rest. In a run with any skipped listing, no stale container is soft-deleted, even under paths that were read. They are cleaned up by the next run without a skipped listing.
