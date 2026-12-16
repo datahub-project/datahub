@@ -342,7 +342,13 @@ def skipped_path_matcher(
             return False
         if not dataset_name_prefix:
             return dataset.name.startswith(instance_prefix)
-        return dataset.name == name_prefix or dataset.name.startswith(name_prefix + "/")
+        return (
+            dataset.name == name_prefix
+            or dataset.name.startswith(name_prefix + "/")
+            # A table named above the skipped folder, as with `{table}/{dept}/` where
+            # the folder skipped is a `{dept}` one, had files there that were not seen.
+            or name_prefix.startswith(dataset.name + "/")
+        )
 
     return matches
 

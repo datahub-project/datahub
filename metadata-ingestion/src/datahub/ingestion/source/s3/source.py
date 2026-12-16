@@ -830,23 +830,28 @@ class S3Source(StatefulIngestionSourceBase):
                 exc=e,
             )
             return
-        missing = isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket"
         self.report.paths_skipped_on_listing_error += 1
-        if not missing:
-            self._listing_errors += 1
+        if isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket":
+            # The one error that says the data is gone: its datasets are not kept, so
+            # stale removal cleans up a bucket that was deleted.
+            self.report.warning(
+                title="Missing bucket",
+                message="The bucket does not exist, so it was skipped. Its datasets "
+                "from the previous run are removed by stale-metadata removal.",
+                context=context,
+            )
+            return
+        self._listing_errors += 1
         report_skipped_listing(
             self.report,
-            title="Missing bucket" if missing else "Failed to list S3 path",
-            message="The bucket does not exist, so it was skipped and its datasets "
-            "from the previous run were kept from stale-metadata removal."
-            if missing
-            else "Listing this path failed, so it was skipped and its datasets from "
+            title="Failed to list S3 path",
+            message="Listing this path failed, so it was skipped and its datasets from "
             "the previous run were kept from stale-metadata removal.",
             scope=context,
             platform=self.source_config.platform,
             platform_instance=self.source_config.platform_instance,
             dataset_name_prefix=re.sub(URI_SCHEME_REGEX, "", uri).strip("/"),
-            exc=None if missing else e,
+            exc=e,
         )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
@@ -1252,6 +1257,8 @@ class S3Source(StatefulIngestionSourceBase):
         except _AWS_LISTING_ERRORS as e:
             if not is_skippable_aws_request_error(e):
                 raise
+            # Warning contexts are capped, so the counter shows the full scale.
+            self.report.num_content_type_lookups_failed += 1
             self.report.warning(
                 title="Failed to read S3 object content type",
                 message="The object's schema is inferred from its file extension.",

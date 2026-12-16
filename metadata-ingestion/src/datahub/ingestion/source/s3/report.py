@@ -25,6 +25,7 @@ class DataLakeSourceReport(StaleEntityRemovalSourceReport):
     # S3 paths whose listing failed and were skipped while the rest of the path
     # spec carried on.
     paths_skipped_on_listing_error: int = 0
+    num_content_type_lookups_failed: int = 0
     schema_inference_time_taken_secs: float = 0.0
     aws_accounts_ingested: int = 0
     aws_accounts_failed: List[str] = dataclass_field(default_factory=list)
