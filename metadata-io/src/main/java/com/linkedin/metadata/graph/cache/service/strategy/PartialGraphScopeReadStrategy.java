@@ -8,6 +8,7 @@ import com.linkedin.metadata.graph.cache.ReadMissReason;
 import com.linkedin.metadata.graph.cache.TraversalDirection;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphDefinition;
 import com.linkedin.metadata.graph.cache.service.internal.GraphComponentContext;
+import com.linkedin.metadata.graph.cache.service.read.GraphReadBackend;
 import com.linkedin.metadata.graph.cache.service.read.GraphReadDepthResolver;
 import com.linkedin.metadata.graph.cache.service.read.PartialGraphReadBackend;
 import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage;
@@ -62,6 +63,40 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
   }
 
   /**
+   * The one snapshot holding every root whose trusted walk covers them, so reads and publishes
+   * agree on it. Only that trusted walk serves the roots: the copy's explored depth may come from
+   * other seeds, so it is not used for roots it did not walk.
+   */
+  @Nonnull
+  private Optional<String> trustedJointCacheKey(
+      @Nonnull EntityGraphDefinition definition,
+      @Nonnull GraphSnapshotSource source,
+      @Nonnull TraversalDirection direction,
+      @Nonnull Set<String> roots) {
+    GraphReadBackend shared = partialBackend.shared();
+    Optional<String> cacheKey =
+        shared.findCacheKeyForSeeds(definition.getGraphId(), source, roots, direction);
+    if (cacheKey.isEmpty()
+        || shared.missReasonFromFreshness(definition, cacheKey.get(), direction) != null) {
+      return Optional.empty();
+    }
+    GraphComponentContext component = shared.resolveComponent(definition, cacheKey.get());
+    if (component == null || !component.view().containsAllSeeds(roots)) {
+      return Optional.empty();
+    }
+    TraversalCoverage.DirectionCoverage stamped =
+        component.coverage() == null ? null : component.coverage().getDirection(direction);
+    boolean trustedCoversRoots =
+        stamped != null
+            && stamped.isTrustedFullWalk()
+            && component
+                .view()
+                .coversRoots(
+                    direction, stamped.getTrustedSeeds(), roots, stamped.getTrustedEdgeLines());
+    return trustedCoversRoots ? cacheKey : Optional.empty();
+  }
+
+  /**
    * Serves a full-path read without calling {@code ensureFreshForRoot}. A trusted walk follows only
    * the edges that walk stored. A positive depth the builder already explored completely is served
    * from that limited walk. An unlimited read without a covering trusted walk misses and does not
@@ -81,10 +116,7 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
       return GraphReadResult.miss(ReadMissReason.INVALID_REQUEST);
     }
     String cacheKey =
-        partialBackend
-            .shared()
-            .findCacheKeyForSeeds(definition.getGraphId(), source, normalizedRoots, direction)
-            .orElse(null);
+        trustedJointCacheKey(definition, source, direction, normalizedRoots).orElse(null);
     if (cacheKey == null) {
       for (String root : normalizedRoots) {
         Optional<String> resolved =

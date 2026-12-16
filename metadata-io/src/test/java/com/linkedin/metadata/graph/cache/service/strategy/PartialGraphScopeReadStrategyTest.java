@@ -1,6 +1,7 @@
 package com.linkedin.metadata.graph.cache.service.strategy;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -197,6 +198,54 @@ public class PartialGraphScopeReadStrategyTest {
 
     assertTrue(result.isMiss());
     assertEquals(((GraphReadResult.Miss) result).reason(), ReadMissReason.INSUFFICIENT_COVERAGE);
+  }
+
+  @Test
+  public void expandFullPathDoesNotServeJointCopyWhoseTrustedWalkMissesARoot() {
+    DirectedEdge edge =
+        DirectedEdge.builder()
+            .sourceUrn(ROOT)
+            .destinationUrn(CHILD)
+            .relationshipType("IsPartOf")
+            .build();
+    TraversalCoverage coverage =
+        TraversalCoverage.builder()
+            .direction(
+                TraversalCoverage.DirectionCoverage.builder()
+                    .direction(TraversalDirection.FORWARD)
+                    .explored(true)
+                    .exploredDepth(15)
+                    .configuredMaxDepth(15)
+                    .complete(true)
+                    .trustedSeeds(List.of(ROOT))
+                    .build())
+            .build();
+    GraphComponentContext component =
+        new GraphComponentContext(new EntityGraphView(List.of(edge)), coverage, "together");
+    PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
+    GraphReadBackend shared = mock(GraphReadBackend.class);
+    when(partialBackend.shared()).thenReturn(shared);
+    when(shared.rootsFrom(Set.of(ROOT, CHILD))).thenReturn(Set.of(ROOT, CHILD));
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(ROOT, CHILD), TraversalDirection.FORWARD))
+        .thenReturn(Optional.of("together"));
+    when(shared.resolveComponent(DEFINITION, "together")).thenReturn(component);
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
+        .thenReturn(Optional.of("rootCopy"));
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(CHILD), TraversalDirection.FORWARD))
+        .thenReturn(Optional.of("childCopy"));
+
+    PartialGraphScopeReadStrategy strategy = new PartialGraphScopeReadStrategy(partialBackend);
+    GraphReadResult result =
+        strategy.expandFullPath(
+            DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT, CHILD), 100, 15);
+
+    assertTrue(result.isMiss());
+    assertEquals(((GraphReadResult.Miss) result).reason(), ReadMissReason.INSUFFICIENT_COVERAGE);
+    verify(shared, never())
+        .expandAtDepth(any(), any(), any(), anyInt(), anyInt(), any(), anyInt(), any());
   }
 
   @Test
