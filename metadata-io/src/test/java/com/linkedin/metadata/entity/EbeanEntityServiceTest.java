@@ -13,6 +13,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -41,6 +42,7 @@ import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
@@ -95,7 +97,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.apache.commons.lang3.tuple.Triple;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import org.testcontainers.shaded.com.google.common.collect.ImmutableSet;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeClass;
@@ -1073,18 +1078,7 @@ public class EbeanEntityServiceTest
 
     List<MCPItem> sideEffects =
         List.of(owned, rewritten, restored, foreign, missing).stream()
-            .map(
-                urn ->
-                    (MCPItem)
-                        ChangeItemImpl.builder()
-                            .urn(urn)
-                            .aspectName("ownership")
-                            .recordTemplate(
-                                new Ownership()
-                                    .setOwners(new OwnerArray())
-                                    .setLastModified(TEST_AUDIT_STAMP))
-                            .auditStamp(TEST_AUDIT_STAMP)
-                            .build(opContext.getAspectRetriever()))
+            .map(this::clearOwnershipWrite)
             .collect(Collectors.toList());
 
     List<Urn> kept =
@@ -1093,6 +1087,52 @@ public class EbeanEntityServiceTest
             .collect(Collectors.toList());
 
     assertEquals(kept, List.of(restored, foreign, missing));
+  }
+
+  @Test
+  public void testOnlyRunRollbackDropsSideEffectWritesToRunOwnedAspects() {
+    // Every post-commit side effect run below yields one write to the target's ownership, which
+    // the run wrote. Rolling the run back must drop it; an ordinary delete must still send it.
+    String run = "rb_side_effects_wiring-r1";
+    Urn rolledBack =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sew_rolled_back,PROD)");
+    Urn deleted = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sew_deleted,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sew_target,PROD)");
+    ingestOwnership(rolledBack, run, "urn:li:corpuser:alice");
+    ingestOwnership(deleted, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects =
+        Mockito.mockStatic(
+            AspectsBatch.class,
+            invocation ->
+                "applyPostMCPSideEffects".equals(invocation.getMethod().getName())
+                    ? Stream.of(clearOwnershipWrite(target))
+                    : invocation.callRealMethod())) {
+      AspectRowSummary row =
+          new AspectRowSummary()
+              .setRunId(run)
+              .setUrn(rolledBack.toString())
+              .setAspectName("ownership");
+      _entityServiceImpl.rollbackRun(opContext, List.of(row), run, true);
+      verify(_mockProducer, never())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+
+      _entityServiceImpl.deleteAspect(
+          opContext, deleted.toString(), "ownership", Map.of(), true, false);
+      verify(_mockProducer).produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  private MCPItem clearOwnershipWrite(Urn urn) {
+    return ChangeItemImpl.builder()
+        .urn(urn)
+        .aspectName("ownership")
+        .recordTemplate(
+            new Ownership().setOwners(new OwnerArray()).setLastModified(TEST_AUDIT_STAMP))
+        .auditStamp(TEST_AUDIT_STAMP)
+        .build(opContext.getAspectRetriever());
   }
 
   private void ingestOwnership(Urn dataset, String runId, String... owners) {

@@ -1577,7 +1577,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
   /**
    * Whether every history version of the aspect was written by {@code runId}, walking down from the
-   * newest as the rollback does (a missing version is a gap and skipped).
+   * newest as the rollback does (a missing version is a gap and skipped). Costs one read per stored
+   * version; it runs only during a run rollback, and only for targets whose latest row the run
+   * wrote.
    */
   private boolean onlyWrittenByRun(
       @Nonnull OperationContext opContext,
@@ -1585,6 +1587,15 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nonnull String aspectName,
       @Nonnull String runId) {
     final Pair<Long, Long> range = aspectDao.getVersionRange(opContext, urn, aspectName);
+    // As the rollback's own guard: no range means the aspect is gone since the latest read, so
+    // nothing shows the run wrote it all and the write is kept.
+    if (range == null
+        || range.getFirst() == null
+        || range.getSecond() == null
+        || range.getFirst() < 0
+        || range.getSecond() < 0) {
+      return false;
+    }
     for (long version = range.getSecond(); version > range.getFirst(); version--) {
       final EntityAspect history = aspectDao.getAspect(opContext, urn, aspectName, version);
       if (history != null
