@@ -4892,7 +4892,11 @@ public class GmsGraphQLEngine {
                         siblingGraphService,
                         restrictedService,
                         this.authorizationConfiguration,
-                        this.featureFlags)));
+                        this.featureFlags))
+                .dataFetcher(
+                    "relatedDocuments",
+                    new com.linkedin.datahub.graphql.resolvers.knowledge.RelatedDocumentsResolver(
+                        documentService, entityClient, entityIndexConfiguration)));
   }
 
   private void configureSemanticModelResolvers(final RuntimeWiring.Builder builder) {
@@ -4926,7 +4930,11 @@ public class GmsGraphQLEngine {
                         siblingGraphService,
                         restrictedService,
                         this.authorizationConfiguration,
-                        this.featureFlags)));
+                        this.featureFlags))
+                .dataFetcher(
+                    "relatedDocuments",
+                    new com.linkedin.datahub.graphql.resolvers.knowledge.RelatedDocumentsResolver(
+                        documentService, entityClient, entityIndexConfiguration)));
     builder.type(
         "SemanticModelProperties",
         typeWiring ->

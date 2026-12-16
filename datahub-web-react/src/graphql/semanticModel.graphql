@@ -160,6 +160,9 @@ fragment semanticModelFields on SemanticModel {
     deprecation {
         ...deprecationFields
     }
+    institutionalMemory {
+        ...institutionalMemoryFields
+    }
     dataPlatformInstance {
         ...dataPlatformInstanceFields
     }
