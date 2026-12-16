@@ -62,7 +62,7 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
-### Unity Catalog: notebook browse paths and ML platform instance ([#PRNUM](https://github.com/datahub-project/datahub/pull/PRNUM))
+### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
 
 **(Ingestion / Databricks Unity Catalog)**
 
