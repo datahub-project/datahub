@@ -1,9 +1,12 @@
 import React from 'react';
 
+import type { EntityMenuItems } from '@app/entityV2/shared/EntityDropdown/EntityMenuActions';
+
 interface SearchCardContextType {
     showRemovalFromList: boolean;
     onRemove?: () => void;
     removeText?: string;
+    hiddenMenuItems?: EntityMenuItems[];
 }
 
 const defaultContext: SearchCardContextType = {

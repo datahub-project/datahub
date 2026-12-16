@@ -13,6 +13,7 @@ from loguru import logger
 from pydantic import Field, JsonValue
 
 from .. import arg_validation, graphql_helpers
+from ..document_card import with_document_cards
 from ..freshness import with_last_modified_dates
 from ..read_backend import JsonObject, get_read_backend
 from ..result_policy import exclude_configuration, label_search_response, trust_labeled
@@ -250,7 +251,10 @@ def _search_implementation(
         response.pop("count", None)
 
     cleaned = _drop_redundant_dataset_key_name(
-        with_last_modified_dates(graphql_helpers.clean_gql_response(response))
+        with_document_cards(
+            with_last_modified_dates(graphql_helpers.clean_gql_response(response)),
+            compact=True,
+        )
     )
     if note is not None:
         cleaned["search_notes"] = [note]
@@ -504,14 +508,20 @@ def search(
         Optional[str], Field(validation_alias=arg_validation.FILTER_ALIASES)
     ] = None,
     num_results: Annotated[
-        int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+        int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=0)
     ] = 10,
     sort_by: Optional[str] = None,
     sort_order: Optional[Literal["asc", "desc"]] = "desc",
-    offset: Annotated[int, Field(validation_alias=arg_validation.OFFSET_ALIASES)] = 0,
+    offset: Annotated[
+        int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
+    ] = 0,
 ) -> dict[str, JsonValue]:
     """Search across DataHub entities using structured full-text search.
     Results are ordered by relevance and importance - examine top results first.
+
+    search matches document text but returns only document titles. To read what a
+    document says, use search_documents for matched passages or grep_documents to
+    find text inside documents you already have.
 
     SEARCH SYNTAX:
     - Always start keyword queries with /q.

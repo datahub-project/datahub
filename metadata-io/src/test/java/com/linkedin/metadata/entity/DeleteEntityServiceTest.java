@@ -5,6 +5,8 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.util.RecordUtils;
@@ -42,6 +44,7 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
@@ -53,6 +56,7 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.URISyntaxException;
 import java.sql.Timestamp;
@@ -60,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import javax.annotation.Nullable;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -130,7 +135,11 @@ public class DeleteEntityServiceTest {
             mock(MetricUtils.class));
     _entityServiceImpl.setUpdateIndicesService(_mockUpdateIndicesService);
     _deleteEntityService =
-        new DeleteEntityService(_entityServiceImpl, _graphService, _mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(_entityServiceImpl)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .build();
 
     setupDefaultFileScrollMock(_mockSearchService);
   }
@@ -262,7 +271,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:12345");
@@ -371,7 +384,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:12345");
@@ -447,7 +464,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:12345");
@@ -548,7 +569,11 @@ public class DeleteEntityServiceTest {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn container = UrnUtils.getUrn("urn:li:container:dry-run-test");
     final String containerStr = container.toString();
@@ -647,8 +672,11 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, mockGraphService, mock(EntitySearchService.class), null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mock(EntitySearchService.class))
+            .build();
 
     final Urn deleted = UrnUtils.getUrn("urn:li:tag:paged");
     final Urn firstReferrer = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:s,first,PROD)");
@@ -747,31 +775,33 @@ public class DeleteEntityServiceTest {
     return new Object[][] {{true}, {false}};
   }
 
-  @Test(dataProvider = "dryRun")
-  public void testReferrerOfUnknownEntityTypeIsSkipped(boolean dryRun) throws URISyntaxException {
-    // After a version rollback the graph can hold a reference from an entity type only a newer
-    // build knows. The reference cleanup and its dry-run preview skip it instead of failing.
-    EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
+  private static final Urn TAG_WITH_AN_UNKNOWN_REFERRER = UrnUtils.getUrn("urn:li:tag:pii");
+  private static final Urn UNKNOWN_TYPE_REFERRER =
+      UrnUtils.getUrn("urn:li:entityFromNewerBuild:abc");
+  private static final Urn KNOWN_REFERRER =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:s,t1,PROD)");
+
+  /**
+   * A service whose graph holds two references to {@link #TAG_WITH_AN_UNKNOWN_REFERRER}: one from
+   * an entity type only a newer build knows, one from a dataset.
+   */
+  private static DeleteEntityService serviceWithAnUnknownTypeReferrer(
+      EntityService<?> entityService, @Nullable MetricUtils metricUtils) {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
-    DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
-
-    final Urn tag = UrnUtils.getUrn("urn:li:tag:pii");
-    final Urn unknownTypeReferrer = UrnUtils.getUrn("urn:li:entityFromNewerBuild:abc");
-    final Urn knownReferrer = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:s,t1,PROD)");
+    final String tag = TAG_WITH_AN_UNKNOWN_REFERRER.toString();
     RelatedEntitiesScrollResult page =
         scrollGraphResult(
             2,
             null,
             ImmutableList.of(
-                incomingRelation("TaggedWith", unknownTypeReferrer.toString(), tag.toString()),
-                incomingRelation("TaggedWith", knownReferrer.toString(), tag.toString())));
+                incomingRelation("TaggedWith", UNKNOWN_TYPE_REFERRER.toString(), tag),
+                incomingRelation("TaggedWith", KNOWN_REFERRER.toString(), tag)));
     Mockito.when(
             mockGraphService.scrollRelatedEntities(
                 any(OperationContext.class),
                 nullable(Set.class),
-                eq(newFilter("urn", tag.toString())),
+                eq(newFilter("urn", tag)),
                 nullable(Set.class),
                 eq(EMPTY_FILTER),
                 eq(ImmutableSet.of()),
@@ -797,9 +827,24 @@ public class DeleteEntityServiceTest {
                 Mockito.any(),
                 Mockito.anyInt()))
         .thenReturn(emptyScrollResult);
+    return DeleteEntityService.builder()
+        .entityService(entityService)
+        .graphService(mockGraphService)
+        .searchService(mockSearchService)
+        .metricUtils(metricUtils)
+        .build();
+  }
+
+  @Test(dataProvider = "dryRun")
+  public void testReferrerOfUnknownEntityTypeIsSkipped(boolean dryRun) throws URISyntaxException {
+    // After a version rollback the graph can hold a reference from an entity type only a newer
+    // build knows. The reference cleanup and its dry-run preview skip it instead of failing.
+    EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
+    DeleteEntityService deleteEntityService =
+        serviceWithAnUnknownTypeReferrer(mockEntityService, null);
 
     final DeleteReferencesResponse response =
-        deleteEntityService.deleteReferencesTo(opContext, tag, dryRun);
+        deleteEntityService.deleteReferencesTo(opContext, TAG_WITH_AN_UNKNOWN_REFERRER, dryRun);
 
     assertEquals(2, (int) response.getTotal());
     // The unknown-type referrer is never looked up; the known one still is.
@@ -807,11 +852,86 @@ public class DeleteEntityServiceTest {
         .getEntityV2(
             any(OperationContext.class),
             Mockito.anyString(),
-            eq(unknownTypeReferrer),
+            eq(UNKNOWN_TYPE_REFERRER),
             Mockito.anySet());
     Mockito.verify(mockEntityService, Mockito.atLeastOnce())
         .getEntityV2(
-            any(OperationContext.class), Mockito.anyString(), eq(knownReferrer), Mockito.anySet());
+            any(OperationContext.class), Mockito.anyString(), eq(KNOWN_REFERRER), Mockito.anySet());
+  }
+
+  @Test
+  public void testReferrerOfUnknownEntityTypeLeftIsCounted() {
+    // Its reference stays, so it is counted as the cascade's unknown_reference_left outcome, and
+    // not again as an error.
+    SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    DeleteEntityService deleteEntityService =
+        serviceWithAnUnknownTypeReferrer(
+            Mockito.mock(EntityService.class),
+            MetricUtils.builder().registry(meterRegistry).build());
+
+    deleteEntityService.deleteReferencesTo(opContext, TAG_WITH_AN_UNKNOWN_REFERRER, false);
+
+    Counter left =
+        meterRegistry
+            .find("datahub.cascade.outcomes")
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
+            .counter();
+    assertNotNull(left);
+    assertEquals(left.count(), 1.0);
+    assertOnlyTheKnownReferrerCountsAnError(meterRegistry);
+  }
+
+  @Test
+  public void testReferrerOfUnknownEntityTypeLeftByGraphReferenceCleanupIsCounted() {
+    // The graph-only cleanup a hard delete runs counts it the same way.
+    SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    DeleteEntityService deleteEntityService =
+        serviceWithAnUnknownTypeReferrer(
+            Mockito.mock(EntityService.class),
+            MetricUtils.builder().registry(meterRegistry).build());
+
+    deleteEntityService.deleteGraphReferences(opContext, TAG_WITH_AN_UNKNOWN_REFERRER);
+
+    Counter left =
+        meterRegistry
+            .find("datahub.cascade.outcomes")
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
+            .counter();
+    assertNotNull(left);
+    assertEquals(left.count(), 1.0);
+    assertOnlyTheKnownReferrerCountsAnError(meterRegistry);
+  }
+
+  private static void assertOnlyTheKnownReferrerCountsAnError(SimpleMeterRegistry meterRegistry) {
+    // The one error is the known referrer's, which has no stored aspect in this mock. The cascade
+    // tags its errors with the last error type only, so the count is what shows a second error.
+    assertEquals(
+        meterRegistry.find("datahub.cascade.errors").counters().stream()
+            .mapToDouble(Counter::count)
+            .sum(),
+        1.0);
+  }
+
+  @Test
+  public void testReferrerOfUnknownEntityTypeStrictHandlingFailsAndCountsNothing() {
+    // With unknown data not tolerated, the cleanup fails on it as before and nothing is counted.
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    DeleteEntityService deleteEntityService =
+        serviceWithAnUnknownTypeReferrer(
+            Mockito.mock(EntityService.class),
+            MetricUtils.builder().registry(meterRegistry).build());
+
+    // The registry's own "entity not found" failure, not some other exception from the mocks.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            deleteEntityService.deleteReferencesTo(opContext, TAG_WITH_AN_UNKNOWN_REFERRER, false));
+    assertNull(
+        meterRegistry
+            .find("datahub.cascade.outcomes")
+            .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
+            .counter());
   }
 
   /** Test that file cleanup is triggered when deleting an entity with files */
@@ -821,8 +941,12 @@ public class DeleteEntityServiceTest {
     ObjectStorageClient mockObjectStorageClient = Mockito.mock(ObjectStorageClient.class);
     Mockito.when(mockObjectStorageClient.isConfigured()).thenReturn(true);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, _graphService, _mockSearchService, mockObjectStorageClient, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .objectStorageClient(mockObjectStorageClient)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn fileUrn = UrnUtils.getUrn("urn:li:dataHubFile:test-file-id");
@@ -925,7 +1049,11 @@ public class DeleteEntityServiceTest {
   public void testDeleteFileReferencesWithoutObjectStorageClient() {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, _graphService, _mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn fileUrn = UrnUtils.getUrn("urn:li:dataHubFile:test-file-id");
@@ -1030,8 +1158,12 @@ public class DeleteEntityServiceTest {
     ObjectStorageClient mockObjectStorageClient = Mockito.mock(ObjectStorageClient.class);
     Mockito.when(mockObjectStorageClient.isConfigured()).thenReturn(true);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, _graphService, _mockSearchService, mockObjectStorageClient, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .objectStorageClient(mockObjectStorageClient)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn fileUrn = UrnUtils.getUrn("urn:li:dataHubFile:test-file-id");
@@ -1154,7 +1286,11 @@ public class DeleteEntityServiceTest {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn tagUrn = UrnUtils.getUrn("urn:li:tag:stress-hot-tag-1");
     final String tagUrnStr = tagUrn.toString();
@@ -1296,7 +1432,11 @@ public class DeleteEntityServiceTest {
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(mockEntityService, mockGraphService, mockSearchService, null, null);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(mockGraphService)
+            .searchService(mockSearchService)
+            .build();
 
     final Urn tagUrn = UrnUtils.getUrn("urn:li:tag:orphan-test");
 
@@ -1403,8 +1543,12 @@ public class DeleteEntityServiceTest {
     EntityService<?> mockEntityService = Mockito.mock(EntityService.class);
     EntitySearchService mockSearchService = Mockito.mock(EntitySearchService.class);
     DeleteEntityService deleteEntityService =
-        new DeleteEntityService(
-            mockEntityService, _graphService, mockSearchService, null, metricUtils);
+        DeleteEntityService.builder()
+            .entityService(mockEntityService)
+            .graphService(_graphService)
+            .searchService(mockSearchService)
+            .metricUtils(metricUtils)
+            .build();
 
     final Urn dataset = UrnUtils.toDatasetUrn("snowflake", "test", "DEV");
     final Urn form = UrnUtils.getUrn("urn:li:form:cascade-test");
@@ -1541,12 +1685,11 @@ public class DeleteEntityServiceTest {
   public void testSampleGraphReferrersReadsOnePageAndClosesTheScroll() {
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService service =
-        new DeleteEntityService(
-            Mockito.mock(EntityService.class),
-            mockGraphService,
-            Mockito.mock(EntitySearchService.class),
-            null,
-            null);
+        DeleteEntityService.builder()
+            .entityService(Mockito.mock(EntityService.class))
+            .graphService(mockGraphService)
+            .searchService(Mockito.mock(EntitySearchService.class))
+            .build();
     final Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
     final List<RelatedEntities> page =
         List.of(
@@ -1583,12 +1726,11 @@ public class DeleteEntityServiceTest {
   public void testCountGraphReferrersReadsTheTotalAndClosesTheScroll() {
     GraphService mockGraphService = Mockito.mock(GraphService.class);
     DeleteEntityService service =
-        new DeleteEntityService(
-            Mockito.mock(EntityService.class),
-            mockGraphService,
-            Mockito.mock(EntitySearchService.class),
-            null,
-            null);
+        DeleteEntityService.builder()
+            .entityService(Mockito.mock(EntityService.class))
+            .graphService(mockGraphService)
+            .searchService(Mockito.mock(EntitySearchService.class))
+            .build();
     final Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
 
     Mockito.when(

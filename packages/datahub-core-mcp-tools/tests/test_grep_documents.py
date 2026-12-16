@@ -1,5 +1,6 @@
 """grep_documents: regex excerpts from document bodies, within one output budget."""
 
+import json
 from typing import Any, Optional, Sequence, cast
 from unittest.mock import MagicMock, patch
 
@@ -39,9 +40,16 @@ TROUBLESHOOTING = (
 class FakeBackend:
     """A ReadBackend serving fixed document bodies; records what was read."""
 
-    def __init__(self, texts: dict[str, str], *, stubs: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        texts: dict[str, str],
+        *,
+        stubs: Sequence[str] = (),
+        okf: Optional[dict[str, JsonObject]] = None,
+    ) -> None:
         self.texts = texts
         self.stubs = stubs
+        self.okf = okf or {}
         self.reads: list[list[str]] = []
 
     def exists(self, urn: str) -> bool:
@@ -68,6 +76,7 @@ class FakeBackend:
             {
                 "urn": urn,
                 "info": {"title": "Doc", "contents": {"text": self.texts[urn]}},
+                "okfProperties": self.okf.get(urn),
             }
             for urn in urns
             if urn in self.texts
@@ -94,6 +103,9 @@ class FakeBackend:
     def tags_named(self, name: str, count: int) -> list[JsonObject]:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
         return None
 
@@ -111,9 +123,6 @@ class FakeBackend:
 
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
-
-    def dataset_assertions(self, variables: dict) -> dict | None:
-        return None
 
     def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
@@ -438,6 +447,104 @@ class _Decisions:
 class _Policy:
     def decide(self, urns: Sequence[str]) -> _Decisions:
         return _Decisions()
+
+
+TABLE_PAGE: JsonObject = {
+    "type": "Table",
+    "status": "draft",
+    "conceptId": "tables/orders",
+    "frontmatter": '{"grain": "one row per order line", "owners": ["a@example.com"]}',
+}
+
+
+def test_the_card_shows_first_and_the_pattern_matches_its_metadata() -> None:
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: TABLE_PAGE})
+
+    # The body never says "draft" or "grain": only the card does.
+    result = _grep(backend, urns=[DOC1], pattern="draft|grain")
+
+    (doc,) = result["results"]
+    assert doc["card"]["status"] == "draft"
+    assert doc["card"]["facts"] == {"grain": "one row per order line"}
+    assert doc["card_matches"] == ["status: draft", "grain: one row per order line"]
+    assert doc["matches"] == []
+    assert doc["total_matches"] == result["total_matches"] == 2
+
+
+def test_reading_a_body_shows_the_card_without_repeating_it() -> None:
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: TABLE_PAGE})
+
+    first = _grep(backend, urns=[DOC1], pattern=".*", context_chars=8000)
+    later = _grep(backend, urns=[DOC1], pattern=".*", start_offset=10)
+
+    (doc,) = first["results"]
+    assert doc["card"]["concept_id"] == "tables/orders"
+    assert "card_matches" not in doc
+    assert "card" not in later["results"][0]
+
+
+@pytest.mark.parametrize("context_chars", [0, 200, 8000])
+def test_a_long_card_line_keeps_the_match(context_chars: int) -> None:
+    page: JsonObject = {
+        "type": "Table",
+        "frontmatter": json.dumps({"notes": "a" * 5000 + " NEEDLE " + "b" * 5000}),
+    }
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: page})
+
+    result = _grep(backend, urns=[DOC1], pattern="NEEDLE", context_chars=context_chars)
+
+    (line,) = result["results"][0]["card_matches"]
+    assert "NEEDLE" in line and line.startswith("notes: ...")
+    assert len(line) <= 1000 + len("notes: ......")
+
+
+def test_a_multiline_card_value_matches_as_one_keyed_line() -> None:
+    page: JsonObject = {
+        "type": "Table",
+        "frontmatter": json.dumps({"notes": ("x" * 300 + "\n") * 30 + "NEEDLE"}),
+    }
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE}, okf={DOC1: page})
+
+    result = _grep(backend, urns=[DOC1], pattern="NEEDLE", context_chars=50)
+
+    (line,) = result["results"][0]["card_matches"]
+    assert line.startswith("notes: ...") and line.endswith("NEEDLE")
+
+
+def test_a_card_that_does_not_match_costs_no_budget() -> None:
+    filler = "z" * GREP_OUTPUT_CHAR_BUDGET
+    backend = FakeBackend({DOC1: DEPLOY_GUIDE, DOC2: filler}, okf={DOC1: TABLE_PAGE})
+
+    result = _grep(backend, urns=[DOC1, DOC2], pattern="z+", context_chars=0)
+
+    (doc,) = result["results"]
+    assert doc["urn"] == DOC2
+    assert _shown_text(doc) == filler
+    assert "truncated" not in result
+
+
+def test_a_card_left_off_for_room_shows_on_the_next_call() -> None:
+    backend = FakeBackend(
+        {DOC2: "draft " + "z" * GREP_OUTPUT_CHAR_BUDGET, DOC1: DEPLOY_GUIDE},
+        okf={DOC1: TABLE_PAGE},
+    )
+
+    first = _grep(backend, urns=[DOC2, DOC1], pattern="draft", context_chars=100_000)
+
+    cut = next(d for d in first["results"] if d["urn"] == DOC1)
+    assert "card" not in cut and cut["next_offset"] == 0
+    retry = _grep(backend, urns=[DOC1], pattern="draft", start_offset=0)
+    assert retry["results"][0]["card_matches"] == ["status: draft"]
+
+
+def test_reading_an_empty_body_still_returns_its_card() -> None:
+    backend = FakeBackend({DOC1: ""}, okf={DOC1: TABLE_PAGE})
+
+    result = _grep(backend, urns=[DOC1], pattern=".*")
+
+    (doc,) = result["results"]
+    assert doc["card"]["type"] == "Table"
+    assert doc["matches"] == []
 
 
 def test_configuration_documents_are_never_read_and_results_are_labeled() -> None:

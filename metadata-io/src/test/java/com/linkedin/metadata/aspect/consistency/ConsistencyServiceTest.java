@@ -24,6 +24,7 @@ import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import io.datahubproject.metadata.context.OperationContext;
@@ -242,7 +243,9 @@ public class ConsistencyServiceTest {
 
     // Create fix registry
     List<ConsistencyFix> fixes =
-        List.of(new BatchItemsFix(mockEntityService), new HardDeleteEntityFix(mockEntityService));
+        List.of(
+            new BatchItemsFix(mockEntityService),
+            new HardDeleteEntityFix(mockEntityService, mock(TimeseriesAspectService.class)));
     fixRegistry = new ConsistencyFixRegistry(fixes);
 
     consistencyService =

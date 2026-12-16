@@ -164,6 +164,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     prompted_reports_answered: int = 0
     prompted_reports_without_defaults: int = 0
     prompted_reports_still_prompted: int = 0
+    # Dashboards whose prompts were answered so their visualizations could be
+    # read, and visualizations left unread because prompts stayed unanswered.
+    dashboard_prompts_answered: int = 0
+    visualizations_prompt_blocked: int = 0
     # Report Services document datasets read through report instances
     # (extract_document_dataset_sql_lineage): datasets given a SQL view, those
     # whose view parsed into at least one warehouse upstream, datasets served
@@ -198,6 +202,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     semantic_model_attribute_relationship_api_failures: int = 0
     semantic_model_consolidation_api_failures: int = 0
     semantic_model_metric_search_api_failures: int = 0
+    # Facts or attributes a metric reads that no logical table exposes, so no
+    # column edge (and no dataset upstream) could be emitted for them.
+    semantic_model_metric_upstream_fields_unresolved: int = 0
     sql_parses_executed: int = 0
     sql_parse_cache_hits: int = 0
     # Reuses of a failed parse. The failure itself is counted once per distinct SQL.
@@ -653,6 +660,14 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.prompted_reports_without_defaults += 1
 
+    def report_dashboard_prompts_answered(self) -> None:
+        with self._lock:
+            self.dashboard_prompts_answered += 1
+
+    def report_visualization_prompt_blocked(self) -> None:
+        with self._lock:
+            self.visualizations_prompt_blocked += 1
+
     def report_document_dataset_sql_view_scanned(self) -> None:
         with self._lock:
             self.document_dataset_sql_views_scanned += 1
@@ -750,6 +765,12 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_semantic_model_column_lineage_fields(self, count: int) -> None:
         with self._lock:
             self.semantic_model_column_lineage_fields += count
+
+    def report_semantic_model_metric_upstream_fields_unresolved(
+        self, count: int
+    ) -> None:
+        with self._lock:
+            self.semantic_model_metric_upstream_fields_unresolved += count
 
     def report_sql_parse_executed(self, statements: int) -> None:
         with self._lock:

@@ -127,6 +127,8 @@ MSTR_PROPERTY_REPORT_ID = "microstrategyReportId"
 MSTR_PROPERTY_DASHBOARD_COUNT = "microstrategyDashboardCount"
 MSTR_PROPERTY_DASHBOARD_IDS = "microstrategyDashboardIds"
 MSTR_PROPERTY_REPORT_PROMPT_COUNT = "microstrategyReportPromptCount"
+# Element prompts only filter data, so answering one leaves the grid unchanged.
+MSTR_PROMPT_TYPE_ELEMENTS = "ELEMENTS"
 MSTR_PROPERTY_REPORT_HAS_FILTER = "microstrategyReportHasFilter"
 MSTR_PROPERTY_REPORT_SOURCE_ID = "microstrategyReportSourceId"
 MSTR_PROPERTY_REPORT_SOURCE_NAME = "microstrategyReportSourceName"

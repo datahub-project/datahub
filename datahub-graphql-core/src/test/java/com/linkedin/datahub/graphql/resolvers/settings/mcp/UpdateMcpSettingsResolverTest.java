@@ -303,6 +303,48 @@ public class UpdateMcpSettingsResolverTest {
     assertFalse(captureWrite(settingsService).getMcpSettings().getServers().get(0).hasTools());
   }
 
+  @Test
+  public void testLoadAndSaveKeepsRestrictionOfOnlyHiddenToolRefs() throws Exception {
+    final AIAgentToolRef plugin =
+        new AIAgentToolRef()
+            .setRefType(com.linkedin.agent.ToolRefType.PLUGIN)
+            .setToolId("github")
+            .setEnabled(true);
+    final McpServerConfig stored =
+        storedServer("finance").setTools(new AIAgentToolRefArray(plugin));
+    final McpServerConfig storedOverride =
+        new McpServerConfig()
+            .setName("")
+            .setTools(new AIAgentToolRefArray(plugin))
+            .setCreated(CREATED)
+            .setLastModified(CREATED);
+    final SettingsService settingsService =
+        settingsService(
+            new com.linkedin.settings.global.McpSettings()
+                .setServers(new McpServerConfigArray(stored))
+                .setDefaultMcpServerOverrides(storedOverride));
+
+    // The restriction reads back as no refs, so re-saving the loaded configs sends none.
+    assertTrue(McpSettingsMapper.mapMcpServerConfig(stored).getTools().isEmpty());
+    final McpServerConfigInput server = serverInput("finance");
+    server.setEnabled(false);
+    server.setTools(List.of());
+    final McpServerConfigInput override = new McpServerConfigInput();
+    override.setName("");
+    override.setTools(List.of());
+    final UpdateMcpSettingsInput input = new UpdateMcpSettingsInput();
+    input.setServers(List.of(server));
+    input.setDefaultMcpServerOverrides(override);
+
+    assertTrue(update(settingsService, flags(false), getMockAllowContext(), input).get());
+
+    final com.linkedin.settings.global.McpSettings written =
+        captureWrite(settingsService).getMcpSettings();
+    assertEquals(written.getServers().get(0).getTools(), new AIAgentToolRefArray(plugin));
+    assertEquals(
+        written.getDefaultMcpServerOverrides().getTools(), new AIAgentToolRefArray(plugin));
+  }
+
   private static void assertRejected(
       final SettingsService settingsService,
       final FeatureFlags flags,

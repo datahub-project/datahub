@@ -23,7 +23,6 @@ PR_PUSH_TRIGGERS = {"push", "pull_request", "pull_request_target"}
 # Workflow names that should be ignored for this validation
 IGNORED_WORKFLOWS = {
     "Create Linear Ticket for PR & Issue Review",
-    "PR & Issue Routing (Linear Shadow Mode)",
     "PR Comment",
     "PR Docs Impact Check",
     "Pull Request Labeler"

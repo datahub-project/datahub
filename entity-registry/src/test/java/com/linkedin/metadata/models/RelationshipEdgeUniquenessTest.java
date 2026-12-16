@@ -1,6 +1,7 @@
 package com.linkedin.metadata.models;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -12,6 +13,7 @@ import com.linkedin.data.schema.TyperefDataSchema;
 import com.linkedin.metadata.models.annotation.EntityAnnotation;
 import com.linkedin.metadata.models.annotation.RelationshipAnnotation;
 import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,56 @@ public class RelationshipEdgeUniquenessTest {
         conflicts,
         Collections.emptyList(),
         RelationshipEdgeUniquenessValidator.formatConflicts("entity-registry.yml", conflicts));
+  }
+
+  @Test
+  public void theAssertionTargetFieldsCarryTheFlag() {
+    ConfigEntityRegistry productionRegistry =
+        new ConfigEntityRegistry(
+            RelationshipEdgeUniquenessTest.class
+                .getClassLoader()
+                .getResourceAsStream("entity-registry.yml"));
+    AspectSpec assertionInfo =
+        productionRegistry.getEntitySpec("assertion").getAspectSpec("assertionInfo");
+
+    for (String[] path :
+        new String[][] {
+          {"datasetAssertion", "dataset"},
+          {"fieldAssertion", "entity"},
+          {"freshnessAssertion", "entity"},
+          {"schemaAssertion", "entity"},
+          {"sqlAssertion", "entity"},
+          {"volumeAssertion", "entity"},
+          {"customAssertion", "entity"}
+        }) {
+      assertTrue(
+          relationshipFieldAt(assertionInfo, path)
+              .getRelationshipAnnotation()
+              .isDeleteWithDestination(),
+          Arrays.toString(path));
+    }
+    for (String[] path :
+        new String[][] {
+          {"datasetAssertion", "fields", "*"},
+          {"customAssertion", "field"},
+          {"customAssertion", "fields", "*"}
+        }) {
+      assertFalse(
+          relationshipFieldAt(assertionInfo, path)
+              .getRelationshipAnnotation()
+              .isDeleteWithDestination(),
+          Arrays.toString(path));
+    }
+  }
+
+  private static RelationshipFieldSpec relationshipFieldAt(
+      AspectSpec aspectSpec, String... pathComponents) {
+    return aspectSpec.getRelationshipFieldSpecs().stream()
+        .filter(spec -> spec.getPath().getPathComponents().equals(Arrays.asList(pathComponents)))
+        .findFirst()
+        .orElseThrow(
+            () ->
+                new AssertionError("No relationship field at " + Arrays.toString(pathComponents)));
   }
 
   @Test
@@ -171,7 +223,7 @@ public class RelationshipEdgeUniquenessTest {
     return new RelationshipFieldSpec(
         new PathSpec(path),
         new RelationshipAnnotation(
-            relationshipName, destTypes, true, false, null, null, null, null, null, null),
+            relationshipName, destTypes, true, false, null, null, null, null, null, null, false),
         new StringDataSchema());
   }
 

@@ -798,10 +798,17 @@ def test_get_lineage_paths_backend_errors_propagate(mock_client, side_effect):
 class FakeBackend:
     """A ReadBackend answering each paths search in turn; records what was sent."""
 
-    def __init__(self, *responses: dict, missing: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        *responses: dict,
+        missing: tuple[str, ...] = (),
+        name_search: Optional[JsonObject] = None,
+    ) -> None:
         self.responses = list(responses)
         self.missing = missing
+        self.name_search = name_search or {}
         self.sent: List[dict[str, Any]] = []
+        self.name_searches: List[dict[str, Any]] = []
 
     def exists(self, urn: str) -> bool:
         return urn not in self.missing
@@ -826,6 +833,9 @@ class FakeBackend:
     def tags_named(self, name: str, count: int) -> list[JsonObject]:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
         return None
 
@@ -843,9 +853,6 @@ class FakeBackend:
 
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
-
-    def dataset_assertions(self, variables: dict) -> dict | None:
-        return None
 
     def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
@@ -881,13 +888,33 @@ class FakeBackend:
         return None
 
     def search_entities(self, variables: JsonObject) -> JsonObject:
-        return {}
+        self.name_searches.append(dict(variables))
+        return self.name_search
 
     def search_documents(self, variables: JsonObject, *, semantic: bool) -> JsonObject:
         return {}
 
     def document_contents(self, urns: list[str]) -> list[JsonObject | None]:
         return []
+
+
+PROD_VIEW = "urn:li:dataHubView:prod-only"
+
+
+@pytest.fixture(autouse=True)
+def _caller_view():
+    """The caller's View, so name lookups don't fetch the default one from GMS."""
+    with patch(
+        "datahub_core_mcp_tools.tools.lineage.resolve_view_urn", return_value=PROD_VIEW
+    ):
+        yield
+
+
+def _name_hits(urns: list[str], *, total: Optional[int] = None) -> JsonObject:
+    return {
+        "total": len(urns) if total is None else total,
+        "searchResults": [{"entity": {"urn": urn}} for urn in urns],
+    }
 
 
 def _run(backend: FakeBackend, *items: object, **kwargs: Any) -> dict:
@@ -995,3 +1022,67 @@ def test_the_search_asks_for_every_degree_and_claims_no_hop_bound() -> None:
     assert degrees == [["1", "2", "3+"]]
     assert result["metadata"]["noPath"]["searchComplete"] is True
     assert "hops" not in result["metadata"]["noPath"]["reason"]
+    # Both ends are named by URN, so the caller's View does not hide either.
+    assert backend.sent[0]["viewUrn"] is None
+
+
+def test_a_name_that_is_one_datasets_full_name_is_resolved() -> None:
+    # The search also returns a dataset whose name only contains the given one.
+    similar = "urn:li:dataset:(urn:li:dataPlatform:trino,db.target_v2,PROD)"
+    backend = FakeBackend(
+        _upstream_response([SOURCE], total=1),
+        name_search=_name_hits([similar, TARGET]),
+    )
+
+    result = _run(
+        backend, source_urn=SOURCE, target_urn="DB.TARGET", direction="downstream"
+    )
+
+    assert result["target"]["urn"] == TARGET
+    assert result["pathCount"] == 1
+    assert result["metadata"]["resolvedNames"] == {
+        "target_urn": {"name": "DB.TARGET", "urn": TARGET}
+    }
+    (lookup,) = backend.name_searches
+    assert lookup["types"] == ["DATASET"]
+    assert lookup["viewUrn"] == PROD_VIEW
+
+
+def test_a_name_with_more_hits_than_a_page_is_rejected() -> None:
+    # One exact match among the first hits; a second could rank past the page.
+    backend = FakeBackend(name_search=_name_hits([TARGET], total=51))
+
+    with pytest.raises(ToolError, match="another may share the name") as exc:
+        _run(backend, source_urn=SOURCE, target_urn="db.target")
+
+    assert TARGET in str(exc.value)
+    assert backend.sent == []
+
+
+def test_a_name_several_datasets_share_is_rejected_with_their_urns() -> None:
+    dbt_sibling = "urn:li:dataset:(urn:li:dataPlatform:dbt,db.target,PROD)"
+    backend = FakeBackend(name_search=_name_hits([TARGET, dbt_sibling]))
+
+    with pytest.raises(ToolError) as exc:
+        _run(backend, source_urn=SOURCE, target_urn="db.target")
+
+    assert TARGET in str(exc.value) and dbt_sibling in str(exc.value)
+    assert backend.sent == []
+
+
+def test_a_partial_name_is_rejected() -> None:
+    backend = FakeBackend(name_search=_name_hits([TARGET]))
+
+    with pytest.raises(ToolError, match="search"):
+        _run(backend, source_urn=SOURCE, target_urn="target")
+
+    assert backend.sent == []
+
+
+def test_a_malformed_urn_is_rejected_without_a_name_search() -> None:
+    backend = FakeBackend()
+
+    with pytest.raises(ToolError, match="not a valid DataHub URN"):
+        _run(backend, source_urn="urn:li:dataset:(oops", target_urn=TARGET)
+
+    assert backend.name_searches == []

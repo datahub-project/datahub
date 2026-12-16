@@ -1,0 +1,23 @@
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX ex: <https://example.org/glossary/>
+
+ex:BusinessGlossary a skos:ConceptScheme .
+
+ex:Customer a skos:Concept ;
+    skos:inScheme ex:BusinessGlossary ;
+    skos:prefLabel "Customer"@en ;
+    skos:altLabel "Buyer"@en ;
+    skos:definition "A person or organization that purchases goods or services."@en .
+
+ex:Order a skos:Concept ;
+    skos:inScheme ex:BusinessGlossary ;
+    skos:prefLabel "Order"@en ;
+    skos:altLabel "Purchase order"@en ;
+    skos:definition "A request to purchase goods or services."@en .
+
+ex:CompletedOrder a skos:Concept ;
+    skos:inScheme ex:BusinessGlossary ;
+    skos:prefLabel "Completed order"@en ;
+    skos:altLabel "Fulfilled order"@en ;
+    skos:definition "An order for which all goods or services have been delivered."@en ;
+    skos:broader ex:Order .

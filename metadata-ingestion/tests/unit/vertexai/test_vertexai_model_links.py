@@ -18,6 +18,8 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_model_version,
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
+    sdk_model_class,
+    serve_listings,
 )
 
 _TRAINING_MODULE = "datahub.ingestion.source.vertexai.vertexai_training_extractor"
@@ -114,13 +116,13 @@ def _run(case: str, lookup_stopped: bool) -> Tuple[Dict[str, Any], Set[str]]:
 
     stop = RetryError("retries exhausted", cause=ServiceUnavailable("busy"))
     with (
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=training_list),
+        serve_listings(_TRAINING_MODULE, side_effect=training_list),
         patch(
             f"{_TRAINING_MODULE}.Model",
-            **(
-                {"return_value": gen_mock_model(output)}
+            new=(
+                sdk_model_class(model=gen_mock_model(output))
                 if output
-                else {"side_effect": NotFound("deleted")}
+                else sdk_model_class(error=NotFound("deleted"))
             ),
         ),
         patch(

@@ -1,0 +1,34 @@
+[
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(looker,revenue_chart)",
+    "changeType": "PATCH",
+    "aspectName": "upstreamMetrics",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "metrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "add",
+                    "path": "/metrics/urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
+                    "value": {
+                        "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
+                        "created": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        },
+                        "lastModified": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}
+]

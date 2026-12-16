@@ -7,7 +7,12 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
-from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
+from datahub_core_mcp_tools.gms_server_info import GmsServerInfo
+from datahub_core_mcp_tools.gql_compiler import compile_gql
+from datahub_core_mcp_tools.graphql_helpers import (
+    load_gql_document,
+    with_datahub_client,
+)
 from datahub_core_mcp_tools.mcp_server import register_tools
 from datahub_core_mcp_tools.openapi_client import RawVersionedBatch, VersionedAspectPair
 from datahub_core_mcp_tools.read_backend import JsonObject, ReadBackendBinding
@@ -78,6 +83,9 @@ class FakeBackend:
     def tags_named(self, name: str, count: int) -> list[JsonObject]:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
         return None
 
@@ -95,9 +103,6 @@ class FakeBackend:
 
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
-
-    def dataset_assertions(self, variables: dict) -> dict | None:
-        return None
 
     def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
@@ -431,3 +436,21 @@ def test_descriptions_list_the_filters_and_the_deployments_sort_fields() -> None
     assert "$" not in oss and "WITHIN" in oss
     assert "lastModifiedAt" in oss and "queryCountLast30DaysFeature" not in oss
     assert "queryCountLast30DaysFeature" in cloud
+    assert "use search_documents" in oss and "grep_documents" in oss
+
+
+def test_search_hits_of_every_named_type_carry_a_name_on_a_server_that_has_it() -> None:
+    document = load_gql_document("search.gql")
+
+    def query(version: str) -> str:
+        return compile_gql(
+            document, GmsServerInfo(version=version, server_env="core")
+        ).query
+
+    # Api arrived in 1.9.0 and Repository in 1.10.0; a type the server lacks would
+    # fail the whole document.
+    assert "... on CorpUser" in query("v1.8.0")
+    assert "... on Api" not in query("v1.8.0")
+    assert "... on Api" in query("v1.9.0")
+    assert "... on Repository" not in query("v1.9.0")
+    assert "... on Repository" in query("v1.10.0")

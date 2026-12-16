@@ -62,9 +62,176 @@ class _FakeReadBackend:
 
 
 DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.wide_table,PROD)"
+_PROP_URN = "urn:li:structuredProperty:io.example.freshness_sla"
 
 
 class TestGrepEntities:
+    @staticmethod
+    def _backend_with_property(definitions: object) -> MagicMock:
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": _PROP_URN, "values": [{"string": "Hourly"}]}
+                ]
+            }
+        }
+        if isinstance(definitions, Exception):
+            backend.structured_property_definitions.side_effect = definitions
+        else:
+            backend.structured_property_definitions.return_value = definitions
+        return backend
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_finds_structured_property_by_definition(self, mock_get_backend):
+        mock_get_backend.return_value = self._backend_with_property(
+            {
+                _PROP_URN: {
+                    "qualifiedName": "io.example.freshness_sla",
+                    "displayName": "Data Freshness SLA",
+                    "description": "How often the table is refreshed",
+                }
+            }
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="(?i)refresh"
+        )
+        snippet = result["matches"][0]["snippet"]
+        assert "Data Freshness SLA" in snippet
+        assert "Hourly" in snippet
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_every_property_is_named_however_many_there_are(
+        self, mock_get_backend
+    ):
+        urns = [f"urn:li:structuredProperty:p{i}" for i in range(120)]
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": urn, "values": [{"string": "x"}]} for urn in urns
+                ]
+            }
+        }
+        backend.structured_property_definitions.side_effect = lambda batch: {
+            urn: {"displayName": f"Name of {urn[-4:]}"} for urn in batch
+        }
+        mock_get_backend.return_value = backend
+
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern=f"Name of {urns[-1][-4:]}"
+        )
+
+        assert result["matchCount"] == 1
+        assert backend.structured_property_definitions.call_count == 3
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_names_read_before_a_failed_batch_are_still_used(
+        self, mock_get_backend
+    ):
+        urns = [f"urn:li:structuredProperty:p{i}" for i in range(60)]
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": urn, "values": [{"string": "x"}]} for urn in urns
+                ]
+            }
+        }
+        backend.structured_property_definitions.side_effect = [
+            {urns[0]: {"displayName": "First Property"}},
+            TimeoutError("second batch timed out"),
+        ]
+        mock_get_backend.return_value = backend
+
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="First Property"
+        )
+
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_a_numeric_property_value_is_searchable(self, mock_get_backend):
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": _PROP_URN, "values": [{"double": 123.45}]}
+                ]
+            }
+        }
+        backend.structured_property_definitions.return_value = {
+            _PROP_URN: {"displayName": "Monthly Cost"}
+        }
+        mock_get_backend.return_value = backend
+
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern=r"^123\.45$"
+        )
+
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_a_numeric_value_is_searchable_without_its_definition(
+        self, mock_get_backend
+    ):
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": _PROP_URN, "values": [{"double": 123.45}]}
+                ]
+            }
+        }
+        backend.structured_property_definitions.side_effect = ConnectionError("down")
+        mock_get_backend.return_value = backend
+
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern=r"^123\.45$"
+        )
+
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_the_line_search_reads_the_whole_property_line(
+        self, mock_get_backend
+    ):
+        mock_get_backend.return_value = self._backend_with_property(
+            {_PROP_URN: {"displayName": "Data Freshness SLA"}}
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="SLA: Hourly$"
+        )
+        assert result["searched"] == "lines"
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_an_anchored_pattern_still_matches_a_property_value(
+        self, mock_get_backend
+    ):
+        mock_get_backend.return_value = self._backend_with_property(
+            {_PROP_URN: {"displayName": "Data Freshness SLA"}}
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="^Hourly$"
+        )
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_failed_definition_read_still_searches_values(self, mock_get_backend):
+        mock_get_backend.return_value = self._backend_with_property(
+            ConnectionError("GMS unavailable")
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="Hourly"
+        )
+        assert result["matchCount"] == 1
+
     @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
     async def test_finds_column_in_schema(self, mock_get_backend):
         mock_get_backend.return_value = _FakeReadBackend(

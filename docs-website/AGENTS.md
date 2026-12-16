@@ -31,12 +31,12 @@ processed output to `genDocs/`. Key behaviors:
 
 - **Discovery**: Uses `git ls-files` to find all `.md` files, then filters out excluded paths
   (`.github/`, `node_modules/`, `contrib/`, archived docs, test dirs, etc.)
-- **Frontmatter injection**: Adds `title`, `slug`, `description`, `custom_edit_url` to each file
+- **Frontmatter injection**: Adds `title`, `sidebar_label`, `slug`, `custom_edit_url` to each file
 - **Link rewriting**: Rewrites relative links and image paths for the hosted site
 - **Inline directives**: `{{ inline /path/to/file.py }}` embeds file contents;
   `{{ command-output cmd }}` embeds command output
 - **Sidebar validation**: Warns if a doc file is not referenced in `sidebars.js` (some dirs are
-  exempt: `docs/generated/metamodel`, `docs/generated/ingestion`, `docs/actions/`, etc.)
+  exempt: `docs/generated/metamodel`, `docs/generated/ingestion`, `docs/actions/{actions,events,sources,guides}`, etc.)
 
 ## `sidebars.js` conventions
 
