@@ -20,14 +20,18 @@ _TREE: Dict[str, List[str]] = {
     "data/": ["data/a", "data/b"],
     "data/a/": ["data/a/t1", "data/a/t2"],
     "data/b/": ["data/b/t3"],
+    "other/": ["other/t4"],
 }
 
 
-def _source(include: str, emit_folders_only: bool = False) -> ABSSource:
+def _source(
+    include: str, emit_folders_only: bool = False, *more_includes: str
+) -> ABSSource:
     return ABSSource.create(
         {
             "path_specs": [
-                {"include": include, "emit_folders_only": emit_folders_only}
+                {"include": include, "emit_folders_only": emit_folders_only},
+                *({"include": more} for more in more_includes),
             ],
             "azure_config": {
                 "account_name": "acct",
@@ -45,9 +49,13 @@ def _list_folders(
     def fake(
         container_name: str, prefix: str, azure_config: object = None
     ) -> Iterator[str]:
+        # The real list_folders is a generator that fails while it is iterated, after
+        # yielding what it already listed, so the fake does the same.
+        children = _TREE.get(prefix, [])
         if prefix in failing:
+            yield from children[:1]
             raise failing[prefix]
-        return iter(_TREE.get(prefix, []))
+        yield from children
 
     return fake
 
@@ -233,6 +241,30 @@ def test_a_run_where_every_listing_failed_is_a_failure() -> None:
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
     )
+
+
+def test_a_failed_path_spec_beside_one_that_ingests_stays_a_warning() -> None:
+    source = _source(
+        _TEMPLATED,
+        False,
+        "https://acct.blob.core.windows.net/media/other/{table}/*.csv",
+    )
+
+    with (
+        patch(
+            "datahub.ingestion.source.abs.source.list_folders",
+            side_effect=_list_folders({"data/": ServiceResponseError("reset")}),
+        ),
+        patch(
+            "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
+            return_value=_blob_client(),
+        ),
+        patch.object(ABSSource, "get_fields", return_value=[]),
+    ):
+        urns = {wu.get_urn() for wu in source.get_workunits_internal()}
+
+    assert "urn:li:dataset:(urn:li:dataPlatform:abs,media/other/t4,PROD)" in urns
+    _listing_warning(source)
 
 
 def test_a_missing_container_alone_does_not_fail_the_run() -> None:
