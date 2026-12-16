@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
 import javax.annotation.Nonnull;
@@ -173,6 +174,7 @@ public class GetQuickFiltersResolverTest {
         getQuickFilters(
             mockClient(getHappyPathTestData()),
             null,
+            null,
             opContext ->
                 withSearchContext(
                     opContext,
@@ -195,21 +197,38 @@ public class GetQuickFiltersResolverTest {
 
   @Test
   public static void testGetQuickFiltersRequestsBucketsForEverySearchedType() throws Exception {
-    int searchedTypes = parseCsv(DEFAULT_SEARCH_ENTITY_TYPES).size();
-    Assert.assertTrue(searchedTypes > 20);
-    Assert.assertEquals(requestedMaxAggValues(null, UnaryOperator.identity()), searchedTypes);
+    // More searched types than both the bucket floor and the default platform count (5), so one
+    // bucket per searched type is asked for.
+    List<String> searchedTypes =
+        List.of("dataset", "chart", "dashboard", "dataJob", "dataFlow", "container", "notebook");
+    UnaryOperator<OperationContext> withSearchedTypes = withDefaultSearchEntityNames(searchedTypes);
+    Assert.assertEquals(requestedMaxAggValues(null, 2, withSearchedTypes), searchedTypes.size());
 
     // A platform count above the number of searched types raises the bucket count to match.
     SearchQuickFiltersConfiguration config = new SearchQuickFiltersConfiguration();
-    config.setPlatformCount(searchedTypes + 10);
+    config.setPlatformCount(searchedTypes.size() + 10);
     Assert.assertEquals(
-        requestedMaxAggValues(config, UnaryOperator.identity()), searchedTypes + 10);
+        requestedMaxAggValues(config, 2, withSearchedTypes), searchedTypes.size() + 10);
   }
 
   @Test
   public static void testGetQuickFiltersNeverRequestsFewerBucketsThanTheDefault() throws Exception {
+    UnaryOperator<OperationContext> withTwoTypes =
+        withDefaultSearchEntityNames(List.of("dataset", "chart"));
+    // Unset: the SearchFlags default.
     Assert.assertEquals(
-        requestedMaxAggValues(null, withDefaultSearchEntityNames(List.of("dataset", "chart"))), 20);
+        requestedMaxAggValues(null, null, withTwoTypes), new SearchFlags().getMaxAggValues());
+    // Set: elasticsearch.search.defaultMaxAggValues.
+    Assert.assertEquals(requestedMaxAggValues(null, 40, withTwoTypes), 40);
+  }
+
+  @Test
+  public static void testGetQuickFiltersFailsWhenSearchReturnsNull() throws Exception {
+    // Only an empty entity type list returns no quick filters; a missing search result is an error.
+    EntityClient client = Mockito.mock(EntityClient.class);
+    Assert.assertThrows(
+        ExecutionException.class,
+        () -> getQuickFilters(client, null, null, UnaryOperator.identity()));
   }
 
   @Test
@@ -221,7 +240,7 @@ public class GetQuickFiltersResolverTest {
     EntityClient client = mockClient(getHappyPathTestData());
 
     GetQuickFiltersResult result =
-        getQuickFilters(client, config, withDefaultSearchEntityNames(List.of()));
+        getQuickFilters(client, config, null, withDefaultSearchEntityNames(List.of()));
 
     Assert.assertTrue(result.getQuickFilters().isEmpty());
     Mockito.verifyNoInteractions(client);
@@ -233,10 +252,22 @@ public class GetQuickFiltersResolverTest {
    */
   private static int requestedMaxAggValues(
       @Nullable SearchQuickFiltersConfiguration config,
+      @Nullable Integer defaultMaxAggValues,
       UnaryOperator<OperationContext> opContextOverride)
       throws Exception {
-    EntityClient client = mockClient(getHappyPathTestData());
-    getQuickFilters(client, config, opContextOverride);
+    EntityClient client = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            client.searchAcrossEntities(
+                any(),
+                Mockito.anyList(),
+                Mockito.anyString(),
+                Mockito.any(),
+                Mockito.anyInt(),
+                Mockito.anyInt(),
+                Mockito.anyList(),
+                Mockito.anyList()))
+        .thenReturn(new SearchResult().setMetadata(getHappyPathTestData()));
+    getQuickFilters(client, config, defaultMaxAggValues, opContextOverride);
 
     ArgumentCaptor<OperationContext> opContext = ArgumentCaptor.forClass(OperationContext.class);
     Mockito.verify(client)
@@ -267,16 +298,18 @@ public class GetQuickFiltersResolverTest {
   private static GetQuickFiltersResult getQuickFilters(
       SearchResultMetadata metadata, @Nullable SearchQuickFiltersConfiguration config)
       throws Exception {
-    return getQuickFilters(mockClient(metadata), config, UnaryOperator.identity());
+    return getQuickFilters(mockClient(metadata), config, null, UnaryOperator.identity());
   }
 
   private static GetQuickFiltersResult getQuickFilters(
       EntityClient client,
       @Nullable SearchQuickFiltersConfiguration config,
+      @Nullable Integer defaultMaxAggValues,
       UnaryOperator<OperationContext> opContextOverride)
       throws Exception {
     final GetQuickFiltersResolver resolver =
-        new GetQuickFiltersResolver(client, Mockito.mock(ViewService.class), config);
+        new GetQuickFiltersResolver(
+            client, Mockito.mock(ViewService.class), config, defaultMaxAggValues);
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();

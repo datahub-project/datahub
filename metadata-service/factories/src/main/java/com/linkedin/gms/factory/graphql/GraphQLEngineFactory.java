@@ -306,6 +306,11 @@ public class GraphQLEngineFactory {
     args.setSearchCardConfiguration(configProvider.getSearchCard());
     args.setSearchFlagsConfiguration(configProvider.getSearchFlags());
     args.setSearchQuickFiltersConfiguration(configProvider.getSearchQuickFilters());
+    if (configProvider.getElasticSearch() != null
+        && configProvider.getElasticSearch().getSearch() != null) {
+      args.setSearchDefaultMaxAggValues(
+          configProvider.getElasticSearch().getSearch().getDefaultMaxAggValues());
+    }
     args.setHomePageConfiguration(configProvider.getHomePage());
     args.setSiblingGraphService(siblingGraphService);
     args.setGroupService(groupService);

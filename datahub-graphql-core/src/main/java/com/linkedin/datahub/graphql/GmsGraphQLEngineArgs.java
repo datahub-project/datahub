@@ -87,6 +87,7 @@ public class GmsGraphQLEngineArgs {
   SearchCardConfiguration searchCardConfiguration;
   SearchFlagsConfiguration searchFlagsConfiguration;
   SearchQuickFiltersConfiguration searchQuickFiltersConfiguration;
+  Integer searchDefaultMaxAggValues;
   HomePageConfiguration homePageConfiguration;
   SiblingGraphService siblingGraphService;
   GroupService groupService;

@@ -49,6 +49,7 @@ public class GetQuickFiltersResolver
   private final int _platformCount;
   private final int _sourceEntityCount;
   private final int _datahubEntityCount;
+  private final int _defaultMaxAggValues;
 
   private static final String PLATFORM = "platform";
   static final int DEFAULT_PLATFORM_COUNT = 5;
@@ -59,8 +60,23 @@ public class GetQuickFiltersResolver
       @Nonnull final EntityClient entityClient,
       @Nonnull final ViewService viewService,
       @Nullable final SearchQuickFiltersConfiguration config) {
+    this(entityClient, viewService, config, null);
+  }
+
+  /**
+   * @param defaultMaxAggValues elasticsearch.search.defaultMaxAggValues, the bucket count other
+   *     searches get per facet. The quick filter search never requests fewer buckets than this.
+   *     When null, the SearchFlags default is used.
+   */
+  public GetQuickFiltersResolver(
+      @Nonnull final EntityClient entityClient,
+      @Nonnull final ViewService viewService,
+      @Nullable final SearchQuickFiltersConfiguration config,
+      @Nullable final Integer defaultMaxAggValues) {
     _entityClient = entityClient;
     _viewService = viewService;
+    _defaultMaxAggValues =
+        defaultMaxAggValues != null ? defaultMaxAggValues : new SearchFlags().getMaxAggValues();
     _platformCount =
         resolveCount(
             "platformCount",
@@ -107,12 +123,20 @@ public class GetQuickFiltersResolver
           final List<QuickFilter> quickFilters = new ArrayList<>();
 
           try {
-            final SearchResult searchResult =
-                getSearchResults(context.getOperationContext(), input);
-            if (searchResult == null) {
+            final OperationContext opContext = context.getOperationContext();
+            final DataHubViewInfo maybeResolvedView =
+                (input.getViewUrn() != null)
+                    ? resolveView(opContext, _viewService, UrnUtils.getUrn(input.getViewUrn()))
+                    : null;
+            final List<String> entityNames = getEntityNamesToSearch(opContext, maybeResolvedView);
+            // An empty list would search every index, so return no quick filters, matching
+            // searchAcrossEntities.
+            if (entityNames.isEmpty()) {
               result.setQuickFilters(quickFilters);
               return result;
             }
+            final SearchResult searchResult =
+                getSearchResults(opContext, maybeResolvedView, entityNames);
             final AggregationMetadataArray aggregations =
                 searchResult.getMetadata().getAggregations();
 
@@ -133,30 +157,16 @@ public class GetQuickFiltersResolver
   /**
    * Do a star search with view filter applied to get info about all data in this instance. Only the
    * platform and entity type aggregations are requested, with enough buckets that every searched
-   * entity type and the top platforms are returned, and never fewer than the search flag default.
-   * The search layer still caps buckets at elasticsearch.search.maxTermBucketSize. Returns null
-   * when there are no entity types to search, matching searchAcrossEntities, since an empty list
-   * would search every index.
+   * entity type and the top platforms are returned, and never fewer than defaultMaxAggValues. The
+   * search layer still caps buckets at elasticsearch.search.maxTermBucketSize.
    */
-  @Nullable
   private SearchResult getSearchResults(
-      @Nonnull final OperationContext opContext, @Nonnull final GetQuickFiltersInput input)
+      @Nonnull final OperationContext opContext,
+      @Nullable final DataHubViewInfo maybeResolvedView,
+      @Nonnull final List<String> entityNames)
       throws Exception {
-    final DataHubViewInfo maybeResolvedView =
-        (input.getViewUrn() != null)
-            ? resolveView(opContext, _viewService, UrnUtils.getUrn(input.getViewUrn()))
-            : null;
-    final List<String> defaultEntityNames = getSearchEntityNames(opContext);
-    final List<String> entityNames =
-        maybeResolvedView != null
-            ? SearchUtils.intersectEntityTypes(
-                defaultEntityNames, maybeResolvedView.getDefinition().getEntityTypes())
-            : defaultEntityNames;
-    if (entityNames.isEmpty()) {
-      return null;
-    }
     final int maxAggValues =
-        Math.max(new SearchFlags().getMaxAggValues(), Math.max(entityNames.size(), _platformCount));
+        Math.max(_defaultMaxAggValues, Math.max(entityNames.size(), _platformCount));
 
     return _entityClient.searchAcrossEntities(
         opContext.withSearchFlags(
@@ -174,6 +184,18 @@ public class GetQuickFiltersResolver
         0,
         Collections.emptyList(),
         List.of(PLATFORM, ENTITY_FILTER_NAME));
+  }
+
+  /** The default search entity types, narrowed to the view's entity types when a view is set. */
+  @Nonnull
+  private static List<String> getEntityNamesToSearch(
+      @Nonnull final OperationContext opContext,
+      @Nullable final DataHubViewInfo maybeResolvedView) {
+    final List<String> defaultEntityNames = getSearchEntityNames(opContext);
+    return maybeResolvedView != null
+        ? SearchUtils.intersectEntityTypes(
+            defaultEntityNames, maybeResolvedView.getDefinition().getEntityTypes())
+        : defaultEntityNames;
   }
 
   /**

@@ -541,6 +541,7 @@ public class GmsGraphQLEngine {
   private final SearchCardConfiguration searchCardConfiguration;
   private final SearchFlagsConfiguration searchFlagsConfiguration;
   private final SearchQuickFiltersConfiguration searchQuickFiltersConfiguration;
+  private final Integer searchDefaultMaxAggValues;
   private final HomePageConfiguration homePageConfiguration;
   private final ChromeExtensionConfiguration chromeExtensionConfiguration;
   private final SemanticSearchConfiguration semanticSearchConfiguration;
@@ -702,6 +703,7 @@ public class GmsGraphQLEngine {
     this.searchCardConfiguration = args.searchCardConfiguration;
     this.searchFlagsConfiguration = args.searchFlagsConfiguration;
     this.searchQuickFiltersConfiguration = args.searchQuickFiltersConfiguration;
+    this.searchDefaultMaxAggValues = args.searchDefaultMaxAggValues;
     this.homePageConfiguration = args.homePageConfiguration;
     this.featureFlags = args.featureFlags;
     this.chromeExtensionConfiguration = args.chromeExtensionConfiguration;
@@ -1435,7 +1437,10 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "getQuickFilters",
                     new GetQuickFiltersResolver(
-                        this.entityClient, this.viewService, this.searchQuickFiltersConfiguration))
+                        this.entityClient,
+                        this.viewService,
+                        this.searchQuickFiltersConfiguration,
+                        this.searchDefaultMaxAggValues))
                 .dataFetcher("dataProduct", getResolver(dataProductType))
                 .dataFetcher(
                     "bulkEntityDataProducts", new BulkEntityDataProductsResolver(this.entityClient))
