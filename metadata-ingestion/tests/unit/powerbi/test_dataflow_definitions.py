@@ -227,7 +227,6 @@ def _mapper(
         dataplatform_instance_resolver=create_dataplatform_instance_resolver(config),
         powerbi_client=api,
     )
-    mapper.workspace_key = mapper.make_container_key_for_workspace(_workspace())
     return mapper
 
 

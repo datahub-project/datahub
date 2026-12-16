@@ -6,10 +6,10 @@
 # Pre-v1.5.0: when users pass e.g. --version v1.4.0, the CLI downloads the compose file from that
 # version's git tag, which still includes those setup containers. No code changes needed.
 # v1.5.0+ quickstart: compose uses system-update only; no separate setup containers. Default
-# (no --version) uses the v1.9.0 compose and docker tag, so it runs OpenSearch 2 on `osdata`.
-# OpenSearch 3 becomes the no-version default in a later release, once its compose and images are
-# published. `head` / `quickstart` use master compose and the floating `quickstart` tag, which
-# carries the Search V3 defaults and runs OpenSearch 3.7.
+# (no --version) uses master compose with the v1.10.0 docker tag. Master compose runs OpenSearch 3.7
+# on `os3data` and takes datahub-ai-service from DATAHUB_VERSION. `head` / `quickstart` use master
+# compose and the floating `quickstart` tag. The OS2 pin in the CLI keeps existing `osdata` installs
+# on OpenSearch 2 for the default, `head` and `quickstart` (see docs/quickstart.md).
 # Default must be v1.4.0.3+ for SqlSetup.
 #
 # If --version is specified during CLI run:
@@ -32,8 +32,8 @@
 quickstart_version_map:
   # The "default" key is mandatory and is used if no version is specified.
   default:
-    composefile_git_ref: v1.9.0
-    docker_tag: v1.9.0
+    composefile_git_ref: master
+    docker_tag: v1.10.0
     mysql_tag: "8.2"
   # default:  # Use this to pin default to a specific version.
   #   composefile_git_ref: fd1bd51541a132017a648f4a2f037eec8f70ba26 # v0.10.0 + quickstart compose file fixes
@@ -47,6 +47,11 @@ quickstart_version_map:
   quickstart:
     composefile_git_ref: master
     docker_tag: quickstart
+    mysql_tag: "8.2"
+
+  v1.10.0:
+    composefile_git_ref: master
+    docker_tag: v1.10.0
     mysql_tag: "8.2"
 
   # Release branch compose. The v1.9.0 image is published. The v1.9.0 tag and releases/v1.9.0 are the same commit.
@@ -84,18 +89,6 @@ quickstart_version_map:
     composefile_git_ref: v1.3.0.1
     docker_tag: v1.3.0.1
     mysql_tag: "8.2"
-
-  # v0.13.0 we upgraded MySQL image for EOL
-  v0.13.0:
-    composefile_git_ref: master
-    docker_tag: v0.13.0
-    mysql_tag: "8.2"
-
-  # v0.9.6 images contain security vulnerabilities
-  v0.9.6:
-    composefile_git_ref: v0.9.6.1
-    docker_tag: v0.9.6.1
-    mysql_tag: "5.7"
 
   # If stable is not defined the latest released version will be used.
   # stable:

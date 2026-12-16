@@ -2,7 +2,7 @@
  * DataProductPage — page object for the data product lifecycle.
  *
  * Data products are created from a domain's Data Products tab, attached to assets from the
- * asset's own sidebar, and deleted from the data product profile.
+ * asset's own sidebar or the data product's Add Assets modal, and deleted from the data product profile.
  */
 
 import { Locator, Page, expect } from '@playwright/test';
@@ -26,6 +26,9 @@ export class DataProductPage extends BasePage {
   readonly threeDotMenu: Locator;
   readonly entityMenuDeleteButton: Locator;
   readonly deleteConfirmButton: Locator;
+  readonly addAssetsButton: Locator;
+  readonly addAssetsSearchInput: Locator;
+  readonly addAssetsContinueButton: Locator;
 
   constructor(page: Page, logger?: DataHubLogger, logDir?: string) {
     super(page, logger, logDir);
@@ -43,6 +46,11 @@ export class DataProductPage extends BasePage {
     this.threeDotMenu = page.getByTestId('MoreVertOutlinedIcon');
     this.entityMenuDeleteButton = page.getByTestId('entity-menu-delete-button');
     this.deleteConfirmButton = page.getByRole('button', { name: 'Yes' });
+    // The tooltip around the profile's Add Assets button carries the same test id, so match the button only.
+    this.addAssetsButton = page.getByTestId('data-product-batch-add').and(page.getByRole('button'));
+    // Scoped to the dialog so it doesn't match the page-level search bar.
+    this.addAssetsSearchInput = page.getByRole('dialog').getByTestId('search-input');
+    this.addAssetsContinueButton = page.getByTestId('search-select-modal-continue-button');
   }
 
   /** A data product's card in a list, such as a domain's Data Products tab. */
@@ -150,6 +158,27 @@ export class DataProductPage extends BasePage {
     // save with the modal's own Enter shortcut, which clicks Save.
     await this.page.keyboard.press('Enter');
     await this.toast.expectVisible(/Updated Data Products?!/, { timeout: TIMEOUTS.LONG });
+  }
+
+  /**
+   * Add an asset from the data product profile's Add Assets modal. The modal only searches entity types that
+   * declare the Data Products capability, so an asset of any other type never shows up to be ticked.
+   */
+  async addAssetFromProfile(dataProductUrn: string, searchTerm: string, assetUrn: string): Promise<void> {
+    await this.openProfile(dataProductUrn);
+    await this.addAssetsButton.click();
+
+    const checkbox = this.page.getByTestId(`checkbox-${assetUrn}`);
+    // The modal's search bar queries from the AutoComplete's onSearch, which only real keystrokes fire, so type
+    // rather than fill, and re-run the search until the asset is returned.
+    await expect(async () => {
+      await this.addAssetsSearchInput.click({ clickCount: 3 });
+      await this.addAssetsSearchInput.pressSequentially(searchTerm);
+      await expect(checkbox).toBeVisible({ timeout: TIMEOUTS.SHORT });
+    }).toPass({ timeout: TIMEOUTS.LONG });
+    await checkbox.click({ force: true });
+    await this.addAssetsContinueButton.click();
+    await this.toast.expectVisible('Added assets to Data Product!', { timeout: TIMEOUTS.LONG });
   }
 
   /** Remove the open asset from the data product named in its sidebar, confirming the dialog. */
