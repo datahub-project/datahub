@@ -750,9 +750,51 @@ def test_table_lineage_withheld_when_a_dataflow_it_reads_failed(
     _fill_with_failing_dataflow(api, workspace, failure)
     table = _model_table("let Source = Snowflake.Databases(...) in Source")
 
+    mapper = _mapper(api)
     with mock.patch(
         "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
         return_value=[_warehouse_and_dataflow_lineage(OTHER_DATAFLOW_ID)],
+    ):
+        mcps = mapper.extract_lineage(table, MODEL_TABLE_URN, workspace)
+        # Mapped again for every report and tile that reads the model.
+        mapper.extract_lineage(table, MODEL_TABLE_URN, workspace)
+
+    if withheld:
+        assert mcps == []
+        assert api.reporter.dataflow_lineage_withheld == 1
+    else:
+        assert _lineage_by_urn(mcps) == {MODEL_TABLE_URN: [SNOWFLAKE_URN]}
+        assert api.reporter.dataflow_lineage_withheld == 0
+
+
+@pytest.mark.parametrize(
+    "unrecognised_member,withheld",
+    [
+        # The unrecognised member may be the entity the table reads.
+        pytest.param(True, True, id="unrecognised_member"),
+        # A fully parsed dataflow without the entity fails on every run.
+        pytest.param(False, False, id="entity_not_loaded"),
+    ],
+)
+def test_table_lineage_withheld_when_its_entity_may_be_an_unparsed_member(
+    unrecognised_member: bool, withheld: bool
+) -> None:
+    api = _api()
+    workspace = _workspace()
+    mashup = MASHUP + ("this is not a member;\n" if unrecognised_member else "")
+    with requests_mock.Mocker() as m:
+        _register_items(m)
+        m.post(DEFINITION_URL, json=_definition_body(mashup=mashup))
+        api.fill_metadata_from_definitions([workspace])
+    lineage = _warehouse_and_dataflow_lineage(DATAFLOW_ID)
+    lineage.dataflow_references[0] = DataflowReference(
+        workspace_id=WORKSPACE_ID, dataflow_id=DATAFLOW_ID, entity="Claims"
+    )
+    table = _model_table("let Source = Snowflake.Databases(...) in Source")
+
+    with mock.patch(
+        "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
+        return_value=[lineage],
     ):
         mcps = _mapper(api).extract_lineage(table, MODEL_TABLE_URN, workspace)
 
