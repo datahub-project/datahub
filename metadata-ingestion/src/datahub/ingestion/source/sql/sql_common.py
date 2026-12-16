@@ -147,9 +147,12 @@ logger: logging.Logger = logging.getLogger(__name__)
     category=None,
 )
 class SqlWorkUnit(MetadataWorkUnit):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        warn_deprecated_once(deprecation_message(SqlWorkUnit))
-        super().__init__(*args, **kwargs)
+    # Hidden from type checkers so they keep checking MetadataWorkUnit's typed constructors.
+    if not TYPE_CHECKING:
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            warn_deprecated_once(deprecation_message(SqlWorkUnit))
+            super().__init__(*args, **kwargs)
 
 
 _field_type_mapping: Dict[Type[TypeEngine], Type] = {

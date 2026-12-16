@@ -112,6 +112,10 @@ class DatahubPgQueueConsumer(Closeable):
         """Drain up to ``max_messages`` messages with acquired per-group leases."""
         if route_key not in self.config.topic_routes:
             raise ValueError(f"route_key {route_key!r} missing from topic_routes")
+        if self.config.payload_kind_by_route_key.get(route_key) == "mce":
+            # Before any row is locked: with warnings turned into errors, raising after the lock
+            # would leave the rows locked until the visibility timeout, on every poll.
+            warn_deprecated_once(deprecation_message(poll_mce_messages))
 
         topic_name = self.config.topic_routes[route_key]
         meta = self._repo.fetch_topic_row(self._conn, topic_name)
@@ -230,7 +234,6 @@ class DatahubPgQueueConsumer(Closeable):
         if kind == "mcp":
             return MetadataChangeProposal.from_obj(deserialized, tuples=True)
         if kind == "mce":
-            warn_deprecated_once(deprecation_message(poll_mce_messages))
             return MetadataChangeEvent.from_obj(deserialized, tuples=True)
         if kind == "mcl":
             return MetadataChangeLogClass.from_obj(deserialized, tuples=True)
@@ -258,7 +261,7 @@ def poll_mcp_messages(
 
 
 # category=None marks it for type checkers only; the body warns once per process with the
-# message _deserialize uses for the "mce" payload kind, so a poll reports one message.
+# message poll_route_key uses for the "mce" payload kind, so a poll reports one message.
 @deprecated(
     (
         'Reading MetadataChangeEvents from pgQueue (poll_mce_messages or the "mce" payload '

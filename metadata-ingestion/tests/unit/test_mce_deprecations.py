@@ -10,6 +10,7 @@ import logging
 import pathlib
 import pickle
 import threading
+import types
 import warnings
 from typing import (
     Any,
@@ -20,8 +21,10 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Tuple,
     TypeVar,
     Union,
+    cast,
 )
 from unittest.mock import MagicMock, patch
 
@@ -67,6 +70,7 @@ from datahub.ingestion.transformer.auto_helper_transformer import (
 from datahub.ingestion.transformer.base_transformer import (
     BaseTransformer,
     LegacyMCETransformer,
+    MultipleAspectTransformer,
 )
 from datahub.ingestion.transformer.generic_aspect_transformer import (
     GenericAspectTransformer,
@@ -82,6 +86,7 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DatasetSnapshotClass,
     GenericAspectClass,
+    GlobalTagsClass,
     MetadataChangeEventClass,
     StatusClass,
     SystemMetadataClass,
@@ -488,7 +493,7 @@ MCE_CALLS: List[Any] = [
         id="poll_mce_messages-reading-mce",
     ),
     pytest.param(
-        lambda p: _pg_consumer("mce")._deserialize("route", "topic", b"\x00"),
+        lambda p: _pg_consumer_polling_mce().poll_route_key("MetadataChangeEvent"),
         id="pgqueue-mce-payload",
     ),
     pytest.param(lambda p: _pg_consumer_config("mce"), id="pgqueue-mce-payload-kind"),
@@ -962,3 +967,70 @@ def test_warning_from_custom_models_package_points_at_the_caller(
     caught = _deprecations(lambda p: namespace["build"](), tmp_path)
 
     assert [w.filename for w in caught] == [__file__]
+
+
+def test_pgqueue_mce_route_warns_before_locking_rows() -> None:
+    consumer = _pg_consumer_polling_mce()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DataHubDeprecationWarning)
+        with pytest.raises(DataHubDeprecationWarning):
+            consumer.poll_route_key("MetadataChangeEvent")
+    repo = consumer._repo
+    assert isinstance(repo, MagicMock)
+    repo.receive_batch_for_group.assert_not_called()
+
+
+def test_iterate_generic_file_reads_past_a_malformed_record(
+    tmp_path: pathlib.Path,
+) -> None:
+    path = tmp_path / "mixed.json"
+    path.write_text(json.dumps([_mcp().to_obj(), {"bogus": 1}, _mcp().to_obj()]))
+    source = GenericFileSource(
+        ctx=PipelineContext(run_id="t"), config=FileSourceConfig(path=str(path))
+    )
+    (file_info,) = source.get_filenames()
+
+    assert [i for i, _ in source.iterate_generic_file(file_info)] == [0, 2]
+    assert len(source.report.failures) == 1
+
+    # An error raised by the caller at a yield is not reported as a bad record.
+    records = source.iterate_generic_file(file_info)
+    assert isinstance(records, types.GeneratorType)
+    next(records)
+    with pytest.raises(RuntimeError):
+        records.throw(RuntimeError("caller failed"))
+    assert len(source.report.failures) == 1
+
+
+class _TagsToStatusTransformer(BaseTransformer, MultipleAspectTransformer):
+    @classmethod
+    def create(
+        cls, config_dict: dict, ctx: PipelineContext
+    ) -> "_TagsToStatusTransformer":
+        return cls()
+
+    def entity_types(self) -> List[str]:
+        return ["dataset"]
+
+    def aspect_name(self) -> str:
+        return "globalTags"
+
+    def transform_aspects(
+        self, entity_urn: str, aspect_name: str, aspect: Optional[builder.Aspect]
+    ) -> Iterable[Tuple[str, Optional[builder.Aspect]]]:
+        yield aspect_name, aspect
+        yield "status", cast(Optional[builder.Aspect], StatusClass(removed=True))
+
+
+def test_multiple_aspect_transformer_on_an_mce() -> None:
+    mce = _quiet_mce([GlobalTagsClass(tags=[]), StatusClass(removed=False)])
+
+    caught = _deprecations(
+        lambda p: _transform(_TagsToStatusTransformer(), mce), pathlib.Path()
+    )
+
+    assert caught == []
+    assert mce.proposedSnapshot.aspects == [
+        GlobalTagsClass(tags=[]),
+        StatusClass(removed=True),
+    ]
