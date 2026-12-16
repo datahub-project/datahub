@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 _PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 
 
-# Cached: the pipeline asks once per work unit and transformer, over a handful of file names.
+# Cached: it runs for every MCE built, over a handful of file names.
 @functools.lru_cache(maxsize=None)
 def _in_datahub_file(filename: str) -> bool:
     return os.path.abspath(filename).startswith(_PACKAGE_DIR)
@@ -78,3 +78,10 @@ def log_deprecation_once(message: str) -> None:
 def warn_deprecated(message: str) -> None:
     warnings.warn(message, DataHubDeprecationWarning, stacklevel=find_stack_level())
     log_deprecation_once(message)
+
+
+# For warnings raised once per record: Python's per-location dedupe resets whenever the warnings
+# filters change, which datahub ingest does, so without this a source warns for every record.
+@functools.lru_cache(maxsize=None)
+def warn_deprecated_once(message: str) -> None:
+    warn_deprecated(message)

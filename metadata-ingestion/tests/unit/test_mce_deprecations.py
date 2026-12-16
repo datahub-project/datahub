@@ -45,7 +45,6 @@ from datahub.ingestion.api.transform import Transformer
 from datahub.ingestion.api.workunit import (
     _MCE_WORKUNIT_DEPRECATION_MESSAGE,
     MetadataWorkUnit,
-    _warn_mce_workunit_deprecated,
 )
 from datahub.ingestion.extractor.mce_extractor import WorkUnitRecordExtractorConfig
 from datahub.ingestion.graph.client import DataHubGraph
@@ -88,7 +87,11 @@ from datahub.metadata.schema_classes import (
 from datahub.pgqueue.config import PgQueueConnectionConfig, PgQueueConsumerConfig
 from datahub.pgqueue.consumer import DatahubPgQueueConsumer, poll_mce_messages
 from datahub.testing import mce_helpers
-from datahub.utilities.deprecation import log_deprecation_once
+from datahub.utilities.deprecation import (
+    deprecation_message,
+    log_deprecation_once,
+    warn_deprecated_once,
+)
 
 URN = builder.make_dataset_urn("hive", "db.table")
 T = TypeVar("T")
@@ -300,7 +303,12 @@ class _MceSource(Source):
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         for i in range(3):
-            yield MetadataWorkUnit(f"wu{i}", mce=_mce())
+            mce = MetadataChangeEventClass(
+                proposedSnapshot=DatasetSnapshotClass(
+                    urn=URN, aspects=[StatusClass(removed=False)]
+                )
+            )
+            yield MetadataWorkUnit(f"wu{i}", mce=mce)
 
     def get_report(self) -> SourceReport:
         return SourceReport()
@@ -411,6 +419,87 @@ MCE_CALLS: List[Any] = [
         ).generate_mce(),
         id="DataFlow.generate_mce",
     ),
+    pytest.param(
+        lambda p: write_metadata_file(p / "out.json", [_mce(), _mce()]),
+        id="write_metadata_file",
+    ),
+    pytest.param(
+        lambda p: write_metadata_file(
+            p / "out.json", [_mce().to_obj(), _mce().to_obj()]
+        ),
+        id="write_metadata_file-dict",
+    ),
+    pytest.param(
+        lambda p: list(read_metadata_file(_mce_file(p))), id="read_metadata_file"
+    ),
+    pytest.param(
+        lambda p: write_metadata_file(p / "out.json", read_metadata_file(_mce_file(p))),
+        id="read_metadata_file-iterated-by-datahub",
+    ),
+    pytest.param(
+        lambda p: list(
+            GenericFileSource(
+                ctx=PipelineContext(run_id="t"), config=FileSourceConfig(path=str(p))
+            ).iterate_mce_file(str(_mce_file(p)))
+        ),
+        id="iterate_mce_file",
+    ),
+    pytest.param(
+        lambda p: _iterate_generic_file(_mce_file(p)), id="iterate_generic_file"
+    ),
+    pytest.param(
+        lambda p: mce_helpers.check_goldens_stream(
+            outputs=[_mce(), _mce()], golden_path=_mce_file(p)
+        ),
+        id="check_goldens_stream",
+    ),
+    pytest.param(
+        lambda p: mce_helpers.check_goldens_stream(
+            outputs=[_mce().to_obj(), _mce().to_obj()], golden_path=_mce_file(p)
+        ),
+        id="check_goldens_stream-dict",
+    ),
+    pytest.param(
+        lambda p: AutoHelperTransformer(lambda s: s), id="AutoHelperTransformer"
+    ),
+    pytest.param(_subclass_legacy_mce_transformer, id="LegacyMCETransformer"),
+    pytest.param(
+        _subclass_legacy_mce_transformer_after_generic,
+        id="LegacyMCETransformer-after-Generic",
+    ),
+    pytest.param(lambda p: SqlWorkUnit(id="id", mcp=_mcp()), id="SqlWorkUnit"),
+    pytest.param(
+        lambda p: mce_helpers.assert_mce_entity_urn(
+            "ALL", "dataset", ".*", str(_mce_file(p))
+        ),
+        id="assert_mce_entity_urn",
+    ),
+    pytest.param(
+        lambda p: mce_helpers.assert_entity_mce_aspect(
+            URN, StatusClass(removed=False), StatusClass, str(_mce_file(p))
+        ),
+        id="assert_entity_mce_aspect",
+    ),
+    pytest.param(lambda p: poll_mce_messages(MagicMock()), id="poll_mce_messages"),
+    pytest.param(
+        lambda p: poll_mce_messages(_pg_consumer_polling_mce()),
+        id="poll_mce_messages-reading-mce",
+    ),
+    pytest.param(
+        lambda p: _pg_consumer("mce")._deserialize("route", "topic", b"\x00"),
+        id="pgqueue-mce-payload",
+    ),
+    pytest.param(lambda p: _pg_consumer_config("mce"), id="pgqueue-mce-payload-kind"),
+    *[
+        pytest.param(lambda p, call=call: call(str(_mce_file(p))), id=name)
+        for name, call in URN_HELPERS
+    ],
+]
+
+
+# APIs that stay and only stop accepting MCEs when MCE support is removed. The MCE already
+# warned where it was built or read, so passing it on adds no warning.
+MCE_PASSED_ON_CALLS: List[Any] = [
     pytest.param(lambda p: _emit_all(_mce()), id="DataHubGraph.emit_all"),
     pytest.param(lambda p: _rest_sink().emit_async(_mce()), id="rest-sink-emit_async"),
     pytest.param(lambda p: _write_sink(_rest_sink(), _mce()), id="rest-sink-write"),
@@ -438,67 +527,18 @@ MCE_CALLS: List[Any] = [
         ).emit(_mce()),
         id="CompositeEmitter-file",
     ),
-    pytest.param(
-        lambda p: write_metadata_file(p / "out.json", [_mce(), _mce()]),
-        id="write_metadata_file",
-    ),
-    pytest.param(
-        lambda p: write_metadata_file(
-            p / "out.json", [_mce().to_obj(), _mce().to_obj()]
-        ),
-        id="write_metadata_file-dict",
-    ),
-    pytest.param(
-        lambda p: list(read_metadata_file(_mce_file(p))), id="read_metadata_file"
-    ),
-    pytest.param(
-        lambda p: write_metadata_file(p / "out.json", read_metadata_file(_mce_file(p))),
-        id="read_metadata_file-iterated-by-datahub",
-    ),
-    pytest.param(
-        lambda p: list(
-            GenericFileSource(
-                ctx=PipelineContext(run_id="t"), config=FileSourceConfig(path=str(p))
-            ).iterate_mce_file(str(_mce_file(p)))
-        ),
-        id="iterate_mce_file",
-    ),
     *[
         pytest.param(
             lambda p, i=i: _transform(_transformers()[i], _mce()), id=f"transform-{n}"
         )
         for i, n in enumerate(TRANSFORMERS)
     ],
-    pytest.param(
-        lambda p: _iterate_generic_file(_mce_file(p)), id="iterate_generic_file"
-    ),
-    pytest.param(
-        lambda p: mce_helpers.check_goldens_stream(
-            outputs=[_mce(), _mce()], golden_path=_mce_file(p)
-        ),
-        id="check_goldens_stream",
-    ),
-    pytest.param(
-        lambda p: mce_helpers.check_goldens_stream(
-            outputs=[_mce().to_obj(), _mce().to_obj()], golden_path=_mce_file(p)
-        ),
-        id="check_goldens_stream-dict",
-    ),
-    pytest.param(
-        lambda p: AutoHelperTransformer(lambda s: s), id="AutoHelperTransformer"
-    ),
-    pytest.param(_subclass_legacy_mce_transformer, id="LegacyMCETransformer"),
-    pytest.param(
-        _subclass_legacy_mce_transformer_after_generic,
-        id="LegacyMCETransformer-after-Generic",
-    ),
-    pytest.param(lambda p: SqlWorkUnit(id="id", mcp=_mcp()), id="SqlWorkUnit"),
     pytest.param(lambda p: _lite(p).write(_mce()), id="DataHubLiteLocal.write"),
     pytest.param(
         lambda p: DataHubLiteWrapper(_lite(p), MagicMock()).write(_mce()),
         id="DataHubLiteWrapper.write",
     ),
-    # The wrapper forwards to a sink from datahub code: only the wrapper may warn.
+    # The wrapper forwards to a sink from datahub code.
     *[
         pytest.param(
             lambda p, make=make: DataHubLiteWrapper(_lite(p), make(p)).write(_mce()),
@@ -517,44 +557,15 @@ MCE_CALLS: List[Any] = [
         ]
     ],
     pytest.param(
-        lambda p: mce_helpers.assert_mce_entity_urn(
-            "ALL", "dataset", ".*", str(_mce_file(p))
-        ),
-        id="assert_mce_entity_urn",
-    ),
-    pytest.param(
-        lambda p: mce_helpers.assert_entity_mce_aspect(
-            URN, StatusClass(removed=False), StatusClass, str(_mce_file(p))
-        ),
-        id="assert_entity_mce_aspect",
-    ),
-    pytest.param(lambda p: poll_mce_messages(MagicMock()), id="poll_mce_messages"),
-    pytest.param(
-        lambda p: poll_mce_messages(_pg_consumer_polling_mce()),
-        id="poll_mce_messages-reading-mce",
-    ),
-    pytest.param(
-        lambda p: _pg_consumer("mce")._deserialize("route", "topic", b"\x00"),
-        id="pgqueue-mce-payload",
-    ),
-    pytest.param(lambda p: _pg_consumer_config("mce"), id="pgqueue-mce-payload-kind"),
-    pytest.param(
         lambda p: MetadataWorkUnit.generate_workunit_id(_mce()),
         id="generate_workunit_id",
     ),
-    *[
-        pytest.param(lambda p, call=call: call(str(_mce_file(p))), id=name)
-        for name, call in URN_HELPERS
-    ],
 ]
 
 
 @pytest.fixture(autouse=True)
 def _fresh_once_caches() -> Iterator[None]:
-    caches = [
-        log_deprecation_once,
-        _warn_mce_workunit_deprecated,
-    ]
+    caches = [log_deprecation_once, warn_deprecated_once]
     for cache in caches:
         cache.cache_clear()
     yield
@@ -686,6 +697,11 @@ def test_mcp_input_does_not_warn(call: Call, tmp_path: pathlib.Path) -> None:
     assert _deprecations(call, tmp_path) == []
 
 
+@pytest.mark.parametrize("call", MCE_PASSED_ON_CALLS)
+def test_passing_an_mce_on_does_not_warn(call: Call, tmp_path: pathlib.Path) -> None:
+    assert _deprecations(call, tmp_path) == []
+
+
 def test_composite_emitter_warning_points_at_the_caller() -> None:
     rest = DataHubRestEmitter.__new__(DataHubRestEmitter)
     rest._default_emit_mode = EmitMode.SYNC_PRIMARY
@@ -777,8 +793,7 @@ def test_converting_paths_write_the_mcps_of_the_mce(tmp_path: pathlib.Path) -> N
         assert _objs(read_metadata_file(_mce_file(tmp_path))) == expected * 2
 
     sync_file = tmp_path / "sync.json"
-    with pytest.warns(DataHubDeprecationWarning):
-        SynchronizedFileEmitter(str(sync_file)).emit(_mce())
+    SynchronizedFileEmitter(str(sync_file)).emit(_mce())
     written = [
         m.to_obj(simplified_structure=True) for m in [*mcps_from_mce(_mce()), _mcp()]
     ]
@@ -803,8 +818,7 @@ def test_converting_paths_keep_an_mce_without_aspects(tmp_path: pathlib.Path) ->
         assert _objs(read_metadata_file(path)) == _objs([empty])
 
     sync_file = tmp_path / "sync.json"
-    with pytest.warns(DataHubDeprecationWarning):
-        SynchronizedFileEmitter(str(sync_file)).emit(empty)
+    SynchronizedFileEmitter(str(sync_file)).emit(empty)
     assert json.loads(sync_file.read_text()) == _objs([empty])
 
 
@@ -835,13 +849,17 @@ def test_recipe_mce_warns_once_and_golden_guard_still_fails(
                 pytestconfig, output, output, fail_on_output_mces=True
             )
 
-    # One message per user problem, however many MCEs: the work unit warns once; the
-    # transformer, the sink and the golden comparison stay silent.
+    # One message per deprecated API the source uses, however many MCEs: the class and the
+    # work unit's mce= parameter warn once each; transformers, the sink and the golden
+    # comparison stay silent.
     assert [
         str(w.message)
         for w in caught
         if issubclass(w.category, DataHubDeprecationWarning)
-    ] == [_MCE_WORKUNIT_DEPRECATION_MESSAGE]
+    ] == [
+        deprecation_message(MetadataChangeEventClass),
+        _MCE_WORKUNIT_DEPRECATION_MESSAGE,
+    ]
 
 
 def test_file_source_recipe_on_mce_file_adds_no_deprecation_warning(

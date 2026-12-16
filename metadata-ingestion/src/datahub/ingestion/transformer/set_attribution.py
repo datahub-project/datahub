@@ -634,7 +634,7 @@ class SetAttributionTransformer(BaseTransformer):
                 metadata=record_metadata,
             )
 
-    def _transform_envelopes(
+    def transform(
         self, record_envelopes: Iterable[RecordEnvelope]
     ) -> Iterable[RecordEnvelope]:
         """Transform records by converting UPSERT aspects to PATCH with attribution.
