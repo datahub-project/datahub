@@ -648,6 +648,11 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(ALL)
                             .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+                            .build(),
+                        // Status items in the same batch decide a written version's visibility.
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(STATUS_ASPECT_NAME)
                             .build()))
                 .build());
   }
@@ -665,6 +670,12 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(ALL)
                             .aspectName(STATUS_ASPECT_NAME)
+                            .build(),
+                        // Sets with a versionProperties write in the batch are left to
+                        // VersionPropertiesSideEffect.
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
                             .build()))
                 .build());
   }

@@ -205,11 +205,15 @@ public class AspectsBatchImpl implements AspectsBatch {
       //
       // CONTRACT: this is equivalent to the whole-batch run above ONLY IF every in-transaction
       // MCPSideEffect is ITEM-LOCAL — i.e. the derived MCPs it emits for an input depend only on
-      // that input (plus DB/registry lookups), never on the other items in the batch. All current
-      // in-transaction side effects satisfy this (VersionProperties, VersionSet, Aliases,
-      // DataProductUnset, PropertyDefinitionDelete, CustomDataQualityRules each stream per-item;
-      // SchemaField is a no-op in-transaction). A future non-item-local in-transaction side effect
-      // would diverge here vs the whole-batch path and must not be added without revisiting this.
+      // that input (plus DB/registry lookups), never on the other items in the batch. VersionSet,
+      // Aliases, DataProductUnset, PropertyDefinitionDelete and CustomDataQualityRules stream
+      // per-item; SchemaField is a no-op in-transaction. The exceptions are VersionProperties and
+      // LifecycleVersion: they decide each version set once per batch, from the batch's
+      // versionProperties and status items. Run per item, each item decides its set alone, as
+      // before batch decisions existed: members linked together in one batch can each claim latest,
+      // and a draft created in the same batch can become latest, until the next write to that set.
+      // Any other non-item-local in-transaction side effect would diverge here vs the whole-batch
+      // path and must not be added without revisiting this.
       for (ChangeMCP parent : upsertBatchItems) {
         applyMCPSideEffects(operationContext, List.of(parent))
             .forEach(

@@ -101,6 +101,7 @@ public class VersionSetSideEffect extends MCPSideEffect {
         // snapshot left.
         if (!newLatest.equals(previousLatest)
             && previousLatestProperties != null
+            && !Boolean.FALSE.equals(previousLatestProperties.isIsLatest())
             && !VersionSnapshotMarker.isHead(previousLatest, previousVersionSetProperties)) {
           EntitySpec entitySpec =
               retrieverContext
@@ -154,7 +155,9 @@ public class VersionSetSideEffect extends MCPSideEffect {
         return mcpItems.stream();
       }
 
-      if (Boolean.FALSE.equals(newLatestProperties.isIsLatest())) {
+      // A missing flag counts as not latest: default search shows unflagged members, so the new
+      // latest gets an explicit true.
+      if (!Boolean.TRUE.equals(newLatestProperties.isIsLatest())) {
         GenericJsonPatch.PatchOp currentPatch = new GenericJsonPatch.PatchOp();
         currentPatch.setOp(PatchOperationType.ADD.getValue());
         currentPatch.setPath("/isLatest");

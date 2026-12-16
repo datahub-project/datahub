@@ -37,6 +37,7 @@ import com.linkedin.versionset.VersionSetProperties;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -113,8 +114,27 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       @Nonnull OperationFingerprint operationContext,
       Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
+    // A set with a versionProperties write in this batch (joining or leaving it) is decided by
+    // VersionPropertiesSideEffect, which applies the batch's statuses there, so each set is
+    // decided once.
+    final Set<Urn> setsWithVersionWrites = new HashSet<>();
+    for (ChangeMCP item : changeMCPS) {
+      if (!VERSION_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())) {
+        continue;
+      }
+      final VersionProperties proposed = item.getAspect(VersionProperties.class);
+      if (proposed != null) {
+        setsWithVersionWrites.add(proposed.getVersionSet());
+      }
+      final VersionProperties previous =
+          VersioningSideEffectSupport.previousVersionProperties(item);
+      if (previous != null) {
+        setsWithVersionWrites.add(previous.getVersionSet());
+      }
+    }
     return changeMCPS.stream()
-        .flatMap(item -> processMCP(operationContext, item, retrieverContext));
+        .flatMap(
+            item -> processMCP(operationContext, item, setsWithVersionWrites, retrieverContext));
   }
 
   @Override
@@ -128,6 +148,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
   private Stream<ChangeMCP> processMCP(
       @Nonnull OperationFingerprint operationContext,
       @Nonnull ChangeMCP item,
+      @Nonnull Set<Urn> setsWithVersionWrites,
       @Nonnull RetrieverContext retrieverContext) {
     if (!STATUS_ASPECT_NAME.equals(item.getAspectName())) {
       return Stream.empty();
@@ -157,6 +178,9 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
     VersionProperties vp = new VersionProperties(vpAspect.data());
+    if (setsWithVersionWrites.contains(vp.getVersionSet())) {
+      return Stream.empty();
+    }
     // One read of the stored set serves the HEAD check, the sibling walk and the set update.
     final SystemAspect storedSet =
         fetchVersionSet(operationContext, vp.getVersionSet(), retrieverContext);

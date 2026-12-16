@@ -89,6 +89,9 @@ public class VersionPropertiesSideEffectTest {
   // HIDDEN_STAGE_ENTITY_URN (sortId "zzz") would normally become the new latest.
   private static final Urn HIDDEN_STAGE_VERSION_SET_URN =
       UrnUtils.getUrn("urn:li:versionSet:(hidden-stage-set,dataset)");
+  // The visible latest of HIDDEN_STAGE_VERSION_SET_URN (sortId "abc").
+  private static final Urn HIDDEN_SET_LATEST_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,hidden-set-latest,PROD)");
 
   private static final AspectPluginConfig TEST_PLUGIN_CONFIG =
       AspectPluginConfig.builder()
@@ -133,7 +136,7 @@ public class VersionPropertiesSideEffectTest {
     // so an incoming entity with sortId "zzz" would normally become the new latest.
     VersionSetProperties hiddenStageVersionSetProperties =
         new VersionSetProperties()
-            .setLatest(PREVIOUS_LATEST_URN)
+            .setLatest(HIDDEN_SET_LATEST_URN)
             .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING);
 
     // HIDDEN_STAGE_ENTITY_URN is in a hidden lifecycle stage (hideInSearch=true)
@@ -153,6 +156,15 @@ public class VersionPropertiesSideEffectTest {
     data.put(MISSING_SET_PROPERTIES_VERSION_SET_URN, List.of(existingVersionSetKey));
     data.put(INVALID_VERSION_SET_URN, List.of(invalidVersionSetProperties));
     data.put(HIDDEN_STAGE_VERSION_SET_URN, List.of(hiddenStageVersionSetProperties));
+    data.put(
+        HIDDEN_SET_LATEST_URN,
+        List.of(
+            new VersionProperties()
+                .setVersionSet(HIDDEN_STAGE_VERSION_SET_URN)
+                .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+                .setVersion(new VersionTag().setVersionTag("v1"))
+                .setSortId("abc")
+                .setIsLatest(true)));
     data.put(HIDDEN_STAGE_ENTITY_URN, List.of(hiddenEntityStatus));
     data.put(HIDDEN_LIFECYCLE_STAGE_URN, List.of(hiddenStageInfo));
     data.put(NON_HIDDEN_LIFECYCLE_STAGE_URN, List.of(nonHiddenStageInfo));
@@ -311,9 +323,12 @@ public class VersionPropertiesSideEffectTest {
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    // Verify results
+    // A version linked below the latest is written explicitly not latest, so default search
+    // (which shows unflagged members) doesn't show it. The set is unchanged.
     assertFalse(properties.hasIsLatest(), "Incoming recordTemplate must not be mutated");
-    assertEquals(sideEffectResults.size(), 0, "Expected no operations");
+    assertEquals(sideEffectResults.size(), 1, "Expected only the entity's isLatest=false write");
+    assertEquals(sideEffectResults.get(0).getUrn(), ENTITY_URN);
+    assertFalse(sideEffectResults.get(0).getAspect(VersionProperties.class).isIsLatest());
   }
 
   @Test
@@ -525,10 +540,14 @@ public class VersionPropertiesSideEffectTest {
                 retrieverContext)
             .collect(Collectors.toList());
 
+    // The set keeps its visible latest; the hidden entity is written explicitly not latest, so
+    // default search doesn't show it.
     assertEquals(
         sideEffectResults.size(),
-        0,
+        1,
         "Entity in a hidden lifecycle stage must not be promoted to isLatest");
+    assertEquals(sideEffectResults.get(0).getUrn(), HIDDEN_STAGE_ENTITY_URN);
+    assertFalse(sideEffectResults.get(0).getAspect(VersionProperties.class).isIsLatest());
   }
 
   @Test
