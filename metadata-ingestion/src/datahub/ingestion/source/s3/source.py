@@ -293,8 +293,8 @@ class S3Source(StatefulIngestionSourceBase):
         self._listing_error_account: Optional[str] = None
         self._bucket_list_failures = 0
         # Buckets that answered NoSuchBucket, buckets with any other failed listing,
-        # and buckets with a listing that worked. Only the last shows the endpoint is
-        # right: a bucket can be in all three after a nested folder fails.
+        # and buckets a listing returned an entry for or completed on. Only the last
+        # shows the endpoint is right: a bucket can be in all three.
         self._missing_buckets: Set[str] = set()
         self._unread_buckets: Set[str] = set()
         self._read_buckets: Set[str] = set()
@@ -836,8 +836,8 @@ class S3Source(StatefulIngestionSourceBase):
                         self._read_buckets.add(get_bucket_name(uri))
 
     def _record_read(self, uri: str, entries: Iterable[_T]) -> Iterator[_T]:
-        # A page that came back, or an empty listing that completed, shows the store
-        # holds this bucket, even when a later page then fails.
+        # An entry that came back, or an empty listing that completed, shows the
+        # store holds this bucket, even when a later page then fails.
         bucket = get_bucket_name(uri)
         for entry in entries:
             self._read_buckets.add(bucket)
