@@ -36,9 +36,10 @@ import lombok.experimental.Accessors;
 
 /**
  * Deleting a relationshipType deletes the structured property that stores its values, the same way:
- * soft-deleting the type soft-deletes the property, and hard-deleting it hard-deletes the property,
- * which removes its assignments and graph edges. A structured property can only be hard-deleted
- * once it is soft-deleted, so a type is soft-deleted first (see RelationshipTypeDeleteValidator).
+ * soft-deleting the type soft-deletes the property, restoring it restores the property, and
+ * hard-deleting it hard-deletes the property, which removes its assignments and graph edges. A
+ * structured property can only be hard-deleted once it is soft-deleted, so a type is soft-deleted
+ * first (see RelationshipTypeDeleteValidator).
  */
 @Getter
 @Setter
@@ -72,8 +73,8 @@ public class RelationshipTypeDeleteSideEffect extends MCPSideEffect {
 
   /**
    * A soft-deleted type soft-deletes its property every time, so repeating the soft delete repairs
-   * a property it missed. Only restoring the type restores the property: a property soft-deleted on
-   * its own stays deleted while its type is live.
+   * a property it missed. Restoring the type restores the property, even one that was soft-deleted
+   * on its own before the type was.
    */
   private static Stream<ChangeMCP> mirrorStatus(
       @Nonnull OperationFingerprint operationContext,
