@@ -73,6 +73,7 @@ from tests.integration.vertexai.mock_vertexai import (
     MOCK_EXECUTION_CREATE_TIME,
     PIPELINE_TASKS_FIXTURE_DIR,
     OnePagePager,
+    StoredAspectsGraph,
     gen_mock_dataset,
     gen_mock_experiment,
     gen_mock_experiment_execution,
@@ -212,7 +213,6 @@ def _run(case: str, lookup_stopped: bool) -> Tuple[Dict[str, Any], Set[str]]:
         urn: (
             sorted(rel.training_jobs),
             sorted(rel.training_data_urns),
-            sorted(rel.downstream_jobs),
         )
         for urn, rel in tracker.relationships.items()
         if urn in written
@@ -572,6 +572,84 @@ def test_pipeline_run_producer_is_counted_when_an_automl_job_is_the_training_job
     assert written[_version_urn("2")].trainingJobs == [automl]
     assert tracker.scope.producers == {_version_urn("2"): PIPELINE_RUN}
     assert source.report.model_links_producer_pipeline_run == 1
+
+
+_OLD_STEP = f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.run_old-step"
+_OTHER_JOB = f"urn:li:dataProcessInstance:{PROJECT}.job.other-job"
+
+
+def _source_storing(version_id: str, training_jobs: List[str]) -> VertexAISource:
+    """The links source, with DataHub storing these training jobs on the version."""
+    source = _links_source()
+    source.model_extractor._graph = StoredAspectsGraph(
+        {
+            _version_urn(version_id): {
+                MLModelPropertiesClass.ASPECT_NAME: MLModelPropertiesClass(
+                    name="stored", trainingJobs=training_jobs
+                )
+            }
+        }
+    )
+    return source
+
+
+def test_a_step_pick_replaces_a_stored_pipeline_run_producer() -> None:
+    source = _source_storing("1", [PIPELINE_RUN, _OTHER_JOB])
+    held = _held("model-upload", f"{MODELS}@1", window=WORLD_WINDOW)
+    source.model_usage_tracker.hold_task_run(held)
+
+    written = _properties(_write_models(source, [_links_model(["1"])]))
+
+    assert written[_version_urn("1")].trainingJobs == [_OTHER_JOB, held.run_urn]
+
+
+def test_an_automl_job_naming_the_version_replaces_a_stored_step_producer() -> None:
+    source = _source_storing("1", [_OLD_STEP])
+    automl = "urn:li:dataProcessInstance:my-project.automl-job"
+    source.model_usage_tracker.track_model_training_job(_version_urn("1"), automl)
+
+    written = _properties(_write_models(source, [_links_model(["1"])]))
+
+    assert written[_version_urn("1")].trainingJobs == [automl]
+
+
+def test_an_automl_job_naming_an_unwritten_version_replaces_a_stored_step() -> None:
+    source = _source_storing("1", [_OLD_STEP])
+    automl = "urn:li:dataProcessInstance:my-project.automl-job"
+    source.model_usage_tracker.track_model_training_job(_version_urn("1"), automl)
+
+    _write_models(source, [])
+    updated = _properties(source.model_extractor.emit_pending_lineage_updates())
+
+    assert updated[_version_urn("1")].trainingJobs == [automl]
+
+
+@pytest.mark.parametrize(
+    ("version_id", "steps", "counter"),
+    [
+        pytest.param("2", (), "model_producer_run_not_read", id="run_not_read"),
+        pytest.param(
+            "1",
+            ("upload-a", "upload-b"),
+            "model_producer_ambiguous",
+            id="ambiguous",
+        ),
+        pytest.param("1", (), "model_versions_without_producer", id="no_candidate"),
+    ],
+)
+def test_no_producer_pick_keeps_the_stored_source_run(
+    version_id: str, steps: Tuple[str, ...], counter: str
+) -> None:
+    source = _source_storing(version_id, [_OLD_STEP])
+    for step in steps:
+        source.model_usage_tracker.hold_task_run(
+            _held(step, f"{MODELS}@{version_id}", window=WORLD_WINDOW)
+        )
+
+    written = _properties(_write_models(source, [_links_model([version_id])]))
+
+    assert written[_version_urn(version_id)].trainingJobs == [_OLD_STEP]
+    assert getattr(source.report, counter) == 1
 
 
 def test_version_denied_by_model_name_pattern_is_not_recorded_written() -> None:
@@ -2247,32 +2325,33 @@ def _failing_listing_of_4242(error: Optional[Exception]) -> Any:
     return model
 
 
-def test_model_refused_then_written_in_one_scope_links_the_written_version() -> None:
+@pytest.mark.parametrize(
+    "refused_first", [True, False], ids=["refused_then_written", "written_then_refused"]
+)
+def test_a_model_one_listing_writes_links_whatever_the_listing_order(
+    refused_first: bool,
+) -> None:
     source = _links_source()
     refused = _failing_listing_of_4242(PermissionDenied(_REFUSED))
+    listings = [refused, _links_model(["2"])]
     reader = _reader("reads-4242", f"{MODELS}@2")
 
-    _write_models(source, [refused, _links_model(["2"])])
+    _write_models(source, listings if refused_first else listings[::-1])
     written = _join_written_edges(source, [reader])
 
     assert sorted(written[reader.run_urn]) == sorted([EXTRA_FILE, _version_urn("2")])
     assert source.report.model_refs_version_list_lost == 0
+    assert source.report.model_refs_not_written_this_run == 0
 
 
 @pytest.mark.parametrize(
     "first,second",
     [
         (ValueError("bug"), PermissionDenied(_REFUSED)),
-        (None, PermissionDenied(_REFUSED)),
         (PermissionDenied(_REFUSED), ValueError("bug")),
         (PermissionDenied(_REFUSED), _throttled()),
     ],
-    ids=[
-        "bug_then_refusal",
-        "written_then_refusal",
-        "refusal_then_bug",
-        "refusal_then_temporary",
-    ],
+    ids=["bug_then_refusal", "refusal_then_bug", "refusal_then_temporary"],
 )
 def test_model_settled_before_a_refusal_is_not_made_lost_by_it(
     first: Optional[Exception], second: Exception

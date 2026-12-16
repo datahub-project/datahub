@@ -1471,6 +1471,30 @@ def test_job_record_urn(case: str) -> None:
         assert tracked == [expected]
 
 
+def test_kept_job_keeps_its_output_version_and_group_in_the_stale_state() -> None:
+    job = gen_custom_job_from_fixture(listed_custom_jobs()[0])
+    source = bare_source()
+    carry = source.training_extractor._carry = MagicMock()
+
+    source.training_extractor._track_listed_output_model(
+        job,
+        AutoMLJobConfig(
+            modelToUpload=ModelToUpload(
+                name="projects/1/locations/us-central1/models/234", versionId="1"
+            )
+        ),
+        None,
+    )
+
+    version = source.urn_builder.make_ml_model_version_urn(
+        source.name_formatter.format_model_name("234"), "1"
+    )
+    carry.keep_urn.assert_called_once_with(version)
+    carry.keep_model_group.assert_called_once_with(
+        "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,my-project.model_group.234,PROD)"
+    )
+
+
 @pytest.mark.parametrize("case", ["training_jobs_off", "pattern_excludes_custom_job"])
 def test_no_job_records_without_listing(case: str) -> None:
     config: Dict[str, Any] = (

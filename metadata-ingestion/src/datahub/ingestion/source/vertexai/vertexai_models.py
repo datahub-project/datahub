@@ -35,6 +35,9 @@ from datahub.metadata.schema_classes import (
     EdgeClass,
     MLHyperParamClass,
     MLMetricClass,
+    MLModelGroupPropertiesClass,
+    MLModelPropertiesClass,
+    TrainingDataClass,
 )
 from datahub.metadata.urns import DataFlowUrn, DataJobUrn, MlModelUrn
 from datahub.utilities.str_enum import StrEnum
@@ -548,16 +551,20 @@ class AutoMLJobConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
 
+@dataclass
+class StoredModelAspects:
+    """What DataHub already holds for a model version or model group; None for
+    an aspect it does not hold."""
+
+    properties: Optional[Union[MLModelPropertiesClass, MLModelGroupPropertiesClass]]
+    training_data: Optional[TrainingDataClass]
+
+
 class ModelLineageRelationships(BaseModel):
     """Lineage relationships for a single model or model group."""
 
-    downstream_jobs: List[str] = Field(default_factory=list)
     training_jobs: List[str] = Field(default_factory=list)
     training_data_urns: List[str] = Field(default_factory=list)
-
-    def add_downstream_job(self, job_urn: str) -> None:
-        if job_urn not in self.downstream_jobs:
-            self.downstream_jobs.append(job_urn)
 
     def add_training_job(self, job_urn: str) -> None:
         if job_urn not in self.training_jobs:
@@ -638,7 +645,7 @@ class ModelUsageTracker(BaseModel):
     def record_written_version(self, version: WrittenVersion) -> None:
         self.scope.written_versions[(version.model_id, version.version_id)] = version
         self.scope.written_model_ids.add(version.model_id)
-        # A listing that wrote the model's versions settles an earlier lost listing.
+        # A listing that wrote the model's versions settles a lost listing of it, in either order.
         if version.model_id in self.scope.lost_model_ids:
             self.scope.lost_model_ids.discard(version.model_id)
             self.scope.kept_model_ids.discard(version.model_id)
@@ -747,9 +754,6 @@ class ModelUsageTracker(BaseModel):
                 self.version_urns_by_model.setdefault(model_name, set()).add(urn)
         return self.relationships[urn]
 
-    def track_model_usage(self, model_urn: str, used_in_urn: str) -> None:
-        self._get_or_create_relationships(model_urn).add_downstream_job(used_in_urn)
-
     def track_model_group_training_job(
         self, model_group_urn: str, training_job_urn: str
     ) -> None:
@@ -773,20 +777,6 @@ class ModelUsageTracker(BaseModel):
         return (
             self.relationships[model_urn].training_data_urns
             if model_urn in self.relationships
-            else []
-        )
-
-    def get_model_usage(self, model_urn: str) -> List[str]:
-        return (
-            self.relationships[model_urn].downstream_jobs
-            if model_urn in self.relationships
-            else []
-        )
-
-    def get_model_group_usage(self, model_group_urn: str) -> List[str]:
-        return (
-            self.relationships[model_group_urn].downstream_jobs
-            if model_group_urn in self.relationships
             else []
         )
 
@@ -827,8 +817,7 @@ class ModelUsageTracker(BaseModel):
             if urn not in self.emitted_urns
             and urn not in self.skipped_lineage_urns
             and (
-                self.relationships[urn].downstream_jobs
-                or self.relationships[urn].training_jobs
+                self.relationships[urn].training_jobs
                 or self.relationships[urn].training_data_urns
             )
         ]

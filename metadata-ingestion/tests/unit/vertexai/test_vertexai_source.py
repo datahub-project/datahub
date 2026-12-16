@@ -3,6 +3,7 @@ from typing import Iterator, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from google.cloud.aiplatform import ExperimentRun, ModelEvaluation, PipelineJob
 from google.cloud.aiplatform.metadata import constants as metadata_constants
 from google.cloud.aiplatform.metadata.context import Context as MetadataContext
@@ -25,6 +26,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ExperimentMetadata,
     VertexAIResourceCategoryKey,
 )
+from datahub.ingestion.source.vertexai.vertexai_scope import CheckpointReadError
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.metadata.schema_classes import (
     DataProcessInstancePropertiesClass,
@@ -671,6 +673,20 @@ def test_state_handler_checkpointing_disabled_returns_empty_state() -> None:
     handler = _make_state_handler(stateful_ingestion_config=None)
     state = handler.get_last_checkpoint_state()
     assert state.last_update_times == {}
+
+
+def test_a_failed_checkpoint_read_is_not_repeated() -> None:
+    handler = _make_state_handler()
+    with patch.object(
+        handler,
+        "get_last_checkpoint_state",
+        side_effect=requests.exceptions.ConnectionError("DataHub is down"),
+    ) as read:
+        for _ in range(3):
+            with pytest.raises(CheckpointReadError):
+                handler.get_last_update_time("model")
+
+    assert read.call_count == 1
 
 
 @patch("datahub.ingestion.source.vertexai.vertexai.resolve_gcp_projects")

@@ -1,7 +1,7 @@
 import inspect
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from google.api_core.exceptions import GoogleAPICallError, NotFound, PermissionDenied
@@ -17,10 +17,12 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ModelMetadata,
     ModelRef,
     ModelUsageTracker,
+    StoredModelAspects,
     TrainingJobMetadata,
     project_number_from_resource_name,
 )
 from datahub.metadata.schema_classes import (
+    BaseDataClass,
     DataProcessInstancePropertiesClass,
     DataProcessInstanceRelationshipsClass,
     MLModelGroupPropertiesClass,
@@ -28,6 +30,7 @@ from datahub.metadata.schema_classes import (
     TrainingDataClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    StoredAspectsGraph,
     gen_mock_dataset,
     gen_mock_experiment,
     gen_mock_experiment_run,
@@ -201,7 +204,7 @@ def test_model_training_data_lineage(source: VertexAISource) -> None:
 
 
 def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) -> None:
-    """Test that models include downstream jobs in their properties."""
+    """Models keep the downstream jobs DataHub stores."""
     mock_model = gen_mock_model()
     mock_version = MagicMock()
     mock_version.version_id = "1"
@@ -213,7 +216,12 @@ def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) ->
     model_urn = source.urn_builder.make_ml_model_urn(mock_version, model_name)
 
     downstream_job_urn = "urn:li:dataProcessInstance:test_job"
-    source.model_usage_tracker.track_model_usage(model_urn, downstream_job_urn)
+    source.model_extractor._stored_aspects = {
+        model_urn: StoredModelAspects(
+            properties=MLModelPropertiesClass(downstreamJobs=[downstream_job_urn]),
+            training_data=None,
+        )
+    }
 
     model_metadata = ModelMetadata(
         model=mock_model, model_version=mock_version, endpoints=[]
@@ -270,7 +278,7 @@ def test_model_group_training_jobs_tracked(source: VertexAISource) -> None:
 
 
 def test_model_group_includes_lineage_in_properties(source: VertexAISource) -> None:
-    """Test that model groups include training jobs and downstream jobs in their properties."""
+    """Model groups include their training jobs and the downstream jobs DataHub stores."""
     mock_model = gen_mock_model()
 
     model_group_urn = source.urn_builder.make_ml_model_group_urn(mock_model)
@@ -280,7 +288,12 @@ def test_model_group_includes_lineage_in_properties(source: VertexAISource) -> N
     source.model_usage_tracker.track_model_group_training_job(
         model_group_urn, training_job_urn
     )
-    source.model_usage_tracker.track_model_usage(model_group_urn, downstream_job_urn)
+    source.model_extractor._stored_aspects = {
+        model_group_urn: StoredModelAspects(
+            properties=MLModelGroupPropertiesClass(downstreamJobs=[downstream_job_urn]),
+            training_data=None,
+        )
+    }
 
     container_mcps = list(source.model_extractor._gen_ml_group_container(mock_model))
     properties_mcps = list(source.model_extractor._gen_ml_group_properties(mock_model))
@@ -415,8 +428,14 @@ def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> N
     assert td_aspects[0].trainingData[0].dataset == tracked[0]
 
 
-def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> None:
-    """Training data is re-emitted for models skipped in incremental mode."""
+def test_emit_pending_lineage_includes_training_data() -> None:
+    """Training data is re-emitted for models skipped in incremental mode, added
+    to the datasets DataHub stores for the model."""
+    graph = StoredAspectsGraph()
+    source = VertexAISource(
+        ctx=PipelineContext(run_id="vertexai-source-test", graph=graph),
+        config=VertexAIConfig(project_ids=[PROJECT_ID], region=REGION),
+    )
     mock_model = gen_mock_model()
     mock_version = gen_mock_model_version(mock_model)
     model_urn = source.urn_builder.make_ml_model_urn(
@@ -428,10 +447,19 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
         platform_instance=source.config.platform_instance,
         env=source.config.env,
     )
+    stored_urn = "urn:li:dataset:(urn:li:dataPlatform:vertexai,stored,PROD)"
+    graph.entity_graph[model_urn] = {
+        TrainingDataClass.ASPECT_NAME: TrainingDataClass(
+            trainingData=[BaseDataClass(dataset=stored_urn)]
+        )
+    }
 
     source.model_usage_tracker.track_model_training_data(model_urn, dataset_urn)
 
-    pending_mcps = list(source.model_extractor.emit_pending_lineage_updates())
+    extractor = source.model_extractor
+    with patch.object(extractor, "_list_models", return_value=[]):
+        list(extractor.get_model_workunits())
+    pending_mcps = list(extractor.emit_pending_lineage_updates())
     td_aspects = [
         mcp.metadata.aspect
         for mcp in pending_mcps
@@ -440,7 +468,12 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
     ]
 
     assert len(td_aspects) == 1
-    assert td_aspects[0].trainingData[0].dataset == dataset_urn
+    assert [data.dataset for data in td_aspects[0].trainingData] == [
+        stored_urn,
+        dataset_urn,
+    ]
+    # Training data alone does not ask for a properties update.
+    assert source.report.lineage_only_writes_skipped == 0
 
 
 SCOPE_PROJECT = "my-project"
@@ -493,8 +526,6 @@ def test_project_number_maps_to_id_from_execution_metadata() -> None:
 
 def test_tracker_read_method_signatures_unchanged() -> None:
     head_signatures = {
-        "get_model_usage": "(self, model_urn: str) -> List[str]",
-        "get_model_group_usage": "(self, model_group_urn: str) -> List[str]",
         "get_model_group_training_jobs": "(self, model_group_urn: str) -> List[str]",
         "get_model_training_job": "(self, model_urn: str) -> Optional[str]",
         "get_pending_lineage_urns": "(self) -> List[str]",

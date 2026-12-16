@@ -34,7 +34,6 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     DatasetCustomProperties,
     LineageMetadata,
     MLMetrics,
-    ModelMetadata,
     ModelUsageTracker,
     TrainingJobCustomProperties,
     TrainingJobMetadata,
@@ -124,7 +123,6 @@ class VertexAITrainingExtractor:
         uri_parser: VertexAIURIParser,
         get_project_id_fn: Callable[[], str],
         yield_common_aspects_fn: YieldCommonAspectsProtocol,
-        gen_ml_model_mcps_fn: Callable[[ModelMetadata], Iterable[MetadataWorkUnit]],
         get_job_lineage_from_ml_metadata_fn: Callable[
             [VertexAiResourceNoun], Optional[DetailResult[Optional[LineageMetadata]]]
         ],
@@ -145,7 +143,6 @@ class VertexAITrainingExtractor:
         self.uri_parser = uri_parser
         self._get_project_id = get_project_id_fn
         self._yield_common_aspects = yield_common_aspects_fn
-        self._gen_ml_model_mcps = gen_ml_model_mcps_fn
         self._get_job_lineage_from_ml_metadata = get_job_lineage_from_ml_metadata_fn
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -393,6 +390,11 @@ class VertexAITrainingExtractor:
                 model_urn, self.urn_builder.make_dataset_urn(dataset.name)
             )
         self.model_usage_tracker.skip_pending_lineage([model_urn])
+        # Skipped lineage never reaches the model step's keep of linked models.
+        self._carry.keep_urn(model_urn)
+        self._carry.keep_model_group(
+            self.urn_builder.make_ml_model_group_urn_for_id(model_id)
+        )
 
     def _gen_output_model_mcps(
         self, job_meta: TrainingJobMetadata

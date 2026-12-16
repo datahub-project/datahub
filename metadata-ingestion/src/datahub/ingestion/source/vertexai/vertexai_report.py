@@ -153,6 +153,9 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     model_versions_without_producer: int = 0
     model_links_task_runs_held: int = 0
     model_links_task_runs_held_peak: int = 0
+    # Lineage-only updates not written: DataHub stores nothing to add them to, or
+    # there is no connection to read it with.
+    lineage_only_writes_skipped: int = 0
     # Each call kind, project and region that waited out a 429, named as the
     # report's contexts name them; at most one wait each.
     quota_retry_waits: List[str] = field(default_factory=list)
@@ -291,6 +294,10 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
             self.model_links_task_runs_held_peak = max(
                 self.model_links_task_runs_held_peak, held
             )
+
+    def report_lineage_only_write_skipped(self) -> None:
+        with _COUNTER_LOCK:
+            self.lineage_only_writes_skipped += 1
 
     def report_temporary_error_retries(self, context: str, count: int) -> None:
         with _COUNTER_LOCK:

@@ -13413,6 +13413,11 @@ type DataHubViewDefinition {
   A set of filters to apply. If left empty, then no filters will be applied.
   """
   filter: DataHubViewFilter!
+
+  """
+  The search template URN that searches through this View use, unless the search names its own.
+  """
+  searchTemplate: String
 }
 
 """
@@ -13561,6 +13566,11 @@ input DataHubViewDefinitionInput {
   A set of filters to apply.
   """
   filter: DataHubViewFilterInput!
+
+  """
+  The search template URN that searches through this View use, unless the search names its own.
+  """
+  searchTemplate: String
 }
 
 """

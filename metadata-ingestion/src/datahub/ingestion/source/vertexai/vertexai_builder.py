@@ -73,9 +73,12 @@ class VertexAIUrnBuilder:
         )
 
     def make_ml_model_group_urn(self, model: Model) -> str:
+        return self.make_ml_model_group_urn_for_id(model.name)
+
+    def make_ml_model_group_urn_for_id(self, model_id: str) -> str:
         return builder.make_ml_model_group_urn(
             platform=self.platform,
-            group_name=self._name_formatter.format_model_group_name(model.name),
+            group_name=self._name_formatter.format_model_group_name(model_id),
             env=self.env,
         )
 

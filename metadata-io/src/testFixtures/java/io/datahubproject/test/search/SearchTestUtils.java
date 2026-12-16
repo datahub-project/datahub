@@ -30,6 +30,8 @@ import com.linkedin.metadata.config.search.PartialConfiguration;
 import com.linkedin.metadata.config.search.RefreshIntervals;
 import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SearchServiceConfiguration;
+import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
+import com.linkedin.metadata.config.search.SearchV3Configuration;
 import com.linkedin.metadata.config.search.StructuredPropertyQueryConfiguration;
 import com.linkedin.metadata.config.search.WordGramConfiguration;
 import com.linkedin.metadata.config.shared.LimitConfig;
@@ -63,7 +65,9 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -110,6 +114,25 @@ public class SearchTestUtils {
     return config;
   }
 
+  /** The shipped autocomplete template, as application.yaml configures it. */
+  public static final String TEST_AUTOCOMPLETE_TEMPLATE = "urn:li:searchTemplate:autocomplete";
+
+  /**
+   * Search V3 settings with the autocomplete seed set, as application.yaml sets it. Autocomplete
+   * reads its template from there even with templates off.
+   */
+  private static SearchV3Configuration testSearchV3Configuration() {
+    SearchV3Configuration v3 = new SearchV3Configuration();
+    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
+    Map<String, Object> autocomplete = new LinkedHashMap<>();
+    autocomplete.put("default", TEST_AUTOCOMPLETE_TEMPLATE);
+    Map<String, Map<String, Object>> defaults = new LinkedHashMap<>();
+    defaults.put("autocomplete", autocomplete);
+    templates.setDefaults(defaults);
+    v3.setTemplates(templates);
+    return v3;
+  }
+
   // Base configuration for tests
   private static final ElasticSearchConfiguration BASE_TEST_CONFIG =
       ElasticSearchConfiguration.builder()
@@ -121,6 +144,7 @@ public class SearchTestUtils {
                   // application.yaml defaults; SearchCommonTestConfiguration overrides them with
                   // its own tuned boosts for the Spring-based search tests.
                   .maxTermBucketSize(60)
+                  .v3(testSearchV3Configuration())
                   .exactMatch(testExactMatchConfiguration())
                   .wordGram(testWordGramConfiguration())
                   .partial(testPartialConfiguration())

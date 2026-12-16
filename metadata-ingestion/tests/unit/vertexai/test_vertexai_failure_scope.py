@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
+import requests
 from google.api_core.exceptions import (
     Aborted,
     Cancelled,
@@ -68,10 +69,12 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     REGION_UNCHECKED_TITLE,
     REGION_UNKNOWN,
     REGION_UNKNOWN_TITLE,
+    STORED_MODEL_LINKS_NO_CONNECTION,
     UNEXPECTED_DETAIL_ERROR,
     UNEXPECTED_ERROR,
     UNEXPECTED_ERROR_TITLE,
     UNSCOPED_KEPT,
+    UNSCOPED_KEPT_DATAHUB,
     UNSCOPED_KEPT_DISCOVERED,
     UNSCOPED_KEPT_TITLE,
     UNSCOPED_REMOVED,
@@ -111,6 +114,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     ErrorKind,
     Scope,
     StoppedScopes,
+    StoredLinksReadError,
     classify_error,
     urn_entity_name,
 )
@@ -132,6 +136,8 @@ from datahub.utilities.urns.urn import guess_entity_type
 from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
     OnePagePager,
+    StoredAspectsGraph,
+    datahub_http_error,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
@@ -1054,6 +1060,27 @@ def test_region_models_written_before_the_model_step_failed_keep_the_project_rea
     assert "Project could not be read" not in [f.title for f in source.report.failures]
 
 
+def test_every_list_lost_to_a_temporary_error_fails_a_listed_project() -> None:
+    source = _region_source()
+    errors: Dict[Tuple[str, str], Exception] = {
+        (region, kind): _throttled()
+        for region in REGIONS
+        for kind in ("training_jobs", "experiments", "pipelines")
+    }
+    stored_links_lost = StoredLinksReadError(
+        requests.exceptions.ConnectionError("DataHub is down"), ErrorKind.TRANSIENT
+    )
+
+    run = _run_regions(
+        source, errors, model_errors={region: stored_links_lost for region in REGIONS}
+    )
+
+    # The lost lists hold the model step back, so DataHub is never read and the
+    # model step's exemption from every_read_failed never applies.
+    assert run.model_step_regions == []
+    assert "Project could not be read" in [f.title for f in source.report.failures]
+
+
 def test_region_every_kind_refused_discovered_project_is_warning() -> None:
     source = _region_source()
     source.config.project_ids = []
@@ -1087,18 +1114,25 @@ def test_region_one_kind_succeeds_project_not_unreadable() -> None:
 def test_region_held_back_model_gets_no_lineage_only_write() -> None:
     source = _region_source()
     held_back = _model_urn("proj-one.model.m1_1")
-    source.model_usage_tracker.track_model_usage(
-        held_back, _job_urn(_flow_urn("f"), "t")
-    )
-    run = _run_regions(
-        source,
-        {(REGIONS[0], "training_jobs"): _throttled()},
-        real_pending_lineage=True,
-    )
+    job = _job_urn(_flow_urn("f"), "t")
+    source.model_usage_tracker.track_model_training_job(held_back, job)
+    stored = MLModelPropertiesClass(name="stored")
+    # The stubbed model step reads nothing from DataHub. Stored without the job,
+    # only the hold-back keeps the update out.
+    with patch.object(
+        source.model_extractor,
+        "_stored_properties",
+        side_effect=lambda urn, _kind: stored if urn == held_back else None,
+    ):
+        run = _run_regions(
+            source,
+            {(REGIONS[0], "training_jobs"): _throttled()},
+            real_pending_lineage=True,
+        )
 
     assert run.model_step_regions == [REGIONS[1]]
     assert held_back not in {wu.get_urn() for wu in run.workunits}
-    assert source.model_usage_tracker.get_model_usage(held_back)
+    assert source.model_usage_tracker.get_model_training_job(held_back) == job
 
 
 def test_region_partly_readable_project_warns_once_per_lost_read() -> None:
@@ -2055,16 +2089,25 @@ def test_model_kept_version_keeps_its_group_and_blocks_lineage_only_write() -> N
     model.versioning_registry.client.list_model_versions.side_effect = _throttled()
     group_urn = source.urn_builder.make_ml_model_group_urn(model)
     model_urn = _model_urn("proj-one.model.mock_prediction_model_1_1")
-    source.model_usage_tracker.track_model_usage(
-        model_urn, _job_urn(_flow_urn("f"), "t")
+    job = _job_urn(_flow_urn("f"), "t")
+    # Stored without the job: only the kept version keeps the update out.
+    source.model_extractor._graph = StoredAspectsGraph(
+        {
+            model_urn: {
+                MLModelPropertiesClass.ASPECT_NAME: MLModelPropertiesClass(
+                    name="stored"
+                )
+            }
+        }
     )
+    source.model_usage_tracker.track_model_training_job(model_urn, job)
 
     _read_models(source, [model])
     pending = list(source.model_extractor.emit_pending_lineage_updates())
 
     assert group_urn in _kept_urns(source)
     assert pending == []
-    assert source.model_usage_tracker.get_model_usage(model_urn)
+    assert source.model_usage_tracker.get_model_training_job(model_urn) == job
 
 
 _SERVED = _deployment_urn("test-endpoint")
@@ -2849,7 +2892,13 @@ def _read_experiment_runs(source: VertexAISource, runs: List[Any]) -> List[Any]:
 
 def _warnings_but_notes(source: VertexAISource) -> List[Any]:
     return [
-        w for w in source.report.warnings if w.message != EVALUATIONS_KEPT_PROJECT_WIDE
+        w
+        for w in source.report.warnings
+        if w.message
+        not in (
+            EVALUATIONS_KEPT_PROJECT_WIDE,
+            STORED_MODEL_LINKS_NO_CONNECTION,
+        )
     ]
 
 
@@ -3865,8 +3914,9 @@ def test_kept_model_does_not_rescan_tracked_links() -> None:
     ]
     other = _model_urn("proj-one.model.mock_prediction_model_2_1")
     other_versioned = _model_urn("proj-one.model.mock_prediction_model_1_v2_1")
-    for urn in [*kept_urns, other, other_versioned]:
-        tracker.track_model_usage(urn, job)
+    for urn in [*kept_urns[:2], other, other_versioned]:
+        tracker.track_model_training_job(urn, job)
+    tracker.track_model_group_training_job(kept_urns[2], job)
 
     with patch.object(
         ModelUsageTracker, "get_pending_lineage_urns", autospec=True
@@ -4559,3 +4609,81 @@ def test_google_hold_back_reporting_unchanged() -> None:
     assert not _skipped_warnings(project_wide)
     (entry,) = [c for c in _failure_contexts(project_wide) if "resource=models" in c]
     assert "switch=include_models" in entry
+
+
+def _datahub_model_step_source() -> VertexAISource:
+    """A project whose only read is the model step."""
+    return _region_source(
+        regions=[REGION],
+        include_training_jobs=False,
+        include_pipelines=False,
+        include_experiments=False,
+    )
+
+
+def test_a_temporary_datahub_error_in_the_only_read_does_not_fail_the_project() -> None:
+    source = _datahub_model_step_source()
+    error = StoredLinksReadError(
+        requests.exceptions.ConnectionError("down"), ErrorKind.TRANSIENT
+    )
+
+    _run_regions(source, {}, model_errors={REGION: error})
+
+    titles = [e.title for e in (*source.report.warnings, *source.report.failures)]
+    assert "Model step skipped" in titles
+    assert UNEXPECTED_ERROR_TITLE not in titles
+    assert not source.report.failures
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_message"),
+    [
+        pytest.param(
+            StoredLinksReadError(
+                requests.exceptions.ConnectionError("down"), ErrorKind.TRANSIENT
+            ),
+            UNSCOPED_KEPT_DATAHUB,
+            id="connection",
+        ),
+        pytest.param(
+            StoredLinksReadError(datahub_http_error(401), ErrorKind.REFUSED),
+            UNSCOPED_KEPT_DATAHUB,
+            id="http_401",
+        ),
+        pytest.param(RuntimeError("bug"), UNEXPECTED_ERROR, id="connector_bug"),
+    ],
+)
+def test_only_a_connector_error_gets_the_unexpected_error_text_on_every_site(
+    error: Exception, expected_message: str
+) -> None:
+    """The ledger's report and the carry-forward's flush are real here: the
+    model step raises the error, as a failed DataHub read does."""
+    source = _datahub_model_step_source()
+
+    run = _run_regions(source, {}, model_errors={REGION: error}, previous=_M1_PREVIOUS)
+
+    assert _M1_CONTAINER in run.kept.urns
+    assert _unscoped_warnings(source) == [(UNSCOPED_KEPT_TITLE, expected_message)]
+    entries = [*source.report.warnings, *source.report.failures]
+    is_bug = isinstance(error, RuntimeError)
+    assert (UNEXPECTED_ERROR_TITLE in [e.title for e in entries]) is is_bug
+    assert (UNEXPECTED_ERROR in [e.message for e in entries]) is is_bug
+
+
+def test_a_kept_read_lost_to_datahub_in_a_discovered_project_points_at_the_token() -> (
+    None
+):
+    source = _datahub_model_step_source()
+    source.config.project_ids = []
+
+    run = _run_regions(
+        source,
+        {},
+        model_errors={
+            REGION: StoredLinksReadError(datahub_http_error(401), ErrorKind.REFUSED)
+        },
+        previous=_M1_PREVIOUS,
+    )
+
+    assert _M1_CONTAINER in run.kept.urns
+    assert _unscoped_warnings(source) == [(UNSCOPED_KEPT_TITLE, UNSCOPED_KEPT_DATAHUB)]

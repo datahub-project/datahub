@@ -19,6 +19,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     ErrorKind,
     Scope,
     StoppedScopes,
+    StoredLinksReadError,
     classify_error,
     error_message,
     error_title,
@@ -136,8 +137,13 @@ class ReadLedger:
     def every_read_failed(self, project_id: str) -> bool:
         with self._lock:
             reads = list(self._reads.get(project_id, {}).values())
+        # A model step lost to the stored-links read is not a failed Vertex AI
+        # read: the model list was read.
         return bool(reads) and all(
-            read.error is not None and not read.wrote_output for read in reads
+            read.error is not None
+            and not read.wrote_output
+            and not isinstance(read.error, StoredLinksReadError)
+            for read in reads
         )
 
     def representative_error(self, project_id: str) -> Exception:
@@ -273,7 +279,7 @@ class ReadLedger:
                 continue
             if lost.temporary and lost.kind == ResourceReads.MODELS:
                 title = MODEL_STEP_SKIPPED_TITLE
-                message = "The model step was skipped in this region, because the links it depends on or the model list could not be read. Its earlier entities are kept and not soft-deleted."
+                message = "The model step was skipped in this region, because the links it depends on, the model list or the links DataHub stores for the models could not be read. Its earlier entities are kept and not soft-deleted."
             elif lost.temporary:
                 title = "Resource type could not be read"
                 message = "This resource type could not be read in this region. Its earlier entities are kept and not soft-deleted. If it is the training job or pipeline list, or a pipeline's tasks, the region's models also keep their previous version for this run."

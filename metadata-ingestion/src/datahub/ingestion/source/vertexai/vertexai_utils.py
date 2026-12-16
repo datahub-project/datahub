@@ -13,6 +13,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Type,
     TypeVar,
     Union,
@@ -310,6 +311,11 @@ def list_model_versions(
         listed.version
         for listed in list_labelled_model_versions(model, caller, kind=kind)
     ]
+
+
+def merge_links(stored: Optional[Sequence[str]], new: Sequence[str]) -> List[str]:
+    """The stored links in their order, then this run's links not stored yet."""
+    return list(dict.fromkeys([*(stored or ()), *new]))
 
 
 def log_progress(
