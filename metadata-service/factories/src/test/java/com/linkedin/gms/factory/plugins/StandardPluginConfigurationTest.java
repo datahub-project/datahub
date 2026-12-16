@@ -16,6 +16,7 @@ import com.linkedin.metadata.aspect.validation.*;
 import com.linkedin.metadata.config.DataHubConfiguration;
 import com.linkedin.metadata.config.StructuredPropertiesConfiguration;
 import com.linkedin.metadata.dataproducts.sideeffects.DataProductUnsetSideEffect;
+import com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
@@ -243,6 +244,38 @@ public class StandardPluginConfigurationTest extends AbstractTestNGSpringContext
     MCPSideEffect sideEffect = context.getBean("versionPropertiesSideEffect", MCPSideEffect.class);
     assertNotNull(sideEffect);
     assertTrue(sideEffect instanceof VersionPropertiesSideEffect);
+  }
+
+  /**
+   * The version step sees status and set changes too (to decide a set once per batch and to
+   * re-check a set after a rollback), the lifecycle step sees version writes (to leave a set the
+   * version step decides), and both still run for snapshot writes.
+   */
+  @Test
+  public void testVersioningSideEffectsSubscribeToTheAspectsTheyDecideOn() throws Exception {
+    MCPSideEffect versionProperties =
+        context.getBean("versionPropertiesSideEffect", MCPSideEffect.class);
+    MCPSideEffect lifecycle = context.getBean("lifecycleVersionSideEffect", MCPSideEffect.class);
+    assertTrue(lifecycle instanceof LifecycleVersionSideEffect);
+
+    assertEquals(
+        aspectNames(versionProperties),
+        java.util.Set.of("versionProperties", "status", "versionSetProperties"));
+    assertEquals(aspectNames(lifecycle), java.util.Set.of("status", "versionProperties"));
+
+    java.lang.reflect.Method appliesToSnapshots =
+        MCPSideEffect.class.getDeclaredMethod("appliesToVersionSnapshots");
+    appliesToSnapshots.setAccessible(true);
+    assertEquals(appliesToSnapshots.invoke(versionProperties), Boolean.TRUE);
+    assertEquals(appliesToSnapshots.invoke(lifecycle), Boolean.TRUE);
+  }
+
+  private static java.util.Set<String> aspectNames(MCPSideEffect sideEffect) {
+    return sideEffect.getConfig().getSupportedEntityAspectNames().stream()
+        .map(
+            com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig.EntityAspectName
+                ::getAspectName)
+        .collect(java.util.stream.Collectors.toSet());
   }
 
   @Test

@@ -9,33 +9,35 @@ import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
-import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
-import com.linkedin.lifecycle.LifecycleStageTypeInfo;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
-import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
-import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
-import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
-import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport.Member;
 import com.linkedin.metadata.models.AspectSpec;
-import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -45,16 +47,28 @@ import lombok.experimental.Accessors;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Side effect that updates the isLatest property for the referenced versioned entity's Version
- * Properties aspect.
+ * Keeps each version set's latest pointer and its versions' isLatest flags in line with one rule
+ * (see {@link VersioningSideEffectSupport}): the latest is the highest visible version that is not
+ * the set's HEAD.
+ *
+ * <p>The batch is grouped by set, and each set is decided once: the set a versionProperties write
+ * joins, and the set a moved member leaves. Status writes of the same batch count: a version
+ * written in a hidden stage is not visible, and a member whose stage alone changes is a candidate
+ * too ({@link LifecycleVersionSideEffect} leaves such sets to this side effect). Every written
+ * version gets an explicit isLatest, so default search, which hides a version only when isLatest is
+ * false, shows exactly the latest.
+ *
+ * <p>A re-send, or a link below a visible latest, decides from the stored pointer alone. The set is
+ * searched only when its pointer is gone, hidden, left the set or moved down.
+ *
+ * <p>After a rollback restores a version's versionProperties or its set's pointer, the version is
+ * re-sent so the rule re-decides its set ({@link #postMCPSideEffect}).
  */
 @Slf4j
 @Getter
 @Setter
 @Accessors(chain = true)
 public class VersionPropertiesSideEffect extends MCPSideEffect {
-
-  private static final String LIFECYCLE_STAGE_TYPE_INFO_ASPECT = "lifecycleStageTypeInfo";
 
   @Nonnull private AspectPluginConfig config;
 
@@ -68,123 +82,523 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       @Nonnull OperationFingerprint operationContext,
       Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
-    return changeMCPS.stream()
-        .flatMap(item -> processMCP(operationContext, item, retrieverContext));
+    final Map<Urn, ChangeMCP> writes =
+        VersioningSideEffectSupport.lastVersionPropertiesWrites(changeMCPS);
+    if (writes.isEmpty()) {
+      return Stream.empty();
+    }
+    return new BatchDecision(operationContext, changeMCPS, writes, retrieverContext)
+        .decide().stream();
   }
 
+  /**
+   * Re-checks a set after a rollback restored a version's versionProperties, or the set's own row
+   * (then its pointer's version is re-sent). A removed versionProperties (DELETE) is left to the
+   * delete repair. Ordinary writes pay nothing here.
+   */
   @Override
   protected Stream<MCPItem> postMCPSideEffect(
       @Nonnull OperationFingerprint operationContext,
       Collection<MCLItem> mclItems,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.of();
+    if (!VersioningSideEffectSupport.isRollback(operationContext)) {
+      return Stream.empty();
+    }
+    final List<MCPItem> resends = new ArrayList<>();
+    for (MCLItem mcl : mclItems) {
+      if (mcl.getChangeType() != ChangeType.UPSERT) {
+        continue;
+      }
+      if (VERSION_PROPERTIES_ASPECT_NAME.equals(mcl.getAspectName())) {
+        final VersionProperties restored = mcl.getAspect(VersionProperties.class);
+        if (restored != null) {
+          VersioningSideEffectSupport.rollbackResend(
+                  operationContext,
+                  mcl.getUrn(),
+                  restored,
+                  runIdOf(mcl.getSystemMetadata()),
+                  mcl.getAuditStamp(),
+                  retrieverContext)
+              .ifPresent(resends::add);
+        }
+      } else if (VERSION_SET_PROPERTIES_ASPECT_NAME.equals(mcl.getAspectName())) {
+        final VersionSetProperties restored = mcl.getAspect(VersionSetProperties.class);
+        if (restored == null || !restored.hasLatest() || restored.hasHead()) {
+          continue;
+        }
+        final SystemAspect pointer =
+            retrieverContext
+                .getAspectRetriever()
+                .getLatestSystemAspect(
+                    operationContext, restored.getLatest(), VERSION_PROPERTIES_ASPECT_NAME);
+        if (pointer == null) {
+          continue;
+        }
+        final VersionProperties pointerProperties =
+            RecordUtils.toRecordTemplate(
+                VersionProperties.class, pointer.getRecordTemplate().data());
+        if (!mcl.getUrn().equals(pointerProperties.getVersionSet())) {
+          continue;
+        }
+        VersioningSideEffectSupport.rollbackResend(
+                operationContext,
+                restored.getLatest(),
+                pointerProperties,
+                runIdOf(pointer.getSystemMetadata()),
+                mcl.getAuditStamp(),
+                retrieverContext)
+            .ifPresent(resends::add);
+      }
+    }
+    return resends.stream();
   }
 
-  private static Stream<ChangeMCP> processMCP(
-      OperationFingerprint operationFingerprint,
-      ChangeMCP changeMCP,
-      @Nonnull RetrieverContext retrieverContext) {
-    Urn entityUrn = changeMCP.getUrn();
+  @Nullable
+  private static String runIdOf(@Nullable SystemMetadata systemMetadata) {
+    return systemMetadata != null && systemMetadata.hasRunId() ? systemMetadata.getRunId() : null;
+  }
 
-    if (!VERSION_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName())) {
-      return Stream.empty();
-    }
+  /** A versionProperties write of this batch, with the member it makes. */
+  private record Pending(
+      @Nonnull Member member, @Nonnull ChangeMCP item, @Nullable VersionProperties previous) {}
 
-    VersionProperties versionProperties = changeMCP.getAspect(VersionProperties.class);
-    if (versionProperties == null) {
-      log.error("Unable to process version properties for urn: {}", changeMCP.getUrn());
-      return Stream.empty();
-    }
+  /** The decisions for one batch: every set it touches, each decided once. */
+  private static final class BatchDecision {
+    private final OperationFingerprint ctx;
+    private final RetrieverContext retrieverContext;
+    private final Map<Urn, ChangeMCP> writes;
+    private final Map<Urn, Status> pendingStatus = new LinkedHashMap<>();
+    private final Map<Urn, Boolean> stageCache = new HashMap<>();
+    private final Map<Urn, Optional<SystemAspect>> storedSets = new HashMap<>();
+    private final Map<Urn, List<Pending>> joining = new LinkedHashMap<>();
+    private final Map<Urn, List<ChangeMCP>> leaving = new LinkedHashMap<>();
+    private final Map<Urn, List<Member>> statusCandidates = new HashMap<>();
 
-    // One read of the stored set feeds the HEAD check, its properties and the precondition version.
-    final Urn versionSetUrn = versionProperties.getVersionSet();
-    final SystemAspect storedSetAspect =
-        retrieverContext
-            .getAspectRetriever()
-            .getLatestSystemAspect(
-                operationFingerprint, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
-    final VersionSetProperties versionSetProperties =
-        storedSetAspect == null
-            ? null
-            : RecordUtils.toRecordTemplate(
-                VersionSetProperties.class, storedSetAspect.getRecordTemplate().data());
-
-    // HEAD (the live entity of a snapshot-style set) is never latest and its isLatest stays unset.
-    if (isHeadWrite(operationFingerprint, entityUrn, versionProperties, versionSetProperties)) {
-      return Stream.empty();
-    }
-
-    if (versionSetProperties == null) {
-      return createVersionSet(versionProperties, changeMCP, retrieverContext);
-    }
-
-    // Version set exists -- only update if there is a new latest
-    Urn prevLatest = versionSetProperties.getLatest();
-    if (prevLatest.equals(entityUrn)) {
-      return Stream.empty();
-    }
-
-    VersionProperties prevLatestVersionProperties = null;
-    final Aspect prevLatestVersionPropertiesAspect =
-        retrieverContext
-            .getAspectRetriever()
-            .getLatestAspectObject(
-                operationFingerprint, prevLatest, VERSION_PROPERTIES_ASPECT_NAME);
-    if (prevLatestVersionPropertiesAspect != null) {
-      final VersionProperties prevLatestProperties =
-          RecordUtils.toRecordTemplate(
-              VersionProperties.class, prevLatestVersionPropertiesAspect.data());
-      // In a snapshot-style set "latest" may name HEAD (no snapshot yet); HEAD is never demoted,
-      // so any snapshot supersedes it.
-      if (!VersionSnapshotMarker.isHead(prevLatest, versionSetProperties)) {
-        if (!supersedes(versionProperties, prevLatestProperties)) {
-          // A snapshot linked below latest gets an explicit isLatest=false.
-          if (VersioningSideEffectSupport.isSnapshot(versionProperties)
-              && !versionProperties.hasIsLatest()) {
-            return Stream.of(
-                buildIsLatestChange(
-                    entityUrn, versionProperties, false, changeMCP, retrieverContext));
+    BatchDecision(
+        @Nonnull OperationFingerprint ctx,
+        @Nonnull Collection<ChangeMCP> batch,
+        @Nonnull Map<Urn, ChangeMCP> writes,
+        @Nonnull RetrieverContext retrieverContext) {
+      this.ctx = ctx;
+      this.retrieverContext = retrieverContext;
+      this.writes = writes;
+      for (ChangeMCP item : batch) {
+        if (STATUS_ASPECT_NAME.equals(item.getAspectName())) {
+          final Status status = item.getAspect(Status.class);
+          if (status != null) {
+            pendingStatus.put(item.getUrn(), status);
           }
-          return Stream.empty();
         }
-        prevLatestVersionProperties = prevLatestProperties;
       }
     }
 
-    // Don't re-promote entities that are in a hidden lifecycle stage. LifecycleVersionSideEffect
-    // may have intentionally demoted this entity by patching isLatest=false while keeping a higher
-    // sortId than the new VSP.latest. Without this guard, a subsequent patch on this entity's
-    // VersionProperties would re-promote it, undoing the effective-latest demotion.
-    if (isEntityInHiddenStage(operationFingerprint, entityUrn, retrieverContext)) {
-      return Stream.empty();
+    @Nonnull
+    List<ChangeMCP> decide() {
+      groupWrites();
+      if (joining.isEmpty() && leaving.isEmpty()) {
+        return List.of();
+      }
+      collectStatusCandidates();
+      final Set<Urn> sets = new LinkedHashSet<>(joining.keySet());
+      sets.addAll(leaving.keySet());
+      final List<ChangeMCP> changes = new ArrayList<>();
+      for (Urn set : sets) {
+        changes.addAll(decide(set));
+      }
+      return changes;
     }
 
-    // New version properties is the new latest
-    return updateVersionSetLatest(
-        versionProperties,
-        prevLatestVersionProperties,
-        prevLatest,
-        versionSetProperties,
-        storedSetAspect,
-        changeMCP,
-        retrieverContext);
-  }
-
-  /**
-   * Whether this versionProperties write is HEAD's. Once the set exists, its {@code head} decides.
-   * In the first snapshot's batch the set doesn't exist yet, so HEAD is the item the snapshot
-   * service labels {@code HEAD}; no other writer can create a set with that label as its HEAD.
-   */
-  private static boolean isHeadWrite(
-      @Nullable OperationFingerprint operationFingerprint,
-      @Nonnull Urn entityUrn,
-      @Nonnull VersionProperties versionProperties,
-      @Nullable VersionSetProperties storedSet) {
-    if (storedSet != null) {
-      return VersionSnapshotMarker.isHead(entityUrn, storedSet);
+    /** Groups the batch's versionProperties writes by the set each joins and leaves. */
+    private void groupWrites() {
+      final List<ChangeMCP> members = new ArrayList<>();
+      for (ChangeMCP item : writes.values()) {
+        final VersionProperties proposed = item.getAspect(VersionProperties.class);
+        if (proposed == null) {
+          log.error("Unable to process version properties for urn: {}", item.getUrn());
+          continue;
+        }
+        // HEAD (the live entity of a snapshot-style set) is never latest and its isLatest stays
+        // unset.
+        if (VersioningSideEffectSupport.isHeadWrite(
+            ctx, item.getUrn(), proposed, storedSetProperties(proposed.getVersionSet()))) {
+          continue;
+        }
+        members.add(item);
+      }
+      final Map<Urn, Status> storedStatus = storedStatusOf(members);
+      for (ChangeMCP item : members) {
+        final VersionProperties proposed = item.getAspect(VersionProperties.class);
+        final Status status =
+            pendingStatus.containsKey(item.getUrn())
+                ? pendingStatus.get(item.getUrn())
+                : storedStatus.get(item.getUrn());
+        final Member member =
+            new Member(
+                item.getUrn(),
+                proposed,
+                VersioningSideEffectSupport.isVisible(ctx, status, retrieverContext, stageCache));
+        final VersionProperties previous =
+            VersioningSideEffectSupport.previousVersionProperties(item);
+        joining
+            .computeIfAbsent(proposed.getVersionSet(), k -> new ArrayList<>())
+            .add(new Pending(member, item, previous));
+        if (previous != null
+            && previous.hasVersionSet()
+            && !previous.getVersionSet().equals(proposed.getVersionSet())) {
+          leaving.computeIfAbsent(previous.getVersionSet(), k -> new ArrayList<>()).add(item);
+        }
+      }
     }
-    final boolean firstSnapshotBatch = VersionSnapshotWriters.isExempt(operationFingerprint);
-    return firstSnapshotBatch && VersionSnapshotMarker.hasHeadLabel(versionProperties);
+
+    /**
+     * Members of a decided set whose stage alone changes in this batch: their new visibility makes
+     * them candidates (a published draft can become latest, a hidden latest must give way).
+     */
+    private void collectStatusCandidates() {
+      final Set<Urn> statusOnly = new LinkedHashSet<>(pendingStatus.keySet());
+      statusOnly.removeAll(writes.keySet());
+      if (statusOnly.isEmpty()) {
+        return;
+      }
+      final Map<Urn, Map<String, Aspect>> stored =
+          AspectRetriever.getLatestAspectObjectsAcrossEntityTypes(
+              retrieverContext.getAspectRetriever(),
+              ctx,
+              statusOnly,
+              Set.of(VERSION_PROPERTIES_ASPECT_NAME));
+      for (Urn urn : statusOnly) {
+        final Aspect vp = stored.getOrDefault(urn, Map.of()).get(VERSION_PROPERTIES_ASPECT_NAME);
+        if (vp == null) {
+          continue;
+        }
+        final VersionProperties properties = new VersionProperties(vp.data());
+        final Urn set = properties.getVersionSet();
+        if (!joining.containsKey(set) && !leaving.containsKey(set)) {
+          continue;
+        }
+        if (VersionSnapshotMarker.isHead(urn, storedSetProperties(set))) {
+          continue;
+        }
+        statusCandidates
+            .computeIfAbsent(set, k -> new ArrayList<>())
+            .add(
+                new Member(
+                    urn,
+                    properties,
+                    VersioningSideEffectSupport.isVisible(
+                        ctx, pendingStatus.get(urn), retrieverContext, stageCache)));
+      }
+    }
+
+    @Nonnull
+    private List<ChangeMCP> decide(@Nonnull Urn set) {
+      final List<Pending> pending = joining.getOrDefault(set, List.of());
+      final List<ChangeMCP> left = leaving.getOrDefault(set, List.of());
+      final List<Member> stageChanged = statusCandidates.getOrDefault(set, List.of());
+      final SystemAspect storedAspect = storedSetAspect(set);
+      if (storedAspect == null) {
+        // Leaving a set that has no properties changes nothing there.
+        return pending.isEmpty() ? List.of() : createVersionSet(set, pending);
+      }
+      final VersionSetProperties stored = VersioningSideEffectSupport.setPropertiesOf(storedAspect);
+      final Urn head = stored.hasHead() ? stored.getHead() : null;
+      final Urn pointer = stored.hasLatest() ? stored.getLatest() : null;
+
+      final Map<Urn, Pending> pendingByUrn = new LinkedHashMap<>();
+      pending.forEach(p -> pendingByUrn.put(p.member().urn(), p));
+      final Map<Urn, Member> stageChangedByUrn = new LinkedHashMap<>();
+      stageChanged.forEach(m -> stageChangedByUrn.put(m.urn(), m));
+      final Set<Urn> leavingUrns = new LinkedHashSet<>();
+      left.forEach(i -> leavingUrns.add(i.getUrn()));
+
+      // The member the pointer names, as this batch leaves it; null when the pointer names HEAD,
+      // a member leaving the set, or no member at all.
+      Member current = null;
+      boolean pointerMovedDown = false;
+      if (pointer != null && !pointer.equals(head) && !leavingUrns.contains(pointer)) {
+        final Pending pointerWrite = pendingByUrn.get(pointer);
+        if (pointerWrite != null) {
+          current = pointerWrite.member();
+          final VersionProperties previous = pointerWrite.previous();
+          pointerMovedDown =
+              previous != null
+                  && set.equals(previous.getVersionSet())
+                  && current.properties().getSortId().compareTo(previous.getSortId()) < 0;
+        } else if (stageChangedByUrn.containsKey(pointer)) {
+          current = stageChangedByUrn.get(pointer);
+        } else if (!writes.containsKey(pointer)) {
+          current =
+              VersioningSideEffectSupport.readMember(
+                  ctx, set, pointer, pendingStatus, retrieverContext, stageCache);
+        }
+      }
+
+      final Map<Urn, Member> candidates = new LinkedHashMap<>();
+      pending.forEach(p -> candidates.put(p.member().urn(), p.member()));
+      stageChanged.forEach(m -> candidates.putIfAbsent(m.urn(), m));
+      if (current != null) {
+        candidates.putIfAbsent(current.urn(), current);
+      }
+      if (current == null || !current.visible() || pointerMovedDown) {
+        final Set<Urn> excluded = new HashSet<>(writes.keySet());
+        excluded.addAll(candidates.keySet());
+        excluded.addAll(leavingUrns);
+        if (head != null) {
+          excluded.add(head);
+        }
+        VersioningSideEffectSupport.findLatest(
+                ctx,
+                set,
+                entityTypeOf(set, pending, left, pointer),
+                excluded,
+                pendingStatus,
+                retrieverContext,
+                stageCache)
+            .ifPresent(m -> candidates.putIfAbsent(m.urn(), m));
+      }
+      if (candidates.isEmpty()) {
+        // A set left with no other member keeps its pointer; only an unlink deletes a set.
+        return List.of();
+      }
+
+      final Member winner =
+          candidates.values().stream().min(VersioningSideEffectSupport.LATEST_FIRST).get();
+      final Urn target;
+      if (winner.visible() || head == null) {
+        // A visible winner, or a set without a HEAD: its highest member overall.
+        target = winner.urn();
+      } else if (current != null) {
+        // A HEAD set with nothing visible keeps its pointer.
+        target = pointer;
+      } else {
+        // A HEAD set whose stored latest no longer exists: the pointer can't name it.
+        target = head;
+      }
+      final ChangeMCP trigger =
+          pendingByUrn.containsKey(winner.urn())
+              ? pendingByUrn.get(winner.urn()).item()
+              : !pending.isEmpty() ? pending.get(0).item() : left.get(0);
+
+      final List<ChangeMCP> changes = new ArrayList<>();
+      if (!target.equals(pointer)) {
+        final VersionSetProperties updated =
+            VersioningSideEffectSupport.copyOf(stored).setLatest(target);
+        boolean snapshotWrite = false;
+        for (Pending p : pending) {
+          if (VersioningSideEffectSupport.isSnapshot(p.member().properties())) {
+            snapshotWrite = true;
+            applySnapshotFields(updated, p.member().properties(), p.item());
+          }
+        }
+        changes.add(
+            ChangeItemImpl.builder()
+                .headers(setVersionPrecondition(storedAspect, stored, snapshotWrite))
+                .urn(set)
+                .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+                .changeType(ChangeType.UPSERT)
+                .recordTemplate(updated)
+                .auditStamp(trigger.getAuditStamp())
+                .systemMetadata(VersioningSideEffectSupport.systemMetadataFor(set, null, trigger))
+                .build(retrieverContext.getAspectRetriever()));
+        final boolean winnerInBatch =
+            pendingByUrn.containsKey(winner.urn()) || stageChangedByUrn.containsKey(winner.urn());
+        if (!winnerInBatch && flagDiffers(winner, isLatest(winner, winner))) {
+          changes.add(otherMemberFlag(winner, isLatest(winner, winner), trigger));
+        }
+        if (current != null
+            && !current.urn().equals(winner.urn())
+            && !pendingByUrn.containsKey(current.urn())
+            && !stageChangedByUrn.containsKey(current.urn())
+            && flagDiffers(current, false)) {
+          changes.add(otherMemberFlag(current, false, trigger));
+        }
+      }
+      // Every written version gets an explicit flag, so default search hides all but the latest.
+      for (Pending p : pending) {
+        changes.add(
+            buildIsLatestChange(
+                p.member().urn(),
+                p.member().properties(),
+                isLatest(p.member(), winner),
+                p.item(),
+                retrieverContext));
+      }
+      for (Member m : stageChanged) {
+        if (flagDiffers(m, isLatest(m, winner))) {
+          changes.add(otherMemberFlag(m, isLatest(m, winner), trigger));
+        }
+      }
+      return changes;
+    }
+
+    /** Creates a set that doesn't exist yet, once, from every member joining it in this batch. */
+    @Nonnull
+    private List<ChangeMCP> createVersionSet(@Nonnull Urn set, @Nonnull List<Pending> pending) {
+      final Member winner =
+          pending.stream().map(Pending::member).min(VersioningSideEffectSupport.LATEST_FIRST).get();
+      final ChangeMCP trigger =
+          pending.stream().filter(p -> p.member() == winner).findFirst().get().item();
+      // Other rows written here must not carry the snapshot marker of the trigger.
+      final SystemMetadata setMetadata =
+          VersioningSideEffectSupport.systemMetadataFor(set, null, trigger);
+
+      final AspectSpec keyAspectSpec =
+          retrieverContext
+              .getAspectRetriever()
+              .getEntityRegistry()
+              .getEntitySpec(VERSION_SET_ENTITY_NAME)
+              .getKeyAspectSpec();
+      final ChangeMCP createKey =
+          ChangeItemImpl.builder()
+              .urn(set)
+              .aspectName(VERSION_SET_KEY_ASPECT_NAME)
+              .changeType(ChangeType.UPSERT)
+              .recordTemplate(EntityKeyUtils.convertUrnToEntityKey(set, keyAspectSpec))
+              .auditStamp(trigger.getAuditStamp())
+              .systemMetadata(setMetadata)
+              .build(retrieverContext.getAspectRetriever());
+
+      final VersionSetProperties created =
+          new VersionSetProperties()
+              .setVersioningScheme(winner.properties().getVersioningScheme())
+              .setLatest(winner.urn());
+      boolean snapshotWrite = false;
+      for (Pending p : pending) {
+        if (!VersioningSideEffectSupport.isSnapshot(p.member().properties())) {
+          continue;
+        }
+        snapshotWrite = true;
+        // First snapshot: record HEAD, the naming rule and the label high-water mark on the set.
+        // HEAD comes from each snapshot's own system metadata, not from the rest of the batch:
+        // side effects may run on one item at a time (see AspectsBatchImpl#toUpsertBatchItems).
+        final Urn head = VersionSnapshotMarker.headOf(p.item().getSystemMetadata());
+        if (head == null) {
+          throw new IllegalStateException(
+              String.format(
+                  "First snapshot %s of version set %s does not name its HEAD",
+                  p.member().urn(), set));
+        }
+        if (!created.hasHead()) {
+          created.setHead(head);
+        }
+        applySnapshotFields(created, p.member().properties(), p.item());
+      }
+      // A snapshot creates the set create-only: when two first snapshots race, the loser fails its
+      // precondition (retryable) instead of overwriting the winner's set.
+      final Map<String, String> createOnly =
+          snapshotWrite
+              ? Map.of(
+                  HTTP_HEADER_IF_VERSION_MATCH,
+                  ConditionalWriteValidator.UNVERSIONED_ASPECT_VERSION)
+              : Map.of();
+      final List<ChangeMCP> changes = new ArrayList<>();
+      changes.add(createKey);
+      changes.add(
+          ChangeItemImpl.builder()
+              .headers(createOnly)
+              .urn(set)
+              .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+              .changeType(ChangeType.UPSERT)
+              .recordTemplate(created)
+              .auditStamp(trigger.getAuditStamp())
+              .systemMetadata(setMetadata)
+              .build(retrieverContext.getAspectRetriever()));
+      for (Pending p : pending) {
+        changes.add(
+            buildIsLatestChange(
+                p.member().urn(),
+                p.member().properties(),
+                isLatest(p.member(), winner),
+                p.item(),
+                retrieverContext));
+      }
+      return changes;
+    }
+
+    /** Only a visible winner is flagged latest; when nothing is visible, every member is not. */
+    private static boolean isLatest(@Nonnull Member member, @Nonnull Member winner) {
+      return winner.visible() && member.urn().equals(winner.urn());
+    }
+
+    private static boolean flagDiffers(@Nonnull Member member, boolean expected) {
+      return !Boolean.valueOf(expected).equals(member.properties().isIsLatest());
+    }
+
+    /**
+     * The flag write on a member that has no versionProperties write in this batch, built from its
+     * stored aspect. A snapshot keeps its own marker; the trigger's marker and hints don't leak.
+     */
+    @Nonnull
+    private ChangeMCP otherMemberFlag(
+        @Nonnull Member member, boolean isLatest, @Nonnull ChangeMCP trigger) {
+      return ChangeItemImpl.builder()
+          .urn(member.urn())
+          .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+          .changeType(ChangeType.UPSERT)
+          .recordTemplate(
+              new VersionProperties(new DataMap(member.properties().data())).setIsLatest(isLatest))
+          .auditStamp(trigger.getAuditStamp())
+          .systemMetadata(
+              VersioningSideEffectSupport.systemMetadataFor(
+                  member.urn(), member.properties(), trigger))
+          .build(retrieverContext.getAspectRetriever());
+    }
+
+    /** The stored row of {@code set}, read once per batch. */
+    @Nullable
+    private SystemAspect storedSetAspect(@Nonnull Urn set) {
+      return storedSets
+          .computeIfAbsent(
+              set,
+              s ->
+                  Optional.ofNullable(
+                      VersioningSideEffectSupport.storedSetAspect(ctx, s, retrieverContext)))
+          .orElse(null);
+    }
+
+    @Nullable
+    private VersionSetProperties storedSetProperties(@Nonnull Urn set) {
+      final SystemAspect stored = storedSetAspect(set);
+      return stored == null ? null : VersioningSideEffectSupport.setPropertiesOf(stored);
+    }
+
+    /** Stored status of the written members not given a status in this batch, in one read. */
+    @Nonnull
+    private Map<Urn, Status> storedStatusOf(@Nonnull List<ChangeMCP> members) {
+      final Set<Urn> urns = new LinkedHashSet<>();
+      members.forEach(i -> urns.add(i.getUrn()));
+      urns.removeAll(pendingStatus.keySet());
+      final Map<Urn, Status> statuses = new HashMap<>();
+      AspectRetriever.getLatestAspectObjectsAcrossEntityTypes(
+              retrieverContext.getAspectRetriever(), ctx, urns, Set.of(STATUS_ASPECT_NAME))
+          .forEach(
+              (urn, aspects) -> {
+                final Aspect status = aspects.get(STATUS_ASPECT_NAME);
+                if (status != null) {
+                  statuses.put(urn, new Status(status.data()));
+                }
+              });
+      return statuses;
+    }
+
+    @Nonnull
+    private static String entityTypeOf(
+        @Nonnull Urn set,
+        @Nonnull List<Pending> pending,
+        @Nonnull List<ChangeMCP> left,
+        @Nullable Urn pointer) {
+      if (!pending.isEmpty()) {
+        return pending.get(0).member().urn().getEntityType();
+      }
+      if (!left.isEmpty()) {
+        return left.get(0).getUrn().getEntityType();
+      }
+      if (pointer != null) {
+        return pointer.getEntityType();
+      }
+      // urn:li:versionSet:(id,entityType)
+      return set.getEntityKey().get(1);
+    }
   }
 
   /**
@@ -196,15 +610,15 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
    *
    * @param storedSetAspect the set row the write was computed from
    * @param storedSet the set properties read from that row
-   * @param trigger the versionProperties that triggered the write
+   * @param snapshotWrite whether a snapshot's versionProperties write triggered it
    * @return the If-Version-Match header for a snapshot trigger or a HEAD set, none otherwise
    */
   @Nonnull
   private static Map<String, String> setVersionPrecondition(
       @Nonnull SystemAspect storedSetAspect,
       @Nonnull VersionSetProperties storedSet,
-      @Nonnull VersionProperties trigger) {
-    if (!VersioningSideEffectSupport.isSnapshot(trigger) && !storedSet.hasHead()) {
+      boolean snapshotWrite) {
+    if (!snapshotWrite && !storedSet.hasHead()) {
       return Map.of();
     }
     return Map.of(
@@ -213,87 +627,14 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   }
 
   /**
-   * Whether {@code proposed} becomes the version set's new latest over {@code previousLatest}.
-   * Shared with {@code VersionPropertiesAuthorizationValidator} so authorization tracks exactly the
-   * entities this side effect rewrites.
+   * Whether {@code proposed} claims the version set's latest over {@code previousLatest} through
+   * its sortId. {@code VersionPropertiesAuthorizationValidator} uses it to require edit on the set
+   * and on the replaced latest. Latest moves that follow from visibility (a hidden or soft-deleted
+   * latest giving way) are made by the latest rule and are not checked against the set.
    */
   public static boolean supersedes(
       @Nonnull VersionProperties proposed, @Nonnull VersionProperties previousLatest) {
     return proposed.getSortId().compareTo(previousLatest.getSortId()) > 0;
-  }
-
-  private static Stream<ChangeMCP> createVersionSet(
-      @Nonnull VersionProperties versionProperties,
-      ChangeMCP changeMCP,
-      @Nonnull RetrieverContext retrieverContext) {
-    Urn entityUrn = changeMCP.getUrn();
-    Urn versionSetUrn = versionProperties.getVersionSet();
-    // Other rows written here must not carry the snapshot marker of the trigger.
-    final SystemMetadata setMetadata =
-        VersioningSideEffectSupport.systemMetadataFor(versionSetUrn, null, changeMCP);
-
-    AspectSpec keyAspectSpec =
-        retrieverContext
-            .getAspectRetriever()
-            .getEntityRegistry()
-            .getEntitySpec(VERSION_SET_ENTITY_NAME)
-            .getKeyAspectSpec();
-    RecordTemplate versionSetKey =
-        EntityKeyUtils.convertUrnToEntityKey(versionSetUrn, keyAspectSpec);
-    ChangeMCP createVersionSetKey =
-        ChangeItemImpl.builder()
-            .urn(versionSetUrn)
-            .aspectName(VERSION_SET_KEY_ASPECT_NAME)
-            .changeType(ChangeType.UPSERT)
-            .recordTemplate(versionSetKey)
-            .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(setMetadata)
-            .build(retrieverContext.getAspectRetriever());
-
-    VersionSetProperties versionSetPropertiesWithNewLatest =
-        new VersionSetProperties()
-            .setVersioningScheme(versionProperties.getVersioningScheme())
-            .setLatest(entityUrn);
-    if (VersioningSideEffectSupport.isSnapshot(versionProperties)) {
-      // First snapshot: record HEAD, the naming rule and the label high-water mark on the set.
-      // HEAD comes from the trigger's own system metadata, not from the rest of the batch: side
-      // effects may run on one item at a time (see AspectsBatchImpl#toUpsertBatchItems).
-      final Urn head = VersionSnapshotMarker.headOf(changeMCP.getSystemMetadata());
-      if (head == null) {
-        throw new IllegalStateException(
-            String.format(
-                "First snapshot %s of version set %s does not name its HEAD",
-                entityUrn, versionSetUrn));
-      }
-      versionSetPropertiesWithNewLatest.setHead(head);
-      applySnapshotFields(versionSetPropertiesWithNewLatest, versionProperties, changeMCP);
-    }
-    // A snapshot creates the set create-only: when two first snapshots race, the loser fails its
-    // precondition (retryable) instead of overwriting the winner's set.
-    final Map<String, String> createOnly =
-        VersioningSideEffectSupport.isSnapshot(versionProperties)
-            ? Map.of(
-                HTTP_HEADER_IF_VERSION_MATCH, ConditionalWriteValidator.UNVERSIONED_ASPECT_VERSION)
-            : Map.of();
-    ChangeMCP createVersionSetProperties =
-        ChangeItemImpl.builder()
-            .headers(createOnly)
-            .urn(versionSetUrn)
-            .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
-            .changeType(ChangeType.UPSERT)
-            .recordTemplate(versionSetPropertiesWithNewLatest)
-            .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(setMetadata)
-            .build(retrieverContext.getAspectRetriever());
-
-    // Set isLatest=true via a separate ChangeItemImpl rather than mutating versionProperties
-    // in-place. In-place mutation contaminates the shared DataMap on ChangeItemImpl.recordTemplate;
-    // on transaction retry validateProposedAspects re-runs on the same ChangeItemImpl and would
-    // then see isLatest=true and incorrectly reject the proposal.
-    ChangeMCP setIsLatest =
-        buildIsLatestChange(entityUrn, versionProperties, true, changeMCP, retrieverContext);
-
-    return Stream.of(createVersionSetKey, createVersionSetProperties, setIsLatest);
   }
 
   /**
@@ -318,113 +659,6 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
         target.setLastServerLabel(
             Math.max(target.hasLastServerLabel() ? target.getLastServerLabel() : 0L, label));
       }
-    }
-  }
-
-  private static Stream<ChangeMCP> updateVersionSetLatest(
-      @Nonnull VersionProperties versionProperties,
-      @Nullable VersionProperties prevLatestVersionProperties,
-      @Nonnull Urn prevLatest,
-      @Nonnull VersionSetProperties storedVersionSetProperties,
-      @Nonnull SystemAspect storedSetAspect,
-      ChangeMCP changeMCP,
-      @Nonnull RetrieverContext retrieverContext) {
-    Urn entityUrn = changeMCP.getUrn();
-    Urn versionSetUrn = versionProperties.getVersionSet();
-
-    // Start from the stored properties so head, naming rule, label counter and custom properties
-    // survive the update.
-    VersionSetProperties versionSetPropertiesWithNewLatest =
-        VersioningSideEffectSupport.copyOf(storedVersionSetProperties).setLatest(entityUrn);
-    if (VersioningSideEffectSupport.isSnapshot(versionProperties)) {
-      applySnapshotFields(versionSetPropertiesWithNewLatest, versionProperties, changeMCP);
-    }
-    ChangeMCP updateVersionSetProperties =
-        ChangeItemImpl.builder()
-            .headers(
-                setVersionPrecondition(
-                    storedSetAspect, storedVersionSetProperties, versionProperties))
-            .urn(versionSetUrn)
-            .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
-            .changeType(ChangeType.UPSERT)
-            .recordTemplate(versionSetPropertiesWithNewLatest)
-            .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(
-                VersioningSideEffectSupport.systemMetadataFor(versionSetUrn, null, changeMCP))
-            .build(retrieverContext.getAspectRetriever());
-
-    // See createVersionSet for why we use a separate ChangeItemImpl rather than mutating
-    // versionProperties in-place.
-    ChangeMCP setIsLatest =
-        buildIsLatestChange(entityUrn, versionProperties, true, changeMCP, retrieverContext);
-
-    if (prevLatestVersionProperties == null) {
-      return Stream.of(updateVersionSetProperties, setIsLatest);
-    }
-
-    EntitySpec entitySpec =
-        retrieverContext
-            .getAspectRetriever()
-            .getEntityRegistry()
-            .getEntitySpec(prevLatest.getEntityType());
-    GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
-    patchOp.setOp(PatchOperationType.ADD.getValue());
-    patchOp.setPath("/isLatest");
-    patchOp.setValue(false);
-    ChangeMCP updateOldLatestVersionProperties =
-        PatchItemImpl.builder()
-            .urn(prevLatest)
-            .entitySpec(entitySpec)
-            .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
-            .aspectSpec(entitySpec.getAspectSpec(VERSION_PROPERTIES_ASPECT_NAME))
-            .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
-            .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(
-                VersioningSideEffectSupport.systemMetadataFor(
-                    prevLatest, prevLatestVersionProperties, changeMCP))
-            .build(retrieverContext.getAspectRetriever().getEntityRegistry())
-            .applyPatch(prevLatestVersionProperties, retrieverContext.getAspectRetriever());
-
-    return Stream.of(updateVersionSetProperties, updateOldLatestVersionProperties, setIsLatest);
-  }
-
-  /**
-   * Returns {@code true} if the entity at {@code entityUrn} currently has a lifecycle stage whose
-   * {@code hideInSearch} setting is {@code true}. Used to prevent re-promoting a hidden entity to
-   * {@code isLatest} via sortId comparison — see the guard in {@link #processMCP}.
-   */
-  private static boolean isEntityInHiddenStage(
-      @Nonnull OperationFingerprint operationFingerprint,
-      @Nonnull Urn entityUrn,
-      @Nonnull RetrieverContext retrieverContext) {
-    try {
-      Aspect statusAspect =
-          retrieverContext
-              .getAspectRetriever()
-              .getLatestAspectObject(operationFingerprint, entityUrn, STATUS_ASPECT_NAME);
-      if (statusAspect == null) {
-        return false;
-      }
-      Status status = new Status(statusAspect.data());
-      if (!status.hasLifecycleStage()) {
-        return false;
-      }
-      Aspect stageAspect =
-          retrieverContext
-              .getAspectRetriever()
-              .getLatestAspectObject(
-                  operationFingerprint,
-                  status.getLifecycleStage(),
-                  LIFECYCLE_STAGE_TYPE_INFO_ASPECT);
-      if (stageAspect == null) {
-        return false;
-      }
-      LifecycleStageTypeInfo info = new LifecycleStageTypeInfo(stageAspect.data());
-      return info.getSettings() != null && info.getSettings().isHideInSearch();
-    } catch (Exception e) {
-      log.warn(
-          "Failed to check hidden lifecycle stage for {}, treating as not hidden", entityUrn, e);
-      return false;
     }
   }
 

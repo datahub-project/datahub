@@ -18,6 +18,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.lifecycle.LifecycleStageSettings;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.GraphRetriever;
@@ -827,5 +828,95 @@ public class LifecycleVersionSideEffectTest {
         .applyMCPSideEffect(
             mock(OperationFingerprint.class), Collections.singletonList(changeItem), ctx)
         .collect(Collectors.toList());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rollback restoring a status
+  // ---------------------------------------------------------------------------
+
+  @Test
+  public void testRollbackRestoreOfStatusThatHidesLatestMovesLatest() {
+    // v3 published, v4 draft. Run D published v4 (latest moved to v4), run E re-sent every
+    // version. Rolling back run D restores v4's Draft status, which only run D had written.
+    final Urn set = VersionSetFixture.versionSet("rollback-status");
+    final Urn v3 = VersionSetFixture.dataset("term-v3");
+    final Urn v4 = VersionSetFixture.dataset("term-v4");
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(set, VersionSetFixture.classicSet(v4))
+            .stored(v4, VersionSetFixture.version(set, "4", true), VersionSetFixture.hidden())
+            .stored(v3, VersionSetFixture.version(set, "3", false))
+            .indexed(set, v4, v3);
+    final LifecycleVersionSideEffect sideEffect = new LifecycleVersionSideEffect();
+    sideEffect.setConfig(TEST_PLUGIN_CONFIG);
+
+    final List<MCPItem> resends =
+        sideEffect
+            .postMCPSideEffect(
+                VersionSetFixture.rollbackContext(),
+                List.of(
+                    VersionSetFixture.changeLog(
+                        v4,
+                        STATUS_ASPECT_NAME,
+                        ChangeType.UPSERT,
+                        VersionSetFixture.hidden(),
+                        new Status(),
+                        VersionSetFixture.runId("run-C"))),
+                fixture.context())
+            .collect(Collectors.toList());
+
+    assertEquals(resends.size(), 1);
+    final MCPItem resend = resends.get(0);
+    assertEquals(resend.getUrn(), v4);
+    assertEquals(resend.getAspectName(), VERSION_PROPERTIES_ASPECT_NAME);
+    assertFalse(resend.getAspect(VersionProperties.class).hasIsLatest());
+    assertEquals(resend.getSystemMetadata().getRunId(), "run-C");
+
+    // The re-send then goes through the latest rule like any versionProperties write.
+    final List<ChangeMCP> decided =
+        fixture.versionPropertiesSideEffect(
+            List.of(
+                VersionSetFixture.versionWrite(
+                    v4,
+                    resend.getAspect(VersionProperties.class),
+                    VersionSetFixture.version(set, "4", true))));
+    assertEquals(VersionSetFixture.setWrites(decided, set).size(), 1);
+    assertEquals(
+        VersionSetFixture.setWrites(decided, set)
+            .get(0)
+            .getAspect(VersionSetProperties.class)
+            .getLatest(),
+        v3);
+    assertEquals(VersionSetFixture.flagWritten(decided, v3), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(decided, v4), Boolean.FALSE);
+  }
+
+  @Test
+  public void testStatusChangesOutsideARollbackAreNotResentAfterCommit() {
+    final Urn set = VersionSetFixture.versionSet("no-rollback-status");
+    final Urn v4 = VersionSetFixture.dataset("term-v4");
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(set, VersionSetFixture.classicSet(v4))
+            .stored(v4, VersionSetFixture.version(set, "4", true));
+    final LifecycleVersionSideEffect sideEffect = new LifecycleVersionSideEffect();
+    sideEffect.setConfig(TEST_PLUGIN_CONFIG);
+
+    assertEquals(
+        sideEffect
+            .postMCPSideEffect(
+                io.datahubproject.test.metadata.context.TestOperationContexts
+                    .systemContextNoSearchAuthorization(),
+                List.of(
+                    VersionSetFixture.changeLog(
+                        v4,
+                        STATUS_ASPECT_NAME,
+                        ChangeType.UPSERT,
+                        VersionSetFixture.hidden(),
+                        new Status(),
+                        VersionSetFixture.runId("run-C"))),
+                fixture.context())
+            .count(),
+        0L);
   }
 }
