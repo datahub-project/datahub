@@ -252,7 +252,7 @@ public interface GraphService {
 
   /**
    * Removes every edge from {@code urn} whose {@code properties.source} is {@code edgeSource},
-   * whatever its relationship type.
+   * whatever its relationship type, including edges marked soft-deleted.
    */
   default void removeOutgoingEdgesBySource(
       @Nonnull final OperationContext opContext,

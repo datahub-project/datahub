@@ -254,21 +254,7 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.stale,PROD)");
     Urn nativeDest =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.native,PROD)");
-    graphService.addEdge(
-        opContext,
-        new Edge(
-            SOURCE_DATASET,
-            staleDest,
-            REL_TYPE_URN.toString(),
-            null,
-            null,
-            null,
-            null,
-            Map.of(
-                StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_PROPERTY,
-                StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_VALUE),
-            REL_PROPERTY_URN,
-            null));
+    graphService.addEdge(opContext, propertyEdge(SOURCE_DATASET, staleDest));
     graphService.addEdge(
         opContext,
         new Edge(
@@ -277,11 +263,7 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
     assertEquals(findRelated(SOURCE_DATASET, RelationshipDirection.OUTGOING).getTotal(), 2);
 
     updateService.handleChangeEvent(
-        opContext,
-        assignment(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString())
-            .setSystemMetadata(
-                new SystemMetadata()
-                    .setProperties(new StringMap(Map.of(FORCE_INDEXING_KEY, "true")))));
+        opContext, forced(assignment(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString())));
     syncAfterWrite();
 
     assertEquals(
@@ -289,6 +271,39 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
             .map(RelatedEntity::getUrn)
             .collect(Collectors.toSet()),
         Set.of(DEST_DATASET.toString(), nativeDest.toString()));
+  }
+
+  @Test
+  public void testForcedReindexRemovesAStaleEdgeToASoftDeletedEntity() throws Exception {
+    ElasticSearchGraphService statusGraphService = buildGraphService(graphStatusConfiguration());
+    UpdateGraphIndicesService statusUpdateService =
+        UpdateGraphIndicesService.withService(statusGraphService);
+    OperationContext includeSoftDeleted =
+        opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true));
+    Urn staleDest =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,sp_graph.stale,PROD)");
+    statusGraphService.addEdge(opContext, propertyEdge(SOURCE_DATASET, staleDest));
+    syncAfterWrite();
+    statusGraphService.setEdgeStatus(opContext, staleDest, true, EdgeUrnType.values());
+    syncAfterWrite();
+    assertEquals(
+        findRelated(
+                statusGraphService,
+                includeSoftDeleted,
+                SOURCE_DATASET,
+                RelationshipDirection.OUTGOING)
+            .getTotal(),
+        1);
+
+    statusUpdateService.handleChangeEvent(
+        opContext, forced(assignment(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString())));
+    syncAfterWrite();
+
+    RelatedEntitiesResult remaining =
+        findRelated(
+            statusGraphService, includeSoftDeleted, SOURCE_DATASET, RelationshipDirection.OUTGOING);
+    assertEquals(remaining.getTotal(), 1);
+    assertEquals(remaining.getEntities().get(0).getUrn(), DEST_DATASET.toString());
   }
 
   @Test
@@ -309,6 +324,29 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   private void assign(
       UpdateGraphIndicesService service, Urn entityUrn, Urn propertyUrn, String value) {
     service.handleChangeEvent(opContext, assignment(entityUrn, propertyUrn, value));
+  }
+
+  /** An edge the governedBy property would write, as if left behind by a missed removal. */
+  private static Edge propertyEdge(Urn source, Urn destination) {
+    return new Edge(
+        source,
+        destination,
+        REL_TYPE_URN.toString(),
+        null,
+        null,
+        null,
+        null,
+        Map.of(
+            StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_PROPERTY,
+            StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_VALUE),
+        REL_PROPERTY_URN,
+        null);
+  }
+
+  /** The event as restore indices sends it. */
+  private static MetadataChangeLog forced(MetadataChangeLog event) {
+    return event.setSystemMetadata(
+        new SystemMetadata().setProperties(new StringMap(Map.of(FORCE_INDEXING_KEY, "true"))));
   }
 
   private static MetadataChangeLog assignment(Urn entityUrn, Urn propertyUrn, String value) {

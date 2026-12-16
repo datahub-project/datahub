@@ -413,7 +413,10 @@ public class RelationshipSettingsValidatorTest {
           .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn"))
           .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")));
 
-  /** A search for entities with a value for the property, finding {@code urns}. */
+  /**
+   * A search for entities with a value for the property, finding {@code urns}. It only answers when
+   * soft-deleted entities are included, so a value on a soft-deleted entity counts.
+   */
   private static SearchRetriever valuesSearchReturning(Urn... urns) {
     SearchEntityArray entities = new SearchEntityArray();
     for (Urn urn : urns) {
@@ -422,7 +425,14 @@ public class RelationshipSettingsValidatorTest {
     SearchRetriever searchRetriever = Mockito.mock(SearchRetriever.class);
     Mockito.when(
             searchRetriever.scroll(
-                Mockito.anyList(), Mockito.any(Filter.class), Mockito.isNull(), Mockito.eq(1)))
+                Mockito.anyList(),
+                Mockito.any(Filter.class),
+                Mockito.isNull(),
+                Mockito.eq(1),
+                Mockito.anyList(),
+                Mockito.eq(
+                    SearchRetriever
+                        .RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)))
         .thenReturn(new ScrollResult().setEntities(entities));
     return searchRetriever;
   }
@@ -558,5 +568,28 @@ public class RelationshipSettingsValidatorTest {
             TEST_REGISTRY));
 
     Assert.assertEquals(missingTypeExceptions(batch, Map.of()), 0);
+  }
+
+  @Test
+  public void testPointingAtASoftDeletedRelationshipTypeWrittenInTheSameBatchIsRejected() {
+    Set<ChangeMCP> batch =
+        new HashSet<>(
+            TestMCP.ofOneMCP(
+                TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY));
+    batch.addAll(
+        TestMCP.ofOneMCP(
+            RELATIONSHIP_TYPE_URN,
+            new RelationshipTypeInfo().setDisplayName("Governed By"),
+            TEST_REGISTRY));
+
+    Assert.assertEquals(
+        missingTypeExceptions(
+            batch,
+            Map.of(
+                RELATIONSHIP_TYPE_URN,
+                List.of(
+                    new RelationshipTypeInfo().setDisplayName("Governed By"),
+                    new Status().setRemoved(true)))),
+        1);
   }
 }

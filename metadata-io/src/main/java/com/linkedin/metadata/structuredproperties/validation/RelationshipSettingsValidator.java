@@ -21,6 +21,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
 import com.linkedin.metadata.structuredproperties.util.RelationshipProperties;
 import com.linkedin.structured.StructuredPropertyDefinition;
@@ -55,7 +56,7 @@ import lombok.extern.slf4j.Slf4j;
  * writes its edges.
  *
  * <p>A relationship property must point at a relationshipType that exists and isn't soft-deleted. A
- * type written in the same batch counts as existing.
+ * type written in the same batch counts as existing, but its stored status is still checked.
  *
  * <p>Also keeps relationship properties and relationship types one-to-one: a property can't claim a
  * {@code relationshipType} another relationship property already points at, since their edges would
@@ -248,6 +249,8 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
             .definition(definition)
             .searchRetriever(retrieverContext.getSearchRetriever())
             .entityRegistry(retrieverContext.getAspectRetriever().getEntityRegistry())
+            .searchFlags(
+                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)
             .count(1)
             .build();
     return withProperty.hasNext() && !withProperty.next().getEntities().isEmpty();
@@ -260,12 +263,10 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
       @Nonnull Collection<ChangeMCP> settingsChanges,
       @Nonnull Collection<ChangeMCP> batch,
       @Nonnull RetrieverContext retrieverContext) {
-    final Set<Urn> writtenInBatch =
-        batch.stream().map(ChangeMCP::getUrn).collect(Collectors.toSet());
     final Map<ChangeMCP, Urn> claims = new HashMap<>();
     for (ChangeMCP item : settingsChanges) {
       final Urn claimed = newlyClaimedRelationshipType(item);
-      if (claimed != null && !writtenInBatch.contains(claimed)) {
+      if (claimed != null) {
         claims.put(item, claimed);
       }
     }
@@ -273,6 +274,8 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
       return Stream.empty();
     }
     final Set<Urn> types = new HashSet<>(claims.values());
+    final Set<Urn> writtenInBatch =
+        batch.stream().map(ChangeMCP::getUrn).filter(types::contains).collect(Collectors.toSet());
     final AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
     final Map<Urn, Boolean> exists = aspectRetriever.entityExists(operationContext, types);
     final Map<Urn, Map<String, Aspect>> statuses =
@@ -283,7 +286,8 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
         (item, type) -> {
           final Aspect status = statuses.getOrDefault(type, Map.of()).get(STATUS_ASPECT_NAME);
           final boolean removed = status != null && new Status(status.data()).isRemoved();
-          if (!Boolean.TRUE.equals(exists.get(type)) || removed) {
+          final boolean created = writtenInBatch.contains(type);
+          if (!(created || Boolean.TRUE.equals(exists.get(type))) || removed) {
             exceptions.addException(item, String.format(MISSING_RELATIONSHIP_TYPE_MESSAGE, type));
           }
         });

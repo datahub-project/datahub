@@ -316,7 +316,7 @@ public class ElasticSearchGraphService implements GraphService, MigratableIndexe
       @Nonnull final Urn urn,
       @Nonnull final String edgeSource) {
     graphWriteDAO.deleteByQuery(
-        opContext,
+        opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true)),
         GraphFilters.from(
             createUrnFilter(urn),
             Set.of(),
