@@ -9,6 +9,7 @@ import pytest
 import datahub.ingestion.source.common.m_query.data_classes
 import datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes as powerbi_data_classes
 from datahub.configuration.common import ConfigurationWarning
+from datahub.configuration.source_common import PlatformDetail
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import StructuredLogLevel
@@ -2148,7 +2149,7 @@ def test_databricks_catalog_pattern_2():
     reporter = PowerBiDashboardSourceReport()
 
     # The removed Databricks `metastore` warns and no longer prefixes the catalog.
-    with pytest.warns(ConfigurationWarning, match="metastore"):
+    with pytest.warns(ConfigurationWarning, match="abc.cloud.databricks.com"):
         ctx, config, platform_instance_resolver = get_default_instances(
             override_config={
                 "server_to_platform_instance": {
@@ -2159,6 +2160,11 @@ def test_databricks_catalog_pattern_2():
                 }
             }
         )
+    # The old entry parses as a plain PlatformDetail that keeps its instance.
+    detail = config.server_to_platform_instance["abc.cloud.databricks.com"]
+    assert type(detail) is PlatformDetail
+    assert detail.platform_instance == "abc"
+
     data_platform_tables: List[DataPlatformTable] = parser.get_upstream_tables(
         table,
         reporter,

@@ -1580,8 +1580,8 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
           used for table/schema names.
         - For Databricks, ADF datasets and linked services only ever
           model database(=schema)/table and workspace connection details,
-          with no catalog or metastore anywhere in the API - resolve
-          those from the operator-supplied databricks_catalog_map (keyed
+          with no catalog anywhere in the API - resolve the catalog
+          from the operator-supplied databricks_catalog_map (keyed
           by linked service name), falling back to the simpler
           databricks_default_catalog if the linked service isn't in that
           map; otherwise leave the reference as schema.table rather than

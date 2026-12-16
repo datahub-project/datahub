@@ -938,9 +938,9 @@ class PowerBiDashboardSourceConfig(
         for server, detail in value.items():
             if isinstance(detail, dict) and "metastore" in detail:
                 warnings.warn(
-                    "server_to_platform_instance: `metastore` was removed on "
-                    "December 2026 and is ignored, please remove it from your "
-                    "recipe.",
+                    f"server_to_platform_instance[{server!r}]: `metastore` was "
+                    "removed on December 2026 and is ignored, please remove it "
+                    "from your recipe.",
                     ConfigurationWarning,
                     stacklevel=2,
                 )

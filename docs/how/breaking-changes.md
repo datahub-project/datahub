@@ -66,21 +66,25 @@ the consuming workspace for a shared model, change it to the owning workspace.
 
 **(Ingestion / Azure Data Factory, Power BI)**
 
-These sources now emit Databricks lineage in the shape the Unity Catalog source emits:
-`catalog.schema.table`, under the platform instance you configure for the Databricks connection,
-or none.
+Unity Catalog's `include_metastore` has been deprecated since 0.13.0 and is removed in
+[#22282](https://github.com/datahub-project/datahub/pull/22282). The `metastore` setting in Azure
+Data Factory and Power BI only existed to match the URNs of Unity Catalog recipes with
+`include_metastore: true`, so it is removed too, for consistency. Ship this in the same release as
+#22282.
 
-- **Azure Data Factory:** `metastore` in a `databricks_catalog_map` entry is removed. A recipe
-  that sets it still loads, with a warning, and the value is ignored. The platform instance is no
-  longer derived from the workspace URL (such as `adb-1234567890123456`); it comes only from the
-  linked service's `platform_instance_map` entry.
-- **Power BI:** `metastore` in a Databricks `server_to_platform_instance` entry is removed. A
-  recipe that sets it still loads, with a warning, and the value is ignored. Set the platform
-  instance with `platform_instance` in the same entry.
-- The removed setting took the metastore name, which is what the Unity Catalog source used to put
-  in front of the catalog with `include_metastore` (not the metastore UUID). If you set it, the
-  Databricks upstream URNs of your lineage change. Match them to a Unity Catalog recipe without
-  `include_metastore` and, if that recipe sets `platform_instance`, map the same value here.
+- **Recipes that don't set `metastore`:** no change.
+- **Recipes that set `metastore`:** the setting is ignored, with a warning. It took the metastore
+  name, with spaces replaced by underscores, and only matched Unity Catalog recipes with
+  `include_metastore: true`. Those Unity Catalog recipes now have to drop the flag (#22282), and
+  their URNs become `catalog.schema.table` under their configured platform instance. Once both
+  sides re-run, lineage matches again, provided both use the same platform instance:
+  - **Azure Data Factory:** the platform instance is no longer derived from the workspace URL
+    (such as `adb-1234567890123456`). If the Unity Catalog recipe sets `platform_instance`, set the
+    same value in `platform_instance_map` for that linked service.
+  - **Power BI:** keep `platform_instance` in the `server_to_platform_instance` entry equal to the
+    Unity Catalog recipe's.
+  - **Azure Data Factory:** the per-pair sibling DataJobs for Databricks tables get new URNs. With
+    stateful ingestion the old ones are removed; without it they stay as duplicates.
 
 ### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
 
