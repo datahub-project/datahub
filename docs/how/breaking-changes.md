@@ -167,6 +167,23 @@ column names (column-level edges from Power BI keep the source's column casing) 
 it already ingested. Setting `convert_lineage_urns_to_lowercase: false` in the Power BI recipe only
 covers table navigations and DirectLake, not SQL queries.
 
+### Power BI: untitled tiles get names, and page and tile charts list only the tables they read ([#20885](https://github.com/datahub-project/datahub/pull/20885))
+
+**Before:** a dashboard tile without a title had an empty name, and with `extract_report_field_usage`
+enabled a report page chart and a tile pinned from a report listed every table of the semantic
+model as an input.
+
+**Now:** in both `metadata_api_mode` settings, an untitled tile is named `Tile <n>`, after its
+1-based position in the dashboard's tile list, and each report page chart links to the page in the
+Power BI service. With `extract_report_field_usage` enabled, a page chart and a tile pinned from a
+report list as inputs only the model tables their fields read, so chart-to-table lineage edges to
+tables those charts do not read are removed on the next run. Only tables emitted in the same run
+count, so a model left out by `filter_dataset_endorsements` gives its charts no table inputs.
+
+**Action:** none, unless you match charts by an empty title; the new names appear on the next run.
+Because a tile's number follows its position, reordering a dashboard's tiles can rename its untitled
+tiles; the chart URNs do not change.
+
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
@@ -1591,7 +1608,6 @@ option only accepts `s3://` path specs.
 
 - [#20842](https://github.com/datahub-project/datahub/pull/20842) **(Ingestion / Power BI)** Column-level lineage now follows the same `dataset_type_mapping` filter as table-level lineage, in both `metadata_api_mode` settings. If you narrowed `dataset_type_mapping` to fewer platforms than the default, a Power BI column no longer gets a lineage edge to a column of an upstream table that the mapping excludes; before, the column edge was emitted even though the table edge was not. Duplicate column-level edges, which were emitted once per upstream table of a Power BI table, are also removed. **Action:** none unless you relied on column lineage to platforms you left out of `dataset_type_mapping`; add those platforms to the mapping to keep it. The dropped edges disappear on the next run.
 - [#20876](https://github.com/datahub-project/datahub/pull/20876) **(Ingestion / Power BI)** Column-level lineage no longer links a warehouse column to a Power BI _calculated column_ (a column defined by a DAX expression) of the same name, in both `admin_scan` and `workspace_apis` modes; such columns are computed inside the semantic model and the previous edge pointed at a column the warehouse never feeds. For semantic models read through `metadata_api_mode: workspace_apis`, column lineage now follows each column's TMDL `sourceColumn`, so a field renamed in the model points at its real upstream column instead of a same-named one. Native-SQL column lineage likewise drops edges into Power BI columns that are not source columns of the table, such as calculated columns or columns the model removed; they are counted in the report as `cll_dropped_not_a_source_column`. **Action:** none unless you relied on those edges. With the default `incremental_lineage: false` the dropped edges disappear on the next run; with `incremental_lineage: true` they stay, so run once with `incremental_lineage: false` or remove them by hand.
-- [#20885](https://github.com/datahub-project/datahub/pull/20885) **(Ingestion / Power BI)** In both `metadata_api_mode` settings, a dashboard tile without a title is now named `Tile <n>`, after its 1-based position in the dashboard's tile list, instead of having an empty name, and each report page chart now carries a link to the page in the Power BI service. **Action:** none, unless you match charts by an empty title; the new names appear on the next run. Because a tile's number follows its position, reordering a dashboard's tiles can rename its untitled tiles; the chart URNs do not change. With `extract_report_field_usage` enabled, a report page chart and a tile pinned from a report now list as inputs only the model tables their fields read, instead of every table of the model, so chart-to-table lineage edges to tables those charts do not read are removed on the next run; only tables emitted in the same run count, so a model left out by `filter_dataset_endorsements` gives its charts no table inputs.
 
 - [#21272](https://github.com/datahub-project/datahub/pull/21272) **(GMS / Semantic search / AWS Bedrock)** When `BEDROCK_EMBEDDING_AWS_REGION` is not set, GMS now calls Bedrock for embeddings in `BEDROCK_AWS_REGION` if that is set, otherwise in `AWS_REGION`, instead of always `us-west-2`. `us-west-2` remains the default when none of the three is set. This only affects deployments that use the `aws-bedrock` embedding provider. Installs that turn on Bedrock through the Helm chart are not affected, because the chart sets `BEDROCK_EMBEDDING_AWS_REGION`. On EKS, IRSA and Pod Identity set `AWS_REGION` to the cluster's region, so a deployment can move even when nobody set the region. A document ingestion recipe that pins `aws_region: us-west-2` in its own Bedrock embedding config can fail the server check with "AWS region mismatch" once the server moves, so update that recipe too. **Action:** if Bedrock must stay in `us-west-2` while `BEDROCK_AWS_REGION` or `AWS_REGION` points elsewhere, set `BEDROCK_EMBEDDING_AWS_REGION=us-west-2`.
 
