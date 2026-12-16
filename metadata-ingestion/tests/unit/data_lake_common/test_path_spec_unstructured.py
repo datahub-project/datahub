@@ -5,7 +5,10 @@ import pytest
 from datahub.configuration.common import ConfigModel
 from datahub.ingestion.source.abs.config import DataLakeSourceConfig as AbsConfig
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
-from datahub.ingestion.source.gcs.gcs_source import GCSSourceConfig
+from datahub.ingestion.source.gcs.gcs_source import (
+    GCSSourceConfig,
+    equivalent_s3_path_specs,
+)
 from datahub.ingestion.source.s3.config import DataLakeSourceConfig as S3Config
 
 ABS_FOLDER = "https://acct.blob.core.windows.net/raw/filings/"
@@ -125,13 +128,21 @@ def test_disabled_path_specs_validate_as_before() -> None:
         ),
     ],
 )
-def test_sources_reject_unstructured_until_wired(
+def test_s3_and_gcs_accept_unstructured_path_specs(
     config_class: Type[ConfigModel], config: Dict[str, Any]
 ) -> None:
     for path_spec in config["path_specs"]:
         path_spec["unstructured"] = {"enabled": True}
-    with pytest.raises(ValueError, match="not supported by this source yet"):
-        config_class.model_validate(config)
+    config_class.model_validate(config)
+
+
+def test_gcs_keeps_unstructured_when_rewriting_path_specs() -> None:
+    spec = _spec("gs://bucket/filings/", unstructured={"enabled": True, "max_depth": 3})
+
+    (s3_spec,) = equivalent_s3_path_specs([spec])
+
+    assert s3_spec.include == "s3://bucket/filings/"
+    assert s3_spec.unstructured.enabled and s3_spec.unstructured.max_depth == 3
 
 
 @pytest.mark.parametrize(

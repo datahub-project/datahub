@@ -50,6 +50,9 @@ from datahub.ingestion.source.data_lake_common.object_store import (
     create_object_store_adapter,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec, is_gcs_uri
+from datahub.ingestion.source.data_lake_common.unstructured.config import (
+    UnstructuredWorkersConfigMixin,
+)
 from datahub.ingestion.source.gcs.gcs_utils import GCS_ENDPOINT_URL, HMACKey
 from datahub.ingestion.source.s3.config import DataLakeSourceConfig
 from datahub.ingestion.source.s3.datalake_profiler_config import DataLakeProfilerConfig
@@ -173,6 +176,7 @@ class GCSSourceConfig(
     GCPWIFConfig,
     PathSpecsConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    UnstructuredWorkersConfigMixin,
 ):
     # Redeclared from PathSpecsConfigMixin to mark it: path_specs, not an
     # AllowDenyPattern, decide every level this source emits, and the bucket
@@ -283,10 +287,6 @@ class GCSSourceConfig(
 
         if any([not is_gcs_uri(path_spec.include) for path_spec in path_specs]):
             raise ValueError("All path_spec.include should start with gs://")
-        if any(path_spec.unstructured.enabled for path_spec in path_specs):
-            raise ValueError(
-                "path_spec.unstructured is not supported by this source yet"
-            )
 
         return path_specs
 
@@ -350,6 +350,7 @@ def equivalent_s3_path_specs(path_specs: Sequence[PathSpec]) -> List[PathSpec]:
                 tables_filter_pattern=path_spec.tables_filter_pattern,
                 traversal_method=path_spec.traversal_method,
                 emit_folders_only=path_spec.emit_folders_only,
+                unstructured=path_spec.unstructured,
             )
         )
 
@@ -469,6 +470,7 @@ class GCSSource(StatefulIngestionSourceBase):
             convert_urns_to_lowercase=self.config.convert_urns_to_lowercase,
             max_rows=self.config.max_rows,
             number_of_files_to_sample=self.config.number_of_files_to_sample,
+            max_workers=self.config.max_workers,
             enable_schema_inference=self.config.enable_schema_inference,
             platform=PLATFORM_GCS,
             platform_instance=self.config.platform_instance,
@@ -486,7 +488,10 @@ class GCSSource(StatefulIngestionSourceBase):
         config = self.create_equivalent_s3_config()
         # Create a new context for S3 source without graph to avoid duplicate checkpointer registration
         s3_ctx = PipelineContext(run_id=ctx.run_id, pipeline_name=ctx.pipeline_name)
-        s3_source = S3Source(config, s3_ctx)
+        s3_source = S3Source(config, s3_ctx, report=self.report)
+        # Stale removal runs on this source, so unstructured sampling has to keep
+        # files in this source's state rather than the inner one's.
+        s3_source.unstructured_state_provider = self.state_provider
         return self.s3_source_overrides(s3_source)
 
     def s3_source_overrides(self, source: S3Source) -> S3Source:

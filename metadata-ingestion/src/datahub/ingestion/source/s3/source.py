@@ -50,6 +50,7 @@ from datahub.ingestion.source.aws.s3_boto_utils import (
     list_folders_path,
     list_objects_recursive_path,
 )
+from datahub.ingestion.source.aws.s3_object_lister import S3ObjectLister
 from datahub.ingestion.source.aws.s3_util import (
     get_bucket_name,
     get_key_prefix,
@@ -60,6 +61,7 @@ from datahub.ingestion.source.common.subtypes import (
     SourceCapabilityModifier,
 )
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
+    PLATFORM_GCS,
     ContainerWUCreator,
     add_partition_columns_to_schema,
 )
@@ -76,6 +78,16 @@ from datahub.ingestion.source.data_lake_common.path_spec import (
     FolderTraversalMethod,
     PathSpec,
 )
+from datahub.ingestion.source.data_lake_common.unstructured.emitter import (
+    FileObjectEmitter,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.ingest import (
+    unstructured_workunits,
+)
+from datahub.ingestion.source.data_lake_common.unstructured.models import FilePaths
+from datahub.ingestion.source.data_lake_common.unstructured.state import (
+    CatalogedFileKeeper,
+)
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
     is_zip_path,
@@ -87,6 +99,7 @@ from datahub.ingestion.source.schema_inference import avro, csv_tsv, json, parqu
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
+    StateProviderWrapper,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.common import TimeStamp
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
@@ -264,12 +277,21 @@ class S3Source(StatefulIngestionSourceBase):
     report: DataLakeSourceReport
     profiling_times_taken: List[float]
     container_WU_creator: ContainerWUCreator
+    # Set by GCSSource, which wraps this source and owns its stale-removal state.
+    unstructured_state_provider: Optional[StateProviderWrapper] = None
     object_store_adapter: Any
 
-    def __init__(self, config: DataLakeSourceConfig, ctx: PipelineContext):
+    def __init__(
+        self,
+        config: DataLakeSourceConfig,
+        ctx: PipelineContext,
+        report: Optional[DataLakeSourceReport] = None,
+    ):
         super().__init__(config, ctx)
         self.source_config = config
-        self.report = DataLakeSourceReport()
+        # GCSSource passes its own report: stale removal and the run summary
+        # read that one, so failures here must land in it.
+        self.report = report if report is not None else DataLakeSourceReport()
         self.profiling_times_taken = []
         self.container_WU_creator = self._new_container_wu_creator()
 
@@ -787,6 +809,48 @@ class S3Source(StatefulIngestionSourceBase):
 
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
         return resolve_templated_folders(prefix, self.source_config.aws_config)
+
+    def _unstructured_dataset_name(self, uri: str) -> str:
+        name = re.sub(URI_SCHEME_REGEX, "", uri).strip("/")
+        return name.lower() if self.source_config.convert_urns_to_lowercase else name
+
+    def _unstructured_external_url(self, uri: str) -> Optional[str]:
+        if self.endpoint_kind == S3EndpointKind.OTHER:
+            return None
+        return self.object_store_adapter.get_external_url(
+            FilePaths(table_path=uri, full_path=uri)
+        )
+
+    def _process_unstructured(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
+        if self.source_config.aws_config is None:
+            raise ValueError("AWS config is required for unstructured path specs")
+        # A GCS source runs this class with its gs:// includes rewritten to s3://;
+        # its files keep gs:// URIs.
+        scheme = "gs://" if self.source_config.platform == PLATFORM_GCS else "s3://"
+        lister = S3ObjectLister(
+            self.source_config.aws_config.get_s3_client(self.source_config.verify_ssl),
+            scheme=scheme,
+        )
+        emitter = FileObjectEmitter(
+            self.container_WU_creator,
+            dataset_name=self._unstructured_dataset_name,
+            external_url=self._unstructured_external_url,
+        )
+        keeper = CatalogedFileKeeper(
+            self.unstructured_state_provider or self.state_provider,
+            self.source_config.platform,
+        )
+        yield from unstructured_workunits(
+            path_spec,
+            lister,
+            emitter,
+            self.report,
+            keeper,
+            self.source_config.max_workers,
+            # The include and excludes are matched against file URIs, which keep
+            # the scheme the lister reports.
+            to_uri=functools.partial(re.sub, URI_SCHEME_REGEX, scheme),
+        )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         """Emit folder Containers for a folders-only path spec, to the depth defined by
@@ -1346,6 +1410,10 @@ class S3Source(StatefulIngestionSourceBase):
             yield from self._ingest_path_spec(path_spec)
 
     def _ingest_path_spec(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
+        if path_spec.unstructured.enabled:
+            yield from self._process_unstructured(path_spec)
+            if not path_spec.ingests_tables:
+                return
         if path_spec.emit_folders_only:
             yield from self._process_folders(path_spec)
             return

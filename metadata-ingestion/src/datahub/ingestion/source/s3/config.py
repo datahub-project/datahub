@@ -30,6 +30,9 @@ from datahub.ingestion.source.common.subtypes import (
 )
 from datahub.ingestion.source.data_lake_common.config import PathSpecsConfigMixin
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.data_lake_common.unstructured.config import (
+    UnstructuredWorkersConfigMixin,
+)
 from datahub.ingestion.source.s3.datalake_profiler_config import DataLakeProfilerConfig
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -82,6 +85,7 @@ class DataLakeSourceConfig(
     DatasetSourceConfigMixin,
     PathSpecsConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    UnstructuredWorkersConfigMixin,
 ):
     # Redeclared from PathSpecsConfigMixin to mark it: path_specs, not an
     # AllowDenyPattern, decide every level this source emits, and the bucket
@@ -253,17 +257,6 @@ class DataLakeSourceConfig(
 
         # Basic validation - path specs consistency and S3 config validation is now handled in model_validator
 
-        return path_specs
-
-    @field_validator("path_specs", mode="after")
-    @classmethod
-    def _unstructured_not_supported_yet(
-        cls, path_specs: List[PathSpec]
-    ) -> List[PathSpec]:
-        if any(path_spec.unstructured.enabled for path_spec in path_specs):
-            raise ValueError(
-                "path_spec.unstructured is not supported by this source yet"
-            )
         return path_specs
 
     @model_validator(mode="after")
