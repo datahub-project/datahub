@@ -1,8 +1,14 @@
-from typing import Callable, Dict, Iterable, List, Optional, TypeVar
+from typing import Callable, Dict, Iterable, List, Optional, TypeVar, cast
 
 from azure.core.credentials import TokenCredential
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
-from azure.mgmt.datafactory.models import Activity, Factory, PipelineResource
+from azure.mgmt.datafactory.models import (
+    Activity,
+    DatasetResource,
+    Factory,
+    LinkedServiceResource,
+    PipelineResource,
+)
 
 from datahub.ingestion.agent.probe_methods import probe_method
 from datahub.ingestion.agent.provider_helpers import (
@@ -410,10 +416,17 @@ class AzureDataFactoryMetadataProbe(ProbeProviderBase):
             lambda: self._client.get_linked_services(rg, factory),
             None,
         )
-        services = {ls.name: ls for ls in listed_services or [] if ls.name}
+        # The SDK declares the read-only `name` as `self.name = None`, so mypy
+        # types it None; the service fills it in, hence the casts below.
+        services: Dict[str, LinkedServiceResource] = {
+            cast(str, ls.name): ls for ls in listed_services or [] if ls.name
+        }
         # Primed as _cache_factory_resources primes them, so
         # _resolve_dataset_urn reads what it reads during a run.
-        self._source._datasets_cache[key] = {d.name: d for d in datasets if d.name}
+        datasets_by_name: Dict[str, DatasetResource] = {
+            cast(str, d.name): d for d in datasets if d.name
+        }
+        self._source._datasets_cache[key] = datasets_by_name
         self._source._linked_services_cache[key] = services
         records: List[Dict[str, object]] = []
         for dataset in datasets:
