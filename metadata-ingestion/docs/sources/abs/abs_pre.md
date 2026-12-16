@@ -29,3 +29,14 @@ Profiling is not available in the current release.
 ### Prerequisites
 
 Before running ingestion, ensure network connectivity to the source, valid authentication credentials, and read permissions for metadata APIs required by this module.
+
+#### Authentication
+
+Set one of these under `azure_config`:
+
+- `account_key`, `sas_token` or `connection_string`.
+- `client_id`, `client_secret` and `tenant_id` for a service principal.
+- `token_authentication: default` to sign in with `DefaultAzureCredential` (environment variables, workload identity, managed identity, then developer sign-ins such as the Azure CLI).
+- `token_authentication: managed_identity` to use the managed identity of the host running ingestion. Set `managed_identity_client_id` for a user-assigned identity.
+
+With `token_authentication` or a service principal, the identity needs the **Storage Blob Data Reader** role on the storage account or container.

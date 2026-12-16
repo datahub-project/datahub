@@ -237,6 +237,49 @@ If you are ingesting datasets from AWS S3, we recommend running the ingestion on
 
 :::
 
+#### Unstructured files
+
+Set `unstructured.enabled` on a path spec to catalog every file under a folder, whatever its format (PDF, Office documents, email, images, audio, video, archives), as its own dataset with the `File` subtype. No schema is read.
+
+```yaml
+path_specs:
+  - include: s3://my-bucket/filings/*/
+    unstructured:
+      enabled: true
+      max_depth: 9 # subfolder levels to traverse (default 9)
+      max_objects: 500 # files cataloged per folder (default and maximum 500)
+      sampling:
+        strategy: most_recent # first_n (default), pattern or most_recent
+      stats_patterns: ["*10-K*"] # count files whose names match
+```
+
+- `include` names a folder (ending in `/`) or a single file. A `*` stands for a folder name, and each matching folder is cataloged separately. Paths are globs, as in every path spec: `*` and `?` are wildcards and `[...]` is a character class, so a name that contains `[` or `?` is written `[[]` or `[?]` (for example `file[[]1].pdf`). The bucket name cannot contain a wildcard. `{table}` and `**` are not used in a folder or file include; see below for an include that also names tables. Unstructured path specs name one bucket, so they cannot be combined with `aws_accounts`.
+- Each file's dataset sits in a folder container under the folder named by `include`. Its properties include the object type (Document, Email, Image, Audio, Video, ...), MIME type, size, source URI, version or ETag, content language when the store has one, and the created and last-modified times.
+- The folder named by `include` carries statistics as properties: `number_of_files`, `number_of_subfolders`, `total_size_in_bytes`, `files_beyond_max_depth` and `files_matching[<pattern>]` for each of `stats_patterns`. Statistics cover files down to `max_depth`.
+- When a folder holds more than `max_objects` files, `sampling` picks which to catalog: `first_n` takes the first by path, `pattern` takes files whose names match `sampling.patterns`, and `most_recent` takes the most recently modified. The statistics still count every file.
+- `exclude` and hidden-path rules apply. Excludes follow the same glob rules, so one exclude means the same for the tables and the documents of a path spec. `emit_folders_only` cannot be combined with `unstructured`.
+- A missing or unreadable path is reported as a failure and the other paths still run. An empty folder is reported as a warning. A file whose details cannot be read is still cataloged, with a warning.
+- With stateful ingestion, a file that sampling leaves out stays in DataHub if an earlier run cataloged it, until it is deleted from storage. A file that is deleted, moves below `max_depth`, or matches an `exclude` is removed on the next run.
+- **Scale**: each folder is listed once, page by page, and only the files to catalog are kept in memory, so a folder with millions of files needs memory for `max_objects` files. Listing time grows with the number of files under the folder, including files below `max_depth`, so point `include` at the folders you mean to catalog. Folders matched by one `include` are listed in parallel, up to the source-level `max_workers` (default 8) at a time.
+- S3 listings have no content type, language or version id, so these are read with one `HeadObject` request per cataloged file. The role needs `s3:GetObject` (for `HeadObject`) as well as `s3:ListBucket`. S3 has no creation time, only last modified.
+
+##### Tables and documents in one path spec
+
+When `include` also names tables, the same path spec catalogs both. Files of a `file_types` format (Parquet, CSV, JSON, Avro and the others) are ingested as tables exactly as without `unstructured`; every other file under the folder before `{table}` (or before the file pattern) is cataloged as a File dataset.
+
+```yaml
+path_specs:
+  - include: s3://my-bucket/finance/{table}/*.*
+    unstructured:
+      enabled: true
+```
+
+- `s3://my-bucket/finance/sales/part1.parquet` and its sibling files form the `finance/sales` table.
+- `s3://my-bucket/finance/policy.pdf` and `s3://my-bucket/finance/sales/memo.docx` become File datasets.
+- A table-format file is never cataloged as a File dataset, even where the table pattern does not reach it, so no file is cataloged twice.
+- Table fields (`file_types`, `default_extension`, `table_name`, `tables_filter_pattern`, `extension_map`) apply to the tables. Changing `file_types` moves files between the two: a format left out of `file_types` is cataloged as documents.
+- Folder statistics count the documents only.
+
 #### Supported file types
 
 Supported file types are as follows:
