@@ -21,6 +21,11 @@ Covered scenarios:
     effective latest, not hidden absolute latest)
   - Returning version is NOT re-promoted when a newer visible version exists
   - All versions hidden → no effective latest (both isLatest=False)
+  - Soft-deleting the latest moves latest to the next visible version; restoring
+    it moves latest back
+  - Hard-deleting the latest (SDK / CLI delete, OpenAPI delete) moves latest to
+    the next version once the background repair lands
+  - Unlinking the latest still works
   - A direct versionSetProperties write that names an older version while a newer
     one is visible is refused (latest is never a pin)
 """
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import os
+import urllib.parse
 import uuid
 from typing import List, Optional
 
@@ -38,6 +44,7 @@ from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
+    DatasetPropertiesClass,
     GlossaryTermInfoClass,
     StatusClass,
     VersioningSchemeClass,
@@ -46,7 +53,7 @@ from datahub.metadata.schema_classes import (
     VersionTagClass,
 )
 from datahub.metadata.urns import VersionSetUrn
-from tests.e2e.utils import with_test_retry
+from tests.e2e.utils import TestSessionWrapper, with_test_retry
 from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
@@ -111,8 +118,56 @@ def _get_vsp_latest(graph_client: DataHubGraph, version_set_urn: str) -> Optiona
     return vsp.latest if vsp is not None else None
 
 
-def _search_default(graph_client: DataHubGraph, name: str) -> List[str]:
-    """Default GLOSSARY_TERM search — hidden lifecycle stages excluded."""
+def _create_versioned_dataset(
+    graph_client: DataHubGraph,
+    urn: str,
+    name: str,
+    version_set_urn: str,
+    sort_id: str,
+    version_tag: str,
+) -> None:
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=urn,
+            aspect=DatasetPropertiesClass(name=name, description=name),
+        )
+    )
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=urn,
+            aspect=VersionPropertiesClass(
+                versionSet=version_set_urn,
+                version=VersionTagClass(versionTag=version_tag),
+                sortId=sort_id,
+                versioningScheme=VersioningSchemeClass.ALPHANUMERIC_GENERATED_BY_DATAHUB,
+            ),
+        )
+    )
+
+
+def _set_removed(graph_client: DataHubGraph, urn: str, removed: bool) -> None:
+    """Soft-delete (removed=True) or restore (removed=False) an entity."""
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=urn, aspect=StatusClass(removed=removed)
+        )
+    )
+
+
+def _openapi_hard_delete(
+    auth_session: TestSessionWrapper, entity_type: str, urn: str
+) -> None:
+    response = auth_session.delete(
+        f"{auth_session.gms_url()}/openapi/v3/entity/{entity_type}/"
+        f"{urllib.parse.quote(urn, safe='')}"
+    )
+    response.raise_for_status()
+
+
+def _search_default(
+    graph_client: DataHubGraph, name: str, search_type: str = "GLOSSARY_TERM"
+) -> List[str]:
+    """Default search — hidden lifecycle stages and soft-deleted entities excluded."""
     result = graph_client.execute_graphql(
         """
         query SearchTerms($input: SearchInput!) {
@@ -124,7 +179,7 @@ def _search_default(graph_client: DataHubGraph, name: str) -> List[str]:
         """,
         variables={
             "input": {
-                "type": "GLOSSARY_TERM",
+                "type": search_type,
                 "query": name,
                 "count": 50,
                 "searchFlags": {"skipCache": True},
@@ -574,6 +629,178 @@ class TestEffectiveLatestVersioning:
             assert self.v3_urn in _search_default(self.graph_client, self.v3_name)
 
         _only_v3_latest()
+
+    # ── Soft delete, restore, hard delete and unlink of the latest ────────────
+
+    def _create_v1_v2_v3(self) -> None:
+        self._create_v1()
+        self._create_v2()
+        self._create_v3()
+
+        @with_test_retry(max_attempts=12)
+        def _v3_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.v3_urn
+            assert _get_is_latest(self.graph_client, self.v3_urn) is True
+
+        _v3_latest()
+
+    def test_soft_delete_and_restore_latest(self):
+        """
+        Three dataset versions. Soft-deleting v3 (the latest) makes v2 latest and
+        shows it in default search; restoring v3 makes it latest again.
+        """
+        suffix = uuid.uuid4().hex[:8]
+        vs_urn = VersionSetUrn(f"smoke-soft-delete-{suffix}", "dataset").urn()
+        names = [f"smoke_soft_delete_{suffix}_v{i}" for i in (1, 2, 3)]
+        urns = [
+            f"urn:li:dataset:(urn:li:dataPlatform:hive,{name},PROD)" for name in names
+        ]
+        try:
+            for i, (urn, name) in enumerate(zip(urns, names, strict=False)):
+                _create_versioned_dataset(
+                    self.graph_client,
+                    urn,
+                    name,
+                    vs_urn,
+                    f"AAAAAAA{'ABC'[i]}",
+                    f"v{i + 1}",
+                )
+                wait_for_writes_to_sync()
+            v1, v2, v3 = urns
+
+            _set_removed(self.graph_client, v3, True)
+            wait_for_writes_to_sync()
+
+            @with_test_retry(max_attempts=12)
+            def _v2_latest():
+                assert _get_vsp_latest(self.graph_client, vs_urn) == v2
+                assert _get_is_latest(self.graph_client, v2) is True
+                assert _get_is_latest(self.graph_client, v3) is False
+                assert v2 in _search_default(self.graph_client, names[1], "DATASET")
+
+            _v2_latest()
+
+            _set_removed(self.graph_client, v3, False)
+            wait_for_writes_to_sync()
+
+            @with_test_retry(max_attempts=12)
+            def _v3_latest_again():
+                assert _get_vsp_latest(self.graph_client, vs_urn) == v3
+                assert _get_is_latest(self.graph_client, v3) is True
+                assert _get_is_latest(self.graph_client, v2) is False
+                assert v3 in _search_default(self.graph_client, names[2], "DATASET")
+
+            _v3_latest_again()
+        finally:
+            for urn in [*urns, vs_urn]:
+                try:
+                    self.graph_client.hard_delete_entity(urn)
+                except Exception as exc:
+                    logger.warning("Cleanup failed for %s: %s", urn, exc)
+
+    def test_hard_delete_latest_repairs(self, auth_session: TestSessionWrapper):
+        """
+        Hard-deleting the latest moves latest to the next version once the
+        background repair lands: first through the SDK (what `datahub delete
+        --hard` calls), then through OpenAPI DELETE.
+        """
+        suffix = uuid.uuid4().hex[:8]
+        vs_urn = VersionSetUrn(f"smoke-hard-delete-{suffix}", "dataset").urn()
+        names = [f"smoke_hard_delete_{suffix}_v{i}" for i in (1, 2, 3)]
+        urns = [
+            f"urn:li:dataset:(urn:li:dataPlatform:hive,{name},PROD)" for name in names
+        ]
+        try:
+            for i, (urn, name) in enumerate(zip(urns, names, strict=False)):
+                _create_versioned_dataset(
+                    self.graph_client,
+                    urn,
+                    name,
+                    vs_urn,
+                    f"AAAAAAA{'ABC'[i]}",
+                    f"v{i + 1}",
+                )
+                wait_for_writes_to_sync()
+            v1, v2, v3 = urns
+
+            self.graph_client.hard_delete_entity(v3)
+            wait_for_writes_to_sync()
+
+            @with_test_retry(max_attempts=12)
+            def _v2_latest():
+                assert _get_vsp_latest(self.graph_client, vs_urn) == v2
+                assert _get_is_latest(self.graph_client, v2) is True
+
+            _v2_latest()
+
+            _openapi_hard_delete(auth_session, "dataset", v2)
+            wait_for_writes_to_sync()
+
+            @with_test_retry(max_attempts=12)
+            def _v1_latest():
+                assert _get_vsp_latest(self.graph_client, vs_urn) == v1
+                assert _get_is_latest(self.graph_client, v1) is True
+                assert v1 in _search_default(self.graph_client, names[0], "DATASET")
+
+            _v1_latest()
+        finally:
+            for urn in [*urns, vs_urn]:
+                try:
+                    self.graph_client.hard_delete_entity(urn)
+                except Exception as exc:
+                    logger.warning("Cleanup failed for %s: %s", urn, exc)
+
+    def test_glossary_term_soft_and_hard_delete_latest(self):
+        """
+        Glossary terms: soft-deleting v3 makes v2 latest; hard-deleting the
+        soft-deleted v3 changes nothing; hard-deleting v2 (now latest) makes v1
+        latest.
+        """
+        self._create_v1_v2_v3()
+
+        _set_removed(self.graph_client, self.v3_urn, True)
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _v2_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.v2_urn
+            assert _get_is_latest(self.graph_client, self.v2_urn) is True
+
+        _v2_latest()
+
+        self.graph_client.hard_delete_entity(self.v3_urn)
+        wait_for_writes_to_sync()
+        _v2_latest()
+
+        self.graph_client.hard_delete_entity(self.v2_urn)
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _v1_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.v1_urn
+            assert _get_is_latest(self.graph_client, self.v1_urn) is True
+            assert self.v1_urn in _search_default(self.graph_client, self.v1_name)
+
+        _v1_latest()
+
+    def test_unlink_latest_no_error(self):
+        """Unlinking the latest succeeds and makes the next version latest."""
+        self._create_v1_v2_v3()
+
+        unlinked_from = self.graph_client.unlink_asset_from_version_set(self.v3_urn)
+        assert unlinked_from == self.vs_urn
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _v2_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.v2_urn
+            assert _get_is_latest(self.graph_client, self.v2_urn) is True
+            assert (
+                self.graph_client.get_aspect(self.v3_urn, VersionPropertiesClass)
+                is None
+            )
+
+        _v2_latest()
 
     # ── Direct writes of latest ───────────────────────────────────────────────
 

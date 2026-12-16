@@ -122,15 +122,17 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * Checks a caller's change of {@code latest}. On a set with a HEAD it is refused: the snapshot
-   * service manages it. On any other set the new latest must be a version of this set, either as
-   * stored or as this batch leaves it (a link, a patch or an unlink); otherwise the side effects
-   * would mark a version of another set latest and leave this set with none. It must also be the
-   * newest visible version ({@link #ruleLatestProblem}): latest is never a pin. Checked on the
-   * proposal, not before commit: the versioning side effects move {@code latest} themselves under
-   * the caller's context (for example when the latest snapshot is soft-deleted), and their writes
-   * only exist from the pre-commit phase on. A patch (including a generic JSON patch) is applied to
-   * the stored set first; one that cannot be applied is rejected.
+   * Checks a caller's change of {@code latest}. On a set with a HEAD it is refused (the snapshot
+   * service manages it), except off a stored latest that no longer exists and onto the value the
+   * latest rule computes (the server's repair after a hard delete). On any other set the new latest
+   * must be a version of this set, either as stored or as this batch leaves it (a link, a patch or
+   * an unlink); otherwise the side effects would mark a version of another set latest and leave
+   * this set with none. It must also be the newest visible version ({@link #ruleLatestProblem}):
+   * latest is never a pin. Checked on the proposal, not before commit: the versioning side effects
+   * move {@code latest} themselves under the caller's context (for example when the latest snapshot
+   * is soft-deleted), and their writes only exist from the pre-commit phase on. A patch (including
+   * a generic JSON patch) is applied to the stored set first; one that cannot be applied is
+   * rejected.
    *
    * @param operationFingerprint the write's context; the snapshot service marks it exempt
    * @param mcpItems the batch's proposed versionSetProperties and versionProperties writes
@@ -219,8 +221,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
 
   /**
    * Why a write's change of {@code latest} is refused, or empty when it is allowed: on a set with a
-   * HEAD any change is refused, elsewhere the new latest must be a version of this set and the
-   * latest rule's pick.
+   * HEAD see {@link #headSetLatestProblem}, elsewhere the new latest must be a version of this set
+   * and the latest rule's pick ({@link #ruleLatestProblem}).
    */
   @Nonnull
   private static Optional<String> latestProblem(
@@ -249,12 +251,16 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
     if (!latestMoved) {
       return Optional.empty();
     }
-    if (setHasHead) {
-      return Optional.of(
-          "latest of a version set with a HEAD is managed by the snapshot service and cannot be"
-              + " changed; send the stored value.");
-    }
     final Urn proposedLatest = latestOf(proposed);
+    if (setHasHead) {
+      return headSetLatestProblem(
+          operationFingerprint,
+          item.getUrn(),
+          stored,
+          proposedLatest,
+          pendingMembers,
+          retrieverContext);
+    }
     final boolean isMember =
         proposedLatest != null
             && isMemberOf(
@@ -400,6 +406,52 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
         pending,
         VersioningSideEffectSupport.isVisible(
             ctx, status == null ? null : new Status(status.data()), retrieverContext, stageCache));
+  }
+
+  /**
+   * On a set with a HEAD, a caller may change {@code latest} only off a stored latest that no
+   * longer exists (it was hard-deleted, or left the set), and only to the value the latest rule
+   * computes from storage: what the server's own repair after a delete writes. Anything else is
+   * refused, cheapest check first: a non-member, then a stored latest that still exists (no
+   * search), then a value other than the rule's.
+   */
+  @Nonnull
+  private static Optional<String> headSetLatestProblem(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull VersionSetProperties stored,
+      @Nullable Urn proposedLatest,
+      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
+      @Nonnull RetrieverContext retrieverContext) {
+    final Optional<String> refused =
+        Optional.of(
+            "latest of a version set with a HEAD is managed by the snapshot service and cannot be"
+                + " changed; send the stored value.");
+    final Urn head = stored.getHead();
+    if (proposedLatest == null
+        || (!proposedLatest.equals(head)
+            && !isMemberOf(
+                operationFingerprint,
+                set,
+                proposedLatest,
+                pendingMembers,
+                retrieverContext.getAspectRetriever()))) {
+      return refused;
+    }
+    final OperationFingerprint ctx =
+        operationFingerprint == null ? OperationFingerprint.EMPTY : operationFingerprint;
+    final Urn storedLatest = latestOf(stored);
+    if (storedLatest != null
+        && !storedLatest.equals(head)
+        && VersioningSideEffectSupport.readMember(
+                ctx, set, storedLatest, Map.of(), retrieverContext, new HashMap<>())
+            != null) {
+      return refused;
+    }
+    final Urn expected =
+        VersioningSideEffectSupport.ruleLatest(
+            ctx, set, stored, head.getEntityType(), retrieverContext);
+    return proposedLatest.equals(expected) ? Optional.empty() : refused;
   }
 
   @Nullable

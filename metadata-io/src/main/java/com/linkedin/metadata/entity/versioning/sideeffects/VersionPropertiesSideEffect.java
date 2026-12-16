@@ -8,7 +8,6 @@ import com.datahub.util.RecordUtils;
 import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.data.DataMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
@@ -29,6 +28,7 @@ import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectS
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
@@ -84,6 +84,9 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
 
   @Nonnull private AspectPluginConfig config;
 
+  /** Counts post-commit repairs that failed; null when metrics are off. */
+  @Nullable private MetricUtils metricUtils;
+
   @Override
   protected boolean appliesToVersionSnapshots() {
     return true;
@@ -104,18 +107,68 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   }
 
   /**
-   * Re-checks a set after a rollback restored a version's versionProperties, or the set's own row
-   * (then its pointer's version is re-sent). A removed versionProperties (DELETE) is left to the
-   * delete repair. Ordinary writes pay nothing here.
+   * After a version's versionProperties were deleted (an entity hard delete, an aspect delete, a
+   * hard rollback), re-decides its set's pointer ({@link
+   * VersioningSideEffectSupport#postCommitRepair}). After a rollback restored a version's
+   * versionProperties, or the set's own row, re-sends the version so the rule re-decides its set.
+   * Ordinary upserts were decided in their transaction and pay nothing here.
    */
   @Override
   protected Stream<MCPItem> postMCPSideEffect(
       @Nonnull OperationFingerprint operationContext,
       Collection<MCLItem> mclItems,
       @Nonnull RetrieverContext retrieverContext) {
-    if (!VersioningSideEffectSupport.isRollback(operationContext)) {
-      return Stream.empty();
+    final List<MCPItem> changes =
+        new ArrayList<>(repairsAfterDelete(operationContext, mclItems, retrieverContext));
+    if (VersioningSideEffectSupport.isRollback(operationContext)) {
+      changes.addAll(rollbackResends(operationContext, mclItems, retrieverContext));
     }
+    return changes.stream();
+  }
+
+  /** One repair per set that lost members' versionProperties in these change logs. */
+  @Nonnull
+  private List<MCPItem> repairsAfterDelete(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Collection<MCLItem> mclItems,
+      @Nonnull RetrieverContext retrieverContext) {
+    final Map<Urn, Set<Urn>> goneBySet = new LinkedHashMap<>();
+    final Map<Urn, MCLItem> triggers = new LinkedHashMap<>();
+    for (MCLItem mcl : mclItems) {
+      if (mcl.getChangeType() != ChangeType.DELETE
+          || !VERSION_PROPERTIES_ASPECT_NAME.equals(mcl.getAspectName())) {
+        continue;
+      }
+      final VersionProperties removed = mcl.getPreviousAspect(VersionProperties.class);
+      if (removed == null || !removed.hasVersionSet()) {
+        continue;
+      }
+      goneBySet
+          .computeIfAbsent(removed.getVersionSet(), k -> new LinkedHashSet<>())
+          .add(mcl.getUrn());
+      triggers.putIfAbsent(removed.getVersionSet(), mcl);
+    }
+    final List<MCPItem> repairs = new ArrayList<>();
+    goneBySet.forEach(
+        (set, gone) ->
+            VersioningSideEffectSupport.postCommitRepair(
+                    operationContext,
+                    set,
+                    gone,
+                    Map.of(),
+                    triggers.get(set),
+                    retrieverContext,
+                    metricUtils,
+                    VersionPropertiesSideEffect.class)
+                .ifPresent(repairs::add));
+    return repairs;
+  }
+
+  @Nonnull
+  private static List<MCPItem> rollbackResends(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Collection<MCLItem> mclItems,
+      @Nonnull RetrieverContext retrieverContext) {
     // One re-send per version: a rollback restores a version's row and its set's pointer in the
     // same pass, and both re-send that version's stored row.
     final Map<Urn, MCPItem> resends = new LinkedHashMap<>();
@@ -167,7 +220,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             .ifPresent(resend -> resends.put(restored.getLatest(), resend));
       }
     }
-    return resends.values().stream();
+    return new ArrayList<>(resends.values());
   }
 
   /** A versionProperties write of this batch, with the member it makes. */
@@ -349,78 +402,48 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       final Set<Urn> leavingUrns = new LinkedHashSet<>();
       left.forEach(i -> leavingUrns.add(i.getUrn()));
 
-      // The member the pointer names, as this batch leaves it; null when the pointer names HEAD,
-      // a member leaving the set, or no member at all.
-      Member current = null;
-      boolean pointerMovedDown = false;
-      if (pointer != null && !pointer.equals(head) && !leavingUrns.contains(pointer)) {
-        final Pending pointerWrite = pendingByUrn.get(pointer);
-        if (pointerWrite != null) {
-          current = pointerWrite.member();
-          final VersionProperties previous = pointerWrite.previous();
-          pointerMovedDown =
-              previous != null
-                  && set.equals(previous.getVersionSet())
-                  && current.properties().getSortId().compareTo(previous.getSortId()) < 0;
-        } else if (stageChangedByUrn.containsKey(pointer)) {
-          current = stageChangedByUrn.get(pointer);
-        } else if (!writes.containsKey(pointer)) {
-          current =
-              VersioningSideEffectSupport.readMember(
-                  ctx, set, pointer, pendingStatus, retrieverContext, stageCache);
-        }
-      }
+      // The pointer's sortId went down in this batch: a lower member may now outrank it.
+      final Pending pointerWrite = pointer == null ? null : pendingByUrn.get(pointer);
+      final boolean pointerMovedDown =
+          pointerWrite != null
+              && pointerWrite.previous() != null
+              && set.equals(pointerWrite.previous().getVersionSet())
+              && pointerWrite
+                      .member()
+                      .properties()
+                      .getSortId()
+                      .compareTo(pointerWrite.previous().getSortId())
+                  < 0;
 
-      if (current != null) {
-        for (Pending snapshot : newSnapshots) {
-          checkSortsAboveLatest(snapshot, current);
-        }
-      }
+      final Map<Urn, Member> decided = new LinkedHashMap<>();
+      pending.forEach(p -> decided.put(p.member().urn(), p.member()));
+      stageChanged.forEach(m -> decided.putIfAbsent(m.urn(), m));
+      // Members leaving, and versionProperties writes this batch decides elsewhere (HEAD's).
+      final Set<Urn> gone = new LinkedHashSet<>(leavingUrns);
+      writes.keySet().stream().filter(urn -> !decided.containsKey(urn)).forEach(gone::add);
 
-      final Map<Urn, Member> candidates = new LinkedHashMap<>();
-      pending.forEach(p -> candidates.put(p.member().urn(), p.member()));
-      stageChanged.forEach(m -> candidates.putIfAbsent(m.urn(), m));
-      if (current != null) {
-        candidates.putIfAbsent(current.urn(), current);
-      }
-      if (current == null || !current.visible() || pointerMovedDown) {
-        final Set<Urn> excluded = new HashSet<>(writes.keySet());
-        excluded.addAll(candidates.keySet());
-        excluded.addAll(leavingUrns);
-        if (head != null) {
-          excluded.add(head);
-        }
-        // A HEAD set whose pointer still names a member keeps it when nothing is visible, so it
-        // needs no hidden member.
-        final boolean includeHidden = head == null || current == null;
-        VersioningSideEffectSupport.findLatest(
-                ctx,
-                set,
-                entityTypeOf(set, pending, left, pointer),
-                excluded,
-                pendingStatus,
-                retrieverContext,
-                stageCache,
-                includeHidden)
-            .ifPresent(m -> candidates.putIfAbsent(m.urn(), m));
-      }
-      if (candidates.isEmpty()) {
+      final Optional<VersioningSideEffectSupport.LatestDecision> decision =
+          VersioningSideEffectSupport.decideLatest(
+              ctx,
+              set,
+              stored,
+              entityTypeOf(set, pending, left, pointer),
+              decided,
+              gone,
+              pointerMovedDown,
+              pendingStatus,
+              retrieverContext,
+              stageCache);
+      if (decision.isEmpty()) {
         // A set left with no other member keeps its pointer; only an unlink deletes a set.
         return List.of();
       }
-
-      final Member winner =
-          candidates.values().stream().min(VersioningSideEffectSupport.LATEST_FIRST).get();
-      final Urn target;
-      if (winner.visible() || head == null) {
-        // A visible winner, or a set without a HEAD: its highest member overall.
-        target = winner.urn();
-      } else if (current != null) {
-        // A HEAD set with nothing visible keeps its pointer.
-        target = pointer;
-      } else {
-        // A HEAD set whose stored latest no longer exists: the pointer can't name it.
-        target = head;
+      final Member current = decision.get().current();
+      final Member winner = decision.get().winner();
+      final Urn target = decision.get().target();
+      if (winner == null) {
+        // A HEAD set whose last snapshot left in this batch keeps its pointer, as before.
+        return List.of();
       }
       final ChangeMCP trigger =
           pendingByUrn.containsKey(winner.urn())
@@ -452,7 +475,8 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             pendingByUrn.containsKey(winner.urn())
                 || stageChangedByUrn.containsKey(winner.urn())
                 || (current != null && current.urn().equals(winner.urn()));
-        if (!winnerInBatch && flagDiffers(winner, isLatest(winner, winner))) {
+        if (!winnerInBatch
+            && VersioningSideEffectSupport.flagDiffers(winner, isLatest(winner, winner))) {
           changes.add(otherMemberFlag(winner, isLatest(winner, winner), trigger));
         }
       }
@@ -462,7 +486,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
           && !pendingByUrn.containsKey(current.urn())
           && !stageChangedByUrn.containsKey(current.urn())
           && (!target.equals(pointer) || visibilityChanged.contains(current.urn()))
-          && flagDiffers(current, isLatest(current, winner))) {
+          && VersioningSideEffectSupport.flagDiffers(current, isLatest(current, winner))) {
         changes.add(otherMemberFlag(current, isLatest(current, winner), trigger));
       }
       // Every written version gets an explicit flag, set on its own write, so default search
@@ -471,7 +495,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
         setDecidedFlag(p.item(), isLatest(p.member(), winner));
       }
       for (Member m : stageChanged) {
-        if (flagDiffers(m, isLatest(m, winner))) {
+        if (VersioningSideEffectSupport.flagDiffers(m, isLatest(m, winner))) {
           changes.add(otherMemberFlag(m, isLatest(m, winner), trigger));
         }
       }
@@ -561,28 +585,10 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       return winner.visible() && member.urn().equals(winner.urn());
     }
 
-    private static boolean flagDiffers(@Nonnull Member member, boolean expected) {
-      return !Boolean.valueOf(expected).equals(member.properties().isIsLatest());
-    }
-
-    /**
-     * The flag write on a member that has no versionProperties write in this batch, built from its
-     * stored aspect. A snapshot keeps its own marker; the trigger's marker and hints don't leak.
-     */
     @Nonnull
     private ChangeMCP otherMemberFlag(
         @Nonnull Member member, boolean isLatest, @Nonnull ChangeMCP trigger) {
-      return ChangeItemImpl.builder()
-          .urn(member.urn())
-          .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
-          .changeType(ChangeType.UPSERT)
-          .recordTemplate(
-              new VersionProperties(new DataMap(member.properties().data())).setIsLatest(isLatest))
-          .auditStamp(trigger.getAuditStamp())
-          .systemMetadata(
-              VersioningSideEffectSupport.systemMetadataFor(
-                  member.urn(), member.properties(), trigger))
-          .build(retrieverContext.getAspectRetriever());
+      return VersioningSideEffectSupport.flagWrite(member, isLatest, trigger, retrieverContext);
     }
 
     /** The stored row of {@code set}, read once per batch. */

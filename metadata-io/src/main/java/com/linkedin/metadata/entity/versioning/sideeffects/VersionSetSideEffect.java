@@ -1,10 +1,12 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
@@ -22,7 +24,9 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.versionset.VersionSetProperties;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import lombok.Getter;
@@ -51,8 +55,14 @@ public class VersionSetSideEffect extends MCPSideEffect {
       @Nonnull OperationFingerprint operationContext,
       Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
+    final Map<Urn, Status> pendingStatus = new HashMap<>();
+    for (ChangeMCP item : changeMCPS) {
+      if (STATUS_ASPECT_NAME.equals(item.getAspectName()) && item.getAspect(Status.class) != null) {
+        pendingStatus.put(item.getUrn(), item.getAspect(Status.class));
+      }
+    }
     return changeMCPS.stream()
-        .flatMap(item -> updateLatest(operationContext, item, retrieverContext));
+        .flatMap(item -> updateLatest(operationContext, item, pendingStatus, retrieverContext));
   }
 
   @Override
@@ -66,6 +76,7 @@ public class VersionSetSideEffect extends MCPSideEffect {
   private static Stream<ChangeMCP> updateLatest(
       OperationFingerprint operationFingerprint,
       ChangeMCP changeMCP,
+      @Nonnull Map<Urn, Status> pendingStatus,
       @Nonnull RetrieverContext retrieverContext) {
 
     if (VERSION_SET_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName())) {
@@ -156,13 +167,32 @@ public class VersionSetSideEffect extends MCPSideEffect {
         return mcpItems.stream();
       }
 
-      // A version without any flag is shown by default search but not marked latest, so anything
-      // but an explicit true is promoted.
-      if (!Boolean.TRUE.equals(newLatestProperties.isIsLatest())) {
+      // The new latest is flagged with its visibility: a hidden or soft-deleted version can be
+      // latest only when nothing is visible, and default search must not show it. A version
+      // without any flag is shown by default search but not marked latest, so anything but an
+      // explicit true is promoted when visible.
+      final Status newLatestStatus;
+      if (pendingStatus.containsKey(newLatest)) {
+        newLatestStatus = pendingStatus.get(newLatest);
+      } else {
+        final Aspect storedStatus =
+            retrieverContext
+                .getAspectRetriever()
+                .getLatestAspectObject(operationFingerprint, newLatest, STATUS_ASPECT_NAME);
+        newLatestStatus = storedStatus == null ? null : new Status(storedStatus.data());
+      }
+      final boolean visible =
+          VersioningSideEffectSupport.isVisible(
+              operationFingerprint, newLatestStatus, retrieverContext);
+      final boolean flagged =
+          visible
+              ? Boolean.TRUE.equals(newLatestProperties.isIsLatest())
+              : Boolean.FALSE.equals(newLatestProperties.isIsLatest());
+      if (!flagged) {
         GenericJsonPatch.PatchOp currentPatch = new GenericJsonPatch.PatchOp();
         currentPatch.setOp(PatchOperationType.ADD.getValue());
         currentPatch.setPath("/isLatest");
-        currentPatch.setValue(true);
+        currentPatch.setValue(visible);
         mcpItems.add(
             PatchItemImpl.builder()
                 .urn(newLatest)
