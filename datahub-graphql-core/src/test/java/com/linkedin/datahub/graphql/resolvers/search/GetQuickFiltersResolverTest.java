@@ -62,7 +62,7 @@ public class GetQuickFiltersResolverTest {
                 .setMetadata(mockData));
 
     final GetQuickFiltersResolver resolver =
-        new GetQuickFiltersResolver(mockClient, mockService, null);
+        new GetQuickFiltersResolver(mockClient, mockService, null, null);
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();
@@ -94,7 +94,7 @@ public class GetQuickFiltersResolverTest {
                 .setMetadata(mockData));
 
     final GetQuickFiltersResolver resolver =
-        new GetQuickFiltersResolver(mockClient, mockService, null);
+        new GetQuickFiltersResolver(mockClient, mockService, null, null);
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();
@@ -359,7 +359,7 @@ public class GetQuickFiltersResolverTest {
         .thenThrow(new RemoteInvocationException());
 
     final GetQuickFiltersResolver resolver =
-        new GetQuickFiltersResolver(mockClient, mockService, null);
+        new GetQuickFiltersResolver(mockClient, mockService, null, null);
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();

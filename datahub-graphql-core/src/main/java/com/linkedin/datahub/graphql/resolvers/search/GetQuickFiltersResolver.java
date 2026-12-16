@@ -56,13 +56,6 @@ public class GetQuickFiltersResolver
   static final int DEFAULT_SOURCE_ENTITY_COUNT = 3;
   static final int DEFAULT_DATAHUB_ENTITY_COUNT = 2;
 
-  public GetQuickFiltersResolver(
-      @Nonnull final EntityClient entityClient,
-      @Nonnull final ViewService viewService,
-      @Nullable final SearchQuickFiltersConfiguration config) {
-    this(entityClient, viewService, config, null);
-  }
-
   /**
    * @param defaultMaxAggValues elasticsearch.search.defaultMaxAggValues, the bucket count other
    *     searches get per facet. The quick filter search never requests fewer buckets than this.
