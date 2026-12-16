@@ -1,5 +1,7 @@
 import datetime
+import json
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 from unittest import mock
 from unittest.mock import MagicMock
@@ -1534,6 +1536,91 @@ def test_powerbi_cross_workspace_reference_info_message(
     assert is_entry_present, (
         'Info message "Missing Dataset Lineage For Tile" should be present in reporter'
     )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@mock.patch("msal.ConfidentialClientApplication", side_effect=mock_msal_cca)
+@pytest.mark.integration
+@pytest.mark.parametrize("group_tables", [True, False])
+@pytest.mark.parametrize("workspace_id_as_urn_part", [False, True])
+def test_powerbi_cross_workspace_report_dataset_containers(
+    mock_msal: MagicMock,
+    pytestconfig: pytest.Config,
+    tmp_path: Path,
+    requests_mock: Any,
+    group_tables: bool,
+    workspace_id_as_urn_part: bool,
+) -> None:
+    sales_workspace_id = "A8D655A6-F521-477E-8C22-255018583BF4"
+    owner_workspace_id = "C5DA6EA8-625E-4AB1-90B6-CAEA0BF9F492"
+    register_mock_api(
+        pytestconfig=pytestconfig,
+        request_mock=requests_mock,
+        override_data=read_mock_data(
+            pytestconfig.rootpath
+            / "tests/integration/powerbi/mock_data/cross_workspace_mock_response.json"
+        ),
+    )
+    config = default_source_config()
+    del config["workspace_id"]
+    config.update(
+        workspace_id_pattern={"allow": [sales_workspace_id, owner_workspace_id]},
+        workspace_id_as_urn_part=workspace_id_as_urn_part,
+        extract_workspaces_to_containers=True,
+        extract_datasets_to_containers=group_tables,
+        extract_dashboards=False,
+        extract_reports=True,
+        extract_independent_datasets=True,
+        emit_report_dataset_edges=True,
+        patch_metadata=False,
+    )
+    output = tmp_path / "powerbi_mces.json"
+    pipeline = Pipeline.create(
+        {
+            "source": {"type": "powerbi", "config": config},
+            "sink": {"type": "file", "config": {"filename": str(output)}},
+        }
+    )
+    pipeline.run()
+    pipeline.raise_from_status()
+    events = json.loads(output.read_text())
+
+    container_urns = {
+        event["aspect"]["json"]["name"]: event["entityUrn"]
+        for event in events
+        if event.get("aspectName") == "containerProperties"
+    }
+
+    def aspects(urn: str, aspect_name: str) -> List[dict]:
+        return [
+            event["aspect"]["json"]
+            for event in events
+            if event.get("entityUrn") == urn and event.get("aspectName") == aspect_name
+        ]
+
+    owner_urn = container_urns["Global Workspace"]
+    report_urn = (
+        "urn:li:dashboard:(powerbi,reports.983481db-b7dc-4cf2-a4b8-9b6f4678a0e0)"
+    )
+    report_info = aspects(report_urn, "dashboardInfo")
+    assert len(report_info) == 1
+    [table_edge] = report_info[0]["datasetEdges"]
+    table_urn = table_edge["destinationUrn"]
+    assert aspects(report_urn, "container") == [{"container": container_urns["Sales"]}]
+
+    table_container_urn = owner_urn
+    if group_tables:
+        table_container_urn = container_urns["base_records"]
+        assert {
+            aspect["container"] for aspect in aspects(table_container_urn, "container")
+        } == {owner_urn}
+    assert {aspect["container"] for aspect in aspects(table_urn, "container")} == {
+        table_container_urn
+    }
+    assert {
+        (aspect["path"][0]["id"], aspect["path"][0]["urn"])
+        for aspect in aspects(table_urn, "browsePathsV2")
+    } == {("Global Workspace", owner_urn)}
 
 
 def common_app_ingest(

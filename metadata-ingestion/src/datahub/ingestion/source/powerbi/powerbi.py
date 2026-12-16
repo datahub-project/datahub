@@ -822,8 +822,23 @@ class Mapper:
             f"Mapping dataset={dataset.name}(id={dataset.id}) to datahub dataset"
         )
 
-        if self.__config.extract_datasets_to_containers:
-            dataset_mcps.extend(self.generate_container_for_dataset(dataset))
+        workspace_key = self.make_container_key_for_workspace(
+            workspace_id=dataset.workspace_id, workspace_name=dataset.workspace_name
+        )
+        workspace_container_key = (
+            workspace_key if self.__config.extract_workspaces_to_containers else None
+        )
+        dataset_key = (
+            self.make_container_key_for_dataset(dataset)
+            if self.__config.extract_datasets_to_containers
+            else None
+        )
+        if dataset_key is not None:
+            dataset_mcps.extend(
+                self.generate_container_for_dataset(
+                    dataset, dataset_key, workspace_container_key
+                )
+            )
 
         for table in dataset.tables:
             # Create a URN for dataset
@@ -909,13 +924,13 @@ class Mapper:
                 aspect=BrowsePathsV2Class(
                     path=[
                         BrowsePathEntryClass(
-                            id=workspace.name,
-                            urn=self.make_container_urn_for_workspace(workspace),
+                            id=dataset.workspace_name,
+                            urn=workspace_key.as_urn(),
                         ),
                         BrowsePathEntryClass(
                             id=dataset.name or dataset.id,
-                            urn=self.make_container_urn_for_dataset(dataset)
-                            if self.__config.extract_datasets_to_containers
+                            urn=dataset_key.as_urn()
+                            if dataset_key is not None
                             else None,
                         ),
                     ]
@@ -942,7 +957,7 @@ class Mapper:
             self.append_container_mcp(
                 dataset_mcps,
                 ds_urn,
-                dataset,
+                dataset_key or workspace_container_key,
             )
 
             self.append_tag_mcp(
@@ -1206,6 +1221,7 @@ class Mapper:
         self.append_container_mcp(
             result_mcps,
             chart_urn,
+            self.workspace_key,
         )
 
         return result_mcps
@@ -1330,6 +1346,7 @@ class Mapper:
         self.append_container_mcp(
             list_of_mcps,
             dashboard_urn,
+            self.workspace_key,
         )
 
         self.append_tag_mcp(
@@ -1345,16 +1362,10 @@ class Mapper:
         self,
         list_of_mcps: List[MetadataChangeProposalWrapper],
         entity_urn: str,
-        dataset: Optional[powerbi_data_classes.PowerBIDataset] = None,
+        container_key: Optional[ContainerKey],
     ) -> None:
-        if self.__config.extract_datasets_to_containers and isinstance(
-            dataset, powerbi_data_classes.PowerBIDataset
-        ):
-            container_key = self.make_container_key_for_dataset(dataset)
-        elif self.__config.extract_workspaces_to_containers and self.workspace_key:
-            container_key = self.workspace_key
-        else:
-            return None
+        if container_key is None:
+            return
 
         container_urn = container_key.as_urn()
         mcp = MetadataChangeProposalWrapper(
@@ -1366,14 +1377,14 @@ class Mapper:
     def generate_container_for_workspace(
         self, workspace: powerbi_data_classes.Workspace
     ) -> Iterable[MetadataWorkUnit]:
-        self.workspace_key = workspace.get_workspace_key(
-            platform_name=self.__config.platform_name,
-            platform_instance=self.__config.platform_instance,
-            env=self.__config.env,
-            workspace_id_as_urn_part=self.__config.workspace_id_as_urn_part,
+        workspace_key = self.make_container_key_for_workspace(
+            workspace_id=workspace.id, workspace_name=workspace.name
+        )
+        self.workspace_key = (
+            workspace_key if self.__config.extract_workspaces_to_containers else None
         )
         container_work_units = gen_containers(
-            container_key=self.workspace_key,
+            container_key=workspace_key,
             name=workspace.name,
             sub_types=[workspace.type],
             external_url=workspace.webUrl,
@@ -1386,13 +1397,15 @@ class Mapper:
         return container_work_units
 
     def generate_container_for_dataset(
-        self, dataset: powerbi_data_classes.PowerBIDataset
+        self,
+        dataset: powerbi_data_classes.PowerBIDataset,
+        dataset_key: ContainerKey,
+        workspace_key: Optional[ContainerKey],
     ) -> Iterable[MetadataChangeProposalWrapper]:
-        dataset_key = self.make_container_key_for_dataset(dataset)
         container_work_units = gen_containers(
             container_key=dataset_key,
             name=dataset.name if dataset.name else dataset.id,
-            parent_container_key=self.workspace_key,
+            parent_container_key=workspace_key,
             sub_types=[BIContainerSubTypes.POWERBI_DATASET],
         )
 
@@ -1812,6 +1825,7 @@ class Mapper:
             self.append_container_mcp(
                 list_of_mcps,
                 chart_urn,
+                self.workspace_key,
             )
 
             return list_of_mcps
@@ -1931,6 +1945,7 @@ class Mapper:
         self.append_container_mcp(
             list_of_mcps,
             dashboard_urn,
+            self.workspace_key,
         )
 
         self.append_tag_mcp(
@@ -2019,19 +2034,23 @@ class Mapper:
         return self.make_container_key_for_dataset(dataset).as_urn()
 
     def make_container_key_for_workspace(
-        self, workspace: powerbi_data_classes.Workspace
+        self, *, workspace_id: str, workspace_name: str
     ) -> ContainerKey:
-        return workspace.get_workspace_key(
-            platform_name=self.__config.platform_name,
-            platform_instance=self.__config.platform_instance,
+        return powerbi_data_classes.WorkspaceKey(
+            workspace=workspace_id
+            if self.__config.workspace_id_as_urn_part
+            else workspace_name,
+            platform=self.__config.platform_name,
+            instance=self.__config.platform_instance,
             env=self.__config.env,
-            workspace_id_as_urn_part=self.__config.workspace_id_as_urn_part,
         )
 
     def make_container_urn_for_workspace(
         self, workspace: powerbi_data_classes.Workspace
     ) -> str:
-        return self.make_container_key_for_workspace(workspace).as_urn()
+        return self.make_container_key_for_workspace(
+            workspace_id=workspace.id, workspace_name=workspace.name
+        ).as_urn()
 
     def make_dashboard_urn_for_report(self, report: powerbi_data_classes.Report) -> str:
         return builder.make_dashboard_urn(
