@@ -59,6 +59,17 @@ Pattern datasets an earlier run created are then soft-deleted only with stateful
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
 
+### S3 and GCS: a missing bucket's datasets are soft-deleted, and a recipe that can read none of its buckets fails ([#22228](https://github.com/datahub-project/datahub/pull/22228))
+
+A bucket that a path spec names but that no longer exists is now skipped with the
+warning `Missing bucket`, and stale-metadata removal soft-deletes its datasets. If no
+bucket the path specs name can be read, because each one is missing or failed to list,
+the run fails with `None of the named buckets could be read` and nothing is soft-deleted.
+That usually means the endpoint, region or credentials point at a different store.
+
+**Action:** If you deleted a bucket that is the only one a recipe names, remove it from
+the recipe; until then every run fails.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

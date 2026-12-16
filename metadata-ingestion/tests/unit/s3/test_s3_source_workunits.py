@@ -509,7 +509,35 @@ def test_every_named_bucket_missing_is_a_failure() -> None:
 
     assert list(source.get_workunits_internal()) == []
     assert [f.title for f in source.report.failures] == [
-        "None of the named buckets exist"
+        "None of the named buckets could be read"
+    ]
+
+
+def test_a_missing_bucket_beside_one_that_cannot_be_listed_is_a_failure(
+    s3_client: S3Client,
+) -> None:
+    # On a wrong store, a name someone else owns answers AccessDenied, not
+    # NoSuchBucket, so a bucket that could not be read proves nothing.
+    s3_client.create_bucket(Bucket="bkt")
+    source = S3Source.create(
+        config_dict={
+            "path_specs": [
+                {"include": "s3://bkt/data/{table}/*.csv", "table_name": "{table}"},
+                {"include": "s3://gone/data/{table}/*.csv", "table_name": "{table}"},
+            ],
+            "aws_config": AWS_CONFIG,
+        },
+        ctx=PipelineContext(run_id="test-s3"),
+    )
+
+    with patch(
+        "datahub.ingestion.source.s3.source.list_folders_path",
+        side_effect=_fail_listing_of("s3://bkt/"),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert "None of the named buckets could be read" in [
+        f.title for f in source.report.failures
     ]
 
 
@@ -529,7 +557,8 @@ def test_a_missing_bucket_beside_a_bucket_wildcard_is_not_a_failure(
     )
 
     list(source.get_workunits_internal())
-    assert "None of the named buckets exist" not in [
+    assert "Missing bucket" in [w.title for w in source.report.warnings]
+    assert "None of the named buckets could be read" not in [
         f.title for f in source.report.failures
     ]
 
