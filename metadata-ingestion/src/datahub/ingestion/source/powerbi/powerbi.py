@@ -4023,20 +4023,21 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             clear_dataset_edges = not self.mapper.should_emit_report_dataset_edges(
                 report
             )
-            # With extract_report_filters off, stored filter properties are
-            # always removed. With it on, a patch replaces them only when this
-            # run read all of the report's filters: a refused, failed, skipped
-            # or partial read keeps what is stored. A full upsert always
-            # writes what this run has.
-            replace_filter_keys = (
-                not self.source_config.extract_report_filters or report.filters_read
-            )
+            # With extract_report_filters off the patch leaves the filter
+            # keys alone, so a recipe without the flag emits what it did
+            # before. With it on, a patch replaces them only when this run
+            # read all of the report's filters: a refused, failed, skipped or
+            # partial read keeps what is stored. A full upsert always writes
+            # what this run has.
+            report_filter_keys: Optional[Literal["replace", "keep"]] = None
+            if self.source_config.extract_report_filters:
+                report_filter_keys = "replace" if report.filters_read else "keep"
             for work_unit in self.mapper.report_to_datahub_work_units(
                 report, workspace
             ):
                 wu = self._get_dashboard_patch_work_unit(
                     work_unit,
-                    report_filter_keys="replace" if replace_filter_keys else "keep",
+                    report_filter_keys=report_filter_keys,
                     clear_dataset_edges=clear_dataset_edges,
                 )
                 if wu is not None:
@@ -4074,8 +4075,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         # them from this connector, so a value under one of those keys there
         # is not ours to remove. The patch only adds custom properties, so
         # filter keys this run does not emit (the report lost its filters, fell
-        # under the cap, or filters were turned off) would otherwise stay from
-        # an earlier run.
+        # or fell under the cap) would otherwise stay from an earlier run.
         if report_filter_keys == "replace":
             emitted = dashboard_info_aspect.customProperties or {}
             for key in FILTER_PROPERTY_KEYS:
