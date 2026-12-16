@@ -89,6 +89,16 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     def keep_from_stale_removal(
         self, scope: str, matches: Callable[[str], bool]
     ) -> None:
+        """Keep a scope this run skipped from stale entity removal.
+
+        Call it when the source skipped part of what it reads (for example a folder whose
+        listing failed) and reported that with a warning rather than a failure. The rest of
+        the run still gets stale removal.
+
+        `matches` is called only for URNs that were in the previous run's checkpoint and
+        that this run did not emit; a match keeps the URN in the new checkpoint. If
+        `matches` raises, every URN not yet checked is kept for this run, with one warning.
+        """
         self.stale_removal_kept_scopes.append(scope)
         self._stale_removal_keeps.append(
             KeptFromStaleRemoval(scope=scope, matches=matches)

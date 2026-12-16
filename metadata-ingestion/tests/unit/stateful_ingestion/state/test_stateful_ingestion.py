@@ -500,6 +500,9 @@ def _run_kept_pipeline(
     return pipeline
 
 
+_KEPT_WARNING = "Kept entities the source skipped from stale entity removal"
+
+
 def _report(pipeline: Pipeline) -> StaleEntityRemovalSourceReport:
     report = pipeline.source.get_report()
     assert isinstance(report, StaleEntityRemovalSourceReport)
@@ -532,6 +535,7 @@ def test_kept_entities_survive_stale_removal_until_they_are_really_gone(
     deleted = list(report2.soft_deleted_stale_entities)
     assert len(deleted) == 1 and ",dummy_dataset3," in deleted[0]
     assert any(",dummy_dataset2," in urn for urn in _state_urns(pipeline2))
+    assert _KEPT_WARNING in [w.title for w in report2.warnings]
 
     # Once dummy_dataset2 is read again and is gone, it is removed.
     pipeline3 = _run_kept_pipeline(
@@ -559,6 +563,37 @@ def test_kept_entities_do_not_trip_the_fail_safe_threshold(tmp_path, mock_time):
     assert not report2.soft_deleted_stale_entities
 
 
+def test_an_emitted_entity_under_a_kept_scope_is_not_counted_as_kept(
+    tmp_path, mock_time
+):
+    _run_kept_pipeline(tmp_path, 100.0, {})
+    pipeline2 = _run_kept_pipeline(
+        tmp_path,
+        100.0,
+        {
+            "dataset_patterns": {"allow": ["dummy_dataset1"]},
+            "keep_from_stale_removal": ["dummy_dataset1", "dummy_dataset2"],
+        },
+    )
+
+    report2 = _report(pipeline2)
+    assert report2.stale_removal_kept_entities == 1
+    state_urns = _state_urns(pipeline2)
+    assert len(state_urns) == 2
+    assert len([u for u in state_urns if ",dummy_dataset1," in u]) == 1
+
+
+def test_no_kept_entities_means_no_kept_warning(tmp_path, mock_time):
+    _run_kept_pipeline(tmp_path, 100.0, {})
+    pipeline2 = _run_kept_pipeline(
+        tmp_path, 100.0, {"keep_from_stale_removal": ["dummy_dataset2"]}
+    )
+
+    report2 = _report(pipeline2)
+    assert report2.stale_removal_kept_entities == 0
+    assert _KEPT_WARNING not in [w.title for w in report2.warnings]
+
+
 def test_a_run_that_skipped_everything_still_hits_the_no_metadata_fail_safe(
     tmp_path, mock_time
 ):
@@ -580,15 +615,22 @@ def test_a_run_that_skipped_everything_still_hits_the_no_metadata_fail_safe(
 def test_a_broken_keep_matcher_keeps_everything_and_warns_once() -> None:
     report = StaleEntityRemovalSourceReport()
 
+    calls: List[str] = []
+
     def broken(urn: str) -> bool:
+        calls.append(urn)
         raise ValueError("cannot parse")
 
     report.keep_from_stale_removal("s3://bkt/data", broken)
 
     assert report.is_kept_from_stale_removal("urn:li:corpuser:user1")
     assert report.is_kept_from_stale_removal("urn:li:corpuser:user2")
+    # The warnings list groups by title and message, so only the call count and the
+    # context entries show whether the matcher warned once or once per URN.
+    assert calls == ["urn:li:corpuser:user1"]
     [warning] = report.warnings
     assert warning.title == "Could not check entities against a skipped scope"
+    assert len(warning.context) == 1
 
 
 def test_build_checkpoint_comparison() -> None:

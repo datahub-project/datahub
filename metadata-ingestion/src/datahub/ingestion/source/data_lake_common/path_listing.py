@@ -104,6 +104,10 @@ def resolve_templated_folders(
 
     if on_listing is not None:
         on_listing(dirname)
+    # Read in full so an error on a later page lands in this `try`, and not inside the
+    # walk of a child folder, whose skip would then hide the real failing listing.
+    # The cost is one level's folder names in memory, and a probe budget that can
+    # only stop between levels.
     try:
         folders = list(
             list_folders_path(

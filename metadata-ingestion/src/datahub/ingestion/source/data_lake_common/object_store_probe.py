@@ -199,8 +199,8 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         if code == "NoSuchBucket" and missing_bucket_skips:
             self.warnings.append(
                 f"{context}: no such bucket; ingestion warns 'Missing "
-                f"bucket', skips this bucket and keeps its datasets from "
-                f"stale-metadata removal"
+                f"bucket', skips this bucket and lets stale-metadata removal "
+                f"remove its datasets"
             )
             return
         if code == "NoSuchBucket":
@@ -209,7 +209,12 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             raise ProbeArgumentError(f"{context}: no such object") from exc
         # Ingestion skips any other refused request in a listing it walks, so the
         # probe records it the same way instead of stopping.
-        if code == "AccessDenied" or code in _REGION_ERROR_CODES or ingestion_note:
+        # A skewed clock is not skippable: ingestion stops on it, so the probe does too.
+        if (
+            code == "AccessDenied"
+            or code in _REGION_ERROR_CODES
+            or (ingestion_note and is_skippable_aws_request_error(exc))
+        ):
             self.failures.append(
                 f"{context}: {_refusal_reason(code, status)}, so this could not be "
                 f"listed" + ingestion_note
