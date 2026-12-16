@@ -1,5 +1,7 @@
 package com.linkedin.metadata.recommendation.candidatesource;
 
+import static com.linkedin.metadata.config.search.EntityTypeListConfig.DEFAULT_SEARCH_ENTITY_TYPES;
+import static com.linkedin.metadata.config.search.EntityTypeListConfig.parseCsv;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
@@ -10,7 +12,6 @@ import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.EntityService;
-import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.recommendation.RecommendationContent;
 import com.linkedin.metadata.recommendation.RecommendationRequestContext;
 import com.linkedin.metadata.recommendation.ScenarioType;
@@ -38,7 +39,6 @@ public class TopPlatformsSourceTest {
 
   private final EntityService<?> entityService = mock(EntityService.class);
   private final EntitySearchService entitySearchService = mock(EntitySearchService.class);
-  private final EntityRegistry entityRegistry = mock(EntityRegistry.class);
 
   private static final Urn USER = new CorpuserUrn("test");
   private static final RecommendationRequestContext HOME =
@@ -52,7 +52,8 @@ public class TopPlatformsSourceTest {
     Mockito.reset(entityService, entitySearchService);
     opContext = TestOperationContexts.userContextNoSearchAuthorization(USER);
     withDefaultSearchEntityNames(List.of(Constants.DATASET_ENTITY_NAME));
-    source = new TopPlatformsSource(entitySearchService, entityService, entityRegistry);
+    source =
+        new TopPlatformsSource(entitySearchService, entityService, opContext.getEntityRegistry());
     // By default every candidate platform exists.
     Mockito.when(entityService.exists(any(OperationContext.class), anySet(), anyBoolean()))
         .thenAnswer(invocation -> invocation.getArgument(1));
@@ -174,6 +175,38 @@ public class TopPlatformsSourceTest {
 
     assertTrue(recommendedPlatforms().isEmpty());
     verify(entitySearchService, never()).aggregateByValue(any(), any(), any(), any(), anyInt());
+  }
+
+  @Test
+  public void testCountsEveryDefaultSearchTypeWithAPlatformField() {
+    // The types come from the entity registry, so a default search type with a platform field
+    // (metric, semanticModel) is counted, and one without (tag) is not. Documents have a platform
+    // but are left out, since search hides unpublished ones and this count would not.
+    // GMS resolves the configured CSV to registry names (mlModel, not mlmodel) before search uses
+    // it.
+    withDefaultSearchEntityNames(
+        parseCsv(DEFAULT_SEARCH_ENTITY_TYPES).stream()
+            .map(name -> opContext.getEntityRegistry().getEntitySpec(name).getName())
+            .collect(Collectors.toList()));
+
+    assertEquals(
+        aggregatedEntityNames(),
+        List.of(
+            Constants.DATASET_ENTITY_NAME,
+            Constants.DASHBOARD_ENTITY_NAME,
+            Constants.CHART_ENTITY_NAME,
+            Constants.ML_MODEL_ENTITY_NAME,
+            Constants.ML_MODEL_GROUP_ENTITY_NAME,
+            Constants.ML_FEATURE_TABLE_ENTITY_NAME,
+            Constants.ML_FEATURE_ENTITY_NAME,
+            Constants.ML_PRIMARY_KEY_ENTITY_NAME,
+            Constants.DATA_FLOW_ENTITY_NAME,
+            Constants.DATA_JOB_ENTITY_NAME,
+            Constants.CONTAINER_ENTITY_NAME,
+            Constants.NOTEBOOK_ENTITY_NAME,
+            Constants.METRIC_ENTITY_NAME,
+            Constants.SEMANTIC_MODEL_ENTITY_NAME,
+            Constants.API_ENTITY_NAME));
   }
 
   private void withDefaultSearchEntityNames(List<String> defaultSearchEntityNames) {
