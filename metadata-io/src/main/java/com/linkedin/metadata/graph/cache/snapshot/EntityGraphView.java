@@ -333,8 +333,13 @@ public class EntityGraphView {
       @Nonnull Collection<String> trustedSeeds,
       @Nonnull Set<String> roots,
       @Nonnull Collection<String> trustedEdgeLines) {
-    if (trustedSeeds.isEmpty() || roots.isEmpty()) {
+    if (trustedSeeds.isEmpty() || roots.isEmpty() || !containsAllSeeds(roots)) {
       return false;
+    }
+    Set<String> trustedSeedSet =
+        trustedSeeds instanceof Set<String> set ? set : new HashSet<>(trustedSeeds);
+    if (trustedSeedSet.containsAll(roots)) {
+      return true;
     }
     Set<String> closure =
         expandWithResult(
