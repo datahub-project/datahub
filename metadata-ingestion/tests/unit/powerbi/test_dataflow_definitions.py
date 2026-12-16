@@ -14,6 +14,11 @@ import requests_mock
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.common.m_query.data_classes import (
+    DataflowReference,
+    DataPlatformTable,
+    Lineage,
+)
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -21,11 +26,6 @@ from datahub.ingestion.source.powerbi.config import (
 )
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     create_dataplatform_instance_resolver,
-)
-from datahub.ingestion.source.powerbi.m_query.data_classes import (
-    DataflowReference,
-    DataPlatformTable,
-    Lineage,
 )
 from datahub.ingestion.source.powerbi.powerbi import (
     Mapper,
