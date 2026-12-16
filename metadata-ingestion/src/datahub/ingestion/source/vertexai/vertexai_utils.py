@@ -33,9 +33,8 @@ from google.api_core.exceptions import (
 from google.auth.credentials import Credentials
 from google.auth.exceptions import TransportError
 from google.cloud.aiplatform import initializer as vertex_initializer
-from google.cloud.aiplatform.metadata.artifact import Artifact as MetadataArtifact
 from google.cloud.aiplatform.models import Model, VersionInfo
-from google.cloud.aiplatform_v1.types import Artifact, ListModelVersionsRequest
+from google.cloud.aiplatform_v1.types import ListModelVersionsRequest
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp_builder import ContainerKey, ProjectIdKey, gen_containers
@@ -304,15 +303,6 @@ def list_labelled_model_versions(
     ]
 
 
-def list_model_versions(
-    model: Model, caller: VertexCaller, *, kind: str
-) -> List[VersionInfo]:
-    return [
-        listed.version
-        for listed in list_labelled_model_versions(model, caller, kind=kind)
-    ]
-
-
 def merge_links(stored: Optional[Sequence[str]], new: Sequence[str]) -> List[str]:
     """The stored links in their order, then this run's links not stored yet."""
     return list(dict.fromkeys([*(stored or ()), *new]))
@@ -328,18 +318,6 @@ def log_progress(
         logger.info(f"Processed {current} {item_type} from Vertex AI")
     if total and current == total:
         logger.info(f"Finished processing {total} {item_type} from Vertex AI")
-
-
-def artifact_uri(artifact: Union[Artifact, MetadataArtifact]) -> str:
-    """An artifact's URI, or the resource name in its metadata when the URI is empty."""
-    # An SDK wrapper is read through its proto: its `metadata` raises when unset.
-    proto = (
-        artifact.gca_resource if isinstance(artifact, MetadataArtifact) else artifact
-    )
-    if proto.uri:
-        return proto.uri
-    name = proto.metadata.get("resourceName") if proto.metadata else None
-    return name if isinstance(name, str) else ""
 
 
 def get_actor_from_labels(labels: Optional[Dict[str, str]]) -> Optional[str]:

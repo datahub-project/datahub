@@ -513,6 +513,50 @@ class VertexAIURIParser:
             return ArtifactRef(kind=ArtifactRefKind.NOT_A_MODEL)
         return ArtifactRef(kind=ArtifactRefKind.UNPARSEABLE)
 
+    def _extract_model_id_from_uri(self, uri: str) -> Optional[str]:
+        """Extract model ID from Vertex AI model resource URI."""
+        if not (
+            URIPatterns.PROJECTS_PREFIX in uri and URIPatterns.MODEL_PATH_PATTERN in uri
+        ):
+            return None
+
+        parts = uri.split("/")
+        try:
+            model_idx = parts.index(URIPatterns.MODELS_COMPONENT)
+            if model_idx + 1 < len(parts):
+                return parts[model_idx + 1]
+        except (ValueError, IndexError):
+            return None
+        return None
+
+    def model_urn_from_artifact_uri(self, uri: Optional[str]) -> Optional[str]:
+        """Extract model URN from ML Metadata artifact URI."""
+        if not uri:
+            return None
+
+        model_id = self._extract_model_id_from_uri(uri)
+        if model_id:
+            return builder.make_ml_model_urn(
+                platform=self.platform,
+                model_name=model_id,
+                env=self.env,
+            )
+        return None
+
+    def model_group_urn_from_artifact_uri(self, uri: Optional[str]) -> Optional[str]:
+        """Extract model group URN from ML Metadata artifact URI."""
+        if not uri:
+            return None
+
+        model_id = self._extract_model_id_from_uri(uri)
+        if model_id:
+            return builder.make_ml_model_group_urn(
+                platform=self.platform,
+                group_name=model_id,
+                env=self.env,
+            )
+        return None
+
     def _classify_uri_by_key_path(self, uri: str, key_path: List[str]) -> str:
         """
         Classify a URI as 'input' or 'output' based on its key path in the job config.

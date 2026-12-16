@@ -1,4 +1,3 @@
-import copy
 import itertools
 import logging
 import types
@@ -18,6 +17,7 @@ from typing import (
 
 from google.cloud.aiplatform import PipelineJob
 from google.cloud.aiplatform_v1.types import (
+    Artifact,
     PipelineJob as PipelineJobType,
     PipelineTaskDetail,
 )
@@ -36,9 +36,6 @@ from datahub.ingestion.source.vertexai.vertexai_builder import (
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     DAG_EXECUTION_SCHEMA_TITLE,
-    EXECUTION_VERSION_CREATED_AT_OR_AFTER,
-    EXECUTION_VERSION_CREATED_BEFORE,
-    EXECUTION_VERSION_FACT_KEY,
     EXTRA_ROOT_DETAILS,
     EXTRA_ROOT_DETAILS_TITLE,
     IMPORTER_EXECUTION_SCHEMA_TITLE,
@@ -106,7 +103,6 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     VertexCaller,
-    artifact_uri,
     call_vertex,
     gen_resource_subfolder_container,
     get_actor_from_labels,
@@ -144,6 +140,11 @@ def _first_set_millis(*times: Optional[datetime]) -> Optional[int]:
         if millis:
             return millis
     return None
+
+
+def _metadata_resource_name(artifact: Artifact) -> str:
+    name = artifact.metadata.get("resourceName") if artifact.metadata else None
+    return name if isinstance(name, str) else ""
 
 
 @dataclass
@@ -826,7 +827,6 @@ class VertexAIPipelineExtractor:
             )
             input_urns = set(run.input_dataset_urns)
             output_urns = set(run.output_dataset_urns)
-            facts: Dict[str, str] = {}
             for held in run.refs:
                 edges = input_urns if held.role == RefRole.INPUT else output_urns
                 if held.ref.kind == ArtifactRefKind.MODEL:
@@ -842,7 +842,7 @@ class VertexAIPipelineExtractor:
                         self.report.report_model_refs_not_written_this_run()
                         continue
                     self._link_model_ref(
-                        scope, run, held, held.ref.model, input_urns, output_urns, facts
+                        scope, run, held, held.ref.model, input_urns, output_urns
                     )
                 elif held.ref.kind == ArtifactRefKind.VERTEX_DATASET:
                     dataset = held.ref.dataset
@@ -857,16 +857,10 @@ class VertexAIPipelineExtractor:
                         self.report.report_vertex_dataset_refs_linked()
                         edges.add(self.urn_builder.make_dataset_urn(dataset.dataset_id))
             if skipped:
-                self.report.report_external_dataset_refs_not_written_this_run(
-                    len(input_urns) + len(output_urns)
-                )
                 continue
             # Written even when empty, so a stored edge to a version this run no
             # longer links is replaced.
             yield from self._gen_edge_aspects(run.run_urn, input_urns, output_urns)
-            record = scope.execution_properties.get(run.run_urn)
-            if facts and record is not None:
-                yield self._execution_facts_workunit(run.run_urn, record, facts)
 
         # A kept model's versions are not read, so a labelled run may still have
         # produced one of them; its stored output stays as it is.
@@ -907,13 +901,9 @@ class VertexAIPipelineExtractor:
         model: ModelRef,
         input_urns: Set[str],
         output_urns: Set[str],
-        facts: Dict[str, str],
     ) -> None:
         """Adds the version a model reference names to the side of the run it links
         on, if it links at all. Counts the outcome either way."""
-        if run.execution and held.role == RefRole.OUTPUT:
-            self._link_execution_output(run, model, output_urns, facts)
-            return
         tracker = self.model_usage_tracker
         # An untyped output is the step's own only when the version's creation time
         # says so.
@@ -956,48 +946,6 @@ class VertexAIPipelineExtractor:
             return
         self.report.report_model_links_user()
         input_urns.add(version.urn)
-
-    def _link_execution_output(
-        self,
-        run: HeldTaskRun,
-        model: ModelRef,
-        output_urns: Set[str],
-        facts: Dict[str, str],
-    ) -> None:
-        """An experiment execution's output links only to the exact version it names,
-        and never as that version's producer. The fact compares the version's create
-        time with the execution's; it is left out when either is missing."""
-        tracker = self.model_usage_tracker
-        if model.version_id is None and tracker.in_scope(model):
-            self.report.report_model_refs_experiment_output_unpinned()
-            return
-        version = tracker.resolve_model_ref(model)
-        if version is None:
-            self.report.report_model_refs_not_written_this_run()
-            return
-        self.report.report_model_links_experiment_output()
-        output_urns.add(version.urn)
-        if version.create_millis is None or run.start_millis is None:
-            return
-        key = EXECUTION_VERSION_FACT_KEY.format(
-            model_id=version.model_id, version_id=version.version_id
-        )
-        facts[key] = (
-            EXECUTION_VERSION_CREATED_BEFORE
-            if version.create_millis < run.start_millis
-            else EXECUTION_VERSION_CREATED_AT_OR_AFTER
-        )
-
-    @staticmethod
-    def _execution_facts_workunit(
-        run_urn: str, record: DataProcessInstancePropertiesClass, facts: Dict[str, str]
-    ) -> MetadataWorkUnit:
-        # A copy of the record phase 1 wrote, so nothing it holds is lost.
-        properties = copy.deepcopy(record)
-        properties.customProperties = {**properties.customProperties, **facts}
-        return MetadataChangeProposalWrapper(
-            entityUrn=run_urn, aspect=properties
-        ).as_workunit()
 
     def _gen_pipeline_run_producer_edges(
         self, scope: ScopeLinks
@@ -1105,7 +1053,7 @@ class VertexAIPipelineExtractor:
         ):
             for entry in entries.values():
                 for artifact in entry.artifacts:
-                    uri = artifact_uri(artifact)
+                    uri = artifact.uri or _metadata_resource_name(artifact)
                     if not uri:
                         continue
                     ref = self.uri_parser.parse_artifact_ref(uri)

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from google.api_core.exceptions import GoogleAPICallError, NotFound, PermissionDenied
+from google.cloud.aiplatform_v1.types import Execution
 from google.rpc.error_details_pb2 import ErrorInfo
 
 import datahub.emitter.mce_builder as builder
@@ -203,8 +204,54 @@ def test_model_training_data_lineage(source: VertexAISource) -> None:
     assert training_data_aspect.trainingData[0].dataset == training_dataset_urn
 
 
+def test_model_downstream_lineage_from_experiment_executions(
+    source: VertexAISource,
+) -> None:
+    """Test that experiment executions using models as inputs create downstream lineage."""
+    mock_experiment = gen_mock_experiment()
+    mock_run = gen_mock_experiment_run()
+
+    mock_execution = MagicMock(spec=Execution)
+    mock_execution.name = "test_execution_with_model"
+    mock_execution.state = MagicMock()
+    mock_execution.state.name = "COMPLETE"
+    mock_execution.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    mock_execution.gca_resource = MagicMock(
+        update_time=datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    )
+
+    model_artifact = MagicMock()
+    model_artifact.uri = "projects/test-project/locations/us-central1/models/789"
+
+    dataset_artifact = MagicMock()
+    dataset_artifact.uri = "bq://project.dataset.table"
+
+    mock_execution.get_input_artifacts = MagicMock(
+        return_value=[model_artifact, dataset_artifact]
+    )
+    mock_execution.get_output_artifacts = MagicMock(return_value=[])
+
+    with patch.object(mock_run, "get_executions", return_value=[mock_execution]):
+        list(
+            source.experiment_extractor._gen_experiment_run_mcps(
+                ExperimentMetadata(
+                    experiment=mock_experiment, name=mock_experiment.name
+                ),
+                ExperimentRunMetadata(
+                    run=mock_run,
+                    name=mock_run.name,
+                    experiment_name=mock_experiment.name,
+                ),
+            )
+        )
+
+    expected_model_urn = "urn:li:mlModel:(urn:li:dataPlatform:vertexai,789,PROD)"
+    downstream_urns = source.model_usage_tracker.get_model_usage(expected_model_urn)
+    assert len(downstream_urns) == 1
+
+
 def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) -> None:
-    """Models keep the downstream jobs DataHub stores."""
+    """Test that models include downstream jobs in their properties."""
     mock_model = gen_mock_model()
     mock_version = MagicMock()
     mock_version.version_id = "1"
@@ -216,12 +263,7 @@ def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) ->
     model_urn = source.urn_builder.make_ml_model_urn(mock_version, model_name)
 
     downstream_job_urn = "urn:li:dataProcessInstance:test_job"
-    source.model_extractor._stored_aspects = {
-        model_urn: StoredModelAspects(
-            properties=MLModelPropertiesClass(downstreamJobs=[downstream_job_urn]),
-            training_data=None,
-        )
-    }
+    source.model_usage_tracker.track_model_usage(model_urn, downstream_job_urn)
 
     model_metadata = ModelMetadata(
         model=mock_model, model_version=mock_version, endpoints=[]
@@ -278,7 +320,7 @@ def test_model_group_training_jobs_tracked(source: VertexAISource) -> None:
 
 
 def test_model_group_includes_lineage_in_properties(source: VertexAISource) -> None:
-    """Model groups include their training jobs and the downstream jobs DataHub stores."""
+    """Test that model groups include training jobs and downstream jobs in their properties."""
     mock_model = gen_mock_model()
 
     model_group_urn = source.urn_builder.make_ml_model_group_urn(mock_model)
@@ -526,6 +568,7 @@ def test_project_number_maps_to_id_from_execution_metadata() -> None:
 
 def test_tracker_read_method_signatures_unchanged() -> None:
     head_signatures = {
+        "get_model_usage": "(self, model_urn: str) -> List[str]",
         "get_model_group_training_jobs": "(self, model_group_urn: str) -> List[str]",
         "get_model_training_job": "(self, model_urn: str) -> Optional[str]",
         "get_pending_lineage_urns": "(self) -> List[str]",

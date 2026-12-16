@@ -157,6 +157,16 @@ class TestVertexAIURIParser:
         assert len(urns) == 1
         assert "bucket/data/regular-folder" in urns[0]
 
+    def test_model_urn_from_artifact_uri(self, parser: VertexAIURIParser) -> None:
+        valid_uri = "projects/my-proj/locations/us-central1/models/12345"
+        urn = parser.model_urn_from_artifact_uri(valid_uri)
+        assert urn is not None
+        assert "urn:li:mlModel:" in urn
+        assert "12345" in urn
+
+        assert parser.model_urn_from_artifact_uri("not-a-model-uri") is None
+        assert parser.model_urn_from_artifact_uri(None) is None
+
     def test_extract_external_uris_from_job(self, parser: VertexAIURIParser) -> None:
         mock_job = MagicMock()
         mock_job.to_dict.return_value = {

@@ -63,8 +63,8 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     build_listed,
     call_vertex,
     get_actor_from_labels,
+    list_labelled_model_versions,
     list_messages,
-    list_model_versions,
     log_checkpoint_time,
     log_progress,
     rate_limited_gapic_list,
@@ -728,14 +728,11 @@ class VertexAITrainingExtractor:
     def _search_model_version(
         self, model: Model, model_version_str: str
     ) -> Optional[VersionInfo]:
-        versions = list_model_versions(
-            model,
-            self._caller,
-            kind=DetailCalls.AUTOML_OUTPUT_MODEL,
-        )
-        for version in versions:
-            if version.version_id == model_version_str:
-                return version
+        for listed in list_labelled_model_versions(
+            model, self._caller, kind=DetailCalls.AUTOML_OUTPUT_MODEL
+        ):
+            if listed.version.version_id == model_version_str:
+                return listed.version
         return None
 
     def _is_automl_job(self, job: VertexAiResourceNoun) -> bool:

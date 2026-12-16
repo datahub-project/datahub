@@ -1580,8 +1580,11 @@ def test_model_versions_keep_aliases_and_description_from_the_list_reply() -> No
     model.versioning_registry.model_resource_name = model.resource_name
     model.versioning_registry.client.list_model_versions = recorder
 
-    first, version = utils.list_model_versions(
-        model, _caller(CountingLimiter()), kind=KEY.kind
+    first, version = (
+        listed.version
+        for listed in utils.list_labelled_model_versions(
+            model, _caller(CountingLimiter()), kind=KEY.kind
+        )
     )
 
     assert list(first.version_aliases or []) == ["baseline"]
