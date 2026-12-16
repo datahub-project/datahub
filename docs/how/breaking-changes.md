@@ -44,7 +44,7 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
-### Unity Catalog: `include_metastore`, `workspace_name` and `ingest_data_platform_instance_aspect` removed ([#PRNUM](https://github.com/datahub-project/datahub/pull/PRNUM))
+### Unity Catalog: `include_metastore`, `workspace_name` and `ingest_data_platform_instance_aspect` removed ([#22282](https://github.com/datahub-project/datahub/pull/22282))
 
 **(Ingestion / Databricks Unity Catalog)**
 
