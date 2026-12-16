@@ -140,6 +140,14 @@ Pattern datasets an earlier run created are then soft-deleted only with stateful
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
 
+### Authorization: `authorizedActors()` reports the correct `allGroups` flag ([#18064](https://github.com/datahub-project/datahub/pull/18064))
+
+`Authorizer.authorizedActors()` now reports `allGroups` from the policy's all-groups setting.
+An all-users-only policy returns `allGroups = false`. An all-groups-only policy returns
+`allGroups = true`. This changes the reported actors. Live authorization decisions are unaffected.
+
+**Action:** None.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
