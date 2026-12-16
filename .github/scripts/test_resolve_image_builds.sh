@@ -208,6 +208,7 @@ check "ingestion-scheduler" "${ALL}" 'CHANGED_FILES=["ingestion-scheduler/gradle
 check "service dockerfile" "${ALL}" 'CHANGED_FILES=["docker/datahub-gms/Dockerfile"]'
 # Every service Dockerfile COPYs these, not just the ingestion ones.
 check "jvm-shared snippet" "${ALL}" 'CHANGED_FILES=["docker/snippets/setup_java_runtime.sh"]'
+check "jvm serial filter snippet" "${ALL}" 'CHANGED_FILES=["docker/snippets/java_serial_filter.sh"]'
 check "jvm-shared snippet (wait_for_deps)" "${ALL}" 'CHANGED_FILES=["docker/snippets/wait_for_deps.sh"]'
 check "ingestion-only snippet" ":datahub-actions" 'CHANGED_FILES=["docker/snippets/ingestion_base.template"]'
 check "uv snippet (both Python images)" "${PYTHON_IMAGES}" 'CHANGED_FILES=["docker/snippets/uv/uv.toml"]'
