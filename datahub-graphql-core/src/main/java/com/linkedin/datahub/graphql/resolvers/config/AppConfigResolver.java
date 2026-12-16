@@ -54,6 +54,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
   private final boolean _isS3Enabled;
   private final SemanticSearchConfiguration _semanticSearchConfiguration;
   private final boolean _entityIndexV3Enabled;
+  private final boolean _searchTemplatesEnabled;
 
   public AppConfigResolver(
       final GitVersion gitVersion,
@@ -76,7 +77,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
       final SettingsService settingsService,
       final boolean isS3Enabled,
       final SemanticSearchConfiguration semanticSearchConfiguration,
-      final boolean entityIndexV3Enabled) {
+      final boolean entityIndexV3Enabled,
+      final boolean searchTemplatesEnabled) {
     _gitVersion = gitVersion;
     _isAnalyticsEnabled = isAnalyticsEnabled;
     _ingestionConfiguration = ingestionConfiguration;
@@ -98,6 +100,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
     _isS3Enabled = isS3Enabled;
     _semanticSearchConfiguration = semanticSearchConfiguration;
     _entityIndexV3Enabled = entityIndexV3Enabled;
+    _searchTemplatesEnabled = searchTemplatesEnabled;
   }
 
   @Override
@@ -246,6 +249,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
           final SearchFlagsConfig searchFlagsConfig = new SearchFlagsConfig();
           searchFlagsConfig.setDefaultSkipHighlighting(
               _searchFlagsConfig.getDefaultSkipHighlighting());
+          searchFlagsConfig.setSearchTemplatesEnabled(_searchTemplatesEnabled);
           appConfig.setSearchFlagsConfig(searchFlagsConfig);
 
           final HomePageConfig homePageConfig = new HomePageConfig();

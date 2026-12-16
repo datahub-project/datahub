@@ -26,9 +26,12 @@ import { LogicalPredicate } from '@app/sharedV2/queryBuilder/builder/types';
 
 import { LogicalOperator } from '@types';
 
+// The minimum height (with the bottom padding) fits the group header and one condition row, so the
+// modal body scrolls rather than squeezing them when the form above is tall. Squeezed, the row sits
+// below the scroll edge, and its selects, which render only once in view, have no size.
 const ScrollableFiltersWrapper = styled.div`
     max-height: 300px;
-    min-height: 0;
+    min-height: 130px;
     overflow-y: auto;
     padding-bottom: 20px;
 `;

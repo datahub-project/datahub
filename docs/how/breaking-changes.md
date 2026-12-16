@@ -15,6 +15,47 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
+
+**(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
+
+- **Before:** these clients sent the system client credentials when set, and otherwise connected without credentials.
+- **Both set:** when `DATAHUB_AUTH_TYPE` and the system client credentials are both set, env OAuth wins and the system credentials are not sent, as for clients configured entirely from env. Such a client acts as the OAuth principal instead of the system client.
+- **No match:** for a server that does not match, or when none of these variables is set, the client still connects without OAuth and logs a warning.
+- **Malformed config:** a malformed or unrecognised `DATAHUB_AUTH_TYPE` now raises `ConfigurationError` when such a client is created for the matching server, instead of being ignored.
+- **Circuit breakers:** `datahub.api.graphql.BaseApi` already used env OAuth, for any server. It now goes through the same check, so a circuit breaker whose server does not match loses env OAuth. It also no longer logs the credential source it resolved.
+
+**Action:** none if `DATAHUB_AUTH_TYPE` is unset. If it is set, set `DATAHUB_GMS_URL` to the server these clients (including circuit breakers) use, check that the variables `DATAHUB_AUTH_TYPE` requires are present, and unset it for processes that should not authenticate with OAuth.
+
+### dbt: `node_name_pattern` also filters metrics and exposures ([#22220](https://github.com/datahub-project/datahub/pull/22220))
+
+**Before:** `node_name_pattern` did not apply to dbt metrics or exposures, so they were ingested
+whatever the pattern said.
+
+**Now:** metrics and exposures are filtered by their dbt unique id, such as
+`metric.my_project.revenue` or `exposure.my_project.my_dashboard`, like every other dbt node. A
+pattern that allows only some node types now leaves out the metrics and exposures it does not
+allow: `allow: ["model\\..*"]` now leaves out exposures, and
+`allow: ["model\\..*", "semantic_model\\..*"]` also leaves out metrics. With stateful ingestion's
+stale metadata removal on, the metrics and exposures an earlier run ingested are then
+soft-deleted. Filtering a node still never removes what depends on it: a metric built on a
+filtered semantic model is kept, with its lineage to that semantic model. The one exception, as
+before, is that no metric is ingested when every semantic model is filtered, since metrics belong
+to the project's semantic model.
+
+**Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
+example `metric\\..*` and `exposure\\..*`.
+
+### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
+
+**Affected config:** Mode recipes with `max_threads` above 1, Vertex AI recipes with `rate_limit: true`, and Slack recipes.
+
+**Before:** parallel Mode and Vertex AI requests could go over the per-minute limit, and Slack's public channel listing got at most half of `api_requests_per_min`.
+
+**Now:** parallel Mode and Vertex AI runs stay within the per-minute limit you set (`api_options.requests_per_minute` for Mode, `requests_per_min` for Vertex AI) and may take longer. Slack's public channel listing gets the full `api_requests_per_min`.
+
+**Action:** none.
+
 ### Quickstart: no-version quickstart now runs v1.10.0 images on master compose with OpenSearch 3
 
 **Affected:** `datahub docker quickstart` with no `--version`, because the CLI reads the quickstart version mapping from `master`.
@@ -31,13 +72,23 @@ the one you are on and the one you are moving to, not just the target.
 
 **Before:** `requests_per_min` paced list pages and some reads. Pipeline run details, experiment run details, some model reads and retry attempts were sent without waiting.
 
-**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. Until your `acryl-datahub` version also has the rate limiter fix in [#22163](https://github.com/datahub-project/datahub/pull/22163), requests sent at the same time can still go over `requests_per_min` by up to two in a minute, or by more if the system clock jumps forward during the run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
+**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
 
 When a request hits the Vertex AI quota (a 429 error), it waits one minute and is tried once more, with `rate_limit` on or off. That wait happens at most once per kind of call, project and region in a run. If the same kind of call hits the quota again later in the run, in the same project and region, it is not retried. It is handled like any temporary error: what it reads keeps its previous version, and the report lists that read under `lost_reads`. The report lists the waits in `quota_retry_waits`.
 
 When a request meets a server error, a timeout, a dropped connection or a failed token refresh, it is tried again, list requests included. New tries start within two minutes of the first one, and that time includes any wait for a `requests_per_min` slot, so a try that starts near the end can still wait for a slot and then run for up to 60 seconds. A quota wait starts a new two minutes. Each attempt waits at most 60 seconds for a reply. The report shows the largest counts of these retries in `temporary_error_retries`.
 
 **Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
+
+### Vertex AI: model, model group and training data links are only added ([#22195](https://github.com/datahub-project/datahub/pull/22195))
+
+**Affected config:** Vertex AI recipes with `include_models: true` (the default).
+
+**Before:** each run replaced the `trainingJobs` and `downstreamJobs` of a model and a model group, and the datasets of a model's training data, with the links it found in that run. A lineage-only update could write a bare model or model group that the run had not written.
+
+**Now:** the run reads the links DataHub stores and only adds to them, so a link to a job or dataset that was removed in Vertex AI stays, as does a link the connector no longer produces. The one exception is a pipeline task run in `downstreamJobs`: a stored one is dropped when the run writes or updates that model or model group, unless the run links it again. A lineage-only update is written only over what DataHub already stores for it: the properties of a model or model group, or a model's training data. When that is not stored, the update is not written, and the report counts it in `lineage_only_writes_skipped`. A model version or model group that a training job read in the same run outputs is not soft-deleted by stale-entity removal, even when the run writes nothing for it: one the recipe excludes, or one another recipe ingests. As before, a model that only a pipeline task or an experiment uses is soft-deleted when the run does not write it, and so is a model deleted in Vertex AI. One case is new: when a temporary error keeps a run from reading a training job in full, the model version and model group that the job names are kept, even if they were deleted in Vertex AI, because a run must not soft-delete what it could not read. Before, they were soft-deleted. The next run that reads that job in full soft-deletes them. A model that DataHub does not store, such as one `model_name_pattern` denied before it was ever ingested, gets no lineage-only update, so its training job's output can point at a model that is not in DataHub. If DataHub refuses the read (401, 403 or 404), a listed project fails the run with "DataHub could not be read"; a 404 can also mean that the server address does not point at DataHub GMS. The Vertex AI source page says how every other failure to read DataHub is handled. With no DataHub connection, each model and model group the run writes carries only its own links, which replace the stored ones, and no lineage-only update is written. A warning says so, except for sinks that do not write to DataHub (`file`, `console`, `blackhole` and `datahub-lite`), which get an info; loading the output of a `file` or `console` sink into DataHub later replaces the stored links.
+
+**Action:** none for most users. The token that the recipe uses for DataHub (`datahub_api`, or the `datahub-rest` sink) needs read access to DataHub. A recipe with a `datahub-kafka` sink needs `rest_fallback` or `datahub_api` so the stored links can be read.
 
 ### dbt sources are named by their `identifier` ([#19522](https://github.com/datahub-project/datahub/pull/19522))
 
@@ -821,6 +872,18 @@ got lineage without them. Lineage from these elements to their warehouse tables 
 `dm_customsql_aggregator_invocation_errors`, `dm_customsql_fgl_downstream_unmapped`,
 `dm_customsql_col_mapping_via_columnid` and `dm_customsql_col_mapping_columnid_rejected`.
 **Action:** ingest your warehouse before Sigma, with a Sigma recipe that can reach DataHub.
+
+### Python SDK: `Chart` writes input datasets as `inputEdges`; `Dashboard` reads and clears its deprecated fields ([#21896](https://github.com/datahub-project/datahub/pull/21896))
+
+**Affected:** code and ingestion sources that build a chart with the Python SDK v2 `Chart` and set its input datasets (`input_datasets=`, `set_input_datasets`, `add_input_dataset`, `remove_input_dataset`), and anything that reads the emitted `chartInfo` aspect directly.
+
+**Now:** these write `chartInfo.inputEdges` and clear the deprecated `chartInfo.inputs`. `Chart.input_datasets` reads both fields, `inputEdges` first. Lineage in DataHub is the same: the server records both fields as the same `Consumes` relationship. Connectors built on the SDK `Chart` (Looker, QuickSight, Cube, ThoughtSpot, Omni) now emit `inputEdges` too.
+
+The deprecated GraphQL field `ChartInfo.inputs` is built only from `chartInfo.inputs`, so it is now empty for these charts; the UI does not use it.
+
+`Dashboard` already wrote `datasetEdges` and `chartEdges`. Now `Dashboard.input_datasets` and `Dashboard.charts` also read the deprecated `dashboardInfo.datasets` and `dashboardInfo.charts`, and the setters (`set_`, `add_`, `remove_`) move those entries into the edges and empty the deprecated fields. Before, a dashboard loaded from DataHub with only the deprecated fields read back empty, and removing an entry stored there did not remove its lineage.
+
+**Action:** none, unless you read `chartInfo.inputs` (or the GraphQL `ChartInfo.inputs` field) yourself; read `inputEdges`, or the chart's `Consumes` relationships, instead. Likewise, if you read `dashboardInfo.datasets` or `dashboardInfo.charts`, read `datasetEdges` or `chartEdges` instead.
 
 <!--
 
@@ -2609,7 +2672,7 @@ Requirements:
 
 ## v1.6.0.3
 
-LTS hotfix on v1.6.0: authorization tightening, SecretService caller guard, Python **3.11+** on this line, and CVE dependency bumps. Changelog: [v1.6.0.2...v1.6.0.3](https://github.com/datahub-project/datahub/compare/v1.6.0.2...v1.6.0.3).
+Patch release for v1.6.0: authorization tightening, SecretService caller guard, Python **3.11+** on this line, and CVE dependency bumps. Changelog: [v1.6.0.2...v1.6.0.3](https://github.com/datahub-project/datahub/compare/v1.6.0.2...v1.6.0.3).
 
 Requirements:
 
@@ -2620,7 +2683,7 @@ From v1.6.0 / v1.6.0.1 / v1.6.0.2: drop-in image bump. Upgrade the CLI to 1.7.0.
 
 ### Breaking Changes
 
-- **(CLI / Python, v1.6.0.x packages only)** The v1.6.0 LTS hotfix CLI/SDK line requires **Python 3.11+** (`master` / 1.7.0.x still supports 3.10). If you stay on 1.6.0.3 packages, rebuild venvs. Notable floors on that line: `urllib3` 2.x, `confluent-kafka` ≥2.15.1, `snowflake-connector-python` ≥4.7.3, patched `unstructured` extras. Airflow 2.x urllib3 1.26 constraint files are unsatisfiable.
+- **(CLI / Python, v1.6.0.x packages only)** The v1.6.0.x CLI/SDK line requires **Python 3.11+** (`master` / 1.7.0.x still supports 3.10). If you stay on 1.6.0.3 packages, rebuild venvs. Notable floors on that line: `urllib3` 2.x, `confluent-kafka` ≥2.15.1, `snowflake-connector-python` ≥4.7.3, patched `unstructured` extras. Airflow 2.x urllib3 1.26 constraint files are unsatisfiable.
 
 - **(GMS / Secrets)** `SECRET_SERVICE_CALLER_GUARD_MODE` defaults to **`ENFORCE`**. Browser sessions and user PATs can no longer decrypt UI secrets via `getSecretValues`. Use [datahub-actions](../actions/actions/executor.md) with system client credentials, or `AUDIT` during rollout. Custom plugins must call `SecretService.encrypt/decrypt(OperationContext, ...)`.
 
