@@ -7,6 +7,7 @@ import pytest
 from botocore.exceptions import ClientError, ConnectionClosedError, ParamValidationError
 from mypy_boto3_s3 import S3Client
 
+from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.aws.s3_boto_utils import (
     list_folders_path,
@@ -474,20 +475,63 @@ def test_table_folder_without_matching_files_emits_nothing(
     assert dataset_urns(aspects_by_urn(source.get_workunits_internal())) == []
 
 
-def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
+def test_a_missing_bucket_beside_one_that_exists_is_left_to_stale_removal(
+    s3_client: S3Client,
+) -> None:
+    s3_client.create_bucket(Bucket="bkt")
+    s3_client.put_object(Bucket="bkt", Key="data/events/1.csv", Body=CSV_BODY)
+    source = S3Source.create(
+        config_dict={
+            "path_specs": [
+                {"include": "s3://bkt/data/{table}/*.csv", "table_name": "{table}"},
+                {"include": "s3://gone/data/{table}/*.csv", "table_name": "{table}"},
+            ],
+            "aws_config": AWS_CONFIG,
+        },
+        ctx=PipelineContext(run_id="test-s3"),
+    )
+
+    assert dataset_urns(aspects_by_urn(source.get_workunits_internal()))
+    assert not source.report.failures
+    assert [w.title for w in source.report.warnings] == ["Missing bucket"]
+    # Another bucket was found, so the endpoint is right and this one is gone.
+    assert not source.report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:s3,gone/data/t1,PROD)"
+    )
+
+
+def test_every_named_bucket_missing_is_a_failure() -> None:
+    # What an endpoint pointed at the wrong cluster, tenant or region looks like.
     source = make_s3_source(
         {"include": "s3://missing/data/{table}/*.csv", "table_name": "{table}"},
         aws_config=AWS_CONFIG,
     )
 
     assert list(source.get_workunits_internal()) == []
-    # A mistyped bucket stays a warning even when it was the only thing to read.
-    assert not source.report.failures
-    assert [w.title for w in source.report.warnings] == ["Missing bucket"]
-    # NoSuchBucket can also mean a misconfigured endpoint, so the datasets are kept.
-    assert source.report.is_kept_from_stale_removal(
-        "urn:li:dataset:(urn:li:dataPlatform:s3,missing/data/t1,PROD)"
+    assert [f.title for f in source.report.failures] == [
+        "None of the named buckets exist"
+    ]
+
+
+def test_a_missing_bucket_beside_a_bucket_wildcard_is_not_a_failure(
+    s3_client: S3Client,
+) -> None:
+    # Listing the store's buckets for the wildcard shows the endpoint is right.
+    source = S3Source.create(
+        config_dict={
+            "path_specs": [
+                {"include": "s3://*/data/{table}/*.csv", "table_name": "{table}"},
+                {"include": "s3://gone/data/{table}/*.csv", "table_name": "{table}"},
+            ],
+            "aws_config": AWS_CONFIG,
+        },
+        ctx=PipelineContext(run_id="test-s3"),
     )
+
+    list(source.get_workunits_internal())
+    assert "None of the named buckets exist" not in [
+        f.title for f in source.report.failures
+    ]
 
 
 def test_a_configuration_error_still_ends_the_run() -> None:

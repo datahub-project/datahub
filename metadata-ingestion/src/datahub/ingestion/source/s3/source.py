@@ -19,6 +19,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Tuple,
 )
 from urllib.parse import urlparse
@@ -118,6 +119,8 @@ if TYPE_CHECKING:
 
 # Botocore errors a listing call can raise; which are skipped is decided per error.
 _AWS_LISTING_ERRORS = (BotoCoreError, ClientError)
+# A bucket segment with any of these is a pattern (wildcard or named variable).
+_BUCKET_PATTERN_CHARS = ("*", "?", "[", "{")
 
 # hide annoying debug errors from py4j
 logging.getLogger("py4j").setLevel(logging.ERROR)
@@ -285,9 +288,10 @@ class S3Source(StatefulIngestionSourceBase):
         self.container_WU_creator = self._new_container_wu_creator()
         # Set while one AWS account is being read, so listing errors name it.
         self._listing_error_account: Optional[str] = None
-        # Missing buckets are left out: a mistyped bucket stays a warning.
+        # Missing buckets are left out: they are told apart by _missing_buckets.
         self._listing_errors = 0
         self._bucket_list_failures = 0
+        self._missing_buckets: Set[str] = set()
 
         self.tag_read_state = S3TagReadState()
         self.endpoint_kind = classify_s3_endpoint(
@@ -828,26 +832,52 @@ class S3Source(StatefulIngestionSourceBase):
             )
             return
         self.report.paths_skipped_on_listing_error += 1
-        # A missing bucket is kept like any skipped path: an S3-compatible endpoint
-        # pointed at the wrong cluster, tenant or region also answers NoSuchBucket,
-        # and soft-deleting a real bucket's datasets on that is worse than keeping
-        # a deleted bucket's.
-        missing = isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket"
-        if not missing:
-            self._listing_errors += 1
+        if isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket":
+            # Not kept, so stale removal cleans up a bucket that was deleted. An
+            # endpoint pointed at the wrong store answers NoSuchBucket for every
+            # bucket instead; _every_named_bucket_missing turns that into a failure.
+            self._missing_buckets.add(get_bucket_name(uri))
+            self.report.warning(
+                title="Missing bucket",
+                message="The bucket does not exist, so it was skipped. Its datasets "
+                "from the previous run are left to stale-metadata removal.",
+                context=context,
+            )
+            return
+        self._listing_errors += 1
         report_skipped_listing(
             self.report,
-            title="Missing bucket" if missing else "Failed to list S3 path",
-            message="The bucket does not exist, so it was skipped and its datasets "
-            "from the previous run were kept from stale-metadata removal."
-            if missing
-            else "Listing this path failed, so it was skipped and its datasets from "
+            title="Failed to list S3 path",
+            message="Listing this path failed, so it was skipped and its datasets from "
             "the previous run were kept from stale-metadata removal.",
             scope=context,
             platform=self.source_config.platform,
             platform_instance=self.source_config.platform_instance,
             dataset_name_prefix=re.sub(URI_SCHEME_REGEX, "", uri).strip("/"),
-            exc=None if missing else e,
+            exc=e,
+        )
+
+    def _every_named_bucket_missing(self, missing: Set[str]) -> bool:
+        # A path spec with a bucket wildcard lists the store's buckets, which shows the
+        # endpoint is the right one, so only recipes that name every bucket count.
+        # aws_accounts requires bucket wildcards, so this never fires per account.
+        if not missing or not self.is_s3_platform():
+            return False
+        named: Set[str] = set()
+        for path_spec in self.source_config.path_specs:
+            bucket = get_bucket_name(path_spec.include)
+            if not bucket or any(char in bucket for char in _BUCKET_PATTERN_CHARS):
+                return False
+            named.add(bucket)
+        return bool(named) and named <= missing
+
+    def _report_no_bucket_found(self, missing: Set[str]) -> None:
+        self.report.failure(
+            title="None of the named buckets exist",
+            message="Every bucket the path specs name was reported missing, so the "
+            "endpoint, region, tenant or credentials most likely point at a different "
+            "S3 store. Nothing was soft-deleted.",
+            context=", ".join(sorted(missing)),
         )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
@@ -1416,7 +1446,9 @@ class S3Source(StatefulIngestionSourceBase):
                 yield wu
             if not emitted and self._listing_errors > errors_before:
                 unreadable_specs += 1
-        if unreadable_specs == len(self.source_config.path_specs):
+        if self._every_named_bucket_missing(self._missing_buckets):
+            self._report_no_bucket_found(self._missing_buckets)
+        elif unreadable_specs == len(self.source_config.path_specs):
             # One failed listing is a warning, but when no path spec ingested anything
             # and each had one fail, the cause (endpoint, network, permissions) is
             # almost certainly the setup.
