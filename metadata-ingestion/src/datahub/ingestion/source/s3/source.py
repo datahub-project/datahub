@@ -21,6 +21,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    TypeVar,
 )
 from urllib.parse import urlparse
 
@@ -125,6 +126,7 @@ _AWS_LISTING_ERRORS = (BotoCoreError, ClientError)
 # A bucket segment with any of these is a pattern (wildcard or named variable), the
 # same two the listing walk expands.
 _BUCKET_PATTERN_CHARS = ("*", "{")
+_T = TypeVar("_T")
 
 # hide annoying debug errors from py4j
 logging.getLogger("py4j").setLevel(logging.ERROR)
@@ -292,12 +294,13 @@ class S3Source(StatefulIngestionSourceBase):
         self.container_WU_creator = self._new_container_wu_creator()
         # Set while one AWS account is being read, so listing errors name it.
         self._listing_error_account: Optional[str] = None
-        self._listing_errors = 0
         self._bucket_list_failures = 0
-        # Buckets that answered NoSuchBucket, and buckets with any other failed
-        # listing: a named bucket in neither set was read, so the endpoint is right.
+        # Buckets that answered NoSuchBucket, buckets with any other failed listing,
+        # and buckets with a listing that worked. Only the last shows the endpoint is
+        # right: a bucket can be in all three after a nested folder fails.
         self._missing_buckets: Set[str] = set()
         self._unread_buckets: Set[str] = set()
+        self._read_buckets: Set[str] = set()
 
         self.tag_read_state = S3TagReadState()
         self.endpoint_kind = classify_s3_endpoint(
@@ -812,11 +815,21 @@ class S3Source(StatefulIngestionSourceBase):
         )
 
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
-        return resolve_templated_folders(
+        for folder in resolve_templated_folders(
             prefix,
             S3FolderLister(self.source_config.aws_config),
             on_listing_error=self._report_listing_error,
-        )
+        ):
+            # A prefix without a wildcard comes back unlisted, so it proves nothing.
+            if folder != prefix:
+                self._read_buckets.add(get_bucket_name(folder))
+            yield folder
+
+    def _record_read(self, uri: str, entries: Iterable[_T]) -> Iterator[_T]:
+        # Marked only once the listing ran to the end, empty or not: a store that
+        # fails part way has not shown it holds this bucket.
+        yield from entries
+        self._read_buckets.add(get_bucket_name(uri))
 
     def _report_listing_error(self, uri: str, e: Exception) -> None:
         # A rejected credential or a configuration error fails every path the same
@@ -850,7 +863,6 @@ class S3Source(StatefulIngestionSourceBase):
                 context=context,
             )
             return
-        self._listing_errors += 1
         self._unread_buckets.add(get_bucket_name(uri))
         report_skipped_listing(
             self.report,
@@ -878,6 +890,8 @@ class S3Source(StatefulIngestionSourceBase):
             if not bucket or any(char in bucket for char in _BUCKET_PATTERN_CHARS):
                 return False
             named.add(bucket)
+        if named & self._read_buckets:
+            return False
         return bool(named) and named <= self._missing_buckets | self._unread_buckets
 
     def _report_no_named_bucket_read(self) -> None:
@@ -926,10 +940,13 @@ class S3Source(StatefulIngestionSourceBase):
             return [uri]
 
         logger.debug(f"get_dir_to_process listing folders {uri=} {prefix=}")
-        iterator = list_folders_path(
-            s3_uri=uri,
-            startswith=prefix,
-            aws_config=self.source_config.aws_config,
+        iterator = self._record_read(
+            uri,
+            list_folders_path(
+                s3_uri=uri,
+                startswith=prefix,
+                aws_config=self.source_config.aws_config,
+            ),
         )
         sorted_dirs = sorted(
             iterator,
@@ -1003,8 +1020,11 @@ class S3Source(StatefulIngestionSourceBase):
 
         with PerfTimer() as listing_timer:
             try:
-                for obj in list_objects_recursive_path(
-                    uri, startswith=prefix, aws_config=self.source_config.aws_config
+                for obj in self._record_read(
+                    uri,
+                    list_objects_recursive_path(
+                        uri, startswith=prefix, aws_config=self.source_config.aws_config
+                    ),
                 ):
                     self.report.objects_listed += 1
                     s3_path = self.create_s3_path(obj.bucket_name, obj.key)
@@ -1152,7 +1172,12 @@ class S3Source(StatefulIngestionSourceBase):
         logger.info(f"Processing resolved prefix: {resolved_prefix}")
 
         table_folders = list(
-            list_folders_path(resolved_prefix, aws_config=self.source_config.aws_config)
+            self._record_read(
+                resolved_prefix,
+                list_folders_path(
+                    resolved_prefix, aws_config=self.source_config.aws_config
+                ),
+            )
         )
         logger.debug(
             f"Found table folders under {resolved_prefix}: {[folder.name for folder in table_folders]}"
@@ -1262,10 +1287,13 @@ class S3Source(StatefulIngestionSourceBase):
     def _simple_prefix_browse_paths(
         self, root: ListingPrefix, s3: "S3ServiceResource"
     ) -> Iterable[BrowsePath]:
-        for obj in list_objects_recursive_path(
+        for obj in self._record_read(
             root.prefix,
-            startswith=root.startswith,
-            aws_config=self.source_config.aws_config,
+            list_objects_recursive_path(
+                root.prefix,
+                startswith=root.startswith,
+                aws_config=self.source_config.aws_config,
+            ),
         ):
             s3_path = self.create_s3_path(obj.bucket_name, obj.key)
 
@@ -1378,8 +1406,7 @@ class S3Source(StatefulIngestionSourceBase):
             with self._account_scope(account):
                 for path_spec in self.source_config.path_specs:
                     spec_context = f"{context}, path_spec={path_spec.include}"
-                    errors_before = self._listing_errors
-                    missing_before = len(self._missing_buckets)
+                    skipped_before = self.report.paths_skipped_on_listing_error
                     spec_emitted = 0
                     try:
                         for wu in self._ingest_path_spec(path_spec):
@@ -1408,9 +1435,9 @@ class S3Source(StatefulIngestionSourceBase):
                             context=spec_context,
                             exc=e,
                         )
-                    if not spec_emitted and (
-                        self._listing_errors > errors_before
-                        or len(self._missing_buckets) > missing_before
+                    if (
+                        not spec_emitted
+                        and self.report.paths_skipped_on_listing_error > skipped_before
                     ):
                         unreadable_specs += 1
         except Exception as e:
@@ -1452,16 +1479,16 @@ class S3Source(StatefulIngestionSourceBase):
         assert self.source_config.path_specs
         unreadable_specs = 0
         for path_spec in self.source_config.path_specs:
-            errors_before = self._listing_errors
-            missing_before = len(self._missing_buckets)
+            skipped_before = self.report.paths_skipped_on_listing_error
             emitted = 0
             for wu in self._ingest_path_spec(path_spec):
                 emitted += 1
                 yield wu
-            # A missing bucket is not kept, so it counts like a failed listing here.
-            if not emitted and (
-                self._listing_errors > errors_before
-                or len(self._missing_buckets) > missing_before
+            # Counts a missing bucket too: it is not kept, so it is as unread as a
+            # failed listing, even when an earlier path spec already recorded it.
+            if (
+                not emitted
+                and self.report.paths_skipped_on_listing_error > skipped_before
             ):
                 unreadable_specs += 1
         if self._no_named_bucket_read():

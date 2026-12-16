@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import PurePath
-from typing import IO, Dict, Iterable, List, Optional
+from typing import IO, Dict, Iterable, Iterator, List, Optional
 
 import smart_open.compression as so_compression
 from azure.core.exceptions import AzureError
@@ -86,6 +86,8 @@ logging.getLogger("py4j").setLevel(logging.ERROR)
 logger: logging.Logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 1000
+# A recipe reads one container, so a missing one means nothing was read at all.
+_CONTAINER_NOT_FOUND = "ContainerNotFound"
 
 # Hack to support the .gzip extension with smart_open.
 so_compression.register_compressor(".gzip", so_compression._COMPRESSOR_REGISTRY[".gz"])
@@ -532,9 +534,7 @@ class ABSSource(StatefulIngestionSourceBase):
         else:
             return folder
 
-    def abs_browser(
-        self, path_spec: PathSpec, sample_size: int
-    ) -> Iterable[ListedFile]:
+    def abs_browser(self, path_spec: PathSpec, sample_size: int) -> Iterable[TableData]:
         if self.source_config.azure_config is None:
             raise ValueError("azure_config not set. Cannot browse Azure Blob Storage")
         abs_blob_service_client = (
@@ -570,7 +570,7 @@ class ABSSource(StatefulIngestionSourceBase):
                 container_name,
                 get_container_relative_path(include[:table_index]),
             ):
-                yield from self._files_under_table_folders(
+                yield from self._tables_under_table_folders(
                     container_client, container_name, folder, path_spec
                 )
         else:
@@ -578,28 +578,58 @@ class ABSSource(StatefulIngestionSourceBase):
                 "No template in the pathspec can't do sampling, fallbacking to do full scan"
             )
             path_spec.sample_files = False
-            # Not skipped on a listing error: blobs are yielded as they are listed,
-            # so a listing that failed part-way would ingest tables with only some
-            # of their files.
-            for obj in container_client.list_blobs(
-                name_starts_with=f"{prefix}", results_per_page=PAGE_SIZE
-            ):
-                abs_path = self.create_abs_path(obj.name)
-                logger.debug(f"Path: {abs_path}")
-                yield ListedFile(
-                    path=abs_path,
-                    name=obj.name,
-                    last_modified=obj.last_modified,
-                    size=obj.size,
+            # Only a missing container is caught: other listing errors are not
+            # skipped, since blobs are used as they are listed and a listing that
+            # failed part-way would ingest tables with only some of their files.
+            try:
+                yield from self._file_tables(
+                    path_spec,
+                    self._listed_blobs(container_client, prefix),
                 )
+            except AzureError as e:
+                if getattr(e, "error_code", None) != _CONTAINER_NOT_FOUND:
+                    raise
+                self._report_listing_error(prefix, e)
 
-    def _files_under_table_folders(
+    def _listed_blobs(
+        self, container_client: ContainerClient, prefix: str
+    ) -> Iterator[ListedFile]:
+        for obj in container_client.list_blobs(
+            name_starts_with=prefix, results_per_page=PAGE_SIZE
+        ):
+            yield ListedFile(
+                path=self.create_abs_path(obj.name),
+                name=obj.name,
+                last_modified=obj.last_modified,
+                size=obj.size,
+            )
+
+    def _file_tables(
+        self, path_spec: PathSpec, files: Iterable[ListedFile]
+    ) -> Iterator[TableData]:
+        for listed in files:
+            if path_spec.allowed(listed.path):
+                yield self.extract_table_data(path_spec, listed)
+
+    @staticmethod
+    def _merge_table(table_dict: Dict[str, TableData], table_data: TableData) -> None:
+        existing = table_dict.get(table_data.table_path)
+        if existing is None:
+            table_dict[table_data.table_path] = table_data
+            return
+        existing.number_of_files += table_data.number_of_files
+        existing.size_in_bytes += table_data.size_in_bytes
+        if existing.timestamp < table_data.timestamp and table_data.size_in_bytes > 0:
+            existing.full_path = table_data.full_path
+            existing.timestamp = table_data.timestamp
+
+    def _tables_under_table_folders(
         self,
         container_client: ContainerClient,
         container_name: str,
         folder: str,
         path_spec: PathSpec,
-    ) -> Iterable[ListedFile]:
+    ) -> Iterable[TableData]:
         try:
             table_folders = list(
                 self._folder_lister(container_name).list_folders(folder, "")
@@ -609,23 +639,24 @@ class ABSSource(StatefulIngestionSourceBase):
             return
         for table_folder in table_folders:
             try:
-                files = self._table_folder_files(
+                tables = self._table_folder_tables(
                     container_client, container_name, table_folder, path_spec
                 )
             except AzureError as e:
                 self._report_listing_error(table_folder, e)
                 continue
-            yield from files
+            yield from tables
 
-    def _table_folder_files(
+    def _table_folder_tables(
         self,
         container_client: ContainerClient,
         container_name: str,
         folder: str,
         path_spec: PathSpec,
-    ) -> List[ListedFile]:
-        # Listed in full before returning, so a listing that fails part-way skips the
-        # table instead of ingesting it with only some of its files.
+    ) -> List[TableData]:
+        # Summed while listing and returned only once the listing completes, so one
+        # that fails part-way skips the table instead of ingesting some of its files,
+        # without holding every blob of a large table in memory.
         logger.info(f"Processing folder: {folder}")
         dir_to_process = self.get_dir_to_process(
             container_name=container_name,
@@ -635,27 +666,29 @@ class ABSSource(StatefulIngestionSourceBase):
         )
         logger.info(f"Getting files from folder: {dir_to_process}")
         dir_to_process = dir_to_process.rstrip("\\")
-        return [
-            ListedFile(
-                path=self.create_abs_path(obj.name),
-                name=obj.name,
-                last_modified=obj.last_modified,
-                size=obj.size,
-            )
-            for obj in container_client.list_blobs(
-                name_starts_with=f"{dir_to_process}",
-                results_per_page=PAGE_SIZE,
-            )
-        ]
+        tables: Dict[str, TableData] = {}
+        for table_data in self._file_tables(
+            path_spec, self._listed_blobs(container_client, dir_to_process)
+        ):
+            self._merge_table(tables, table_data)
+        return list(tables.values())
 
     def _report_listing_error(self, prefix: str, e: Exception) -> None:
         if not is_skippable_azure_listing_error(e):
             raise e
-        # A missing container lands here too: it is more often renamed or mistyped
-        # than deleted on purpose, so its datasets are kept like any skipped folder.
         self.report.paths_skipped_on_listing_error += 1
-        if getattr(e, "error_code", None) != "ContainerNotFound":
-            self._listing_errors += 1
+        if getattr(e, "error_code", None) == _CONTAINER_NOT_FOUND:
+            # The same rule as a missing S3 bucket when no named bucket was read: a
+            # failure, so a mistyped container or a wrong account deletes nothing.
+            self.report.failure(
+                title="Missing container",
+                message="The container does not exist, so nothing was read. Check the "
+                "container name and the storage account. Nothing was soft-deleted.",
+                context=self.create_abs_path(prefix) or prefix,
+                exc=e,
+            )
+            return
+        self._listing_errors += 1
         azure_config = self.source_config.azure_config
         dataset_name_prefix = (
             f"{azure_config.container_name}/{prefix}" if azure_config else prefix
@@ -743,31 +776,14 @@ class ABSSource(StatefulIngestionSourceBase):
             yield from self._process_folders(path_spec)
             return
 
-        file_browser = (
+        tables = (
             self.abs_browser(path_spec, self.source_config.number_of_files_to_sample)
             if self.is_abs_platform()
-            else self.local_browser(path_spec)
+            else self._file_tables(path_spec, self.local_browser(path_spec))
         )
         table_dict: Dict[str, TableData] = {}
-        for listed in file_browser:
-            if not path_spec.allowed(listed.path):
-                continue
-            table_data = self.extract_table_data(path_spec, listed)
-            if table_data.table_path not in table_dict:
-                table_dict[table_data.table_path] = table_data
-            else:
-                table_dict[table_data.table_path].number_of_files = (
-                    table_dict[table_data.table_path].number_of_files + 1
-                )
-                table_dict[table_data.table_path].size_in_bytes = (
-                    table_dict[table_data.table_path].size_in_bytes
-                    + table_data.size_in_bytes
-                )
-                if (
-                    table_dict[table_data.table_path].timestamp < table_data.timestamp
-                ) and (table_data.size_in_bytes > 0):
-                    table_dict[table_data.table_path].full_path = table_data.full_path
-                    table_dict[table_data.table_path].timestamp = table_data.timestamp
+        for table_data in tables:
+            self._merge_table(table_dict, table_data)
 
         for _, table_data in table_dict.items():
             yield from self.ingest_table(table_data, path_spec)
