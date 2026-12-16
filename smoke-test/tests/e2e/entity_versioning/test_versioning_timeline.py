@@ -25,7 +25,7 @@ from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
 
-pytestmark = pytest.mark.domain(Domain.CATALOG)
+pytestmark = [pytest.mark.domain(Domain.CATALOG), pytest.mark.classic_versioning]
 
 # Stable URNs for this test — deterministic so cleanup is reliable.
 _PLATFORM = "timeline_smoke"
