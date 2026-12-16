@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Power BI: Shared semantic models stay in their owning workspace ([#22288](https://github.com/datahub-project/datahub/pull/22288))
+
+**Before:** A report or dashboard tile that used a semantic model from another workspace could
+place the model or its tables in the report or dashboard's workspace.
+
+**Now:** Semantic model containers and table browse paths use the model's owning workspace.
+Tables also use the owning workspace as their container when semantic model grouping is off.
+`profile_pattern` is matched against the owning workspace's name, and DirectLake lineage is
+resolved in the owning workspace. Entity URNs do not change.
+
+**Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
+the consuming workspace for a shared model, change it to the owning workspace.
+
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
 **(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
