@@ -217,6 +217,15 @@ public final class VersionSetFixture {
     return this;
   }
 
+  /** Replaces the stored aspect of {@code urn} of the same type, as a committed write does. */
+  public VersionSetFixture replace(Urn urn, RecordTemplate aspect) {
+    final String aspectName = PegasusUtils.getAspectNameFromSchema(aspect.schema());
+    final List<RecordTemplate> aspects = data.computeIfAbsent(urn, k -> new ArrayList<>());
+    aspects.removeIf(a -> PegasusUtils.getAspectNameFromSchema(a.schema()).equals(aspectName));
+    aspects.add(aspect);
+    return this;
+  }
+
   /** Stores {@code aspect} of {@code urn} with the given system metadata (e.g. its run id). */
   public VersionSetFixture stored(Urn urn, RecordTemplate aspect, SystemMetadata metadata) {
     stored(urn, aspect);

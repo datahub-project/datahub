@@ -58,6 +58,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -458,7 +459,8 @@ public final class VersioningSideEffectSupport {
             stageCache,
             VISIBLE_MEMBERS_FLAGS,
             Integer.MAX_VALUE,
-            true);
+            true,
+            IGNORE_MEMBER);
     if (visible.pages() > 1 && operationFingerprint instanceof OperationContext opContext) {
       opContext
           .getMetricUtils()
@@ -484,7 +486,8 @@ public final class VersioningSideEffectSupport {
                 stageCache,
                 ALL_MEMBERS_FLAGS,
                 1,
-                false)
+                false,
+                IGNORE_MEMBER)
             .best());
   }
 
@@ -514,9 +517,12 @@ public final class VersioningSideEffectSupport {
                 stageCache,
                 ALL_MEMBERS_FLAGS,
                 Integer.MAX_VALUE,
-                false)
+                false,
+                IGNORE_MEMBER)
             .best());
   }
+
+  private static final Consumer<Member> IGNORE_MEMBER = member -> {};
 
   /** The best member a scan found, and how many pages it read. */
   private record Scan(@Nullable Member best, int pages) {}
@@ -527,6 +533,7 @@ public final class VersioningSideEffectSupport {
    *
    * @param maxPages pages to read at most
    * @param stopAtVisible stop after the first page that has a confirmed visible member
+   * @param sink receives every confirmed member, page by page
    */
   @Nonnull
   private static Scan scan(
@@ -539,7 +546,8 @@ public final class VersioningSideEffectSupport {
       @Nonnull Map<Urn, Boolean> stageCache,
       @Nonnull SearchFlags flags,
       int maxPages,
-      boolean stopAtVisible) {
+      boolean stopAtVisible,
+      @Nonnull Consumer<Member> sink) {
     Member best = null;
     String scrollId = null;
     int pages = 0;
@@ -558,6 +566,7 @@ public final class VersioningSideEffectSupport {
       for (Member member :
           readMembers(
               operationFingerprint, set, hits, pendingStatus, retrieverContext, stageCache)) {
+        sink.accept(member);
         if (best == null || LATEST_FIRST.compare(member, best) < 0) {
           best = member;
         }
@@ -637,6 +646,110 @@ public final class VersioningSideEffectSupport {
       return value.substring(1, value.length() - 1);
     }
     return value;
+  }
+
+  /**
+   * Every confirmed member of {@code set} apart from {@code excluded}, each once: the same walk as
+   * {@link #scanMembers}, to the end of the set.
+   *
+   * @param entityType the set's entity type
+   */
+  @Nonnull
+  public static List<Member> listMembers(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull String entityType,
+      @Nonnull Set<Urn> excluded,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull Map<Urn, Boolean> stageCache) {
+    final Map<Urn, Member> members = new LinkedHashMap<>();
+    scan(
+        operationFingerprint,
+        set,
+        entityType,
+        excluded,
+        Map.of(),
+        retrieverContext,
+        stageCache,
+        ALL_MEMBERS_FLAGS,
+        Integer.MAX_VALUE,
+        false,
+        member -> members.putIfAbsent(member.urn(), member));
+    return new ArrayList<>(members.values());
+  }
+
+  /**
+   * What a whole-set repair must write so a classic set follows the latest rule.
+   *
+   * @param winner the member the rule ranks first
+   * @param target the pointer the set must have (the winner)
+   * @param pointerWrong whether the stored pointer differs from {@code target}
+   * @param winnerFlagWrong whether the winner's stored isLatest differs from its visibility
+   * @param wrongFlags members other than the winner whose stored isLatest isn't explicitly false
+   */
+  public record RepairPlan(
+      @Nonnull Urn versionSet,
+      @Nonnull Member winner,
+      @Nonnull Urn target,
+      boolean pointerWrong,
+      boolean winnerFlagWrong,
+      @Nonnull List<Member> wrongFlags) {
+    public boolean isEmpty() {
+      return !pointerWrong && !winnerFlagWrong && wrongFlags.isEmpty();
+    }
+  }
+
+  /**
+   * What a stored classic set needs so it follows the latest rule, from storage alone: the rule's
+   * winner over every member (and the stored pointer when the index doesn't know it yet), the
+   * pointer on the winner, and an explicit isLatest on every member, true only on a visible winner.
+   * A pointer at a non-member (gone, or another set's version) is never a candidate. A failed stage
+   * read propagates.
+   *
+   * @param stored the set's stored properties
+   * @param entityType the set's entity type
+   * @return empty for a set with a HEAD (never planned) or with no member left; a plan that {@link
+   *     RepairPlan#isEmpty() is empty} when the set is healthy
+   */
+  @Nonnull
+  public static Optional<RepairPlan> planRepair(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull VersionSetProperties stored,
+      @Nonnull String entityType,
+      @Nonnull RetrieverContext retrieverContext) {
+    if (stored.hasHead()) {
+      return Optional.empty();
+    }
+    final Map<Urn, Boolean> stageCache = new HashMap<>();
+    final Map<Urn, Member> members = new LinkedHashMap<>();
+    listMembers(operationFingerprint, set, entityType, Set.of(), retrieverContext, stageCache)
+        .forEach(m -> members.put(m.urn(), m));
+    final Urn pointer = stored.hasLatest() ? stored.getLatest() : null;
+    if (pointer != null && !members.containsKey(pointer)) {
+      final Member current =
+          readMember(operationFingerprint, set, pointer, Map.of(), retrieverContext, stageCache);
+      if (current != null) {
+        members.put(pointer, current);
+      }
+    }
+    if (members.isEmpty()) {
+      return Optional.empty();
+    }
+    final Member winner = members.values().stream().min(LATEST_FIRST).get();
+    final List<Member> wrongFlags =
+        members.values().stream()
+            .filter(m -> !m.urn().equals(winner.urn()))
+            .filter(m -> flagDiffers(m, false))
+            .toList();
+    return Optional.of(
+        new RepairPlan(
+            set,
+            winner,
+            winner.urn(),
+            !winner.urn().equals(pointer),
+            flagDiffers(winner, winner.visible()),
+            wrongFlags));
   }
 
   /** One page of the walk over the members of {@code set} the flags select, highest first. */
@@ -1011,7 +1124,7 @@ public final class VersioningSideEffectSupport {
 
   /** The stored versionSetProperties row of {@code set}, or null. */
   @Nullable
-  static SystemAspect storedSetAspect(
+  public static SystemAspect storedSetAspect(
       @Nonnull OperationFingerprint operationFingerprint,
       @Nonnull Urn set,
       @Nonnull RetrieverContext retrieverContext) {
@@ -1021,7 +1134,7 @@ public final class VersioningSideEffectSupport {
   }
 
   @Nonnull
-  static VersionSetProperties setPropertiesOf(@Nonnull SystemAspect storedSet) {
+  public static VersionSetProperties setPropertiesOf(@Nonnull SystemAspect storedSet) {
     return RecordUtils.toRecordTemplate(
         VersionSetProperties.class, storedSet.getRecordTemplate().data());
   }

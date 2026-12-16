@@ -1644,6 +1644,352 @@ public class EbeanEntityServiceTest
         softDeleteAndRestoreLatestOfClassicSet(!entitySnapshotting, List.of("delete", "restore")));
   }
 
+  // ---------------------------------------------------------------------------
+  // One-time repair of stored classic version sets. Broken rows are written straight, without the
+  // versioning plugins, as legacy data; the repair runs against a service with the real plugins.
+  // ---------------------------------------------------------------------------
+
+  private static final String VP = com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+  private static final String VSP =
+      com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
+
+  /** A broken (or healthy) classic set written as legacy rows, and the member it must end on. */
+  private record SeededSet(Urn set, List<Urn> members, Urn expectedLatest) {}
+
+  private static com.linkedin.versionset.VersionSetProperties classicSetPointingAt(Urn latest) {
+    return new com.linkedin.versionset.VersionSetProperties()
+        .setLatest(latest)
+        .setVersioningScheme(com.linkedin.versionset.VersioningScheme.LEXICOGRAPHIC_STRING);
+  }
+
+  private static com.linkedin.common.VersionProperties versionOf(
+      Urn set, String sortId, Boolean isLatest) {
+    final com.linkedin.common.VersionProperties vp = versionOf(set, sortId);
+    return isLatest == null ? vp : vp.setIsLatest(isLatest);
+  }
+
+  /**
+   * Writes one classic set in the given state as legacy rows: the members' versionProperties (with
+   * the given flags), their status, and the set's properties.
+   */
+  private SeededSet seedClassicSet(
+      EntityServiceImpl service,
+      OperationContext raw,
+      String id,
+      String state,
+      Map<Urn, List<Urn>> index) {
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(" + id + ",dataset)");
+    final Urn v1 = versionedDataset(id + "-v1");
+    final Urn v2 = versionedDataset(id + "-v2");
+    final Urn v3 = versionedDataset(id + "-v3");
+    final SystemMetadata seed = AspectGenerationUtils.createSystemMetadata(1625792689, "seed-run");
+    final List<Urn> members;
+    final Urn pointer;
+    final Urn expected;
+    final com.linkedin.versionset.VersionSetProperties setProperties;
+    switch (state) {
+      case "missing-flags" -> {
+        // U1: older versions carry no flag, so search shows them.
+        ingestWith(service, raw, v1, versionOf(set, "1", null), seed);
+        ingestWith(service, raw, v2, versionOf(set, "2", null), seed);
+        ingestWith(service, raw, v3, versionOf(set, "3", true), seed);
+        members = List.of(v1, v2, v3);
+        pointer = v3;
+        expected = v3;
+      }
+      case "two-latest" -> {
+        // U2: two versions flagged latest.
+        ingestWith(service, raw, v1, versionOf(set, "1", false), seed);
+        ingestWith(service, raw, v2, versionOf(set, "2", true), seed);
+        ingestWith(service, raw, v3, versionOf(set, "3", true), seed);
+        members = List.of(v1, v2, v3);
+        pointer = v3;
+        expected = v3;
+      }
+      case "hidden-pointer" -> {
+        // U3: the latest was soft-deleted before deletes moved the pointer.
+        ingestWith(service, raw, v1, versionOf(set, "1", false), seed);
+        ingestWith(service, raw, v2, versionOf(set, "2", true), seed);
+        ingestWith(service, raw, v2, new Status().setRemoved(true), seed);
+        members = List.of(v1, v2);
+        pointer = v2;
+        expected = v1;
+      }
+      case "dangling-pointer" -> {
+        // U5: the latest was hard-deleted before deletes repaired the set.
+        ingestWith(service, raw, v1, versionOf(set, "1", false), seed);
+        ingestWith(service, raw, v2, versionOf(set, "2", false), seed);
+        members = List.of(v1, v2);
+        pointer = versionedDataset(id + "-gone");
+        expected = v2;
+      }
+      case "stale-pin" -> {
+        // U7: a direct set write pinned an older version.
+        ingestWith(service, raw, v1, versionOf(set, "1", true), seed);
+        ingestWith(service, raw, v2, versionOf(set, "2", false), seed);
+        members = List.of(v1, v2);
+        pointer = v1;
+        expected = v2;
+      }
+      case "healthy" -> {
+        ingestWith(service, raw, v1, versionOf(set, "1", false), seed);
+        ingestWith(service, raw, v2, versionOf(set, "2", true), seed);
+        members = List.of(v1, v2);
+        pointer = v2;
+        expected = v2;
+      }
+      default -> throw new IllegalArgumentException(state);
+    }
+    setProperties =
+        classicSetPointingAt(pointer)
+            .setCustomProperties(
+                new com.linkedin.data.template.StringMap(Map.of("owner", "team-" + id)));
+    ingestWith(service, raw, set, setProperties, seed);
+    final List<Urn> highestFirst = new java.util.ArrayList<>(members);
+    java.util.Collections.reverse(highestFirst);
+    index.put(set, highestFirst);
+    return new SeededSet(set, members, expected);
+  }
+
+  /** What a classic set is after the repair, member by member (v1, v2, ...). */
+  private record RepairedSet(
+      String latest,
+      Map<String, Boolean> flags,
+      String owner,
+      com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Outcome outcome) {}
+
+  private RepairedSet repaired(
+      EntityServiceImpl service,
+      OperationContext ctx,
+      SeededSet seeded,
+      com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Result result) {
+    final com.linkedin.versionset.VersionSetProperties stored =
+        (com.linkedin.versionset.VersionSetProperties)
+            service.getLatestAspect(ctx, seeded.set(), VSP);
+    final Map<String, Boolean> flags = new java.util.LinkedHashMap<>();
+    for (int i = 0; i < seeded.members().size(); i++) {
+      final com.linkedin.common.VersionProperties vp =
+          (com.linkedin.common.VersionProperties)
+              service.getLatestAspect(ctx, seeded.members().get(i), VP);
+      flags.put("v" + (i + 1), vp.isIsLatest());
+    }
+    final int latest = seeded.members().indexOf(stored.getLatest());
+    return new RepairedSet(
+        latest < 0 ? String.valueOf(stored.getLatest()) : "v" + (latest + 1),
+        flags,
+        stored.getCustomProperties().get("owner"),
+        result.outcome());
+  }
+
+  private static final java.util.concurrent.atomic.AtomicInteger REPAIR_RUNS =
+      new java.util.concurrent.atomic.AtomicInteger();
+
+  /** Seeds {@code states}, then repairs each set once with the real versioning plugins. */
+  private Map<String, RepairedSet> repairClassicSets(
+      boolean entitySnapshotting, List<String> states) {
+    final EntityServiceImpl service = serviceWithSnapshotting(entitySnapshotting);
+    final OperationContext raw = contextWith(service, _testEntityRegistry, SearchRetriever.EMPTY);
+    final Map<Urn, List<Urn>> index = new java.util.HashMap<>();
+    final int run = REPAIR_RUNS.incrementAndGet();
+    final Map<String, SeededSet> seeded = new java.util.LinkedHashMap<>();
+    for (String state : states) {
+      seeded.put(state, seedClassicSet(service, raw, "repair-" + run + "-" + state, state, index));
+    }
+    final OperationContext ctx =
+        contextWith(
+            service,
+            versioningRegistry(_testEntityRegistry, entitySnapshotting, List.of()),
+            versionSetIndex(index));
+    final com.linkedin.metadata.entity.versioning.VersionSetLatestRepair repair =
+        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100);
+    final Map<String, RepairedSet> results = new java.util.LinkedHashMap<>();
+    seeded.forEach(
+        (state, set) ->
+            results.put(state, repaired(service, ctx, set, repair.repair(ctx, set.set()))));
+    return results;
+  }
+
+  private static final List<String> BROKEN_CLASSIC_STATES =
+      List.of(
+          "missing-flags",
+          "two-latest",
+          "hidden-pointer",
+          "dangling-pointer",
+          "stale-pin",
+          "healthy");
+
+  /** U1, U2, U3, U5, U7, U24: each set ends on its newest visible version, alone flagged. */
+  @Test
+  public void testVersionSetLatestRepair_classicBrokenSetsAreRepaired() {
+    final Map<String, RepairedSet> results = repairClassicSets(true, BROKEN_CLASSIC_STATES);
+
+    final Map<String, String> expectedLatest =
+        Map.of(
+            "missing-flags", "v3",
+            "two-latest", "v3",
+            "hidden-pointer", "v1",
+            "dangling-pointer", "v2",
+            "stale-pin", "v2",
+            "healthy", "v2");
+    results.forEach(
+        (state, set) -> {
+          assertEquals(set.latest(), expectedLatest.get(state), state + ": " + set);
+          set.flags()
+              .forEach(
+                  (member, flag) ->
+                      assertEquals(
+                          flag,
+                          Boolean.valueOf(member.equals(expectedLatest.get(state))),
+                          state + " " + member + ": " + set));
+          assertTrue(set.owner().startsWith("team-"), "custom properties kept: " + set);
+        });
+    assertEquals(
+        results.get("healthy").outcome(),
+        com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Outcome.HEALTHY);
+    results.entrySet().stream()
+        .filter(e -> !e.getKey().equals("healthy"))
+        .forEach(
+            e ->
+                assertEquals(
+                    e.getValue().outcome(),
+                    com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Outcome.REPAIRED,
+                    e.getKey()));
+  }
+
+  /** U6: a pointer at another set's latest is moved; that version and its set are untouched. */
+  @Test
+  public void testVersionSetLatestRepair_pointerAtOtherSetsMember() throws Exception {
+    final EntityServiceImpl service = serviceWithSnapshotting(true);
+    final OperationContext raw = contextWith(service, _testEntityRegistry, SearchRetriever.EMPTY);
+    final SystemMetadata seed = AspectGenerationUtils.createSystemMetadata(1625792689, "seed-run");
+    final Urn s1 = UrnUtils.getUrn("urn:li:versionSet:(repair-other-s1,dataset)");
+    final Urn s2 = UrnUtils.getUrn("urn:li:versionSet:(repair-other-s2,dataset)");
+    final Urn x = versionedDataset("repair-other-x");
+    final Urn v1 = versionedDataset("repair-other-v1");
+    final Urn v2 = versionedDataset("repair-other-v2");
+    ingestWith(service, raw, x, versionOf(s2, "9", true), seed);
+    ingestWith(service, raw, s2, classicSetPointingAt(x), seed);
+    ingestWith(service, raw, v1, versionOf(s1, "1", null), seed);
+    ingestWith(service, raw, v2, versionOf(s1, "2", null), seed);
+    ingestWith(service, raw, s1, classicSetPointingAt(x), seed);
+    final OperationContext ctx =
+        contextWith(
+            service,
+            versioningRegistry(_testEntityRegistry, true, List.of()),
+            versionSetIndex(Map.of(s1, List.of(x, v2, v1), s2, List.of(x))));
+    final EnvelopedAspect xBefore = service.getLatestEnvelopedAspect(ctx, "dataset", x, VP);
+    final EnvelopedAspect s2Before = service.getLatestEnvelopedAspect(ctx, "versionSet", s2, VSP);
+
+    final com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Result result =
+        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100)
+            .repair(ctx, s1);
+
+    assertEquals(
+        result.outcome(),
+        com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Outcome.REPAIRED,
+        result.toString());
+    assertEquals(
+        ((com.linkedin.versionset.VersionSetProperties) service.getLatestAspect(ctx, s1, VSP))
+            .getLatest(),
+        v2);
+    assertEquals(service.getLatestEnvelopedAspect(ctx, "dataset", x, VP), xBefore);
+    assertEquals(service.getLatestEnvelopedAspect(ctx, "versionSet", s2, VSP), s2Before);
+  }
+
+  /** H1: a set with a HEAD is skipped: no row of HEAD, its snapshots or the set changes. */
+  @Test
+  public void testVersionSetLatestRepair_headSetNeverWritten() throws Exception {
+    final EntityServiceImpl service = serviceWithSnapshotting(true);
+    final OperationContext raw = contextWith(service, _testEntityRegistry, SearchRetriever.EMPTY);
+    final SystemMetadata seed = AspectGenerationUtils.createSystemMetadata(1625792689, "seed-run");
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(repair-head,dataset)");
+    final Urn head = versionedDataset("repair-head");
+    final Urn s1 = versionedDataset("repair-head-s1");
+    final Urn s2 = versionedDataset("repair-head-s2");
+    ingestWith(
+        service,
+        raw,
+        head,
+        new com.linkedin.common.VersionProperties()
+            .setVersionSet(set)
+            .setVersioningScheme(
+                com.linkedin.versionset.VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setVersion(new com.linkedin.common.VersionTag().setVersionTag("HEAD"))
+            .setSortId("ZZZZZZZZ"),
+        seed);
+    ingestWith(
+        service,
+        raw,
+        s1,
+        versionOf(set, "AAAAAAAA", true)
+            .setIsSnapshot(true)
+            .setVersioningScheme(
+                com.linkedin.versionset.VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB),
+        seed);
+    ingestWith(
+        service,
+        raw,
+        s2,
+        versionOf(set, "AAAAAAAB", false)
+            .setIsSnapshot(true)
+            .setVersioningScheme(
+                com.linkedin.versionset.VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB),
+        seed);
+    // The pointer wrongly names the older snapshot.
+    ingestWith(
+        service,
+        raw,
+        set,
+        new com.linkedin.versionset.VersionSetProperties()
+            .setHead(head)
+            .setLatest(s1)
+            .setVersioningScheme(
+                com.linkedin.versionset.VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB),
+        seed);
+    final OperationContext ctx =
+        contextWith(
+            service,
+            versioningRegistry(_testEntityRegistry, true, List.of()),
+            versionSetIndex(Map.of(set, List.of(head, s2, s1))));
+    final Map<Urn, EnvelopedAspect> before = new java.util.LinkedHashMap<>();
+    for (Urn urn : List.of(head, s1, s2)) {
+      before.put(urn, service.getLatestEnvelopedAspect(ctx, "dataset", urn, VP));
+    }
+    before.put(set, service.getLatestEnvelopedAspect(ctx, "versionSet", set, VSP));
+
+    final com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Result result =
+        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100)
+            .repair(ctx, set);
+
+    assertEquals(
+        result.outcome(),
+        com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Outcome.HEAD_SKIPPED);
+    for (Urn urn : List.of(head, s1, s2)) {
+      assertEquals(service.getLatestEnvelopedAspect(ctx, "dataset", urn, VP), before.get(urn));
+    }
+    assertEquals(service.getLatestEnvelopedAspect(ctx, "versionSet", set, VSP), before.get(set));
+  }
+
+  /** P1: the same broken classic sets repair identically with entity snapshotting on and off. */
+  @Test(dataProvider = "entitySnapshotting")
+  public void testVersionSetLatestRepair_identicalWithSnapshottingOnAndOff(
+      boolean entitySnapshotting) {
+    final Map<String, RepairedSet> results =
+        repairClassicSets(entitySnapshotting, BROKEN_CLASSIC_STATES);
+    final Map<String, RepairedSet> other =
+        repairClassicSets(!entitySnapshotting, BROKEN_CLASSIC_STATES);
+
+    // Each run uses its own set ids, so compare everything but the owner label (which names it).
+    final java.util.function.Function<Map<String, RepairedSet>, Map<String, List<Object>>>
+        comparable =
+            m -> {
+              final Map<String, List<Object>> out = new java.util.LinkedHashMap<>();
+              m.forEach((k, v) -> out.put(k, List.of(v.latest(), v.flags(), v.outcome())));
+              return out;
+            };
+    assertEquals(comparable.apply(results), comparable.apply(other));
+  }
+
   private ClassicOutcome directLatestWriteOnClassicSet(boolean entitySnapshotting, int target)
       throws CloneNotSupportedException {
     final String id = "parity-pin-" + entitySnapshotting + "-" + PARITY_RUNS.incrementAndGet();

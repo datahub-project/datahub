@@ -2064,6 +2064,16 @@ systemUpdate:
     delayMs: ${SYSTEM_UPDATE_DATASET_ALIASES_DELAY_MS:0}
     reprocess:
       enabled: ${SYSTEM_UPDATE_DATASET_ALIASES_REPROCESS:false}
+  versionSetLatest:
+    # One-time repair of classic version sets (no head): latest pointer = newest visible member,
+    # explicit isLatest on every member. Sets with a head are skipped and counted.
+    # Opt-in: off by default. Reruns on each system update while any set can't be repaired.
+    enabled: ${BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_ENABLED:false}
+    batchSize: ${BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_BATCH_SIZE:100}
+    delayMs: ${BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_DELAY_MS:1000}
+    limit: ${BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_LIMIT:0}
+    reprocess:
+      enabled: ${BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_REPROCESS:false}
   schemaFieldsFromSchemaMetadata:
     enabled: ${SYSTEM_UPDATE_SCHEMA_FIELDS_FROM_SCHEMA_METADATA_ENABLED:false}
     batchSize: ${SYSTEM_UPDATE_SCHEMA_FIELDS_FROM_SCHEMA_METADATA_BATCH_SIZE:500}
