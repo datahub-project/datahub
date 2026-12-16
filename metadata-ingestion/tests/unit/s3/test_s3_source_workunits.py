@@ -484,8 +484,8 @@ def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
     # A mistyped bucket stays a warning even when it was the only thing to read.
     assert not source.report.failures
     assert [w.title for w in source.report.warnings] == ["Missing bucket"]
-    # The bucket is gone, so stale removal may clean up its datasets.
-    assert not source.report.is_kept_from_stale_removal(
+    # NoSuchBucket can also mean a misconfigured endpoint, so the datasets are kept.
+    assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:s3,missing/data/t1,PROD)"
     )
 
