@@ -141,7 +141,9 @@ which is all a JDBC URL or an OpenLineage namespace carries. Every account in a 
 endpoint, so when two accounts in one region use different platform instances, the endpoint is
 treated as a disagreement and does not resolve; the account keys still do. Athena reads its account with `sts:GetCallerIdentity`, through the same AWS session its queries
 use, so a role set in `aws_role_arn` or in `options.connect_args` is followed. If that call is not
-allowed, Athena claims nothing.
+allowed, Athena claims nothing. The claim follows the region the connection queries in, including
+`options.connect_args.region_name`. A recipe on an S3 Tables catalog claims nothing: its platform
+instance names that catalog, not the account.
 
 Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
 connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a
