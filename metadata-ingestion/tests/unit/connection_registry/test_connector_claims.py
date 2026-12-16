@@ -4,7 +4,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from confluent_kafka.admin import BrokerMetadata, ClusterMetadata
+from pyathena.connection import Connection as AthenaConnection
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Connection
 from sqlalchemy.engine.url import make_url
 
 from datahub.emitter.mce_builder import (
@@ -461,8 +463,10 @@ def _athena_source(role_arn: Optional[str] = None) -> AthenaSource:
     return source
 
 
-def _athena_claims(source: AthenaSource) -> Dict[str, DataPlatformConnectionInfoClass]:
-    source._claim_platform_instance_connections()
+def _athena_claims(
+    source: AthenaSource, inspector: Optional[MagicMock] = None
+) -> Dict[str, DataPlatformConnectionInfoClass]:
+    source._claim_platform_instance_connections(inspector)  # type: ignore[arg-type]
     graph = source.ctx.graph
     assert isinstance(graph, _FakeGraph)
     return _stored(graph)
@@ -491,6 +495,23 @@ def test_athena_reads_the_account_from_sts_without_a_role() -> None:
         stored = _athena_claims(source)
 
     assert "athena://eu-west-1:210987654321" in stored
+
+
+def test_athena_claims_the_account_its_connection_session_reads_from() -> None:
+    # The role comes from connect_args, not aws_role_arn: only the session PyAthena opened
+    # knows which account the tables are read from.
+    source = _athena_source(role_arn="arn:aws:iam::123456789012:role/ingest")
+    sts = MagicMock(**{"get_caller_identity.return_value": {"Account": "333333333333"}})
+    athena_connection = MagicMock(spec=AthenaConnection)
+    athena_connection.session.client.return_value = sts
+    inspector = MagicMock()
+    inspector.bind = MagicMock(spec=Connection)
+    inspector.bind.connection.dbapi_connection = athena_connection
+
+    stored = _athena_claims(source, inspector)
+
+    assert "athena://eu-west-1:333333333333" in stored
+    assert "athena://eu-west-1:123456789012" not in stored
 
 
 def test_athena_claims_nothing_when_the_account_cannot_be_read() -> None:

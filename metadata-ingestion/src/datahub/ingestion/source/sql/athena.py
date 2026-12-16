@@ -19,14 +19,14 @@ from typing import (
     cast,
 )
 
-import boto3
 import pydantic
 from pyathena.common import BaseCursor
+from pyathena.connection import Connection as AthenaConnection
 from pyathena.model import AthenaTableMetadata
 from pyathena.sqlalchemy.rest import AthenaRestDialect
 from pydantic import model_validator
 from sqlalchemy import create_engine, exc, inspect, text, types
-from sqlalchemy.engine import reflection
+from sqlalchemy.engine import Connection, reflection
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.types import TypeEngine
 from sqlalchemy_bigquery import STRUCT
@@ -645,17 +645,16 @@ class AthenaSource(SQLAlchemySource):
             inspector = inspect(conn)
             yield inspector
 
-    def _read_account_id(self) -> Optional[str]:
-        sts = boto3.client(
-            "sts",
-            region_name=self.config.aws_region,
-            aws_access_key_id=self.config.username,
-            aws_secret_access_key=(
-                self.config.password.get_secret_value()
-                if self.config.password
-                else None
-            ),
-        )
+    def _read_account_id(self, inspector: Optional[Inspector]) -> Optional[str]:
+        """The caller's account through the session PyAthena opened, so the claim names
+        the account the tables are read from, whichever setting chose the role. None
+        without an open Athena connection."""
+        if inspector is None or not isinstance(inspector.bind, Connection):
+            return None
+        dbapi_connection = inspector.bind.connection.dbapi_connection
+        if not isinstance(dbapi_connection, AthenaConnection):
+            return None
+        sts = dbapi_connection.session.client("sts", region_name=self.config.aws_region)
         return sts.get_caller_identity().get("Account")
 
     def _claim_platform_instance_connections(
@@ -667,7 +666,7 @@ class AthenaSource(SQLAlchemySource):
             return build_athena_claims(
                 region=self.config.aws_region,
                 account=read_athena_account(
-                    self.config.aws_role_arn, self._read_account_id
+                    lambda: self._read_account_id(inspector), self.config.aws_role_arn
                 ),
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
