@@ -55,6 +55,7 @@ from datahub.metadata.schema_classes import (
     ContainerPropertiesClass,
     SubTypesClass,
     UpstreamLineageClass,
+    ViewPropertiesClass,
 )
 from tests.unit.powerbi.powerbi_test_helpers import (
     WORKSPACE_ID,
@@ -315,6 +316,34 @@ def test_dataflow_entities_are_emitted_with_upstream_lineage() -> None:
     }
     assert api.reporter.dataflow_queries_unparseable == 0
     assert not api.reporter.warnings
+
+
+def test_view_logic_keeps_empty_m_strings_only_on_dataflow_entities() -> None:
+    """A dataflow entity's viewLogic keeps M's ``""`` so it stays valid M; a
+    semantic-model table keeps the viewLogic it always had, with ``""``
+    collapsed, so a recipe without extract_dataflows emits what it did before."""
+    expression = 'let Source = Table.SelectRows(T, each [Id] <> "") in Source'
+    api = _api()
+    workspace = _workspace()
+    dataflow = _fetched_dataflow(api, workspace)
+    entity = dataflow.entities()[0]
+    entity.expression = expression
+    mapper = _mapper(api)
+
+    entity_views = {
+        mcp.entityUrn: mcp.aspect.viewLogic
+        for mcp in mapper.to_datahub_dataflow(dataflow, workspace)
+        if isinstance(mcp.aspect, ViewPropertiesClass)
+    }
+    table = _model_table(expression)
+    model_views = [
+        mcp.aspect.viewLogic
+        for mcp in mapper.to_datahub_dataset(table.dataset, workspace)
+        if isinstance(mcp.aspect, ViewPropertiesClass)
+    ]
+
+    assert entity_views[POLICIES_ENTITY_URN] == expression
+    assert model_views == [expression.replace('""', '"')]
 
 
 @pytest.mark.parametrize("workspace_containers", [True, False])
