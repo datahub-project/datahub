@@ -515,9 +515,9 @@ def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
         # A refused, failed, skipped or partial read must neither erase nor
         # overwrite the filters stored by an earlier run.
         pytest.param(True, False, False, id="definition_not_fully_read"),
-        # Turning field usage, and with it filters, off removes what an
-        # earlier run stored.
-        pytest.param(False, False, True, id="filters_off"),
+        # Without the flag the patch emits what it did before the flag
+        # existed: no filter keys at all.
+        pytest.param(False, False, False, id="filters_off"),
     ],
 )
 def test_report_patch_touches_filter_keys_only_when_this_run_owns_them(
@@ -563,14 +563,12 @@ def test_report_patch_touches_filter_keys_only_when_this_run_owns_them(
     }
     if not replaces_filter_keys:
         assert touched == set()
-    elif extract_report_filters:
+    else:
         assert touched == {
             ("add", "/customProperties/filters"),
             ("add", "/customProperties/filterCount"),
             ("remove", "/customProperties/filtersTruncated"),
         }
-    else:
-        assert touched == {("remove", path) for path in filter_paths}
 
 
 def test_full_upsert_writes_the_filters_a_partial_read_parsed() -> None:

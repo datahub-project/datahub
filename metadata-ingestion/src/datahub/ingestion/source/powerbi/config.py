@@ -1000,8 +1000,9 @@ class PowerBiDashboardSourceConfig(
         "condition) plus `filterCount` on the report and its page charts. A filter's "
         "condition includes the literal values it compares against (for example the "
         "selected categories or thresholds), which may be business data, so this is "
-        "a separate opt-in. Turning it off removes these properties from reports on "
-        "the next run. Requires `extract_report_field_usage`.",
+        "a separate opt-in. Turning it off stops updating these properties but keeps "
+        "the ones an earlier run stored on reports; run once with "
+        "`patch_metadata: false` to remove them. Requires `extract_report_field_usage`.",
     )
     extract_dax_reference_lineage: bool = pydantic.Field(
         default=False,
