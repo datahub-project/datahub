@@ -49,6 +49,7 @@ import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateLadderStop;
 import com.linkedin.search.template.SearchTemplateLadderStopArray;
+import com.linkedin.search.template.SearchTemplateNormalization;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
 import com.linkedin.search.template.SearchTemplateRetrieval;
@@ -196,6 +197,535 @@ public class SearchTemplateRenderTest {
     assertTrue(bool.get("filter").toString().contains("\"removed\""));
     assertTrue(should.contains(harness.property("certification.status").fieldPath()));
     assertFalse(should.contains(harness.property("certification.status").fieldPath() + ".keyword"));
+  }
+
+  /** exactSynonyms holds the whole query's synonyms and leaves out each word's. */
+  @Test
+  public void testExactSynonymsLeaveOutWordSynonyms() {
+    SearchTemplateProperties properties =
+        template(
+            "ExactSynonyms",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#exactSynonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/exactSynonyms}} ] } }");
+    harness.store("urn:li:searchTemplate:exactSynonyms", properties);
+    assertTrue(render("urn:li:searchTemplate:exactSynonyms", "prod", true).contains("production"));
+    assertFalse(
+        render("urn:li:searchTemplate:exactSynonyms", "prod orders", true).contains("production"));
+    SearchTemplateProperties capped =
+        template(
+            "ExactSynonymsCapped",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#exactSynonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/exactSynonyms}} ] } }");
+    SearchTemplateNormalization noSynonyms = new SearchTemplateNormalization();
+    noSynonyms.setSynonymCap(0);
+    capped.setNormalization(noSynonyms);
+    harness.store("urn:li:searchTemplate:exactSynonymsCapped", capped);
+    assertFalse(
+        render("urn:li:searchTemplate:exactSynonymsCapped", "prod", true).contains("production"));
+  }
+
+  /**
+   * A body that loops synonyms searches each word's own synonyms, so the render carries the list it
+   * rendered, after the cap, to matched fields. A body that loops exactSynonyms carries the whole
+   * query's synonyms it searched, and a body with no list carries none.
+   */
+  @Test
+  public void testABodyThatLoopsSynonymsCarriesTheRenderedList() {
+    String loop =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+            + " {{#synonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/synonyms}} ] } }";
+    harness.store("urn:li:searchTemplate:loops", template("Loops", loop));
+    SearchTemplateProperties capped = template("LoopsCapped", loop);
+    SearchTemplateNormalization oneSynonym = new SearchTemplateNormalization();
+    oneSynonym.setSynonymCap(1);
+    capped.setNormalization(oneSynonym);
+    harness.store("urn:li:searchTemplate:loopsCapped", capped);
+    harness.store(
+        "urn:li:searchTemplate:exactOnly",
+        template(
+            "ExactOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#exactSynonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/exactSynonyms}}"
+                + " ] } }"));
+    harness.store(
+        "urn:li:searchTemplate:noList",
+        template("NoList", "{ \"term\": { \"urn\": \"{{unquoted}}\" } }"));
+
+    // prod and dev each have a synonym line; the whole query has none
+    List<String> synonyms = SearchTemplateQueryShape.of("prod dev").synonyms;
+    assertTrue(synonyms.size() > 1, synonyms.toString());
+    assertEquals(rendered("urn:li:searchTemplate:loops", "prod dev").synonyms(), synonyms);
+    assertEquals(
+        rendered("urn:li:searchTemplate:loopsCapped", "prod dev").synonyms(),
+        synonyms.subList(0, 1));
+    assertEquals(
+        rendered("urn:li:searchTemplate:exactOnly", "prod").synonyms(),
+        SearchTemplateQueryShape.of("prod").exactSynonyms);
+    assertEquals(rendered("urn:li:searchTemplate:exactOnly", "prod dev").synonyms(), List.of());
+    assertEquals(rendered("urn:li:searchTemplate:noList", "prod dev").synonyms(), List.of());
+  }
+
+  /**
+   * A synonyms loop inside a branch the query does not take searched nothing, so the render carries
+   * no synonym, though the body names the list; the same loop in a branch the query takes carries
+   * what it rendered.
+   */
+  @Test
+  public void testASynonymsLoopInABranchTheQueryDoesNotTakeCarriesNone() {
+    harness.store(
+        "urn:li:searchTemplate:branchLoop",
+        template(
+            "BranchLoop",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#multiWord}}{{#synonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }"
+                + "{{/synonyms}}{{/multiWord}} ] } }"));
+    List<String> oneWord = SearchTemplateQueryShape.of("prod").synonyms;
+    assertFalse(oneWord.isEmpty(), oneWord.toString());
+    assertEquals(rendered("urn:li:searchTemplate:branchLoop", "prod").synonyms(), List.of());
+    assertEquals(
+        rendered("urn:li:searchTemplate:branchLoop", "prod dev").synonyms(),
+        SearchTemplateQueryShape.of("prod dev").synonyms);
+    // A loop that runs, with a branch inside it that this query does not take, writes no synonym
+    harness.store(
+        "urn:li:searchTemplate:itemBranch",
+        template(
+            "ItemBranch",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#synonyms}}{{#multiWord}}, { \"term\": { \"urn\": \"{{synonym}}\" } }"
+                + "{{/multiWord}}{{/synonyms}}"
+                + " {{#synonymQueries}}{{#multiWord}}, { \"term\": { \"urn\": \"{{.}}\" } }"
+                + "{{/multiWord}}{{/synonymQueries}} ] } }"));
+    assertEquals(rendered("urn:li:searchTemplate:itemBranch", "prod").synonyms(), List.of());
+    assertEquals(
+        rendered("urn:li:searchTemplate:itemBranch", "prod dev").synonyms(),
+        SearchTemplateQueryShape.of("prod dev").synonyms);
+  }
+
+  /**
+   * Template lists look the query and its tokens up as typed, as they did before matched fields
+   * read synonyms, so the shipped templates take the synonyms of staging and data platform for
+   * those queries only, not for another spelling of them.
+   */
+  @Test
+  public void testTheShippedTemplatesTakeTemplateSynonymsAsTyped() {
+    harness.installShippedTemplates();
+    for (String urn : List.of(SEARCH_TEMPLATE_FULLTEXT_URN, "urn:li:searchTemplate:light")) {
+      assertTrue(render(urn, "staging", true).contains("stg"), urn);
+      assertTrue(render(urn, "data platform", true).contains("dataplatform"), urn);
+      for (String query : List.of("staging.", "Staging!")) {
+        assertFalse(render(urn, query, true).contains("stg"), urn + " " + query);
+      }
+      for (String query :
+          List.of("data-platform", "Data.Platform", "data  platform", "data-platform team")) {
+        assertFalse(render(urn, query, true).contains("dataplatform"), urn + " " + query);
+      }
+    }
+  }
+
+  @Test
+  public void testNameOnlySectionFollowsTheTypedWords() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    harness.store("urn:li:searchTemplate:nameOnly", properties);
+    assertTrue(render("urn:li:searchTemplate:nameOnly", "orders2017", true).contains("\"id\""));
+    assertFalse(render("urn:li:searchTemplate:nameOnly", "orders daily", true).contains("\"id\""));
+  }
+
+  /**
+   * Write checks count the multi-word branch of nameOnly, the larger one in the shipped light body.
+   */
+  @Test
+  public void testWriteChecksCountTheMultiWordBranchOfNameOnly() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}}"
+                + " {{#nameOnly}}{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(properties, 2);
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1));
+  }
+
+  /** Write checks parse the multi-word branch of nameOnly, so a malformed one is rejected. */
+  @Test
+  public void testWriteChecksRejectAMalformedMultiWordBranchOfNameOnly() {
+    SearchTemplateProperties dangling =
+        template(
+            "NameOnlyDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
+  /** Write checks also count the one-word branch of nameOnly, as a one-word query renders it. */
+  @Test
+  public void testWriteChecksCountTheOneWordBranchOfNameOnly() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyOneWordCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(properties, 2);
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1));
+  }
+
+  /** Write checks also parse the one-word branch of nameOnly, so a malformed one is rejected. */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchOfNameOnly() {
+    SearchTemplateProperties dangling =
+        template(
+            "NameOnlyOneWordDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
+  /**
+   * The one-word branch of nameOnly gets the sample's rules, such as no top-level function_score.
+   */
+  @Test
+  public void testWriteChecksRejectATopLevelFunctionScoreInTheOneWordBranch() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyFunctionScore",
+            "{{#nameOnly}}{ \"function_score\": { \"query\": { \"match_all\": {} } } }{{/nameOnly}}"
+                + "{{^nameOnly}}{ \"match_all\": {} }{{/nameOnly}}");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 10));
+  }
+
+  /**
+   * The one-word branch of nameOnly gets the sample's rules across sections too: no rescore with
+   * boost_mode replace or with a sort, and no knn with a sort.
+   */
+  @Test
+  public void testWriteChecksApplyTheCrossSectionRulesToTheOneWordBranch() {
+    String rescore =
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }";
+    String oneWordSort = "[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]";
+    SearchTemplateProperties replace = template("NameOnlyReplace", "{ \"match_all\": {} }");
+    replace.setFunctionScore(
+        "{ \"functions\": [], \"boost_mode\":"
+            + " {{#nameOnly}}\"replace\"{{/nameOnly}}{{^nameOnly}}\"multiply\"{{/nameOnly}} }");
+    replace.setRescore(rescore);
+    SearchTemplateProperties sortedRescore =
+        template("NameOnlyRescoreSort", "{ \"match_all\": {} }");
+    sortedRescore.setRescore(rescore);
+    sortedRescore.setSort(oneWordSort);
+    SearchTemplateProperties sortedKnn = template("NameOnlyKnnSort", "{ \"match_all\": {} }");
+    sortedKnn.setKnn("{ \"field\": \"embeddings.vector\", \"k\": 10 }");
+    sortedKnn.setSort(oneWordSort);
+    for (SearchTemplateProperties properties : List.of(replace, sortedRescore, sortedKnn)) {
+      assertThrows(
+          properties.getName(),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 10));
+    }
+  }
+
+  /**
+   * The one-word queries reach every combination of the split flags, an exact name or not, once
+   * with the fewest other flags and once with the most: every other flag but the dots, which an
+   * exact name cannot hold.
+   */
+  @Test
+  public void testOneWordQueriesReachEveryCombinationOfTheSplitFlags() {
+    Set<List<Boolean>> combinations =
+        Set.of(
+            List.of(false, false, false),
+            List.of(true, false, true),
+            List.of(true, false, false),
+            List.of(true, true, true),
+            List.of(true, true, false));
+    Set<List<Boolean>> fewest = new LinkedHashSet<>();
+    for (String word : SearchTemplateChecks.FEWEST_FLAGS) {
+      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
+      assertTrue(shape.nameOnly, word);
+      assertEquals(shape.letterDigitQuery != null, shape.multiWord, word);
+      fewest.add(List.of(shape.multiWord, shape.longQuery, shape.exactNameLetterDigit()));
+      assertFalse(
+          shape.dotted
+              || shape.operatorEscaped
+              || shape.longExactName
+              || SearchTemplateQueryShape.stopOnEmptyLight(word),
+          word);
+    }
+    Set<List<Boolean>> most = new LinkedHashSet<>();
+    for (String word : SearchTemplateChecks.MOST_FLAGS) {
+      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
+      assertTrue(shape.nameOnly, word);
+      most.add(List.of(shape.multiWord, shape.longQuery, shape.exactNameLetterDigit()));
+      assertTrue(
+          shape.operatorEscaped
+              && shape.longExactName
+              && SearchTemplateQueryShape.stopOnEmptyLight(word)
+              && shape.wholeIdentifier != null
+              && shape.wildcardTerm != null,
+          word);
+      assertEquals(
+          shape.deepPath && shape.spacelessDotted && shape.fqnQuery != null,
+          !shape.exactNameLetterDigit(),
+          word);
+    }
+    assertEquals(fewest, combinations);
+    assertEquals(most, combinations);
+  }
+
+  /**
+   * The one-word branch is rendered as real one-word queries render it: a malformed branch that
+   * some query reaches is rejected, such as one for a split word that is not an exact name, or for
+   * a word without a dot, and one that no query reaches, an exact name with a dot, is not.
+   */
+  @Test
+  public void testWriteChecksRenderTheOneWordBranchAsRealQueries() {
+    for (List<String> branch :
+        List.of(
+            List.of("{{#multiWord}}{{^longQuery}}", "{{/longQuery}}{{/multiWord}}"),
+            List.of("{{^letterDigitParts}}", "{{/letterDigitParts}}"),
+            List.of("{{#flags.exactNameLetterDigit}}", "{{/flags.exactNameLetterDigit}}"),
+            List.of(
+                "{{#multiWord}}{{^flags.exactNameLetterDigit}}",
+                "{{/flags.exactNameLetterDigit}}{{/multiWord}}"),
+            List.of("{{^dotted}}", "{{/dotted}}"))) {
+      assertThrows(
+          branch.get(0),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(danglingOneWordBranch(branch), 10));
+    }
+    SearchTemplateChecks.check(
+        danglingOneWordBranch(
+            List.of(
+                "{{#flags.exactNameLetterDigit}}{{#dotted}}",
+                "{{/dotted}}{{/flags.exactNameLetterDigit}}")),
+        10);
+  }
+
+  private static SearchTemplateProperties danglingOneWordBranch(List<String> branch) {
+    return template(
+        "NameOnlyShapeDangling",
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+            + " {{#nameOnly}}"
+            + branch.get(0)
+            + ", { \"term\": { \"id\": \"{{unquoted}}\" } },"
+            + branch.get(1)
+            + "{{/nameOnly}} ] } }");
+  }
+
+  /**
+   * With a wildcard minimum of two characters, a one-character word has no wildcardTerm, and with
+   * one, the empty query of a blank search still has none, so that branch is checked either way.
+   */
+  @Test
+  public void testWriteChecksRenderAOneWordQueryWithoutAWildcardTerm() {
+    for (int minimum : List.of(1, 2)) {
+      SearchTemplateProperties dangling =
+          danglingOneWordBranch(List.of("{{^wildcardTerm}}", "{{/wildcardTerm}}"));
+      SearchTemplateNormalization normalization = new SearchTemplateNormalization();
+      normalization.setWildcardMinimumLength(minimum);
+      dangling.setNormalization(normalization);
+      assertThrows(
+          String.valueOf(minimum),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(dangling, 10));
+    }
+  }
+
+  /**
+   * A one-word query has no light fields, so a body that renders a clause only for them must still
+   * be valid JSON without them, and its one-word branch is not counted with them.
+   */
+  @Test
+  public void testWriteChecksRenderAOneWordQueryWithoutLightFields() {
+    SearchTemplateProperties leadingComma =
+        template(
+            "LightFieldsLeadingComma",
+            "{ \"bool\": { \"should\": [ {{#hasLightFields}}{ \"match_all\": {} }{{/hasLightFields}}"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(leadingComma, 10));
+    SearchTemplateProperties counted =
+        template(
+            "LightFieldsCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#hasLightFields}}, { \"term\": { \"name\": \"{{unquoted}}\" } }{{/hasLightFields}}"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(counted, 2);
+    // No nameOnly section: reading hasLightFields is enough to check the one-word render
+    SearchTemplateProperties dangling =
+        template(
+            "LightFieldsDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^hasLightFields}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/hasLightFields}}"
+                + " ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
+  /**
+   * For a query of each kind of one word, the write check's context has the sections a search's
+   * context has, and the same light fields, synonyms aside: they come from the synonym files, which
+   * any word can be in or not.
+   */
+  @Test
+  public void testOneWordWriteContextsHoldTheSectionsOfTheSearchContext() throws Exception {
+    List<String> sections =
+        List.of(
+            SearchTemplateContextVariables.NAME_ONLY,
+            SearchTemplateContextVariables.MULTI_WORD,
+            SearchTemplateContextVariables.LONG_QUERY,
+            SearchTemplateContextVariables.LONG_PHRASE,
+            SearchTemplateContextVariables.DOTTED_QUERY,
+            SearchTemplateContextVariables.DOTTED,
+            SearchTemplateContextVariables.FULLY_QUALIFIED_NAME,
+            SearchTemplateContextVariables.DEEP_PATH,
+            SearchTemplateContextVariables.LONG_EXACT_NAME,
+            SearchTemplateContextVariables.OPERATOR_ESCAPED,
+            SearchTemplateContextVariables.SPACELESS_IDENTIFIER,
+            SearchTemplateContextVariables.WHOLE_IDENTIFIER,
+            SearchTemplateContextVariables.LETTER_DIGIT_PARTS,
+            SearchTemplateContextVariables.FQN_PARTS,
+            SearchTemplateContextVariables.SPACELESS_DOTTED,
+            SearchTemplateContextVariables.WILDCARD_TERM,
+            SearchTemplateContextVariables.HAS_LIGHT_FIELDS,
+            SearchTemplateContextVariables.FLAGS
+                + "."
+                + SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+            SearchTemplateContextVariables.FLAGS
+                + "."
+                + SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT);
+    StringBuilder body =
+        new StringBuilder(
+            "{ \"bool\": { \"should\": [ { \"term\": { \"probe\": \"{{lightFieldsJson}}\" } }");
+    for (String section : sections) {
+      body.append(" {{#")
+          .append(section)
+          .append("}}, { \"term\": { \"probe\": \"")
+          .append(section)
+          .append("\" } }{{/")
+          .append(section)
+          .append("}}");
+    }
+    body.append(" ] } }");
+    harness.store("urn:li:searchTemplate:probe", template("Probe", body.toString()));
+    Map<String, Object> sample = SearchTemplateMustache.validationContext(body.toString());
+    List<String> words = new ArrayList<>(SearchTemplateChecks.FEWEST_FLAGS);
+    words.addAll(SearchTemplateChecks.MOST_FLAGS);
+    for (String word : words) {
+      String written =
+          SearchTemplateJson.parseQuery(
+                  SearchTemplateMustache.render(
+                      body.toString(),
+                      SearchTemplateChecks.oneWordContext(
+                          sample, SearchTemplateQueryShape.of(word), false)))
+              .toString();
+      List<String> searched = probes(render("urn:li:searchTemplate:probe", word, true));
+      assertTrue(searched.contains(SearchTemplateContextVariables.NAME_ONLY), word);
+      assertEquals(probes(written), searched, word);
+    }
+  }
+
+  /**
+   * A blank query fills its query-text variables with nothing, so the blank one-word context holds
+   * each of them as a blank search does and never renders a section that tests the text beside the
+   * blank-query flags.
+   */
+  @Test
+  public void testTheBlankOneWordContextHasNoQueryText() throws Exception {
+    List<String> keys =
+        List.of(
+            SearchTemplateContextVariables.QUERY,
+            SearchTemplateContextVariables.RAW,
+            SearchTemplateContextVariables.ESCAPED,
+            SearchTemplateContextVariables.NORMALIZED,
+            SearchTemplateContextVariables.NORMALIZED_KEYWORD,
+            SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+            SearchTemplateContextVariables.UNQUOTED_QUERY,
+            SearchTemplateContextVariables.UNQUOTED,
+            SearchTemplateContextVariables.FUZZY_QUERY,
+            SearchTemplateContextVariables.FUZZY,
+            SearchTemplateContextVariables.BROAD_QUERY,
+            SearchTemplateContextVariables.LIGHT_QUERY_TEXT,
+            SearchTemplateContextVariables.SHORTENED,
+            SearchTemplateContextVariables.LAST_SEGMENT,
+            SearchTemplateContextVariables.NORMALIZED_LAST_SEGMENT);
+    StringBuilder body = new StringBuilder("{ \"bool\": { \"should\": [ { \"match_all\": {} }");
+    for (String key : keys) {
+      body.append(", { \"term\": { \"probe\": \"{{").append(key).append("}}\" } }");
+    }
+    body.append(" ] } }");
+    harness.store("urn:li:searchTemplate:textProbe", template("TextProbe", body.toString()));
+    Map<String, Object> sample = SearchTemplateMustache.validationContext(body.toString());
+    Map<String, Object> blank =
+        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of(""), false);
+    String written =
+        SearchTemplateJson.parseQuery(SearchTemplateMustache.render(body.toString(), blank))
+            .toString();
+    List<String> searched = probes(render("urn:li:searchTemplate:textProbe", "", true));
+    assertEquals(searched, Collections.nCopies(keys.size(), ""));
+    assertEquals(probes(written), searched);
+    Map<String, Object> word =
+        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of("a"), false);
+    assertEquals(
+        word.get(SearchTemplateContextVariables.RAW),
+        sample.get(SearchTemplateContextVariables.RAW));
+  }
+
+  private static List<String> probes(String rendered) throws Exception {
+    List<String> values = new ArrayList<>();
+    for (JsonNode probe : SearchTemplateFixtures.JSON.readTree(rendered).findValues("probe")) {
+      values.add(probe.path("value").asText());
+    }
+    return values;
+  }
+
+  /**
+   * A search renders knn and sort from one context, so the knn rule reads both from one render: a
+   * knn that only the one-word branch renders cannot sit beside a sort, and a one-word render
+   * without the knn may sort.
+   */
+  @Test
+  public void testWriteChecksReadKnnAndSortFromOneRender() {
+    String knn = "{ \"field\": \"embeddings.vector\", \"k\": 10 }";
+    SearchTemplateProperties oneWordKnn = template("OneWordKnn", "{ \"match_all\": {} }");
+    oneWordKnn.setKnn("{{#nameOnly}}" + knn + "{{/nameOnly}}");
+    oneWordKnn.setSort("[ { \"_score\": { \"order\": \"desc\" } } ]");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(oneWordKnn, 10));
+    SearchTemplateProperties sampleKnn = template("SampleKnn", "{ \"match_all\": {} }");
+    sampleKnn.setKnn("{{^nameOnly}}" + knn + "{{/nameOnly}}");
+    sampleKnn.setSort("[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]");
+    SearchTemplateChecks.check(sampleKnn, 10);
+  }
+
+  /** The one-word branch of nameOnly in aggregations and sort is parsed too. */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchOfAggregationsAndSort() {
+    SearchTemplateProperties aggregations =
+        template("NameOnlyAggregations", "{ \"match_all\": {} }");
+    aggregations.setAggregations(
+        "{ \"facet\": { \"terms\": { \"field\": \"platform.keyword\" } }{{#nameOnly}},{{/nameOnly}} }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(aggregations, 10));
+    SearchTemplateProperties sort = template("NameOnlySort", "{ \"match_all\": {} }");
+    sort.setSort("[ { \"name\": { \"order\": \"asc\" } }{{#nameOnly}},{{/nameOnly}} ]");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(sort, 10));
+  }
+
+  /**
+   * multiWord counts the words after the letter/digit split, so a one-word query such as orders2017
+   * has it and a plain word does not. The one-word branch is checked both ways.
+   */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchWithAndWithoutMultiWord() {
+    for (String section : List.of("{{^multiWord}}", "{{#multiWord}}")) {
+      SearchTemplateProperties dangling =
+          template(
+              "NameOnlyMultiWordDangling",
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                  + " {{#nameOnly}}"
+                  + section
+                  + ", { \"term\": { \"id\": \"{{unquoted}}\" } },{{/multiWord}}{{/nameOnly}} ] } }");
+      assertThrows(
+          section, SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+    }
   }
 
   /**
@@ -1436,7 +1966,7 @@ public class SearchTemplateRenderTest {
     assertTrue(unset.stream().anyMatch(field -> path.equals(field.getName())));
     assertTrue(SearchTemplateMatchReport.explain(again, Map.of(), "Gold", namedClauses).isEmpty());
 
-    MatchedFields ordinary = new MatchedFields("orders", 3);
+    MatchedFields ordinary = new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of());
     List<MatchEvidence> word =
         ordinary.explain(Map.of("name", "customer orders"), List.of("name"), Map.of());
     assertEquals(word.size(), 1);
@@ -1446,12 +1976,14 @@ public class SearchTemplateRenderTest {
     assertEquals(word.get(0).mode(), MatchEvidence.WORD);
     assertEquals(word.get(0).query(), "orders");
     List<MatchEvidence> exactName =
-        new MatchedFields("Gold", 3).explain(Map.of("name", "Gold"), List.of("name"), Map.of());
+        new MatchedFields("Gold", 3, Integer.MAX_VALUE, List.of(), Set.of())
+            .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(exactName.get(0).mode(), MatchEvidence.EXACT);
     assertEquals(exactName.get(0).subfield(), "name");
     assertEquals(exactName.get(0).query(), "Gold");
     List<MatchEvidence> prefix =
-        new MatchedFields("Go", 2).explain(Map.of("name", "Gold"), List.of("name"), Map.of());
+        new MatchedFields("Go", 2, Integer.MAX_VALUE, List.of(), Set.of())
+            .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(prefix.get(0).mode(), MatchEvidence.PREFIX);
     assertEquals(prefix.get(0).subfield(), "name");
     assertEquals(prefix.get(0).query(), "Go");
@@ -1787,6 +2319,14 @@ public class SearchTemplateRenderTest {
                 query,
                 true);
     return rendered.toString();
+  }
+
+  private RenderedSearchTemplate rendered(String urn, String query) {
+    OperationContext bound =
+        harness.opContext.withResolvedSearchTemplate(
+            new ResolvedSearchTemplate(urn, 1L, "fulltext", null));
+    return new SearchV3QueryBuilder(harness.loader, new SearchConfiguration(), null)
+        .render(bound, List.of(dataset), query, true, null, false);
   }
 
   /** Stores a template without its write checks, then runs the merged check a write runs. */

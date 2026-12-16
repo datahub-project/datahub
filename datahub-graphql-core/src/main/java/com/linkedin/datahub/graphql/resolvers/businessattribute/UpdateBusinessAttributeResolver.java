@@ -13,16 +13,19 @@ import com.linkedin.datahub.graphql.exception.DataHubGraphQLErrorCode;
 import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.BusinessAttribute;
 import com.linkedin.datahub.graphql.generated.UpdateBusinessAttributeInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.util.BusinessAttributeUtils;
 import com.linkedin.datahub.graphql.types.businessattribute.mappers.BusinessAttributeMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.AspectUtils;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.BusinessAttributeService;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nonnull;
@@ -56,12 +59,16 @@ public class UpdateBusinessAttributeResolver
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
           try {
-            Urn updatedBusinessAttributeUrn =
+            final WrittenEntity written =
                 updateBusinessAttribute(input, businessAttributeUrn, context);
             return BusinessAttributeMapper.map(
                 context,
-                businessAttributeService.getBusinessAttributeEntityResponse(
-                    context.getOperationContext(), updatedBusinessAttributeUrn));
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    written,
+                    BusinessAttributeMapper.MUTATION_RESPONSE_ASPECTS,
+                    BusinessAttributeMapper.MUTATION_RESPONSE_ASPECTS,
+                    businessAttributeService::getBusinessAttributeEntityResponse));
           } catch (DataHubGraphQLException e) {
             throw e;
           } catch (Exception e) {
@@ -75,7 +82,7 @@ public class UpdateBusinessAttributeResolver
         "get");
   }
 
-  private Urn updateBusinessAttribute(
+  private WrittenEntity updateBusinessAttribute(
       UpdateBusinessAttributeInput input, Urn businessAttributeUrn, QueryContext context) {
     try {
       BusinessAttributeInfo businessAttributeInfo =
@@ -112,13 +119,15 @@ public class UpdateBusinessAttributeResolver
               .setActor(UrnUtils.getUrn(context.getActorUrn()))
               .setTime(System.currentTimeMillis()));
       // 3. Write changes to GMS
-      return UrnUtils.getUrn(
-          _entityClient.ingestProposal(
+      return WrittenEntity.of(
+          businessAttributeUrn,
+          _entityClient.batchIngestProposalsReturningWritten(
               context.getOperationContext(),
-              AspectUtils.buildMetadataChangeProposal(
-                  businessAttributeUrn,
-                  Constants.BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME,
-                  businessAttributeInfo)));
+              List.of(
+                  AspectUtils.buildMetadataChangeProposal(
+                      businessAttributeUrn,
+                      Constants.BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME,
+                      businessAttributeInfo))));
 
     } catch (DataHubGraphQLException e) {
       throw e;

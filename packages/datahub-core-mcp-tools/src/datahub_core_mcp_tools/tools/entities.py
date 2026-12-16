@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import (
     Annotated,
     Callable,
+    Dict,
+    Iterable,
     Iterator,
     List,
     Literal,
@@ -20,7 +22,17 @@ from pydantic import AfterValidator, BeforeValidator, Field
 from pydantic_core import from_json
 
 from .. import arg_validation, entity_cleaning, graphql_helpers
+from ..logical_model import (
+    DATASET_URN_PREFIX,
+    LOGICAL_PARENT_KEY,
+    PHYSICAL_CHILDREN_KEY,
+    PHYSICAL_CHILDREN_UNAVAILABLE_KEY,
+    PhysicalChildrenLookup,
+    lookup_physical_children,
+    shape_logical_parent,
+)
 from ..read_backend import get_read_backend
+from ..related_documents import collect_published_related_documents
 from ..result_policy import (
     apply_decision,
     attach_header,
@@ -30,9 +42,10 @@ from ..result_policy import (
     label_reader_response,
     trust_labeled,
 )
-from ..schema_matching import FieldText, SchemaFieldMatcher, SubstringMatcher
+from ..schema_matching import FieldText, LexicalFieldMatcher, SchemaFieldMatcher
 from ..sibling_merge import merge_siblings
 from ..version_requirements import read_only
+from ..view_scope import ViewCheckError, documents_outside_view
 
 # Opt-in: structured properties on every schema field cost tokens on every column.
 SCHEMA_FIELD_EXTRA_ATTRS_IN_GET_ENTITIES = get_boolean_env_variable(
@@ -87,11 +100,16 @@ _ADVERTISED_FIELDS = (
 _ALWAYS_PRESENT_FIELDS = frozenset(
     {
         "deprecation",
+        "aiContext",
         "relatedAssets",
         "parentDocument",
+        "card",
         "subTypes",
         "definition",
         "siblings",
+        LOGICAL_PARENT_KEY,
+        PHYSICAL_CHILDREN_KEY,
+        PHYSICAL_CHILDREN_UNAVAILABLE_KEY,
     }
 )
 _ACCEPTED_FIELDS = frozenset(_ADVERTISED_FIELDS) | _ALWAYS_PRESENT_FIELDS
@@ -132,12 +150,22 @@ _CORE_FIELDS = frozenset(
         "subjects",
         # An agent that cannot see a deprecation recommends the deprecated table.
         "deprecation",
+        # Instructions the data's owners wrote for agents; an agent that skips
+        # them answers against their stated rules.
+        "aiContext",
         "error",
         # Sibling URNs (the dbt model behind a warehouse table). Their metadata is
         # merged in, but a caller must still learn the other entity exists.
         "siblings",
         # A Semantic Model Dataset's only link back to its model.
         "semanticModelProperties",
+        # An OKF document's card (document_card.py): what it is, how far to trust it,
+        # and the facts its frontmatter states that its body does not.
+        "card",
+        # Logical model links. Not lineage, so no other tool shows them.
+        LOGICAL_PARENT_KEY,
+        PHYSICAL_CHILDREN_KEY,
+        PHYSICAL_CHILDREN_UNAVAILABLE_KEY,
     }
 )
 
@@ -149,6 +177,9 @@ _DESCRIPTION_KEY = "description"
 # Asked for together with the description: the same question of a different aspect.
 _DOCUMENTATION_KEY = "documentation"
 _DOCUMENT_URN_PREFIX = "urn:li:document:"
+# `attribution.sourceDetail` key that names the document an extracted `documentation`
+# entry was copied from.
+_DOCUMENTATION_ORIGIN_KEY = "origin"
 _DATA_CONTRACT_KEY = "contract"
 _DATA_CONTRACT_URN_PREFIX = "urn:li:dataContract:"
 _DATA_CONTRACT_FIELDS = frozenset({"status", "properties", "result"})
@@ -177,7 +208,27 @@ _LIFTED_DOCUMENT_INFO_KEYS = frozenset(
 _MAX_DOCUMENT_LINKS = 25
 
 
-def _describe_omitted(name: str, value: object) -> str:
+# Agents rarely name `structuredProperties`, so get_entities names the omitted ones.
+_STRUCTURED_PROPERTIES_KEY = "structuredProperties"
+_MAX_OMITTED_PROPERTY_NAMES = 10
+
+
+def _structured_property_names(value: object) -> list[str]:
+    """Display names (else qualified names) of the structured properties in ``value``."""
+    entries = value.get("properties") if isinstance(value, dict) else value
+    names: list[str] = []
+    for entry in entries if isinstance(entries, list) else []:
+        prop = entry.get("structuredProperty") if isinstance(entry, dict) else None
+        definition = (prop or {}).get("definition") or {}
+        name = definition.get("displayName") or definition.get("qualifiedName")
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def _describe_omitted(
+    name: str, value: object, *, name_structured_properties: bool
+) -> str:
     """One entry of the omitted-fields manifest; sized only where the size changes
     what the caller does next."""
     if name == "schemaMetadata" and isinstance(value, dict):
@@ -188,6 +239,13 @@ def _describe_omitted(name: str, value: object) -> str:
         # description lives under `documentation`.
         chars = sum(map(len, entity_cleaning.documentation_text_of(value)))
         return f"{name} ({chars:,} chars, propagated / AI-generated / doc-extracted description)"
+    if name == _STRUCTURED_PROPERTIES_KEY and name_structured_properties:
+        # Named, so the agent can tell whether the fact it wants is in here.
+        names = _structured_property_names(value)
+        if names:
+            shown = ", ".join(names[:_MAX_OMITTED_PROPERTY_NAMES])
+            more = ", ..." if len(names) > _MAX_OMITTED_PROPERTY_NAMES else ""
+            return f"{name} ({len(names)}: {shown}{more})"
     return name
 
 
@@ -303,6 +361,90 @@ def _urns_under(entries: object, key: str) -> List[str]:
     return urns
 
 
+def _origin_document(entry: object) -> Optional[str]:
+    """The document a `documentation` entry was extracted from, if it was."""
+    attribution = entry.get("attribution") if isinstance(entry, dict) else None
+    details = attribution.get("sourceDetail") if isinstance(attribution, dict) else None
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict):
+            continue
+        value = detail.get("value")
+        if (
+            detail.get("key") == _DOCUMENTATION_ORIGIN_KEY
+            and isinstance(value, str)
+            and value.startswith(_DOCUMENT_URN_PREFIX)
+        ):
+            return value
+    return None
+
+
+def _document_urns_in(entity: dict) -> List[str]:
+    """Documents a raw read would hand out besides the entity itself.
+
+    A document's links, an asset's related documents, and the documents whose excerpts
+    were copied onto an asset's `documentation`.
+    """
+    info = entity.get("info")
+    urns: List[str] = []
+    if isinstance(info, dict):
+        urns += _urns_under(info.get("relatedDocuments"), "document")
+        urns += _urns_under([info.get("parentDocument")], "document")
+    related = entity.get("relatedDocuments")
+    if isinstance(related, dict):
+        urns += [
+            doc["urn"]
+            for doc in related.get("documents") or []
+            if isinstance(doc, dict) and isinstance(doc.get("urn"), str)
+        ]
+    documentation = entity.get("documentation")
+    if isinstance(documentation, dict):
+        urns += [
+            origin
+            for entry in documentation.get("documentations") or []
+            if (origin := _origin_document(entry)) is not None
+        ]
+    return urns
+
+
+def _drop_documents(entity: dict, outside: frozenset[str]) -> None:
+    """Remove from a raw read every link to, listing of and excerpt from ``outside``."""
+    if not outside:
+        return
+    info = entity.get("info")
+    if isinstance(info, dict):
+        if isinstance(info.get("relatedDocuments"), list):
+            info["relatedDocuments"] = [
+                link
+                for link in info["relatedDocuments"]
+                if not set(_urns_under([link], "document")) & outside
+            ]
+        if set(_urns_under([info.get("parentDocument")], "document")) & outside:
+            info["parentDocument"] = None
+    related = entity.get("relatedDocuments")
+    if isinstance(related, dict) and isinstance(related.get("documents"), list):
+        kept = [
+            doc
+            for doc in related["documents"]
+            if not (isinstance(doc, dict) and doc.get("urn") in outside)
+        ]
+        dropped = len(related["documents"]) - len(kept)
+        related["documents"] = kept
+        if isinstance(related.get("count"), int):
+            related["count"] = len(kept)
+        # Only this page was checked; documents on later pages still count.
+        if isinstance(related.get("total"), int):
+            related["total"] = max(0, related["total"] - dropped)
+    documentation = entity.get("documentation")
+    if isinstance(documentation, dict) and isinstance(
+        documentation.get("documentations"), list
+    ):
+        documentation["documentations"] = [
+            entry
+            for entry in documentation["documentations"]
+            if _origin_document(entry) not in outside
+        ]
+
+
 def _lift_document_info(projected: dict, entity: dict) -> bool:
     """Surface a document's identity and links out of `info`.
 
@@ -394,8 +536,13 @@ def project_entity(
     entity: dict,
     fields: Optional[Sequence[str]],
     schema_columns: Optional[Sequence[str]] = None,
+    *,
+    name_structured_properties: bool = False,
 ) -> dict:
     """The core fields plus what the caller named.
+
+    ``name_structured_properties`` lists omitted structured properties by name. Only
+    get_entities sets it: lineage nodes would pay for names on every node.
 
     Anything withheld is listed in `omittedFields`, sized where that matters. That
     manifest is what makes a strict default safe: a caller can tell "not requested"
@@ -441,11 +588,13 @@ def project_entity(
         )
 
     omitted = [
-        _describe_omitted(k, v)
+        _describe_omitted(k, v, name_structured_properties=name_structured_properties)
         for k, v in entity.items()
         if k not in keep
         and v not in (None, [], {}, "")
         and not (k == "info" and info_fully_lifted)
+        # _apply_description lists it below, with its size.
+        and k != _DESCRIPTION_KEY
     ]
     dropped = _apply_description(
         projected, entity, wanted=_DESCRIPTION_KEY in requested
@@ -505,6 +654,7 @@ class SchemaFieldsTool:
         fields: Optional[Sequence[str]],
         schema_columns: Optional[List[str]],
         named_budget: Optional[int],
+        physical_children: Optional[PhysicalChildrenLookup] = None,
     ) -> dict:
         named = {f.strip() for f in fields or []}
         backend = get_read_backend()
@@ -518,19 +668,54 @@ class SchemaFieldsTool:
             )
         result = cast(dict, result)
         merge_siblings(result)
+        shape_logical_parent(result)
+        children = physical_children.of(urn) if physical_children else None
+        if children:
+            result[PHYSICAL_CHILDREN_KEY] = cast(dict, children)
+        elif physical_children and (why := physical_children.unavailable(urn)):
+            result[PHYSICAL_CHILDREN_UNAVAILABLE_KEY] = why
+
+        # Documents already checked against the View, so the related-documents scan
+        # and the sweep below do not ask about the same URN twice.
+        view_verdicts: dict[str, bool] = {}
+
+        def outside_view(urns: Iterable[str]) -> frozenset[str]:
+            urns = list(urns)
+            unchecked = [u for u in dict.fromkeys(urns) if u not in view_verdicts]
+            for outside in documents_outside_view(unchecked):
+                view_verdicts[outside] = True
+            for urn_ in unchecked:
+                view_verdicts.setdefault(urn_, False)
+            return frozenset(u for u in urns if view_verdicts.get(u, False))
 
         # One extra round trip per entity, so only when named. Documents are skipped:
         # their doc-to-doc links come from `info` (see _lift_document_info).
         if "relatedDocuments" in named and not urn.startswith(_DOCUMENT_URN_PREFIX):
             try:
-                related = backend.related_documents(urn, 0, 10)
-                related_entity = cast(dict, related.get("entity") or {})
-                if related_entity.get("relatedDocuments"):
-                    result["relatedDocuments"] = graphql_helpers.clean_gql_response(
-                        related_entity["relatedDocuments"]
+
+                def fetch_related_page(start: int, count: int) -> Optional[dict]:
+                    related = backend.related_documents(urn, start, count)
+                    page = cast(dict, related.get("entity") or {}).get(
+                        "relatedDocuments"
                     )
+                    return page if isinstance(page, dict) else None
+
+                related_documents = collect_published_related_documents(
+                    fetch_related_page,
+                    outside_view=lambda urns: outside_view(urns),
+                )
+                if related_documents:
+                    result["relatedDocuments"] = related_documents
+            except ViewCheckError:
+                raise
             except Exception as e:
                 logger.debug(f"Could not fetch related documents for {urn}: {e}")
+
+        # A document named here is read as asked. Documents a read reaches on its own
+        # (a link, the related-documents lookup, an excerpt copied onto an asset) are
+        # held to the caller's View, as search would hold them. Outside the try above:
+        # a failed check fails the call.
+        _drop_documents(result, outside_view(_document_urns_in(result)))
 
         # Read before truncate_descriptions caps every description; the entity's own
         # one is put back under its own limit.
@@ -555,6 +740,7 @@ class SchemaFieldsTool:
             ),
             fields,
             schema_columns,
+            name_structured_properties=True,
         )
 
     @read_only
@@ -604,17 +790,38 @@ class SchemaFieldsTool:
         Each column's role and expression are `semanticFieldAnnotation`, returned with
         `schemaMetadata` or `schema_columns`.
 
+        A document published from a context repo (OKF frontmatter, DataHub 1.10.0+)
+        has a `card`, always returned: its type, description, status (none
+        means stable), stale_after and whether it has passed (`stale`), who verified or
+        generated it, and the facts its frontmatter states under `facts` (a table's
+        grain, a metric's timezone), which the body often leaves out. `facts_omitted`
+        counts keys left off. It also has concept_id, declared_id, bundle and
+        bundle_root, which the okf_* search filters match.
+
         Descriptions written by propagation, by AI, or extracted from a linked document
         live in `documentation`, not `description`. Asking for `description` returns
         both. Each `documentation` entry carries an `origin` — `propagated` and
         `ui_authored` are copies of text a human wrote, `document_extracted` is an
         excerpt of a human-written document about this asset, `ai_generated` is model
-        output that may be wrong.
+        output that may be wrong, and `declared` was stated by the entity in its
+        `source` (for example a data contract).
+
+        A dataset's `aiContext`, always returned when set, holds guidance its owners
+        wrote for agents (instructions, constraints as `customInstructions`, worked
+        `examples`), e.g. from a data contract; `attribution.source` names who stated
+        it. Follow it when querying the dataset.
 
         A dataset's descriptions, tags and glossary terms include those of its siblings
         (e.g. the dbt model behind a warehouse table), merged as the DataHub UI shows them;
         `siblings` lists their URNs. A data job's declared input and output datasets are
         `inputOutput`.
+
+        A table that implements a logical model or ODCS contract names it in
+        `logicalParent`. The model or contract lists those tables in `physicalChildren`:
+        the `total`, and up to 10 `entities`. This link is not lineage. To point a user
+        at data to query, name a physical table, not the model. A look-alike table with
+        no `logicalParent` is not linked to the model. When there are several physical
+        tables, give each one's platform and full name.
 
         For an assertion, fields=["info"] returns its definition and fields=["runEvents"]
         its last 10 completed runs with observed values (actualAggValue, rowCount,
@@ -662,6 +869,16 @@ class SchemaFieldsTool:
             else None
         )
 
+        physical_children = lookup_physical_children(
+            graphql_helpers.get_datahub_client()._graph,
+            [
+                urn.strip()
+                for urn in usable
+                if urn.strip().startswith(DATASET_URN_PREFIX)
+                and not is_configuration(urn.strip(), decisions)
+            ],
+        )
+
         # In the caller's order, so results line up with the input.
         results: list[dict] = []
         for urn in requested:
@@ -678,7 +895,10 @@ class SchemaFieldsTool:
                     fields=fields,
                     schema_columns=schema_columns,
                     named_budget=named_budget,
+                    physical_children=physical_children,
                 )
+            except ViewCheckError:
+                raise
             except Exception as e:
                 logger.warning(f"Error fetching entity {urn}: {e}")
                 if return_single:
@@ -703,12 +923,28 @@ class SchemaFieldsTool:
             return results[0]
         return results
 
-    def _keyword_scores(self, keywords: List[str], fields: List[dict]) -> list[float]:
-        """Score each raw schema field against ``keywords`` with the host's matcher."""
+    def _keyword_scores(
+        self,
+        keywords: List[str],
+        fields: List[dict],
+        editable_fields: Optional[Dict[str, dict]] = None,
+    ) -> list[float]:
+        """Score each raw schema field against ``keywords`` with the host's matcher.
+
+        ``editable_fields`` maps a field path to its UI edits (``editableSchemaMetadata``),
+        which are searched with the ingested metadata: governance terms and tags such as
+        PII are often added in DataHub rather than at the source.
+        """
+        editable_fields = editable_fields or {}
         field_texts = []
         for field in fields:
             schema_field_entity = field.get("schemaFieldEntity") or {}
-            texts = [field.get("description") or "", field.get("label") or ""]
+            editable = editable_fields.get(field.get("fieldPath") or "") or {}
+            texts = [
+                field.get("description") or "",
+                field.get("label") or "",
+                editable.get("description") or "",
+            ]
             # A column documented only by propagation or AI has no `description`.
             texts.extend(
                 entity_cleaning.documentation_text_of(
@@ -731,6 +967,8 @@ class SchemaFieldsTool:
             for wrapper, list_key, item_key in (
                 (field.get("tags"), "tags", "tag"),
                 (field.get("glossaryTerms"), "terms", "term"),
+                (editable.get("tags"), "tags", "tag"),
+                (editable.get("glossaryTerms"), "terms", "term"),
             ):
                 for item in (wrapper or {}).get(list_key) or []:
                     texts.append(
@@ -755,10 +993,10 @@ class SchemaFieldsTool:
             Field(validation_alias=arg_validation.KEYWORDS_ALIASES),
         ] = None,
         limit: Annotated[
-            int, Field(validation_alias=arg_validation.SIZE_ALIASES)
+            int, Field(validation_alias=arg_validation.SIZE_ALIASES, ge=1)
         ] = 100,
         offset: Annotated[
-            int, Field(validation_alias=arg_validation.OFFSET_ALIASES)
+            int, Field(validation_alias=arg_validation.OFFSET_ALIASES, ge=0)
         ] = 0,
     ) -> dict:
         """Explore a dataset's columns, ranking keyword matches first.
@@ -785,8 +1023,8 @@ class SchemaFieldsTool:
                      - None or empty list: Returns all fields in priority order (same as get_entities).
                      Matches against fieldPath, description (including propagated and
                      AI-inferred documentation), label, tags, glossary terms and
-                     structured property values.
-                     UI-edited descriptions, tags and terms are returned but are not searched.
+                     structured property values, including descriptions, tags and terms
+                     edited in DataHub.
                      Matching fields are returned first, best match first. Nonmatching fields
                      follow them to fill the page; keywords rank rather than filter.
             limit: Maximum number of fields to return (default: 100)
@@ -862,7 +1100,15 @@ class SchemaFieldsTool:
         # The keyword-matched columns get their full definition.
         full_text_columns: Optional[List[str]] = None
         if keywords:
-            scores = self._keyword_scores(keywords, raw_fields)
+            editable_fields = {
+                path: editable
+                for editable in (result.get("editableSchemaMetadata") or {}).get(
+                    "editableSchemaFieldInfo"
+                )
+                or []
+                if (path := editable.get("fieldPath"))
+            }
+            scores = self._keyword_scores(keywords, raw_fields, editable_fields)
             matched = [
                 path
                 for score, field in zip(scores, raw_fields, strict=True)
@@ -895,8 +1141,7 @@ class SchemaFieldsTool:
         note = {}
         if keywords and matching_count == 0:
             note["note"] = (
-                f"no column matched {keywords} in the searched metadata; "
-                "UI-edited metadata is not searched; the columns below are unfiltered"
+                f"no column matched {keywords}; the columns below are unfiltered"
             )
         elif matching_count is not None and matching_count > next_offset:
             note["note"] = (
@@ -922,10 +1167,10 @@ class SchemaFieldsTool:
         )
 
 
-# The substring default, for direct callers and servers that bind no matcher.
-_SUBSTRING_TOOLS = SchemaFieldsTool(matcher=SubstringMatcher())
-get_entities = _SUBSTRING_TOOLS.get_entities
-list_schema_fields = _SUBSTRING_TOOLS.list_schema_fields
+# The lexical default, for direct callers and servers that bind no matcher.
+_DEFAULT_TOOLS = SchemaFieldsTool(matcher=LexicalFieldMatcher())
+get_entities = _DEFAULT_TOOLS.get_entities
+list_schema_fields = _DEFAULT_TOOLS.list_schema_fields
 
 # `documentation` (propagated, AI and document-extracted descriptions) is read only on
 # DataHub Cloud: entity_details.gql gates it, so DataHub Core never returns it.

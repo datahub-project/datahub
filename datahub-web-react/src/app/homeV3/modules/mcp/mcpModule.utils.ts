@@ -15,8 +15,7 @@ export type McpModuleClient = {
 
 /**
  * The clients the module offers. Claude opens the custom connector when Anthropic's cloud can
- * reach `connectionUrl`, and the local mcp-remote bridge otherwise. Every other client, Claude
- * Code included, is one tab away, under "Other".
+ * reach `connectionUrl`, and Claude Code otherwise. Every other client is one tab away.
  */
 export function getMcpModuleClients(connectionUrl: string): McpModuleClient[] {
     return [

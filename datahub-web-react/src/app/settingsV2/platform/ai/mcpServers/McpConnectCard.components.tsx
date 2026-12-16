@@ -10,13 +10,14 @@ import {
     type McpConnectorSetup,
     type McpSnippetSetup,
     isPublicHttpsUrl,
-    preferredClaudeClient,
+    writeToClipboard,
 } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
 import { Alert, Button, Text, toast } from '@src/alchemy-components';
 
 const ACCESS_TOKENS_PATH = '/settings/tokens';
-const CHATGPT_PLUGINS_URL = 'https://chatgpt.com/plugins';
-const SECURE_MCP_TUNNEL_DOCS_URL = 'https://developers.openai.com/api/docs/guides/secure-mcp-tunnels';
+// Test id prefixes of the form-based setups' fields (-name, -url, -header).
+const CONNECTOR_TEST_ID = 'mcp-connect-connector';
+const CHATGPT_TEST_ID = 'mcp-connect-chatgpt';
 
 const AuthRow = styled.div`
     display: flex;
@@ -117,17 +118,14 @@ const SwitchClientButton = styled.button`
     }
 `;
 
-const ExternalLink = styled.a`
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.hyperlinks};
-`;
-
 function useCopy() {
     const { t } = useTranslation('settings.ai');
-    return (value: string) => {
-        navigator.clipboard?.writeText(value);
-        toast.success(t('platform.ai.mcpConnect.copied'));
-    };
+    return (value: string) =>
+        writeToClipboard(value).then((copied) =>
+            copied
+                ? toast.success(t('platform.ai.mcpConnect.copied'))
+                : toast.error(t('platform.ai.mcpConnect.copyFailed')),
+        );
 }
 
 /** How requests to DataHub's MCP server authenticate, following DataHub's token auth setting. */
@@ -178,9 +176,28 @@ export function McpSnippetSetupView({ setup }: { setup: McpSnippetSetup }) {
                 </SnippetHeader>
                 <Snippet data-testid="mcp-connect-snippet">{setup.snippet}</Snippet>
             </div>
-            {setup.client === McpClient.ClaudeDesktop && (
-                <Text color="gray" size="sm">
-                    {t('platform.ai.mcpConnect.claudeDesktopNote')}
+            {setup.tokenEnvVar && (
+                <Text color="gray" size="sm" data-testid="mcp-connect-token-env-var">
+                    <Trans
+                        t={t}
+                        i18nKey="platform.ai.mcpConnect.tokenEnvVarNote"
+                        values={{ envVar: setup.tokenEnvVar }}
+                        components={{ code: <code /> }}
+                    />
+                </Text>
+            )}
+            {setup.client === McpClient.Codex && (
+                <Text color="gray" size="sm" data-testid="mcp-connect-codex-app">
+                    <Trans
+                        t={t}
+                        i18nKey={
+                            setup.tokenEnvVar
+                                ? 'platform.ai.mcpConnect.codexAppNoteToken'
+                                : 'platform.ai.mcpConnect.codexAppNote'
+                        }
+                        values={{ envVar: setup.tokenEnvVar }}
+                        components={{ strong: <strong /> }}
+                    />
                 </Text>
             )}
         </SetupColumn>
@@ -209,9 +226,71 @@ function CopyField({ label, value, testId }: { label: string; value: string; tes
     );
 }
 
+type FormHeader = { name: string; value: string };
+
+/** The name and URL fields of a client's "add MCP server" form, each with a copy button. */
+function NameAndUrlFields({
+    name,
+    url,
+    urlLabel,
+    testIdPrefix,
+}: {
+    name: string;
+    url: string;
+    urlLabel: string;
+    testIdPrefix: string;
+}) {
+    const { t } = useTranslation('settings.ai');
+    return (
+        <Fields>
+            <CopyField
+                label={t('platform.ai.mcpConnect.connectorNameField')}
+                value={name}
+                testId={`${testIdPrefix}-name`}
+            />
+            <CopyField label={urlLabel} value={url} testId={`${testIdPrefix}-url`} />
+        </Fields>
+    );
+}
+
+/** The form step that adds the access token as a request header, or says to leave auth empty. */
+function AuthHeaderStep({
+    header,
+    headerKey,
+    noAuthKey,
+    testIdPrefix,
+}: {
+    header?: FormHeader;
+    headerKey: string;
+    noAuthKey: string;
+    testIdPrefix: string;
+}) {
+    const { t } = useTranslation('settings.ai');
+    const strong = <strong />;
+    if (!header) {
+        return (
+            <li>
+                <Text>
+                    <Trans t={t} i18nKey={noAuthKey} components={{ strong }} />
+                </Text>
+            </li>
+        );
+    }
+    return (
+        <li>
+            <Text>
+                <Trans t={t} i18nKey={headerKey} values={{ header: header.name }} components={{ strong }} />
+            </Text>
+            <Fields>
+                <CopyField label={header.name} value={header.value} testId={`${testIdPrefix}-header`} />
+            </Fields>
+        </li>
+    );
+}
+
 type ConnectorSetupProps = {
     setup: McpConnectorSetup;
-    /** Switches the setup to another client, for the "use the local bridge instead" links. */
+    /** Switches the setup to another client, for the "use Claude Code instead" links. */
     onSelectClient: (client: McpClient) => void;
 };
 
@@ -224,11 +303,11 @@ export function McpConnectorSetupView({ setup, onSelectClient }: ConnectorSetupP
     const { t } = useTranslation('settings.ai');
     const isPublic = isPublicHttpsUrl(setup.url);
     const strong = <strong />;
-    const switchToLocal = (
+    const switchToClaudeCode = (
         <SwitchClientButton
             type="button"
-            onClick={() => onSelectClient(McpClient.ClaudeDesktop)}
-            data-testid="mcp-connect-use-local"
+            onClick={() => onSelectClient(McpClient.ClaudeCode)}
+            data-testid="mcp-connect-use-claude-code"
         />
     );
 
@@ -246,7 +325,7 @@ export function McpConnectorSetupView({ setup, onSelectClient }: ConnectorSetupP
                         <Trans
                             t={t}
                             i18nKey="platform.ai.mcpConnect.connectorPrivateBody"
-                            components={{ local: switchToLocal }}
+                            components={{ claudeCode: switchToClaudeCode }}
                         />
                     }
                     data-testid="mcp-connect-connector-private"
@@ -260,44 +339,19 @@ export function McpConnectorSetupView({ setup, onSelectClient }: ConnectorSetupP
                 </li>
                 <li>
                     <Text>{t('platform.ai.mcpConnect.connectorStepFields')}</Text>
-                    <Fields>
-                        <CopyField
-                            label={t('platform.ai.mcpConnect.connectorNameField')}
-                            value={setup.name}
-                            testId="mcp-connect-connector-name"
-                        />
-                        <CopyField
-                            label={t('platform.ai.mcpConnect.connectorUrlField')}
-                            value={setup.url}
-                            testId="mcp-connect-connector-url"
-                        />
-                    </Fields>
+                    <NameAndUrlFields
+                        name={setup.name}
+                        url={setup.url}
+                        urlLabel={t('platform.ai.mcpConnect.connectorUrlField')}
+                        testIdPrefix={CONNECTOR_TEST_ID}
+                    />
                 </li>
-                {setup.header ? (
-                    <li>
-                        <Text>
-                            <Trans
-                                t={t}
-                                i18nKey="platform.ai.mcpConnect.connectorStepHeader"
-                                values={{ header: setup.header.name }}
-                                components={{ strong }}
-                            />
-                        </Text>
-                        <Fields>
-                            <CopyField
-                                label={setup.header.name}
-                                value={setup.header.value}
-                                testId="mcp-connect-connector-header"
-                            />
-                        </Fields>
-                    </li>
-                ) : (
-                    <li>
-                        <Text>
-                            <Trans t={t} i18nKey="platform.ai.mcpConnect.connectorStepNoAuth" components={{ strong }} />
-                        </Text>
-                    </li>
-                )}
+                <AuthHeaderStep
+                    header={setup.header}
+                    headerKey="platform.ai.mcpConnect.connectorStepHeader"
+                    noAuthKey="platform.ai.mcpConnect.connectorStepNoAuth"
+                    testIdPrefix={CONNECTOR_TEST_ID}
+                />
                 <li>
                     <Text>
                         <Trans t={t} i18nKey="platform.ai.mcpConnect.connectorStepAdd" components={{ strong }} />
@@ -320,7 +374,7 @@ export function McpConnectorSetupView({ setup, onSelectClient }: ConnectorSetupP
                     <Trans
                         t={t}
                         i18nKey="platform.ai.mcpConnect.connectorHeadersBeta"
-                        components={{ strong, local: switchToLocal }}
+                        components={{ strong, claudeCode: switchToClaudeCode }}
                     />
                 </Text>
             )}
@@ -328,135 +382,80 @@ export function McpConnectorSetupView({ setup, onSelectClient }: ConnectorSetupP
     );
 }
 
-type ChatGptSetupProps = {
-    setup: McpChatGptSetup;
-    /** Switches the setup to another client, for the "use another client instead" links. */
-    onSelectClient: (client: McpClient) => void;
-};
-
 /**
- * Steps for adding DataHub to ChatGPT as a custom MCP server, following OpenAI's guide:
- * https://developers.openai.com/api/docs/guides/custom-mcp-server. ChatGPT supports only OAuth
- * or no authentication there, and calls the server from OpenAI's servers, so it can connect only
- * to a public HTTPS URL with token auth off.
+ * Steps for adding DataHub to the ChatGPT desktop app as a custom MCP server, under Settings >
+ * Plugins > Add > Add MCP server, over Streamable HTTP. The desktop app connects from the user's
+ * machine and shares Codex's MCP configuration, so a private URL and a request header both work:
+ * https://learn.chatgpt.com/docs/extend/mcp.md. ChatGPT on the web connects from OpenAI's
+ * servers instead, which the note below says.
  */
-export function McpChatGptSetupView({ setup, onSelectClient }: ChatGptSetupProps) {
+export function McpChatGptSetupView({
+    setup,
+    onSelectClient,
+}: {
+    setup: McpChatGptSetup;
+    /** Switches the setup to another client, for the "use Codex instead" link. */
+    onSelectClient: (client: McpClient) => void;
+}) {
     const { t } = useTranslation('settings.ai');
     const strong = <strong />;
-    const switchTo = (client: McpClient, testId: string) => (
-        <SwitchClientButton type="button" onClick={() => onSelectClient(client)} data-testid={testId} />
+    const isPublic = isPublicHttpsUrl(setup.url);
+    const switchToCodex = (
+        <SwitchClientButton
+            type="button"
+            onClick={() => onSelectClient(McpClient.Codex)}
+            data-testid="mcp-connect-use-codex"
+        />
     );
-    const otherClients = {
-        claude: switchTo(preferredClaudeClient(setup.url), 'mcp-connect-chatgpt-use-claude'),
-        cursor: switchTo(McpClient.Cursor, 'mcp-connect-chatgpt-use-cursor'),
-        claudeCode: switchTo(McpClient.ClaudeCode, 'mcp-connect-chatgpt-use-claude-code'),
-    };
-
-    if (setup.tokenAuth) {
-        return (
-            <Alert
-                variant="info"
-                title={t('platform.ai.mcpConnect.chatGptTokenAuthTitle')}
-                description={
-                    <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptTokenAuthBody" components={otherClients} />
-                }
-                data-testid="mcp-connect-chatgpt-token-auth"
-            />
-        );
-    }
-
-    if (!isPublicHttpsUrl(setup.url)) {
-        return (
-            <Alert
-                variant="warning"
-                title={t('platform.ai.mcpConnect.chatGptPrivateTitle')}
-                description={
-                    <Trans
-                        t={t}
-                        i18nKey="platform.ai.mcpConnect.chatGptPrivateBody"
-                        components={{
-                            ...otherClients,
-                            // Trans fills the anchor with the translated link text.
-                            // eslint-disable-next-line jsx-a11y/anchor-has-content
-                            tunnel: (
-                                <ExternalLink
-                                    href={SECURE_MCP_TUNNEL_DOCS_URL}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                />
-                            ),
-                        }}
-                    />
-                }
-                data-testid="mcp-connect-chatgpt-private"
-            />
-        );
-    }
 
     return (
         <SetupColumn data-testid="mcp-connect-chatgpt">
-            <Alert
-                variant="error"
-                title={t('platform.ai.mcpConnect.chatGptPublicNoAuthTitle')}
-                description={t('platform.ai.mcpConnect.chatGptPublicNoAuthBody')}
-                data-testid="mcp-connect-chatgpt-public-no-auth"
-            />
+            {!isPublic && (
+                <Alert
+                    variant="warning"
+                    title={t('platform.ai.mcpConnect.chatGptPrivateTitle')}
+                    description={
+                        <Trans
+                            t={t}
+                            i18nKey="platform.ai.mcpConnect.chatGptPrivateBody"
+                            components={{ codex: switchToCodex }}
+                        />
+                    }
+                    data-testid="mcp-connect-chatgpt-private"
+                />
+            )}
             <Steps>
                 <li>
                     <Text>
-                        <Trans
-                            t={t}
-                            i18nKey="platform.ai.mcpConnect.chatGptStepOpen"
-                            components={{
-                                strong,
-                                // eslint-disable-next-line jsx-a11y/anchor-has-content
-                                plugins: (
-                                    <ExternalLink
-                                        href={CHATGPT_PLUGINS_URL}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                    />
-                                ),
-                            }}
-                        />
+                        <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepOpen" components={{ strong }} />
                     </Text>
                 </li>
                 <li>
                     <Text>
                         <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepFields" components={{ strong }} />
                     </Text>
-                    <Fields>
-                        <CopyField
-                            label={t('platform.ai.mcpConnect.connectorNameField')}
-                            value={setup.name}
-                            testId="mcp-connect-chatgpt-name"
-                        />
-                        <CopyField
-                            label={t('platform.ai.mcpConnect.chatGptUrlField')}
-                            value={setup.url}
-                            testId="mcp-connect-chatgpt-url"
-                        />
-                    </Fields>
+                    <NameAndUrlFields
+                        name={setup.name}
+                        url={setup.url}
+                        urlLabel={t('platform.ai.mcpConnect.chatGptUrlField')}
+                        testIdPrefix={CHATGPT_TEST_ID}
+                    />
                 </li>
+                <AuthHeaderStep
+                    header={setup.header}
+                    headerKey="platform.ai.mcpConnect.chatGptStepHeader"
+                    noAuthKey="platform.ai.mcpConnect.chatGptStepNoAuth"
+                    testIdPrefix={CHATGPT_TEST_ID}
+                />
                 <li>
-                    <Text>
-                        <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepNoAuth" components={{ strong }} />
-                    </Text>
-                </li>
-                <li>
-                    <Text>
-                        <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepCreate" components={{ strong }} />
-                    </Text>
-                </li>
-                <li>
-                    <Text>
-                        <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepUse" components={{ strong }} />
-                    </Text>
+                    <Text>{t('platform.ai.mcpConnect.chatGptStepSave')}</Text>
                 </li>
             </Steps>
-            <Text color="gray" size="sm">
-                {t('platform.ai.mcpConnect.chatGptWorkspaceNote')}
-            </Text>
+            {isPublic && (
+                <Text color="gray" size="sm" data-testid="mcp-connect-chatgpt-desktop">
+                    {t('platform.ai.mcpConnect.chatGptDesktopNote')}
+                </Text>
+            )}
         </SetupColumn>
     );
 }

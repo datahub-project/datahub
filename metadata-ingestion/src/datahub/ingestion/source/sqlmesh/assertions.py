@@ -321,6 +321,24 @@ class AssertionMixin(SqlmeshSourceBase):
             )
             return None
 
+        # An unrendered name several models share (the same external declared
+        # per gateway), in any spelling, can't be matched to one of them; check
+        # before the fallback below, which would pick whichever one its default
+        # catalog happens to qualify it to.
+        shared_spellings = {
+            self._normalize_name(name, effective) for name in self._shared_raw_names
+        }
+        if (
+            model_name in self._shared_raw_names
+            or self._normalize_name(model_name, effective) in shared_spellings
+        ):
+            self.report.warning(
+                title="Audit result names a model declared on several gateways",
+                message="Skipping its run events: the name, as written with SQLMesh variables, belongs to a model on more than one gateway, so it can't be matched to one assertion. Name the model by its rendered name in the audit results file.",
+                context=model_name,
+            )
+            return None
+
         # Not seen during ingestion: filtered out by model_name_pattern /
         # model_kind_filter, renamed, or named differently in the results file.
         # Fall back to the default gateway's config, which is right for

@@ -207,7 +207,7 @@ public class MetricMapper {
     if (envelopedAiContext != null) {
       result.setAiContext(
           AiContextMapper.map(
-              new com.linkedin.common.AiContext(envelopedAiContext.getValue().data())));
+              context, new com.linkedin.common.AiContext(envelopedAiContext.getValue().data())));
     }
 
     final EnvelopedAspect envelopedBrowsePathsV2 =

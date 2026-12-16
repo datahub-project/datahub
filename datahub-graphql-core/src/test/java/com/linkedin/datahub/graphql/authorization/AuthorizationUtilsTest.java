@@ -59,6 +59,23 @@ public class AuthorizationUtilsTest {
   private static final Urn TEST_STRUCTURED_PROPERTY_URN =
       UrnUtils.getUrn("urn:li:structuredProperty:test.property");
 
+  // Container implements HasProperties, so the generated class carries a covariant bridge
+  // getProperties() returning EntityProperties next to the concrete one. Which of the two a
+  // reflective lookup returns depends on JVM method order, so assert the lookup contract directly
+  // and also exercise restrictEntity end to end.
+  @Test
+  public void testRestrictEntityResolvesConcreteGetterNotBridge() throws Exception {
+    assertEquals(
+        AuthorizationUtils.findGetter(Container.class, "properties").getReturnType(),
+        ContainerProperties.class);
+
+    Container container = new Container();
+    container.setUrn("urn:li:container:abc");
+    container.setProperties(new ContainerProperties());
+    Container restricted = AuthorizationUtils.restrictEntity(container, Container.class);
+    assertEquals(restricted.getUrn(), "urn:li:container:abc");
+  }
+
   @Test
   public void testRestrictedViewProperties() {
     // provides a test of primitive boolean
@@ -85,10 +102,10 @@ public class AuthorizationUtilsTest {
 
   @Test
   public void testRestrictEntityBuildsNestedFieldsFromTheirRuntimeClass() {
-    // Nested fields are restricted recursively. The getter's declared return type can be an
-    // interface: SchemaFieldEntity.getParent() returns Entity, and Container.getProperties() has a
-    // bridge returning the EntityProperties interface that reflection may pick. Neither can be
-    // constructed, so the restricted copy must be built from the nested value's own class.
+    // Nested fields are restricted recursively. A field typed as an interface declares that
+    // interface as its getter's return type: SchemaFieldEntity.getParent() returns Entity, which
+    // cannot be constructed, so the restricted copy must be built from the nested value's own
+    // class.
     Container container =
         Container.builder()
             .setUrn("urn:li:container:my_schema")

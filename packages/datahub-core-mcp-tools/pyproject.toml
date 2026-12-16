@@ -12,7 +12,7 @@ license = "Apache-2.0"
 dependencies = [
     # A floor, not a pin: hosts install the SDK that matches their DataHub.
     "acryl-datahub[datahub-rest]>=1.7.0",
-    "fastmcp>=4.0.0,<5",
+    "fastmcp>=4.2.5,<5",
     # RE2 for agent-supplied regexes: linear-time matching, so no catastrophic backtracking.
     "google-re2>=1.1,<2",
     "graphql-core>=3.2.0,<4",

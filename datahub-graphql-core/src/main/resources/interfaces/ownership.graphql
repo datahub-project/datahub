@@ -25,6 +25,7 @@ extend type Document implements HasOwnership
 extend type Domain implements HasOwnership
 extend type ERModelRelationship implements HasOwnership
 extend type Form implements HasOwnership
+extend type GenericEntity implements HasOwnership
 extend type GlossaryNode implements HasOwnership
 extend type GlossaryTerm implements HasOwnership
 extend type MLFeature implements HasOwnership

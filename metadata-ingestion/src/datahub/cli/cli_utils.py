@@ -13,6 +13,7 @@ from requests.sessions import Session, SessionRedirectMixin
 
 import datahub._version as datahub_version
 from datahub.cli import config_utils
+from datahub.configuration import env_vars
 
 # Re-exported: the helper moved to datahub.configuration.gms_url so that
 # DatahubClientConfig can apply it without an import cycle; callers that
@@ -25,6 +26,8 @@ from datahub.emitter.aspect import ASPECT_MAP, TIMESERIES_ASPECT_MAP
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.request_helper import make_curl_command
 from datahub.emitter.serialization_helper import post_json_transform, pre_json_transform
+from datahub.ingestion.auth.env import build_auth_config_from_env
+from datahub.ingestion.auth.registry import AuthConfig
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
@@ -389,6 +392,36 @@ def is_same_gms_origin(configured_url: str, server: str) -> bool:
     return not SessionRedirectMixin().should_strip_auth(
         fixup_gms_url(configured_url), fixup_gms_url(server)
     )
+
+
+# Servers already warned about not receiving env OAuth, so the warning fires once per
+# server (as for the system credentials in rest_emitter). A test asserting it must clear it.
+_ENV_AUTH_SKIPPED_SERVERS: set[str] = set()
+
+
+def resolve_env_auth_config(server: str) -> Optional[AuthConfig]:
+    """Env OAuth (``DATAHUB_AUTH_TYPE``) for a client given no credentials.
+
+    Applied only when ``server`` is ``__from_env__`` or matches the env-configured
+    GMS, the same rule as the system client credentials. Returns None otherwise or
+    when unset. A malformed config raises only where it would apply.
+    """
+    if not env_vars.get_auth_type():
+        return None
+    env_url = config_utils.get_url_from_env()
+    if server != "__from_env__" and (
+        env_url is None or not is_same_gms_origin(env_url, server)
+    ):
+        if server not in _ENV_AUTH_SKIPPED_SERVERS:
+            _ENV_AUTH_SKIPPED_SERVERS.add(server)
+            log.warning(
+                "Not applying env OAuth (DATAHUB_AUTH_TYPE) to %s: it does not match "
+                "the env-configured server (%s). Set DATAHUB_GMS_URL to this server.",
+                server,
+                env_url or "none set",
+            )
+        return None
+    return build_auth_config_from_env()
 
 
 def guess_frontend_url_from_gms_url(gms_url: str) -> str:

@@ -52,7 +52,7 @@ Before deploying a Remote Executor, ensure you have the following:
 
    - `https://<your-company>.acryl.io/*` — DataHub GMS API
    - `https://sqs.*.amazonaws.com/*` — AWS SQS, used for remote execution task dispatch (not needed when the executor uses the Kafka channel)
-   - A Python package index—for production, prefer an **internal mirror** (with egress or firewall rules that enforce your supply-chain policy rather than open access to arbitrary public indexes). Details: [Ingestion executor security and hardening](/docs/docker/ingestion-executor-security.md).
+   - A Python package index—for production, prefer an **internal mirror** (with egress or firewall rules that enforce your supply-chain policy rather than open access to arbitrary public indexes). Setup: [Using a private package index](../remote-executor/private-package-index.md). Background: [Ingestion executor security and hardening](/docs/docker/ingestion-executor-security.md).
    - A container registry hosting the DataHub Remote Executor image (e.g., AWS ECR or `docker.datahub.com`)
 
 4. **Registry Access**
@@ -200,7 +200,7 @@ resource "aws_secretsmanager_secret_version" "datahub_pat" {
 }
 
 module "remote_executor" {
-  source = "git::https://github.com/acryldata/datahub-terraform-modules.git//remote-ingestion-executor?ref=v2.1.0"
+  source = "git::https://github.com/acryldata/datahub-terraform-modules.git//remote-ingestion-executor?ref=v2.4.0"
 
   cluster_name = "datahub-remote-executor"
 
@@ -286,7 +286,7 @@ Monitor the stack events to track update progress.
 
 Update your module inputs and re-apply:
 
-- **New executor version** — set `datahub.image_tag` (e.g. `"v2.4.2-cloud"`), or bump the module `?ref=` tag to pick up its newer pinned default. Module tags (`v2.1.0`) and image tags (`v2.4.2-cloud`) are versioned independently.
+- **New executor version** — set `datahub.image_tag` (e.g. `"v2.5.0-cloud"`), or bump the module `?ref=` tag to pick up its newer pinned default. Module tags (`v2.4.0`) and image tags (`v2.5.0-cloud`) are versioned independently.
 - **Configuration changes** — edit any input (e.g. `desired_count`, `cpu`, worker counts).
 
 Then run `terraform apply` — it shows a plan of exactly what will change before you confirm.

@@ -582,6 +582,58 @@ public class ESSearchDAOVectorRetrievalTest {
     }
   }
 
+  /**
+   * A View whose template reaches no vector rung still serves semantic search: the template is left
+   * out, the semantic surface's own slot serves the page, and the View keeps filtering.
+   */
+  @Test
+  public void testSemanticSearchLeavesOutAViewsKeywordTemplate() throws Exception {
+    store(vector(r -> {}));
+    knnReturns(hits(0.9));
+    harness.store(KEYWORD_URN, keyword());
+    semanticSlot(VECTOR_URN);
+    harness.templates.getRollout().setSemanticSearch("active");
+    SemanticSearchService semantic = semanticService(cached(dao(null, embedding())));
+
+    SearchResult result =
+        semantic.semanticSearchAcrossEntitiesByTemplate(
+            unpinned(f -> {}).withViewSearchTemplate(UrnUtils.getUrn(KEYWORD_URN)),
+            DOCUMENT,
+            "quarterly revenue",
+            null,
+            null,
+            0,
+            10,
+            List.of());
+
+    assertEquals(urns(result), List.of("urn:li:document:d0"));
+    assertEquals(result.getMetadata().getRouteChain(), List.of(VECTOR_URN));
+  }
+
+  @Test
+  public void testSemanticSearchKeepsAViewsVectorTemplate() throws Exception {
+    String viewVector = "urn:li:searchTemplate:viewVector";
+    store(vector(r -> {}));
+    harness.store(viewVector, vector(r -> {}));
+    knnReturns(hits(0.9));
+    semanticSlot(VECTOR_URN);
+    harness.templates.getRollout().setSemanticSearch("active");
+    SemanticSearchService semantic = semanticService(cached(dao(null, embedding())));
+
+    SearchResult result =
+        semantic.semanticSearchAcrossEntitiesByTemplate(
+            unpinned(f -> {}).withViewSearchTemplate(UrnUtils.getUrn(viewVector)),
+            DOCUMENT,
+            "quarterly revenue",
+            null,
+            null,
+            0,
+            10,
+            List.of());
+
+    assertEquals(result.getMetadata().getRouteChain(), List.of(viewVector));
+  }
+
   @Test(dataProvider = "keywordFallThroughs")
   public void testSemanticSearchFailsClosedRatherThanServeAKeywordPage(String fallThrough)
       throws Exception {

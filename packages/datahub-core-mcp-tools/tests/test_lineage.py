@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.tools import Tool
 
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
@@ -19,7 +19,11 @@ from datahub_core_mcp_tools.openapi_client import RawVersionedBatch, VersionedAs
 from datahub_core_mcp_tools.read_backend import JsonObject, ReadBackendBinding
 from datahub_core_mcp_tools.search_flags import SearchFlagsOverride
 from datahub_core_mcp_tools.tool_context import ToolContext
-from datahub_core_mcp_tools.tools.lineage import get_lineage
+from datahub_core_mcp_tools.tools.lineage import (
+    _extract_lineage_via_from_paths,
+    get_lineage,
+)
+from datahub_core_mcp_tools.view_preference import CustomView
 
 DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.orders,PROD)"
 SCHEMA_FIELD_URN = f"urn:li:schemaField:({DATASET_URN},customer_id)"
@@ -101,6 +105,9 @@ class FakeBackend:
     def tags_named(self, name: str, count: int) -> list[JsonObject]:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
         return None
 
@@ -118,9 +125,6 @@ class FakeBackend:
 
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
-
-    def dataset_assertions(self, variables: dict) -> dict | None:
-        return None
 
     def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
@@ -304,6 +308,14 @@ def test_offset_is_sent_as_backend_start() -> None:
     assert backend.sent[0]["count"] == 30
 
 
+def test_lineage_is_searched_within_the_callers_view() -> None:
+    backend = FakeBackend(lineage_page(returned=1, total=1))
+
+    _run(backend, CustomView("urn:li:dataHubView:prod-only"), urn=DATASET_URN)
+
+    assert backend.sent[0]["viewUrn"] == "urn:li:dataHubView:prod-only"
+
+
 def test_has_more_is_measured_against_total_not_page() -> None:
     result = _run(
         FakeBackend(lineage_page(returned=30, total=56)),
@@ -436,7 +448,14 @@ def test_downstream_metric_and_semantic_model_are_named() -> None:
     )
 
 
-def test_column_lineage_returns_lineage_columns() -> None:
+@pytest.mark.parametrize(
+    ("urn", "column"),
+    [(DATASET_URN, "customer_id"), (SCHEMA_FIELD_URN, None)],
+    ids=["column", "schema_field_urn"],
+)
+def test_column_lineage_returns_lineage_columns_not_via(
+    urn: str, column: Optional[str]
+) -> None:
     target = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.customers,PROD)"
     backend = FakeBackend(
         {
@@ -458,12 +477,91 @@ def test_column_lineage_returns_lineage_columns() -> None:
         }
     )
 
-    result = _run(backend, urn=DATASET_URN, column="customer_id", upstream=False)
+    result = _run(backend, urn=urn, column=column, upstream=False)
 
     (node,) = result["downstreams"]["searchResults"]
     assert node["lineageColumns"] == ["id"]
     assert "paths" not in node
-    assert result["metadata"]["groupedBy"] == "dataset"
+    assert "via" not in node
+    if column is not None:
+        assert result["metadata"]["groupedBy"] == "dataset"
+
+
+def _ds(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:s3,bucket/{name},PROD)"
+
+
+def _path(*names: str) -> Dict[str, Any]:
+    return {"path": [{"urn": _ds(n), "type": "DATASET"} for n in names]}
+
+
+def test_dataset_lineage_keeps_the_edge_each_node_hangs_off() -> None:
+    # Two landings at the same degree, whose names match neither pipeline step. Only
+    # the edge says which one feeds which.
+    target = _ds("target")
+    steps = [
+        ("step_a", _path("target", "step_a")),
+        ("step_b", _path("target", "step_b")),
+        ("landing_1", _path("target", "step_a", "landing_1")),
+        ("landing_2", _path("target", "step_b", "landing_2")),
+    ]
+    backend = FakeBackend(
+        {
+            "total": 4,
+            "searchResults": [
+                {
+                    "entity": {"urn": _ds(name), "type": "DATASET"},
+                    "degree": len(path["path"]) - 1,
+                    "paths": [path],
+                }
+                for name, path in steps
+            ],
+        }
+    )
+
+    result = _run(backend, urn=target, max_hops=3)
+
+    nodes = result["upstreams"]["searchResults"]
+    assert {n["entity"]["urn"]: n["via"] for n in nodes} == {
+        _ds("step_a"): [target],
+        _ds("step_b"): [target],
+        _ds("landing_1"): [_ds("step_a")],
+        _ds("landing_2"): [_ds("step_b")],
+    }
+    assert all("paths" not in n for n in nodes)
+
+
+def test_via_skips_query_nodes_and_lists_each_neighbour_once() -> None:
+    query = {"urn": "urn:li:query:abc", "type": "QUERY"}
+    (node,) = _extract_lineage_via_from_paths(
+        [
+            {
+                "entity": {"urn": _ds("leaf")},
+                "degree": 2,
+                "paths": [
+                    {
+                        "path": [
+                            *_path("root", "mid")["path"],
+                            query,
+                            *_path("leaf")["path"],
+                        ]
+                    },
+                    _path("root", "mid", "leaf"),
+                    _path("root", "other", "leaf"),
+                ],
+            }
+        ]
+    )
+
+    assert node["via"] == [_ds("mid"), _ds("other")]
+
+
+def test_a_node_without_paths_gets_no_via() -> None:
+    (node,) = _extract_lineage_via_from_paths(
+        [{"entity": {"urn": _ds("leaf")}, "degree": 1, "paths": []}]
+    )
+
+    assert "via" not in node and "paths" not in node
 
 
 def test_search_flags_default_and_override() -> None:
@@ -501,3 +599,14 @@ def test_graphql_backend_sends_get_entity_lineage() -> None:
     assert sent["direction"] == "DOWNSTREAM"
     assert sent["searchFlags"] == DEFAULT_FLAGS
     assert result["downstreams"]["returned"] == 2
+
+
+@pytest.mark.parametrize("invalid", [{"offset": -1}, {"max_results": 0}])
+async def test_out_of_range_paging_is_rejected(invalid: dict) -> None:
+    with pytest.raises(ValidationError):
+        await Tool.from_function(get_lineage).run(
+            {
+                "urn": "urn:li:dataset:(urn:li:dataPlatform:hive,db.events,PROD)",
+                **invalid,
+            }
+        )

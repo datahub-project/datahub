@@ -122,10 +122,16 @@ public class AuthenticationEnforcementFilter extends OncePerRequestFilter {
                 "Authentication is temporarily unavailable. Please retry the request.");
             return;
           }
+          // A request that sent credentials which were refused is a different problem from one
+          // that sent none, so say why.
+          final Object failureReason =
+              request.getAttribute(
+                  AuthenticationExtractionFilter.AUTHENTICATION_FAILURE_REASON_ATTRIBUTE);
           log.warn(
-              "Rejected unauthenticated request to protected path: {} from {}",
+              "Rejected unauthenticated request to protected path: {} from {}{}",
               request.getServletPath(),
-              remoteAddr != null ? remoteAddr : "unknown");
+              remoteAddr != null ? remoteAddr : "unknown",
+              failureReason != null ? "; credentials refused: " + failureReason : "");
           response.sendError(
               HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized to perform this action.");
           return;

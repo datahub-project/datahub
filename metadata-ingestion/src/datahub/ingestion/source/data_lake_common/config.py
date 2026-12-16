@@ -1,12 +1,17 @@
 import logging
-from typing import List, Optional
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 
 from pydantic import Field
 
 from datahub.configuration.common import ConfigModel
 from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
-from datahub.ingestion.source.aws.s3_util import is_s3_uri, make_s3_urn_for_lineage
+from datahub.ingestion.source.aws.s3_util import (
+    is_s3_uri,
+    make_s3_urn_for_lineage,
+    strip_s3_prefix,
+)
 from datahub.ingestion.source.azure.abs_utils import is_abs_uri, make_abs_urn
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.gcs.gcs_utils import GCS_PREFIX
@@ -34,6 +39,30 @@ class PathMode(StrEnum):
 
 
 S3PathMode = PathMode
+
+
+class LineageUrnOutcome(StrEnum):
+    """How :meth:`DataLakeLineageProviderConfig.resolve_urn_for_lineage` arrived at its URN."""
+
+    FOLDED = "folded"
+    """A path spec claimed the path and folded it to its ``{table}`` boundary."""
+    RAW = "raw"
+    """No path spec matched: the path itself (directory mode) or, with ``strip_urls``,
+    its parent (file mode) was used as is."""
+    DENIED = "denied"
+    """A path spec's ``exclude`` or ``tables_filter_pattern`` rejected the path."""
+    UNMATCHED = "unmatched"
+    """No path spec matched and ``ignore_non_path_spec_path`` dropped the path."""
+    EMPTY = "empty"
+    """The URL has no object path behind its scheme (for example a bare ``s3://``)."""
+    UNSUPPORTED = "unsupported"
+    """The URL scheme or host cannot be mapped to a data lake platform."""
+
+
+@dataclass(frozen=True)
+class LineageUrnResolution:
+    urn: Optional[str]
+    outcome: LineageUrnOutcome
 
 
 class DataLakeLineageProviderConfig(ConfigModel):
@@ -65,30 +94,35 @@ class DataLakeLineageProviderConfig(ConfigModel):
     # as a value object. Move them to free functions (e.g. data_lake_common/
     # lineage_utils.py) in a follow-up so the config stays a plain data holder.
     def get_path(self, path: str, mode: PathMode = PathMode.FILE) -> Optional[str]:
+        return self.resolve_path(path, mode=mode)[0]
+
+    def resolve_path(
+        self, path: str, mode: PathMode = PathMode.FILE
+    ) -> Tuple[Optional[str], LineageUrnOutcome]:
         if mode is PathMode.DIRECTORY:
             return self._get_dir_path(path)
         return self._get_file_path(path)
 
-    def _get_file_path(self, path: str) -> Optional[str]:
+    def _get_file_path(self, path: str) -> Tuple[Optional[str], LineageUrnOutcome]:
         for path_spec in self.path_specs:
             if path_spec.allowed(path):
                 _, table_path = path_spec.extract_table_name_and_path(path)
-                return table_path
+                return table_path, LineageUrnOutcome.FOLDED
 
         if self._drop_unmatched(path):
-            return None
+            return None, LineageUrnOutcome.UNMATCHED
 
         if self.strip_urls and "/" in urlparse(path).path:
-            return path.rsplit("/", 1)[0]
-        return path
+            return path.rsplit("/", 1)[0], LineageUrnOutcome.RAW
+        return path, LineageUrnOutcome.RAW
 
-    def _get_dir_path(self, path: str) -> Optional[str]:
+    def _get_dir_path(self, path: str) -> Tuple[Optional[str], LineageUrnOutcome]:
         # First matching spec wins, as in file mode.
         denied = False
         for path_spec in self.path_specs:
             result = path_spec.fold_dir_to_table(path)
             if result.table_path is not None:
-                return result.table_path
+                return result.table_path, LineageUrnOutcome.FOLDED
             denied = denied or result.denied
 
         if denied:
@@ -101,15 +135,15 @@ class DataLakeLineageProviderConfig(ConfigModel):
             logger.debug(
                 f"Skipping path {path}: excluded or filtered out by a path spec."
             )
-            return None
+            return None, LineageUrnOutcome.DENIED
 
         if self._drop_unmatched(path):
-            return None
+            return None, LineageUrnOutcome.UNMATCHED
 
         # Match fold_dir_to_table's trailing-slash normalization so the fallback
         # URN aligns with the folded one. `strip_urls` is a file-mode fallback and
         # is deliberately not consulted here.
-        return path.rstrip("/")
+        return path.rstrip("/"), LineageUrnOutcome.RAW
 
     def _drop_unmatched(self, path: str) -> bool:
         if self.ignore_non_path_spec_path and self.path_specs:
@@ -120,18 +154,48 @@ class DataLakeLineageProviderConfig(ConfigModel):
     def get_urn_for_lineage(
         self, url: str, env: str, mode: PathMode = PathMode.FILE
     ) -> Optional[str]:
-        path = self.get_path(url, mode=mode)
-        if path is None:
-            return None
+        return self.resolve_urn_for_lineage(url, env, mode=mode).urn
+
+    def resolve_urn_for_lineage(
+        self,
+        url: str,
+        env: str,
+        mode: PathMode = PathMode.FILE,
+        *,
+        platform_instance: Optional[str] = None,
+    ) -> LineageUrnResolution:
+        """The dataset URN for ``url`` and how it was arrived at.
+
+        ``platform_instance`` is stamped on S3 URNs only, so they match datasets the
+        S3 source ingested with that instance; GCS and ABS URNs never carry one.
+        """
+        if is_s3_uri(url):
+            # Hadoop's s3a:// and s3n:// are the same objects as s3://. Path specs (and
+            # the S3 source) are written with s3://, and the URN drops the scheme.
+            url = f"s3://{strip_s3_prefix(url)}"
 
         # A scheme with no bucket/key behind it would build a URN with an empty
         # dataset name, which the URN builders either emit malformed or reject.
-        if "://" not in path or not path.split("://", 1)[1].strip("/"):
+        if "://" not in url or not url.split("://", 1)[1].strip("/"):
             logger.debug(f"No object path to build a lineage URN from: {url}")
-            return None
+            return LineageUrnResolution(None, LineageUrnOutcome.EMPTY)
 
+        path, outcome = self.resolve_path(url, mode=mode)
+        if path is None:
+            return LineageUrnResolution(None, outcome)
+
+        urn = self._make_urn(path, env, platform_instance)
+        if urn is None:
+            return LineageUrnResolution(None, LineageUrnOutcome.UNSUPPORTED)
+        return LineageUrnResolution(urn, outcome)
+
+    def _make_urn(
+        self, path: str, env: str, platform_instance: Optional[str]
+    ) -> Optional[str]:
         if is_s3_uri(path):
-            return make_s3_urn_for_lineage(path, env)
+            return make_s3_urn_for_lineage(
+                path, env, platform_instance=platform_instance
+            )
         gcs_prefix = next(
             (p for p in (_GCS_SNOWFLAKE_PREFIX, GCS_PREFIX) if path.startswith(p)),
             None,
@@ -148,12 +212,12 @@ class DataLakeLineageProviderConfig(ConfigModel):
             # else (e.g. ADLS Gen2's `dfs.core.windows.net`), so check before calling.
             abs_url = path.replace(_AZURE_SNOWFLAKE_PREFIX, "https://", 1)
             if not is_abs_uri(abs_url):
-                logger.debug(f"Unsupported Azure host for lineage: {url}")
+                logger.debug(f"Unsupported Azure host for lineage: {path}")
                 return None
             return make_abs_urn(abs_url, env)
         if is_abs_uri(path):
             return make_abs_urn(path, env)
-        logger.debug(f"Unsupported URL scheme for lineage: {url}")
+        logger.debug(f"Unsupported URL scheme for lineage: {path}")
         return None
 
 
