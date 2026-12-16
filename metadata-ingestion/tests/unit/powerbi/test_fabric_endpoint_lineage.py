@@ -26,7 +26,9 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
 from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FABRIC_SQL_ENDPOINT_HOST_SUFFIX,
 )
+from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
 from datahub.metadata.schema_classes import StringTypeClass, UpstreamLineageClass
+from tests.unit.powerbi.powerbi_test_helpers import make_api, make_config
 
 WORKSPACE_ID = "ff23fbe3-7418-42f8-a675-9f10eb2b78cb"
 WAREHOUSE_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
@@ -54,7 +56,9 @@ def _m_query(
     )
 
 
-def _mapper(**config_overrides: Any) -> Mapper:
+def _mapper(
+    powerbi_client: Optional[PowerBiAPI] = None, **config_overrides: Any
+) -> Mapper:
     config = PowerBiDashboardSourceConfig(
         tenant_id="test-tenant-id",
         client_id="test-client-id",
@@ -68,6 +72,7 @@ def _mapper(**config_overrides: Any) -> Mapper:
         config=config,
         reporter=PowerBiDashboardSourceReport(),
         dataplatform_instance_resolver=create_dataplatform_instance_resolver(config),
+        powerbi_client=powerbi_client,
     )
 
 
@@ -648,6 +653,36 @@ def test_odbc_query_over_endpoint_is_swapped(connect: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "server_to_platform_instance",
+    [
+        pytest.param({}, id="no_instance"),
+        # Keyed by the DSN, which is what the mssql URN was built with.
+        pytest.param({"Sales": {"platform_instance": "sales_dsn"}}, id="dsn_instance"),
+    ],
+)
+def test_dsn_mapped_odbc_query_over_endpoint_is_swapped(
+    server_to_platform_instance: Dict[str, Any],
+) -> None:
+    """Without a driver the platform comes from dsn_to_platform_name and the
+    DSN stands in for the server; the endpoint host is still in Server=."""
+    mapper = _mapper(
+        dsn_to_platform_name={"Sales": "mssql"},
+        server_to_platform_instance=server_to_platform_instance,
+    )
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _query_m(
+            f'Odbc.Query("dsn=Sales;server={ENDPOINT_HOST};database=Claims_Warehouse", '
+            '"SELECT claim_id FROM Claims_Warehouse.dbo.claims")'
+        ),
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
+@pytest.mark.parametrize(
     "connect",
     [
         pytest.param(ODBC_CONNECT.format(server=ENDPOINT_HOST), id="with_dsn"),
@@ -690,3 +725,48 @@ def test_odbc_over_plain_sql_server_is_untouched() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:mssql,claims_db.dbo.claims,PROD)"
     ]
     assert _report(mapper).fabric_endpoint_references_resolved == 0
+
+
+REPORT_WORKSPACE_ID = "0d1e2f3a-4b5c-4d6e-8f7a-8b9c0d1e2f3a"
+REPORT_WAREHOUSE_ID = "1e2f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b"
+
+
+def _report_workspace() -> Workspace:
+    """Another workspace whose report renders the shared model; it holds a
+    warehouse with the same display name and reports no endpoint host."""
+    workspace = _workspace(
+        [_warehouse(item_id=REPORT_WAREHOUSE_ID, name="Claims_Warehouse")]
+    )
+    workspace.id = REPORT_WORKSPACE_ID
+    workspace.name = "ReportWorkspace"
+    return workspace
+
+
+@pytest.mark.parametrize(
+    "model_workspace_in_run",
+    [
+        pytest.param(True, id="model_workspace_ingested"),
+        pytest.param(False, id="model_workspace_outside_run"),
+    ],
+)
+def test_shared_model_resolves_endpoint_in_its_own_workspace(
+    model_workspace_in_run: bool,
+) -> None:
+    """A model mapped through another workspace's report resolves its
+    Sql.Database query against the workspace that owns it, never against a
+    same-named item of the report's workspace."""
+    api = make_api(make_config())
+    if model_workspace_in_run:
+        api.register_fabric_workspace_items(_workspace([_warehouse()]))
+    mapper = _mapper(api)
+
+    lineage = _lineage(
+        mapper, _report_workspace(), _m_query(ENDPOINT_HOST, "Claims_Warehouse")
+    )
+
+    if model_workspace_in_run:
+        assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+        assert _report(mapper).fabric_endpoint_references_resolved == 1
+    else:
+        assert REPORT_WAREHOUSE_ID not in str(lineage["upstreams"])
+        assert _report(mapper).fabric_endpoint_references_unresolved == 1
