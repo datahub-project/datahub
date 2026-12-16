@@ -1,6 +1,7 @@
 package com.linkedin.metadata.graph.cache.store;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.metadata.graph.cache.GraphSnapshotSource;
@@ -82,20 +83,58 @@ public class PartialSeedIndexTest {
   }
 
   @Test
-  public void olderSnapshotCopyDoesNotRollBackTheIndex() {
+  public void scannedSnapshotFlagsVersionConflictsInsteadOfRollingBack() {
     PartialSeedIndex index = new PartialSeedIndex();
     Set<String> extra = Set.of("urn:li:glossaryNode:extra");
     index.indexSnapshot(star(3, true).toBuilder().generation(2).builtAtMillis(200).build());
 
-    // A scan that read generation 1 before the publish applies it afterwards.
-    index.indexSnapshot(star(3, false).toBuilder().generation(1).builtAtMillis(100).build());
+    // Older generation with older build time (slow scan): rejected without mutating.
+    assertFalse(
+        index.indexScannedSnapshot(
+            star(3, false).toBuilder().generation(1).builtAtMillis(100).build()));
     assertEquals(
         index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra),
         Set.of(CACHE_KEY));
 
-    // The key was evicted and published again: generation restarts, the build time is newer.
-    index.indexSnapshot(star(3, false).toBuilder().generation(1).builtAtMillis(300).build());
+    // Older generation with newer build time (e.g. gen 2 replaced a refreshed/stale gen 1):
+    // still rejected without mutating.
+    assertFalse(
+        index.indexScannedSnapshot(
+            star(3, false).toBuilder().generation(1).builtAtMillis(300).build()));
+    assertEquals(
+        index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra),
+        Set.of(CACHE_KEY));
+
+    // Same generation with different build time (evicted + republished at same generation):
+    // rejected so the caller refreshes from the map.
+    assertFalse(
+        index.indexScannedSnapshot(
+            star(3, false).toBuilder().generation(2).builtAtMillis(100).build()));
+    assertEquals(
+        index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra),
+        Set.of(CACHE_KEY));
+
+    // Higher generation with earlier build time (slow scan of old gen after eviction + republish):
+    // rejected so the caller refreshes from the map.
+    assertFalse(
+        index.indexScannedSnapshot(
+            star(3, false).toBuilder().generation(3).builtAtMillis(150).build()));
+    assertEquals(
+        index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra),
+        Set.of(CACHE_KEY));
+
+    // Monotonic update (higher generation and non-decreasing build time): accepted directly.
+    assertTrue(
+        index.indexScannedSnapshot(
+            star(3, false).toBuilder().generation(3).builtAtMillis(250).build()));
     assertTrue(index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra).isEmpty());
+
+    // Authoritative refresh always replaces, even when generation restarts and build time moves
+    // backward after eviction + republish.
+    index.indexSnapshot(star(3, true).toBuilder().generation(1).builtAtMillis(100).build());
+    assertEquals(
+        index.candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, extra),
+        Set.of(CACHE_KEY));
   }
 
   private static EntityGraphSnapshot star(int leaves, boolean withExtra) {

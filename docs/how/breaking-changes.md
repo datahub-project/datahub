@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Power BI: Shared semantic models stay in their owning workspace ([#22288](https://github.com/datahub-project/datahub/pull/22288))
+
+**Before:** A report or dashboard tile that used a semantic model from another workspace could
+place the model or its tables in the report or dashboard's workspace.
+
+**Now:** Semantic model containers and table browse paths use the model's owning workspace.
+Tables also use the owning workspace as their container when semantic model grouping is off.
+`profile_pattern` is matched against the owning workspace's name, and DirectLake lineage is
+resolved in the owning workspace. Entity URNs do not change.
+
+**Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
+the consuming workspace for a shared model, change it to the owning workspace.
+
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
 **(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
@@ -46,19 +59,49 @@ to the project's semantic model.
 **Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
 example `metric\\..*` and `exposure\\..*`.
 
+### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
+
+**Affected config:** Mode recipes with `max_threads` above 1, Vertex AI recipes with `rate_limit: true`, and Slack recipes.
+
+**Before:** parallel Mode and Vertex AI requests could go over the per-minute limit, and Slack's public channel listing got at most half of `api_requests_per_min`.
+
+**Now:** parallel Mode and Vertex AI runs stay within the per-minute limit you set (`api_options.requests_per_minute` for Mode, `requests_per_min` for Vertex AI) and may take longer. Slack's public channel listing gets the full `api_requests_per_min`.
+
+**Action:** none.
+
+### Quickstart: no-version quickstart now runs v1.10.0 images on master compose with OpenSearch 3
+
+**Affected:** `datahub docker quickstart` with no `--version`, because the CLI reads the quickstart version mapping from `master`.
+
+**Before:** it used the v1.9.0 compose and images, which run OpenSearch 2.19.3 on the `osdata` volume (as noted in the v1.10.0 `#21030` entry below).
+
+**Now:** it uses the master compose with the v1.10.0 images, superseding the v1.10.0 `#21030` default. That compose runs OpenSearch 3.7 on the `os3data` volume. The CLI keeps an existing install whose data is on the `osdata` volume (quickstart v1.5.0 to v1.9.0) on OpenSearch 2.x, so its search data stays readable. A new install starts on OpenSearch 3.x.
+
+**Action:** upgrade the `datahub` CLI before you run quickstart. CLI versions without this change read the same mapping but do not keep OpenSearch 2.x installs, so an existing `osdata` install started with them starts with an empty search index. To stay on OpenSearch 2.x on purpose, set `DATAHUB_SEARCH_TAG=2.19.3`, `DATAHUB_SEARCH_VOLUME=osdata` and `ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED=false` every time you run quickstart; see [Quickstart](../quickstart.md). To move to OpenSearch 3.x, back up, run `datahub docker nuke`, start quickstart, and restore.
+
 ### Vertex AI: `rate_limit` paces every request ([#22173](https://github.com/datahub-project/datahub/pull/22173))
 
 **Affected config:** Vertex AI recipes with `rate_limit: true`.
 
 **Before:** `requests_per_min` paced list pages and some reads. Pipeline run details, experiment run details, some model reads and retry attempts were sent without waiting.
 
-**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. Until your `acryl-datahub` version also has the rate limiter fix in [#22163](https://github.com/datahub-project/datahub/pull/22163), requests sent at the same time can still go over `requests_per_min` by up to two in a minute, or by more if the system clock jumps forward during the run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
+**Now:** with `rate_limit` on, every request to Vertex AI, each retry included, counts against one `requests_per_min` budget for the whole run. A project with a long pipeline history takes longer: at the default of 600, every 600 pipeline runs add at least a minute. Some repeated reads are gone, so other parts are faster.
 
 When a request hits the Vertex AI quota (a 429 error), it waits one minute and is tried once more, with `rate_limit` on or off. That wait happens at most once per kind of call, project and region in a run. If the same kind of call hits the quota again later in the run, in the same project and region, it is not retried. It is handled like any temporary error: what it reads keeps its previous version, and the report lists that read under `lost_reads`. The report lists the waits in `quota_retry_waits`.
 
 When a request meets a server error, a timeout, a dropped connection or a failed token refresh, it is tried again, list requests included. New tries start within two minutes of the first one, and that time includes any wait for a `requests_per_min` slot, so a try that starts near the end can still wait for a slot and then run for up to 60 seconds. A quota wait starts a new two minutes. Each attempt waits at most 60 seconds for a reply. The report shows the largest counts of these retries in `temporary_error_retries`.
 
 **Action:** none. If ingestion now runs past a scheduler timeout, raise the timeout.
+
+### Vertex AI: model, model group and training data links are only added ([#22195](https://github.com/datahub-project/datahub/pull/22195))
+
+**Affected config:** Vertex AI recipes with `include_models: true` (the default).
+
+**Before:** each run replaced the `trainingJobs` and `downstreamJobs` of a model and a model group, and the datasets of a model's training data, with the links it found in that run. A lineage-only update could write a bare model or model group that the run had not written.
+
+**Now:** the run reads the links DataHub stores and only adds to them, so a link to a job or dataset that was removed in Vertex AI stays, as does a link the connector no longer produces. The one exception is a pipeline task run in `downstreamJobs`: a stored one is dropped when the run writes or updates that model or model group, unless the run links it again. A lineage-only update is written only over what DataHub already stores for it: the properties of a model or model group, or a model's training data. When that is not stored, the update is not written, and the report counts it in `lineage_only_writes_skipped`. A model version or model group that a training job read in the same run outputs is not soft-deleted by stale-entity removal, even when the run writes nothing for it: one the recipe excludes, or one another recipe ingests. As before, a model that only a pipeline task or an experiment uses is soft-deleted when the run does not write it, and so is a model deleted in Vertex AI. One case is new: when a temporary error keeps a run from reading a training job in full, the model version and model group that the job names are kept, even if they were deleted in Vertex AI, because a run must not soft-delete what it could not read. Before, they were soft-deleted. The next run that reads that job in full soft-deletes them. A model that DataHub does not store, such as one `model_name_pattern` denied before it was ever ingested, gets no lineage-only update, so its training job's output can point at a model that is not in DataHub. If DataHub refuses the read (401, 403 or 404), a listed project fails the run with "DataHub could not be read"; a 404 can also mean that the server address does not point at DataHub GMS. The Vertex AI source page says how every other failure to read DataHub is handled. With no DataHub connection, each model and model group the run writes carries only its own links, which replace the stored ones, and no lineage-only update is written. A warning says so, except for sinks that do not write to DataHub (`file`, `console`, `blackhole` and `datahub-lite`), which get an info; loading the output of a `file` or `console` sink into DataHub later replaces the stored links.
+
+**Action:** none for most users. The token that the recipe uses for DataHub (`datahub_api`, or the `datahub-rest` sink) needs read access to DataHub. A recipe with a `datahub-kafka` sink needs `rest_fallback` or `datahub_api` so the stored links can be read.
 
 ### dbt sources are named by their `identifier` ([#19522](https://github.com/datahub-project/datahub/pull/19522))
 

@@ -146,8 +146,26 @@ public class EntityGraphDistributedStore {
     }
   }
 
+  /**
+   * Makes the seed index match the map's current copy of {@code cacheKey}. Each step is followed by
+   * a re-read, and the loop repeats until the copy just applied is still current. A publish that
+   * lands between the read and the index or removal is therefore indexed here instead of being
+   * rolled back or dropped. Every writer refreshes after its write, so the last refresh sees the
+   * latest copy.
+   */
   public void refreshPartialSeedIndex(@Nonnull String cacheKey) {
     EntityGraphSnapshot snapshot = getSnapshot(cacheKey);
+    while (true) {
+      applyToSeedIndex(cacheKey, snapshot);
+      EntityGraphSnapshot current = getSnapshot(cacheKey);
+      if (sameVersion(snapshot, current)) {
+        return;
+      }
+      snapshot = current;
+    }
+  }
+
+  private void applyToSeedIndex(@Nonnull String cacheKey, @Nullable EntityGraphSnapshot snapshot) {
     if (snapshot == null
         || snapshot.getEdges() == null
         || snapshot.getEdges().isEmpty()
@@ -159,6 +177,16 @@ public class EntityGraphDistributedStore {
     if (definition != null && definition.getScope().getMode() == ScopeMode.PARTIAL) {
       partialSeedIndex.indexSnapshot(snapshot);
     }
+  }
+
+  private static boolean sameVersion(
+      @Nullable EntityGraphSnapshot a, @Nullable EntityGraphSnapshot b) {
+    if (a == null || b == null) {
+      return a == b;
+    }
+    return a.getGeneration() == b.getGeneration()
+        && a.getBuiltAtMillis() == b.getBuiltAtMillis()
+        && Objects.equals(a.getTopologyFingerprint(), b.getTopologyFingerprint());
   }
 
   @Nullable
@@ -855,7 +883,9 @@ public class EntityGraphDistributedStore {
       }
       EntityGraphView view = resolveViewForVertexLookup(snapshot, localViewLookup);
       if (view != null && view.seedsInSameWeakComponent(seeds)) {
-        partialSeedIndex.indexSnapshot(snapshot);
+        if (!partialSeedIndex.indexScannedSnapshot(snapshot)) {
+          refreshPartialSeedIndex(entry.getKey());
+        }
         return Optional.of(entry.getKey());
       }
     }
@@ -905,7 +935,9 @@ public class EntityGraphDistributedStore {
       if (entry.getValue() != null
           && EntityGraphCacheKeys.cacheKeyMatchesSource(entry.getKey(), graphId, source)) {
         seen.add(entry.getKey());
-        partialSeedIndex.indexSnapshot(entry.getValue());
+        if (!partialSeedIndex.indexScannedSnapshot(entry.getValue())) {
+          refreshPartialSeedIndex(entry.getKey());
+        }
       }
     }
     for (String cacheKey : partialSeedIndex.indexedCacheKeys(graphId, source)) {

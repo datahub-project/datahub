@@ -1,6 +1,9 @@
 package com.linkedin.metadata.graph.cache.store;
 
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -298,8 +301,8 @@ public class EntityGraphDistributedStorePartialTest {
             registry.getDefinition("glossary"), walk("urn:li:glossaryNode:hub", walkEdges));
 
     assertEquals(result, FullWalkPublishResult.PUBLISHED);
-    // One read to resolve the key, one in compute, one to refresh the seed index.
-    assertTrue(snapshotReads.get() <= 3, "snapshot reads: " + snapshotReads.get());
+    // One read to resolve the key, one in compute, one to refresh the seed index, one to verify it.
+    assertTrue(snapshotReads.get() <= 4, "snapshot reads: " + snapshotReads.get());
   }
 
   @Test
@@ -473,6 +476,143 @@ public class EntityGraphDistributedStorePartialTest {
             .partialSeedIndex
             .indexedCacheKeys("glossary", GraphSnapshotSource.GRAPH)
             .contains(evictedKey));
+  }
+
+  @Test
+  public void fullWalkScanRefreshesRepublishedKeyAfterMissedEviction() {
+    String key =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp-repub");
+    // Publish generation 1, then generation 2 with a later build time.
+    store.publish(
+        sampleSnapshot(key).toBuilder()
+            .builtAtMillis(1_000L)
+            .edges(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:glossaryNode:child0")
+                        .destinationUrn("urn:li:glossaryNode:root0")
+                        .relationshipType("IsPartOf")
+                        .build()))
+            .build(),
+        CacheStatus.ACTIVE);
+    store.publish(
+        sampleSnapshot(key).toBuilder()
+            .builtAtMillis(2_000L)
+            .edges(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:glossaryNode:child0")
+                        .destinationUrn("urn:li:glossaryNode:root0")
+                        .relationshipType("IsPartOf")
+                        .build()))
+            .build(),
+        CacheStatus.ACTIVE);
+
+    // Simulate a non-owning pod whose seed index learned key at (gen=2, builtAt=2000) and receives
+    // no eviction event when the owning pod evicts it.
+    EntityGraphDistributedStore otherPod =
+        new EntityGraphDistributedStore(hazelcast, registry, ignored -> {});
+    otherPod.partialSeedIndex.indexSnapshot(store.getSnapshot(key));
+
+    // Evict and republish at the same key: generation restarts at 1 with an earlier build time and
+    // a new vertex.
+    hazelcast
+        .<String, EntityGraphSnapshot>getMap(
+            EntityGraphCacheProperties.partialSnapshotsMapName("glossary"))
+        .evict(key);
+    store.publish(
+        sampleSnapshot(key).toBuilder()
+            .builtAtMillis(1_500L)
+            .edges(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:glossaryNode:republished")
+                        .destinationUrn("urn:li:glossaryNode:root0")
+                        .relationshipType("IsPartOf")
+                        .build()))
+            .build(),
+        CacheStatus.ACTIVE);
+
+    // A full-walk publish on otherPod referencing the new vertex must detect the version conflict
+    // during its scan, refresh from the map, and update key rather than creating a second snapshot.
+    FullWalkPublishResult result =
+        otherPod.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walkBuilder(
+                    "urn:li:glossaryNode:republished",
+                    List.of(
+                        walkEdge("urn:li:glossaryNode:leaf", "urn:li:glossaryNode:republished")))
+                .walkStartedAtMillis(3_000L)
+                .build());
+
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    assertEquals(store.partialSnapshotCount("glossary"), 1);
+    assertTrue(
+        otherPod
+            .partialSeedIndex
+            .candidateKeysForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:republished"))
+            .contains(key));
+  }
+
+  @Test
+  public void refreshDoesNotRollBackToAReadThatPredatesAPublish() {
+    String key =
+        EntityGraphCacheKeys.componentCacheKey(
+            "glossary", GraphSnapshotSource.GRAPH, "fp-rollback");
+    store.publish(
+        sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root0"))).build(),
+        CacheStatus.ACTIVE);
+    EntityGraphSnapshot stale = store.getSnapshot(key);
+    store.publish(
+        sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root1"))).build(),
+        CacheStatus.ACTIVE);
+
+    EntityGraphDistributedStore spied = spy(store);
+    doReturn(stale).doCallRealMethod().when(spied).getSnapshot(key);
+    spied.refreshPartialSeedIndex(key);
+
+    assertFalse(seedIndexHas("urn:li:glossaryNode:root0"));
+    assertTrue(seedIndexHas("urn:li:glossaryNode:root1"));
+  }
+
+  @Test
+  public void refreshKeepsAKeyRepublishedBetweenItsReadAndRemoval() {
+    String key =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp-dropped");
+    store.publish(
+        sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root0"))).build(),
+        CacheStatus.ACTIVE);
+
+    EntityGraphDistributedStore spied = spy(store);
+    doAnswer(
+            invocation -> {
+              store.publish(
+                  sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root1"))).build(),
+                  CacheStatus.ACTIVE);
+              return null;
+            })
+        .doCallRealMethod()
+        .when(spied)
+        .getSnapshot(key);
+    spied.refreshPartialSeedIndex(key);
+
+    assertTrue(seedIndexHas("urn:li:glossaryNode:root1"));
+  }
+
+  private boolean seedIndexHas(String vertex) {
+    return !store
+        .partialSeedIndex
+        .candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, Set.of(vertex))
+        .isEmpty();
+  }
+
+  private static DirectedEdge edge(String child, String root) {
+    return DirectedEdge.builder()
+        .sourceUrn("urn:li:glossaryNode:" + child)
+        .destinationUrn("urn:li:glossaryNode:" + root)
+        .relationshipType("IsPartOf")
+        .build();
   }
 
   private String publishPair(int i) {
