@@ -861,7 +861,7 @@ public class EntityGraphDistributedStore {
     List<SeedHolder> indexed =
         holdersAmong(
             partialSeedIndex.candidateKeysForSeeds(graphId, source, seeds), seeds, localViewLookup);
-    Optional<SeedHolder> preferred = preferredHolder(indexed, direction);
+    Optional<SeedHolder> preferred = preferredHolder(indexed, seeds, direction);
     if (preferred.isPresent()) {
       return preferred.map(SeedHolder::cacheKey);
     }
@@ -879,7 +879,7 @@ public class EntityGraphDistributedStore {
         scanned.add(new SeedHolder(entry.getKey(), snapshot, view));
       }
     }
-    Optional<SeedHolder> chosen = preferredHolder(scanned, direction);
+    Optional<SeedHolder> chosen = preferredHolder(scanned, seeds, direction);
     chosen.ifPresent(
         holder -> {
           if (!partialSeedIndex.indexScannedSnapshot(holder.snapshot())) {
@@ -945,14 +945,16 @@ public class EntityGraphDistributedStore {
     @Nonnull
     private Optional<String> resolve(@Nonnull Set<String> seeds) {
       Optional<String> key =
-          preferredHolder(holdersFor(seeds), writeBack.getDirection()).map(SeedHolder::cacheKey);
+          preferredHolder(holdersFor(seeds), seeds, writeBack.getDirection())
+              .map(SeedHolder::cacheKey);
       if (key.isEmpty() && !scanned) {
         indexSnapshotsForSource(writeBack.getGraphId(), writeBack.getSource());
         scanned = true;
         // Snapshots read before the scan may since have been published again.
         loaded.clear();
         key =
-            preferredHolder(holdersFor(seeds), writeBack.getDirection()).map(SeedHolder::cacheKey);
+            preferredHolder(holdersFor(seeds), seeds, writeBack.getDirection())
+                .map(SeedHolder::cacheKey);
       }
       return key;
     }
@@ -1004,18 +1006,35 @@ public class EntityGraphDistributedStore {
   }
 
   /**
-   * The holder reads and publishes for {@code direction} share: a snapshot with a trusted full walk
-   * for that direction first, then the most recently built, then the smallest cache key. Using one
-   * order keeps a walk stored where readers for the same direction look.
+   * The holder reads and publishes for {@code seeds} and {@code direction} share: a snapshot whose
+   * trusted seeds for that direction include all of {@code seeds} first, then one with any trusted
+   * full walk for the direction, then the most recently built, then the smallest cache key. Using
+   * one order keeps a walk stored where readers for the same seeds look.
    */
   @Nonnull
   private static Optional<SeedHolder> preferredHolder(
-      @Nonnull List<SeedHolder> holders, @Nonnull TraversalDirection direction) {
+      @Nonnull List<SeedHolder> holders,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
     return holders.stream()
         .max(
-            Comparator.comparing((SeedHolder holder) -> isTrustedFor(holder.snapshot(), direction))
+            Comparator.comparing(
+                    (SeedHolder holder) -> trustsSeeds(holder.snapshot(), seeds, direction))
+                .thenComparing(holder -> isTrustedFor(holder.snapshot(), direction))
                 .thenComparingLong(holder -> holder.snapshot().getBuiltAtMillis())
                 .thenComparing(SeedHolder::cacheKey, Comparator.reverseOrder()));
+  }
+
+  private static boolean trustsSeeds(
+      @Nonnull EntityGraphSnapshot snapshot,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
+    TraversalCoverage coverage = snapshot.getTraversalCoverage();
+    if (coverage == null) {
+      return false;
+    }
+    TraversalCoverage.DirectionCoverage directional = coverage.getDirection(direction);
+    return directional != null && directional.getTrustedSeeds().containsAll(seeds);
   }
 
   private static boolean isTrustedFor(

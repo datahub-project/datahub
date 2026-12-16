@@ -414,6 +414,33 @@ public class EntityGraphDistributedStorePartialTest {
   }
 
   @Test
+  public void findCacheKeyForSeedsPrefersTheCopyTrustedForTheSeedsOverANewerCopyTrustedForOthers() {
+    long now = System.currentTimeMillis();
+    String trustedForRoot = "glossary@graph:trusted-root";
+    String newerTrustedForLeaf = "glossary@graph:newer-leaf";
+    store.publish(
+        trustedFor(
+            snapshotWithEdges(trustedForRoot, now - 2_000L, List.of(directedEdge(SEED_B, SEED_A))),
+            TraversalDirection.REVERSE,
+            SEED_A),
+        CacheStatus.ACTIVE);
+    store.publish(
+        trustedFor(
+            snapshotWithEdges(
+                newerTrustedForLeaf, now - 1_000L, List.of(directedEdge(LEAF, SEED_A))),
+            TraversalDirection.REVERSE,
+            LEAF),
+        CacheStatus.ACTIVE);
+
+    assertEquals(
+        store
+            .findCacheKeyForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of(SEED_A), TraversalDirection.REVERSE)
+            .orElseThrow(),
+        trustedForRoot);
+  }
+
+  @Test
   public void fullWalkPublishesIntoTheCopyReadersUseForItsDirection() {
     long now = System.currentTimeMillis();
     String trustedForReverse = "glossary@graph:publish-reverse";
