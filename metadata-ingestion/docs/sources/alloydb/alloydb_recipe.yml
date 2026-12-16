@@ -1,0 +1,15 @@
+source:
+  type: alloydb
+  config:
+    # The AlloyDB Auth Proxy's local port for this instance
+    host_port: localhost:5432
+    # Leave `database` unset to ingest every database on the instance
+    platform_instance: my_alloydb_instance
+
+    # Password login. For an IAM database user behind the Auth Proxy with
+    # --auto-iam-authn, set the IAM user name and omit the password.
+    username: datahub
+    password: "${ALLOYDB_PASSWORD}"
+
+sink:
+  # sink configs

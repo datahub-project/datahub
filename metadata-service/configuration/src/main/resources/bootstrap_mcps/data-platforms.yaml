@@ -70,6 +70,16 @@
     displayName: ClickHouse
     type: RELATIONAL_DB
     logoUrl: "assets/platforms/clickhouselogo.png"
+- entityUrn: urn:li:dataPlatform:alloydb
+  entityType: dataPlatform
+  aspectName: dataPlatformInfo
+  changeType: UPSERT
+  aspect:
+    datasetNameDelimiter: "."
+    name: alloydb
+    displayName: AlloyDB
+    type: RELATIONAL_DB
+    logoUrl: "assets/platforms/cloudsqllogo.png"
 - entityUrn: urn:li:dataPlatform:cloudsql
   entityType: dataPlatform
   aspectName: dataPlatformInfo

@@ -835,6 +835,7 @@ plugins: Dict[str, Set[str]] = {
     "okta": {"okta~=1.7.0,<2.0.0", "nest-asyncio<2.0.0", "flatdict!=4.0.1"},
     "openapi": {"requests<3.0.0"},
     "oracle": sql_common | {"oracledb<4.0.0"},
+    "alloydb": sql_common | postgres_common | aws_common,
     "postgres": sql_common | postgres_common | aws_common,
     "presto": sql_common | presto_common | trino,
     # presto-on-hive is an alias for hive-metastore and needs to be kept in sync
@@ -1109,6 +1110,7 @@ base_dev_requirements = {
             "abs",
             "aerospike",
             "airbyte",
+            "alloydb",
             "athena",
             "bigquery",
             "clickhouse",
@@ -1283,6 +1285,7 @@ entry_points = {
         "bigquery-queries = datahub.ingestion.source.bigquery_v2.bigquery_queries:BigQueryQueriesSource",
         "clickhouse = datahub.ingestion.source.sql.clickhouse:ClickHouseSource",
         "clickhouse-usage = datahub.ingestion.source.usage.clickhouse_usage:ClickHouseUsageSource",
+        "alloydb = datahub.ingestion.source.sql.alloydb:AlloyDBSource",
         "cockroachdb = datahub.ingestion.source.sql.cockroachdb:CockroachDBSource",
         "confluence = datahub.ingestion.source.confluence.source:ConfluenceSource",
         "google-drive = datahub.ingestion.source.google_drive.google_drive_source:GoogleDriveSource",
