@@ -85,6 +85,7 @@ def make_api(
     api.dataflows_listed = set()
     api.dataflow_listing_failed_workspaces = set()
     api.dataflows_failed = set()
+    api.fabric_workspace_items = {}
     # log_http_error inspects sys.exc_info(); it is not under test here.
     api.log_http_error = MagicMock()  # type: ignore[method-assign]
     api._PowerBiAPI__workspace_users = {}  # type: ignore[attr-defined]

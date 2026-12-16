@@ -621,22 +621,23 @@ class AbstractLineage(ABC):
         lineage: Lineage,
         server: str,
         platform_pair: Optional[DataPlatformPair] = None,
+        platform_detail: Optional[PlatformDetail] = None,
     ) -> None:
         """SQL over a Fabric SQL analytics endpoint (``[Query=...]``,
         ``Value.NativeQuery`` or ODBC): one reference per mssql table
         resolved, read back from the URN as ``[instance.]database.schema.table``.
         A no-op unless `server` is a Fabric endpoint host and the platform
-        is mssql."""
+        is mssql. *platform_detail* is the one the URNs were built with when
+        that was not resolved from `server` (an ODBC DSN)."""
         pair = platform_pair or self.get_platform_pair()
         endpoint_host = fabric_sql_endpoint_host(server)
         if endpoint_host is None or pair.datahub_data_platform_name != (
             SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
         ):
             return
-        # The URNs were built with the raw server, so resolve the instance
-        # the same way to strip it.
-        platform_instance = self._resolve_platform_detail(
-            server, pair
+        # Strip the instance the URNs were built with.
+        platform_instance = (
+            platform_detail or self._resolve_platform_detail(server, pair)
         ).platform_instance
         for upstream in lineage.upstreams:
             parts = _split_mssql_qualified_name(
@@ -2626,8 +2627,13 @@ class OdbcLineage(AbstractLineage):
                 dsn,
                 platform_detail,
             )
+        # A DSN-mapped string replaced server_name with the DSN above; the
+        # endpoint host is still in its Server= part.
         self._add_fabric_endpoint_references_from_urns(
-            lineage, server_name, platform_pair
+            lineage,
+            extract_server(connect_string) or server_name,
+            platform_pair,
+            platform_detail,
         )
         return lineage
 

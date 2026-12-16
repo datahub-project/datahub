@@ -513,6 +513,9 @@ class MLineageResolution:
 
     dataflow_resolved: bool = False
     dataflow_failed: bool = False
+    # Per Lineage, in order: the URNs of the dataflow entities its
+    # references resolved to.
+    dataflow_urns: List[List[str]] = field(default_factory=list)
 
 
 class Mapper:
@@ -823,7 +826,7 @@ class Mapper:
             logger.debug(f"No source expression for DirectLake table {table.full_name}")
             return mcps
 
-        platform_detail = self._onelake_platform_detail(workspace)
+        platform_detail = self._onelake_platform_detail(workspace.id)
 
         # Resolve item ids for lineage URN. For SQLAnalyticsEndpoint we use physical_item_ids
         # (from relations.dependentOnArtifactId) so lineage URNs match the OneLake connector;
@@ -925,16 +928,32 @@ class Mapper:
             f"PowerBI virtual table {table.full_name} and it's upstream dataplatform tables = {upstream_lineage}"
         )
 
-        self._resolve_fabric_endpoint_references(upstream_lineage, workspace, ds_urn)
-
-        resolution = self._add_upstreams_from_m_lineage(
-            upstream_lineage, ds_urn, upstream, cll_lineage, column_lineage=True
-        )
+        resolution = self._resolve_dataflow_references(upstream_lineage, ds_urn)
         if resolution.dataflow_failed:
             # A dataflow this table reads failed this run; an aspect without
-            # its edge would replace the one an earlier run stored.
+            # its edge would replace the one an earlier run stored. Checked
+            # before the endpoint swap, whose counters and warnings describe
+            # an aspect that is then not emitted.
             self._count_dataflow_lineage_withheld(ds_urn)
             return mcps
+        # A model shared into another workspace's report or tile is mapped
+        # with that workspace; its Sql.Database queries name its own.
+        owning_workspace_id = (
+            table.dataset.workspace_id if table.dataset is not None else workspace.id
+        )
+        self._resolve_fabric_endpoint_references(
+            upstream_lineage,
+            self._fabric_workspace_items(owning_workspace_id, workspace),
+            ds_urn,
+        )
+        self._add_upstreams_from_m_lineage(
+            upstream_lineage,
+            ds_urn,
+            upstream,
+            cll_lineage,
+            column_lineage=True,
+            resolution=resolution,
+        )
 
         composite_resolved = self._add_composite_model_lineage(
             table, ds_urn, upstream, cll_lineage
@@ -983,12 +1002,35 @@ class Mapper:
 
         return mcps
 
+    def _fabric_workspace_items(
+        self, workspace_id: str, workspace: powerbi_data_classes.Workspace
+    ) -> powerbi_data_classes.FabricWorkspaceItems:
+        """The Fabric items of *workspace_id*: *workspace* itself when it is
+        that workspace, else the run's registry. A workspace outside the run
+        has none, so its endpoints stay unresolved rather than matching a
+        same-named item of the workspace being mapped."""
+        if workspace_id.lower() == workspace.id.lower():
+            return powerbi_data_classes.FabricWorkspaceItems.from_workspace(workspace)
+        items = (
+            self.__powerbi_client.get_fabric_workspace_items(workspace_id)
+            if self.__powerbi_client is not None
+            else None
+        )
+        if items is not None:
+            return items
+        return powerbi_data_classes.FabricWorkspaceItems(
+            id=workspace_id,
+            name=workspace_id,
+            fabric_artifacts={},
+            fabric_sql_endpoint_hosts=set(),
+        )
+
     def _resolve_fabric_endpoint_references(
         self,
         upstream_lineage: List[
             datahub.ingestion.source.powerbi.m_query.data_classes.Lineage
         ],
-        workspace: powerbi_data_classes.Workspace,
+        workspace: powerbi_data_classes.FabricWorkspaceItems,
         ds_urn: str,
     ) -> None:
         """Swap each ``Sql.Database`` upstream over a Fabric SQL analytics
@@ -1038,7 +1080,7 @@ class Mapper:
                     continue
                 if first_sighting:
                     self.__reporter.fabric_endpoint_references_resolved += 1
-                platform_detail = self._onelake_platform_detail(workspace)
+                platform_detail = self._onelake_platform_detail(workspace.id)
                 onelake_urns = [
                     make_onelake_urn(
                         workspace_id=workspace.id,
@@ -1052,9 +1094,7 @@ class Mapper:
                 ]
                 self._replace_upstream_urn(lineage, reference.mssql_urn, onelake_urns)
 
-    def _onelake_platform_detail(
-        self, workspace: powerbi_data_classes.Workspace
-    ) -> PlatformDetail:
+    def _onelake_platform_detail(self, workspace_id: str) -> PlatformDetail:
         """platform_instance and env of OneLake URNs come only from
         server_to_platform_instance keyed by the workspace id (the OneLake
         connector groups workspaces by tenant the same way); the env falls
@@ -1062,7 +1102,7 @@ class Mapper:
         return self.__dataplatform_instance_resolver.get_platform_instance(
             PowerBIPlatformDetail(
                 data_platform_pair=SupportedDataPlatform.FABRIC_ONELAKE.value,
-                data_platform_server=workspace.id,
+                data_platform_server=workspace_id,
             )
         )
 
@@ -1071,7 +1111,7 @@ class Mapper:
         title: str,
         message: str,
         reference: datahub.ingestion.source.powerbi.m_query.data_classes.FabricSqlEndpointReference,
-        workspace: powerbi_data_classes.Workspace,
+        workspace: powerbi_data_classes.FabricWorkspaceItems,
         ds_urn: str,
     ) -> None:
         self.__reporter.warning(
@@ -1086,7 +1126,7 @@ class Mapper:
 
     @staticmethod
     def _fabric_endpoint_match(
-        workspace: powerbi_data_classes.Workspace,
+        workspace: powerbi_data_classes.FabricWorkspaceItems,
         reference: datahub.ingestion.source.powerbi.m_query.data_classes.FabricSqlEndpointReference,
     ) -> FabricEndpointMatch:
         """The OneLake item(s) behind the endpoint a ``Sql.Database`` query
@@ -1182,12 +1222,14 @@ class Mapper:
         upstream: List[UpstreamClass],
         cll_lineage: List[FineGrainedLineage],
         column_lineage: bool,
-    ) -> MLineageResolution:
+        resolution: MLineageResolution,
+    ) -> None:
         """Turn parsed M lineage into upstream edges on *ds_urn*: external
-        tables filtered by dataset_type_mapping, plus dataflow entities that
-        were ingested in this run."""
-        resolution = MLineageResolution()
-        for lineage in upstream_lineage:
+        tables filtered by dataset_type_mapping, plus the dataflow entities
+        *resolution* resolved."""
+        for lineage, dataflow_urns in zip(
+            upstream_lineage, resolution.dataflow_urns, strict=True
+        ):
             mapped_upstreams = 0
             for upstream_dpt in lineage.upstreams:
                 platform_name = (
@@ -1224,6 +1266,23 @@ class Mapper:
                     )
                 )
 
+            upstream.extend(
+                UpstreamClass(entity_urn, DatasetLineageTypeClass.TRANSFORMED)
+                for entity_urn in dataflow_urns
+            )
+
+    def _resolve_dataflow_references(
+        self,
+        upstream_lineage: List[
+            datahub.ingestion.source.powerbi.m_query.data_classes.Lineage
+        ],
+        ds_urn: str,
+    ) -> MLineageResolution:
+        """Resolve every dataflow reference of parsed M lineage to the entity
+        ingested in this run, reporting the ones that are not."""
+        resolution = MLineageResolution()
+        for lineage in upstream_lineage:
+            dataflow_urns: List[str] = []
             for reference in lineage.dataflow_references:
                 entity_urn = self._ingested_dataflow_entity_urn(reference, ds_urn)
                 if entity_urn is None:
@@ -1236,9 +1295,8 @@ class Mapper:
                         resolution.dataflow_failed = True
                     continue
                 resolution.dataflow_resolved = True
-                upstream.append(
-                    UpstreamClass(entity_urn, DatasetLineageTypeClass.TRANSFORMED)
-                )
+                dataflow_urns.append(entity_urn)
+            resolution.dataflow_urns.append(dataflow_urns)
         return resolution
 
     def _ingested_dataflow_entity_urn(
@@ -1391,18 +1449,28 @@ class Mapper:
             ctx=self.__ctx,
             config=self.__config,
         )
-        self._resolve_fabric_endpoint_references(upstream_lineage, workspace, ds_urn)
-        upstream: List[UpstreamClass] = []
-        cll_lineage: List[FineGrainedLineage] = []
-        # Dataflow entities carry no schema, so there is nothing for a
-        # column-level edge to land on.
-        resolution = self._add_upstreams_from_m_lineage(
-            upstream_lineage, ds_urn, upstream, cll_lineage, column_lineage=False
-        )
+        resolution = self._resolve_dataflow_references(upstream_lineage, ds_urn)
         if resolution.dataflow_failed:
             # A chained dataflow failed this run; keep the stored lineage.
             self._count_dataflow_lineage_withheld(ds_urn)
             return []
+        self._resolve_fabric_endpoint_references(
+            upstream_lineage,
+            self._fabric_workspace_items(workspace.id, workspace),
+            ds_urn,
+        )
+        upstream: List[UpstreamClass] = []
+        cll_lineage: List[FineGrainedLineage] = []
+        # Dataflow entities carry no schema, so there is nothing for a
+        # column-level edge to land on.
+        self._add_upstreams_from_m_lineage(
+            upstream_lineage,
+            ds_urn,
+            upstream,
+            cll_lineage,
+            column_lineage=False,
+            resolution=resolution,
+        )
         if not upstream:
             return []
         return [
@@ -4240,6 +4308,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 # write them back or the mutations are lost on cache eviction.
                 for ws in batch_workspaces:
                     workspaces[ws.id] = ws
+                    self.powerbi_client.register_fabric_workspace_items(ws)
 
             if self.source_config.item_definitions_available:
                 self.powerbi_client.report_if_no_definitions_fetched()

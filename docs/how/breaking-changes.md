@@ -157,10 +157,15 @@ same as DirectLake lineage, so a table that had no upstream edge under such a ma
 
 **Action:** ingest the Fabric items with the OneLake connector so the new edge lands on an existing
 dataset, and map the workspace id in `server_to_platform_instance` if that source sets a platform
-instance. By default Power BI lowercases lineage URNs while the OneLake connector keeps schema and
-table casing, so if your schemas or tables use mixed case, set `convert_urns_to_lowercase: true` in
-the OneLake ingestion recipe. Setting `convert_lineage_urns_to_lowercase: false` in the Power BI
-recipe instead only covers table navigations and DirectLake, not SQL queries.
+instance. By default Power BI lowercases lineage URNs while the OneLake connector keeps schema,
+table and column casing, so if those names use mixed case, add the pipeline-level
+`flags.auto_resolve_lineage_urns` with `platform: fabric-onelake` to the Power BI ingestion recipe
+(see [Lineage URN casing](../../metadata-ingestion/docs/dev_guides/lineage_urn_casing.md)). It reconciles both table and column
+references with the OneLake datasets already in DataHub. Setting `convert_urns_to_lowercase: true`
+in the OneLake ingestion recipe aligns the table-level edges, but it also lowercases that connector's
+column names (column-level edges from Power BI keep the source's column casing) and re-keys datasets
+it already ingested. Setting `convert_lineage_urns_to_lowercase: false` in the Power BI recipe only
+covers table navigations and DirectLake, not SQL queries.
 
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 

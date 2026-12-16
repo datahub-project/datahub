@@ -153,6 +153,28 @@ class FabricArtifact:
     physical_item_ids: Optional[List[str]] = None
 
 
+@dataclass
+class FabricWorkspaceItems:
+    """The Fabric items of one workspace that lineage over a SQL analytics
+    endpoint is resolved against. Kept for the whole run, after the
+    workspace itself may have been evicted, because a semantic model shared
+    into another workspace's reports must resolve against its own."""
+
+    id: str
+    name: str
+    fabric_artifacts: Dict[str, FabricArtifact]
+    fabric_sql_endpoint_hosts: Set[str]
+
+    @classmethod
+    def from_workspace(cls, workspace: "Workspace") -> "FabricWorkspaceItems":
+        return cls(
+            id=workspace.id,
+            name=workspace.name,
+            fabric_artifacts=workspace.fabric_artifacts,
+            fabric_sql_endpoint_hosts=workspace.fabric_sql_endpoint_hosts,
+        )
+
+
 def urn_safe_name(name: str) -> str:
     """Power BI table, query and dataset names as they appear in URNs."""
     return name.replace(" ", "_")

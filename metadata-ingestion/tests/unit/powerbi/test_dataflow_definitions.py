@@ -25,6 +25,7 @@ from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
 from datahub.ingestion.source.powerbi.m_query.data_classes import (
     DataflowReference,
     DataPlatformTable,
+    FabricSqlEndpointReference,
     Lineage,
 )
 from datahub.ingestion.source.powerbi.powerbi import (
@@ -803,6 +804,46 @@ def test_table_lineage_withheld_when_its_entity_may_be_an_unparsed_member(
     else:
         assert _lineage_by_urn(mcps) == {MODEL_TABLE_URN: [SNOWFLAKE_URN]}
         assert api.reporter.dataflow_lineage_withheld == 0
+
+
+def test_endpoint_is_not_resolved_when_lineage_is_withheld_for_a_failed_dataflow() -> (
+    None
+):
+    """The endpoint swap's counters and warnings describe an aspect that is
+    not emitted when a dataflow the table reads failed."""
+    api = _api()
+    workspace = _workspace()
+    _fill_with_failing_dataflow(api, workspace, "500")
+    mssql_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,claims_warehouse.dbo.claims,PROD)"
+    )
+    lineage = _warehouse_and_dataflow_lineage(OTHER_DATAFLOW_ID)
+    lineage.upstreams = [
+        DataPlatformTable(SupportedDataPlatform.MS_SQL.value, mssql_urn)
+    ]
+    lineage.fabric_endpoint_references = [
+        FabricSqlEndpointReference(
+            server="my-endpoint.datawarehouse.fabric.microsoft.com",
+            database="Claims_Warehouse",
+            schema_name="dbo",
+            table_name="claims",
+            mssql_urn=mssql_urn,
+        )
+    ]
+    table = _model_table("let Source = Sql.Database(...) in Source")
+
+    with mock.patch(
+        "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
+        return_value=[lineage],
+    ):
+        mcps = _mapper(api).extract_lineage(table, MODEL_TABLE_URN, workspace)
+
+    assert mcps == []
+    assert api.reporter.dataflow_lineage_withheld == 1
+    assert api.reporter.fabric_endpoint_references_unresolved == 0
+    assert "Fabric Endpoint Not Resolved" not in {
+        w.title for w in api.reporter.warnings
+    }
 
 
 def test_chained_dataflow_entity_lineage_withheld_when_its_dataflow_failed() -> None:

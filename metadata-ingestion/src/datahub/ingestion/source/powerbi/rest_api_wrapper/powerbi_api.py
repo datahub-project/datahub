@@ -45,6 +45,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Dashboard,
     Dataflow,
     FabricArtifact,
+    FabricWorkspaceItems,
     Measure,
     Page,
     PowerBIDataset,
@@ -408,6 +409,10 @@ class PowerBiAPI:
         # definition fetch, an unparseable mashup or member. Lineage that
         # reads one keeps what an earlier run stored.
         self.dataflows_failed: Set[str] = set()
+        # Lower-cased workspace id -> its Fabric items, kept for the run so a
+        # semantic model mapped from another workspace's report or tile
+        # resolves SQL endpoint lineage against its own workspace.
+        self.fabric_workspace_items: Dict[str, FabricWorkspaceItems] = {}
 
     def _new_fabric_resolver(
         self,
@@ -2529,6 +2534,16 @@ class PowerBiAPI:
             workspace_id is not None
             and workspace_id.lower() in self.dataflow_listing_failed_workspaces
         )
+
+    def register_fabric_workspace_items(self, workspace: Workspace) -> None:
+        self.fabric_workspace_items[workspace.id.lower()] = (
+            FabricWorkspaceItems.from_workspace(workspace)
+        )
+
+    def get_fabric_workspace_items(
+        self, workspace_id: str
+    ) -> Optional[FabricWorkspaceItems]:
+        return self.fabric_workspace_items.get(workspace_id.lower())
 
     def did_dataflow_fail(self, dataflow_id: str, workspace_id: Optional[str]) -> bool:
         """Whether a dataflow could not be fully read this run for a reason
