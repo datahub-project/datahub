@@ -127,7 +127,8 @@ public class ScrollAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                         .withCallerOptionalFilterFields(
                             DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter))
                         .withCallerFiltered(callerFiltered)
-                        .withAnchorFilter(defaults.anchorFilter()),
+                        .withAnchorFilter(defaults.anchorFilter())
+                        .withViewSearchTemplate(SearchUtils.viewSearchTemplate(maybeResolvedView)),
                     finalEntities,
                     sanitizedQuery,
                     combinedFilter,
