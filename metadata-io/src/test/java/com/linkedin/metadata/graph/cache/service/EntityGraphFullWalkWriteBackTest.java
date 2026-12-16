@@ -309,7 +309,10 @@ public class EntityGraphFullWalkWriteBackTest {
         service.publishFullWalk(
             writeBack(TIGHT, Set.of(SEED), List.of(walkEdge(CHILD, SEED)), false, 0L));
     assertEquals(atCap, FullWalkPublishResult.PUBLISHED);
-    String cacheKey = store.findCacheKeyForSeeds(TIGHT, SOURCE, Set.of(SEED)).orElseThrow();
+    String cacheKey =
+        store
+            .findCacheKeyForSeeds(TIGHT, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .orElseThrow();
     EntityGraphSnapshot published = store.getSnapshot(cacheKey);
     assertEquals(published.getVertexCount(), 2);
     assertEquals(published.getEdgeCount(), 1);
@@ -386,7 +389,11 @@ public class EntityGraphFullWalkWriteBackTest {
         service.publishFullWalk(
             writeBack(GLOSSARY, Set.of(SEED), List.of(walkEdge(CHILD, SEED)), false, generation)),
         FullWalkPublishResult.REJECTED_GENERATION);
-    assertEquals(store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED)).isPresent(), false);
+    assertEquals(
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .isPresent(),
+        false);
   }
 
   @Test
@@ -846,7 +853,10 @@ public class EntityGraphFullWalkWriteBackTest {
             writeBack(GLOSSARY, Set.of(other), List.of(walkEdge(CHILD, other)), false, 0L)),
         FullWalkPublishResult.PUBLISHED);
     assertEquals(
-        store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(other)).orElseThrow(), cacheKey);
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(other), TraversalDirection.REVERSE)
+            .orElseThrow(),
+        cacheKey);
     assertTrue(hasEdge(store.getSnapshot(cacheKey), CHILD, other));
     assertEquals(store.getSnapshot(cacheKey).getGeneration(), 2L);
   }
@@ -862,7 +872,10 @@ public class EntityGraphFullWalkWriteBackTest {
                 false,
                 0L)),
         FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
-    assertTrue(store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED)).isEmpty());
+    assertTrue(
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .isEmpty());
 
     String left = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "edge-left");
     String right = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "edge-right");
@@ -1142,7 +1155,10 @@ public class EntityGraphFullWalkWriteBackTest {
         FullWalkPublishResult.REJECTED_EMPTY_CREATE);
 
     assertEquals(store.getStatus(cacheKey), CacheStatus.ABSENT);
-    assertTrue(store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED)).isEmpty());
+    assertTrue(
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .isEmpty());
   }
 
   private void useDeferredGlossary() {

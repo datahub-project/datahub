@@ -44,6 +44,10 @@ import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class EntityGraphDistributedStorePartialTest {
+  private static final String SEED_A = "urn:li:glossaryNode:seedA";
+  private static final String SEED_B = "urn:li:glossaryNode:seedB";
+  private static final String ROOT = "urn:li:glossaryNode:root";
+  private static final String LEAF = "urn:li:glossaryNode:leaf";
 
   private final AtomicInteger snapshotReads = new AtomicInteger();
   private HazelcastInstance hazelcast;
@@ -109,7 +113,10 @@ public class EntityGraphDistributedStorePartialTest {
 
     Optional<String> resolved =
         store.findCacheKeyForSeeds(
-            "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:child"));
+            "glossary",
+            GraphSnapshotSource.GRAPH,
+            Set.of("urn:li:glossaryNode:child"),
+            TraversalDirection.REVERSE);
 
     assertTrue(resolved.isPresent());
     assertEquals(resolved.get(), cacheKey);
@@ -329,12 +336,118 @@ public class EntityGraphDistributedStorePartialTest {
     final String created =
         store
             .findCacheKeyForSeeds(
-                "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:top"))
+                "glossary",
+                GraphSnapshotSource.GRAPH,
+                Set.of("urn:li:glossaryNode:top"),
+                TraversalDirection.REVERSE)
             .orElseThrow();
     assertFalse(overlapped.contains(created));
     for (String key : overlapped) {
       assertEquals(store.getSnapshot(key).getEdges().size(), 1);
     }
+  }
+
+  @Test
+  public void fullWalkWithSeedsInOverlappedSnapshotsPublishesIntoTheSnapshotHoldingAllSeeds() {
+    long now = System.currentTimeMillis();
+    String holdsFirstSeed =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "first");
+    String holdsBothSeeds =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "both");
+    store.publish(
+        snapshotWithEdges(holdsFirstSeed, now - 2_000L, List.of(directedEdge(SEED_A, ROOT))),
+        CacheStatus.ACTIVE);
+    store.publish(
+        snapshotWithEdges(
+            holdsBothSeeds,
+            now - 1_000L,
+            List.of(directedEdge(SEED_A, ROOT), directedEdge(SEED_B, ROOT))),
+        CacheStatus.ACTIVE);
+
+    FullWalkPublishResult result =
+        store.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walkBuilder(
+                    SEED_A,
+                    List.of(walkEdge(SEED_A, ROOT), walkEdge(SEED_B, ROOT), walkEdge(LEAF, SEED_B)))
+                .seeds(Set.of(SEED_A, SEED_B))
+                .build());
+
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    assertEquals(store.getSnapshot(holdsFirstSeed).getEdges().size(), 1);
+    assertTrue(
+        store.getSnapshot(holdsBothSeeds).getEdges().stream()
+            .anyMatch(e -> LEAF.equals(e.getSourceUrn()) && SEED_B.equals(e.getDestinationUrn())));
+  }
+
+  @Test
+  public void findCacheKeyForSeedsPrefersTheCopyTrustedForTheRequestedDirection() {
+    long now = System.currentTimeMillis();
+    String trustedForReverse = "glossary@graph:trusted-reverse";
+    String newerTrustedForward = "glossary@graph:newer-forward";
+    store.publish(
+        trustedFor(
+            snapshotWithEdges(trustedForReverse, now - 2_000L, List.of(directedEdge(SEED_A, ROOT))),
+            TraversalDirection.REVERSE,
+            SEED_A),
+        CacheStatus.ACTIVE);
+    store.publish(
+        trustedFor(
+            snapshotWithEdges(
+                newerTrustedForward, now - 1_000L, List.of(directedEdge(SEED_A, ROOT))),
+            TraversalDirection.FORWARD,
+            SEED_A),
+        CacheStatus.ACTIVE);
+
+    assertEquals(
+        store
+            .findCacheKeyForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of(SEED_A), TraversalDirection.REVERSE)
+            .orElseThrow(),
+        trustedForReverse);
+    assertEquals(
+        store
+            .findCacheKeyForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of(SEED_A), TraversalDirection.FORWARD)
+            .orElseThrow(),
+        newerTrustedForward);
+  }
+
+  @Test
+  public void fullWalkPublishesIntoTheCopyReadersUseForItsDirection() {
+    long now = System.currentTimeMillis();
+    String trustedForReverse = "glossary@graph:publish-reverse";
+    String newerTrustedForward = "glossary@graph:publish-forward";
+    store.publish(
+        trustedFor(
+            snapshotWithEdges(trustedForReverse, now - 2_000L, List.of(directedEdge(SEED_A, ROOT))),
+            TraversalDirection.REVERSE,
+            SEED_A),
+        CacheStatus.ACTIVE);
+    store.publish(
+        trustedFor(
+            snapshotWithEdges(
+                newerTrustedForward, now - 1_000L, List.of(directedEdge(SEED_A, ROOT))),
+            TraversalDirection.FORWARD,
+            SEED_A),
+        CacheStatus.ACTIVE);
+
+    FullWalkPublishResult result =
+        store.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walkBuilder(SEED_A, List.of(walkEdge(LEAF, SEED_A))).build());
+
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    assertTrue(
+        store.getSnapshot(trustedForReverse).getEdges().stream()
+            .anyMatch(e -> LEAF.equals(e.getSourceUrn()) && SEED_A.equals(e.getDestinationUrn())));
+    assertEquals(store.getSnapshot(newerTrustedForward).getEdges().size(), 1);
+    assertEquals(
+        store
+            .findCacheKeyForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of(SEED_A), TraversalDirection.REVERSE)
+            .orElseThrow(),
+        trustedForReverse);
   }
 
   @Test
@@ -358,7 +471,10 @@ public class EntityGraphDistributedStorePartialTest {
     assertEquals(
         coldStore
             .findCacheKeyForSeeds(
-                "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:added"))
+                "glossary",
+                GraphSnapshotSource.GRAPH,
+                Set.of("urn:li:glossaryNode:added"),
+                TraversalDirection.REVERSE)
             .orElseThrow(),
         existingKey);
   }
@@ -630,6 +746,41 @@ public class EntityGraphDistributedStorePartialTest {
             .build(),
         CacheStatus.ACTIVE);
     return cacheKey;
+  }
+
+  private static EntityGraphSnapshot snapshotWithEdges(
+      String cacheKey, long builtAtMillis, List<DirectedEdge> edges) {
+    return sampleSnapshot(cacheKey).toBuilder()
+        .builtAtMillis(builtAtMillis)
+        .edgeCount(edges.size())
+        .edges(edges)
+        .build();
+  }
+
+  private static EntityGraphSnapshot trustedFor(
+      EntityGraphSnapshot snapshot, TraversalDirection direction, String seed) {
+    return snapshot.toBuilder()
+        .traversalCoverage(
+            TraversalCoverage.builder()
+                .direction(
+                    TraversalCoverage.DirectionCoverage.builder()
+                        .direction(direction)
+                        .explored(true)
+                        .exploredDepth(1)
+                        .configuredMaxDepth(Integer.MAX_VALUE)
+                        .complete(true)
+                        .trustedSeeds(List.of(seed))
+                        .build())
+                .build())
+        .build();
+  }
+
+  private static DirectedEdge directedEdge(String source, String destination) {
+    return DirectedEdge.builder()
+        .sourceUrn(source)
+        .destinationUrn(destination)
+        .relationshipType("IsPartOf")
+        .build();
   }
 
   private static FullWalkWriteBack walk(String seed, List<FullWalkEdge> edges) {

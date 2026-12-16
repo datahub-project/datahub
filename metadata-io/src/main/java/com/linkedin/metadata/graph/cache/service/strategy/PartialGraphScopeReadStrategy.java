@@ -40,14 +40,14 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
     for (String root : normalizedRoots) {
       partialBackend.ensureFreshForRoot(definition, source, root, direction);
     }
-    if (!partialBackend.allRootsActive(definition, source, normalizedRoots)) {
+    if (!partialBackend.allRootsActive(definition, source, direction, normalizedRoots)) {
       return miss(
           definition,
           partialBackend.firstRootMissReason(definition, source, direction, normalizedRoots));
     }
 
     List<GraphComponentContext> components =
-        partialBackend.resolveComponentContexts(definition, source, normalizedRoots);
+        partialBackend.resolveComponentContexts(definition, source, direction, normalizedRoots);
     if (components.isEmpty()) {
       return miss(
           definition,
@@ -85,7 +85,7 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
       Optional<String> resolved =
           partialBackend
               .shared()
-              .findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root));
+              .findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root), direction);
       if (resolved.isEmpty()) {
         return GraphReadResult.miss(ReadMissReason.ABSENT);
       }
@@ -158,7 +158,7 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
     Set<String> normalizedRoots = partialBackend.shared().rootsFrom(roots);
     if (partialBackend.allRootsCacheFresh(definition, source, direction, normalizedRoots)) {
       List<GraphComponentContext> components =
-          partialBackend.resolveComponentContexts(definition, source, normalizedRoots);
+          partialBackend.resolveComponentContexts(definition, source, direction, normalizedRoots);
       if (!components.isEmpty()) {
         GraphReadResult fromCache =
             partialBackend
@@ -195,7 +195,10 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
       int maxDepth) {
     partialBackend.ensureFreshForRoot(definition, source, seed, TraversalDirection.FORWARD);
     Optional<String> cacheKey =
-        partialBackend.shared().findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(seed));
+        partialBackend
+            .shared()
+            .findCacheKeyForSeeds(
+                definition.getGraphId(), source, Set.of(seed), TraversalDirection.FORWARD);
     if (cacheKey.isEmpty()) {
       return walkMiss(definition, ReadMissReason.ABSENT);
     }
@@ -278,7 +281,10 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
       @Nonnull String seed,
       int maxDepth) {
     Optional<String> cacheKey =
-        partialBackend.shared().findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(seed));
+        partialBackend
+            .shared()
+            .findCacheKeyForSeeds(
+                definition.getGraphId(), source, Set.of(seed), TraversalDirection.FORWARD);
     if (cacheKey.isPresent()
         && partialBackend
             .shared()
