@@ -130,6 +130,18 @@
       "expected": "athena://athena.us-east-1.amazonaws.com"
     },
     {
+      "input": "arn:aws:athena:US-EAST-1:123456789012:workgroup/primary",
+      "expected": "athena://us-east-1:123456789012"
+    },
+    {
+      "input": "arn:aws:athena:eu-west-1:123456789012:datacatalog/AwsDataCatalog",
+      "expected": "athena://eu-west-1:123456789012"
+    },
+    {
+      "input": "athena://us-east-1:123456789012",
+      "expected": "athena://us-east-1:123456789012"
+    },
+    {
       "input": "https://adb-123.4.azuredatabricks.net",
       "platform": "databricks",
       "expected": "databricks://adb-123.4.azuredatabricks.net"

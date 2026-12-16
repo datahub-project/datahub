@@ -77,9 +77,14 @@ NORMALIZER_VERSION = _PLATFORMS.normalizer_version
 # must build the same key for every input. How an address is taken apart is
 # address_grammar's; what follows is how each platform's key is spelled.
 _GLUE_ARN = re.compile(r"^(?:arn:)?aws:glue:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII)
-# A Glue catalog is one per account and region, so a key needs both. A bare account id gets
-# no key: as an alias it would map every region of the account to one instance.
-_GLUE_AUTHORITY = re.compile(r"^[a-z0-9-]+:[0-9]{12}$")
+_ATHENA_ARN = re.compile(
+    r"^(?:arn:)?aws:athena:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII
+)
+# A Glue catalog, like Athena, is one per account and region, so a key needs both. A bare
+# account id gets no key: as an alias it would map every region of the account to one
+# instance. Athena's endpoint, athena.{region}.amazonaws.com, names only the region; it
+# keeps a host key, which every account in the region shares.
+_AWS_REGION_ACCOUNT = re.compile(r"^[a-z0-9-]+:[0-9]{12}$")
 # {cluster}.{account-unique id}.{region}.redshift[-serverless].amazonaws.com. The key keeps
 # the whole endpoint, since the cluster name alone is unique only within an account.
 _REDSHIFT_ENDPOINT = re.compile(
@@ -154,6 +159,9 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
     glue = _GLUE_ARN.match(raw)
     if glue:
         return f"glue://{glue.group(1).lower()}:{glue.group(2)}"
+    athena = _ATHENA_ARN.match(raw)
+    if athena:
+        return f"athena://{athena.group(1).lower()}:{athena.group(2)}"
 
     raw = strip_jdbc(raw)
 
@@ -206,7 +214,9 @@ def _is_plain_authority(platform: str, authority: str) -> bool:
         return bool(_SPANNER_AUTHORITY.fullmatch(authority))
     if platform == "glue":
         # {region}:{account id}: the twelve digits are an account, not a port.
-        return bool(_GLUE_AUTHORITY.fullmatch(authority))
+        return bool(_AWS_REGION_ACCOUNT.fullmatch(authority))
+    if platform == "athena" and _AWS_REGION_ACCOUNT.fullmatch(authority):
+        return True
     servers = server_list(authority)
     return servers is not None and all(
         server.port is None or server.port <= 65535 for server in servers
@@ -274,7 +284,10 @@ def _normalize_authority(platform: str, authority: str) -> str:
         return _normalize_snowflake_account(host)
 
     if platform == "glue":
-        return authority if _GLUE_AUTHORITY.match(authority) else ""
+        return authority if _AWS_REGION_ACCOUNT.match(authority) else ""
+
+    if platform == "athena" and _AWS_REGION_ACCOUNT.fullmatch(authority):
+        return authority
 
     # A multi-host address names one cluster whichever order its hosts are listed in.
     entries = set()
