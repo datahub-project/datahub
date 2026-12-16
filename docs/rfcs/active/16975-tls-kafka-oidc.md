@@ -400,14 +400,14 @@ librdkafka vocabulary (`ssl.ca.location`, `ssl.certificate.location`,
   already call `KafkaProperties.buildConsumerProperties(null)` /
   `buildProducerProperties(null)`
   ([
-  `KafkaEventConsumerFactory.java:129`](../../metadata-service/factories/src/main/java/com/linkedin/gms/factory/kafka/KafkaEventConsumerFactory.java),
+  `KafkaEventConsumerFactory.java:129`](https://github.com/datahub-project/datahub/blob/master/metadata-service/factories/src/main/java/com/linkedin/gms/factory/kafka/KafkaEventConsumerFactory.java),
   [
-  `DataHubKafkaProducerFactory.java:89`](../../metadata-service/factories/src/main/java/com/linkedin/gms/factory/kafka/DataHubKafkaProducerFactory.java)),
+  `DataHubKafkaProducerFactory.java:89`](https://github.com/datahub-project/datahub/blob/master/metadata-service/factories/src/main/java/com/linkedin/gms/factory/kafka/DataHubKafkaProducerFactory.java)),
   which forwards every `SPRING_KAFKA_PROPERTIES_*` env var into the
   Kafka client config unfiltered. `datahub-system-update` reuses the
   same path
   ([
-  `SystemUpdateConfig.java:168`](../../datahub-upgrade/src/main/java/com/linkedin/datahub/upgrade/config/SystemUpdateConfig.java)).
+  `SystemUpdateConfig.java:168`](https://github.com/datahub-project/datahub/blob/master/datahub-upgrade/src/main/java/com/linkedin/datahub/upgrade/config/SystemUpdateConfig.java)).
   A KIP-651-capable Kafka client consumes `ssl.keystore.type=PEM` +
   `ssl.keystore.location` natively; whether the pinned
   `kafka-clients:8.0.0-ccs` qualifies is an Unresolved question.
@@ -416,10 +416,10 @@ librdkafka vocabulary (`ssl.ca.location`, `ssl.certificate.location`,
   `ssl.truststore.location`, `ssl.truststore.password`,
   `ssl.keystore.location`, `ssl.keystore.password`, and
   `security.protocol` via `@Value`
-  ([lines 28–41](../../metadata-service/factories/src/main/java/com/linkedin/gms/factory/kafka/schemaregistry/KafkaSchemaRegistryFactory.java))
+  ([lines 28–41](https://github.com/datahub-project/datahub/blob/master/metadata-service/factories/src/main/java/com/linkedin/gms/factory/kafka/schemaregistry/KafkaSchemaRegistryFactory.java))
   and assembles them into a `Map<String, String>` that flows through
   `SerDeKeyValueConfig.getProperties(schemaRegistryConfig)`
-  ([`KafkaConfiguration.java:83–90`](../../metadata-service/configuration/src/main/java/com/linkedin/metadata/config/kafka/KafkaConfiguration.java))
+  ([`KafkaConfiguration.java:83–90`](https://github.com/datahub-project/datahub/blob/master/metadata-service/configuration/src/main/java/com/linkedin/metadata/config/kafka/KafkaConfiguration.java))
   into the Confluent serializer's internal
   `CachedSchemaRegistryClient`. It silently drops
   `ssl.keystore.type` / `ssl.truststore.type`. Adding two `@Value`

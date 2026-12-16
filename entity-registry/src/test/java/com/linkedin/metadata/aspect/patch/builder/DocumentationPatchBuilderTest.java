@@ -157,18 +157,76 @@ public class DocumentationPatchBuilderTest {
 
   private static Documentation apply(Documentation stored, DocumentationAssociation entry)
       throws Exception {
-    MetadataChangeProposal proposal =
-        new DocumentationPatchBuilder()
-            .urn(Urn.createFromString(TEST_ENTITY_URN))
-            .addDocumentation(entry)
-            .build();
-    GenericJsonPatch patch =
+    return apply(stored, new DocumentationPatchBuilder().addDocumentation(entry));
+  }
+
+  @Test
+  public void testAttributedAddReplacesItsOwnEntryOnEveryPatch() throws Exception {
+    Urn source = UrnUtils.getUrn(TEST_SOURCE_URN);
+    Documentation stored =
+        new Documentation()
+            .setDocumentations(
+                new DocumentationAssociationArray(
+                    new DocumentationAssociation()
+                        .setDocumentation("Written in the UI")
+                        .setAttribution(
+                            new MetadataAttribution()
+                                .setTime(1L)
+                                .setActor(UrnUtils.getUrn("urn:li:corpuser:someone"))
+                                .setSourceDetail(new StringMap(Map.of("ui", "true"))))));
+
+    for (String text : List.of("first", "second", "third")) {
+      stored = apply(stored, new DocumentationPatchBuilder().addDocumentation(text, source));
+    }
+
+    assertEquals(stored.getDocumentations().size(), 2);
+    DocumentationAssociation fromSource =
+        stored.getDocumentations().stream()
+            .filter(d -> d.getAttribution().hasSource())
+            .findFirst()
+            .orElseThrow();
+    assertEquals(fromSource.getDocumentation(), "third");
+    assertEquals(fromSource.getAttribution().getSource(), source);
+    assertNotNull(fromSource.getAttribution().getActor());
+    assertTrue(
+        stored.getDocumentations().stream()
+            .anyMatch(d -> d.getDocumentation().equals("Written in the UI")));
+  }
+
+  @Test
+  public void testAssociationKeepsTheCallersAttribution() throws Exception {
+    Urn source = UrnUtils.getUrn(TEST_SOURCE_URN);
+    Urn actor = UrnUtils.getUrn("urn:li:corpuser:docBot");
+    Documentation result =
+        apply(
+            new Documentation().setDocumentations(new DocumentationAssociationArray()),
+            new DocumentationPatchBuilder()
+                .addDocumentation(
+                    new DocumentationAssociation()
+                        .setDocumentation("From a bot")
+                        .setAttribution(
+                            new MetadataAttribution()
+                                .setTime(7L)
+                                .setActor(actor)
+                                .setSource(source))));
+
+    assertEquals(result.getDocumentations().size(), 1);
+    MetadataAttribution attribution = result.getDocumentations().get(0).getAttribution();
+    assertEquals(attribution.getActor(), actor);
+    assertEquals(attribution.getSource(), source);
+    assertEquals(attribution.getTime(), Long.valueOf(7L));
+  }
+
+  private static Documentation apply(Documentation stored, DocumentationPatchBuilder patch)
+      throws Exception {
+    MetadataChangeProposal proposal = patch.urn(Urn.createFromString(TEST_ENTITY_URN)).build();
+    GenericJsonPatch genericPatch =
         new ObjectMapper()
             .readValue(
                 proposal.getAspect().getValue().asString(StandardCharsets.UTF_8),
                 GenericJsonPatch.class);
     return GenericPatchTemplate.<Documentation>builder()
-        .genericJsonPatch(patch)
+        .genericJsonPatch(genericPatch)
         .templateType(Documentation.class)
         .templateDefault(new Documentation())
         .build()

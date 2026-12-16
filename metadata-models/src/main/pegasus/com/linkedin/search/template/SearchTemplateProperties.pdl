@@ -40,9 +40,12 @@ import com.linkedin.common.Urn
  * An empty list drops it. A non-empty list replaces it. A name this release does not implement is
  * rejected when the template is written and when it is loaded.
  *
- * {@code dialect}, {@code apiVersion}, {@code parent}, and {@code editable} are searchable with
- * {@code queryByDefault} false. A write uses {@code parent} to find its children; the other
- * fields support template administration filters. {@code aspectJson} stores this aspect's JSON,
+ * {@code name} and {@code description} are searchable by default, with the {@code name} and
+ * {@code description} search labels, so a template can be found by its name or description.
+ * {@code dialect}, {@code apiVersion}, {@code parent}, {@code editable}, {@code type}, and
+ * {@code referencedTemplates} are searchable with {@code queryByDefault} false. A write uses
+ * {@code parent} to find its children and {@code referencedTemplates} to find every template that
+ * references it; the other fields support template administration filters. {@code aspectJson} stores this aspect's JSON,
  * the same JSON stored in SQL, at
  * {@code _aspects.searchTemplateProperties._aspectJson} without indexing it, so a template
  * reload can read the body from search. Write time and actor stay on system metadata
@@ -53,17 +56,45 @@ import com.linkedin.common.Urn
 @Aspect = {
   "name": "searchTemplateProperties",
   "aspectJson": true,
-  "schemaVersion": 5
+  "schemaVersion": 6
 }
 record SearchTemplateProperties {
   /**
-   * Display name.
+   * Display name. Searchable by default, with the {@code name} search label, as a View's name is.
    */
+  @Searchable = {
+    "fieldType": "TEXT_PARTIAL",
+    "boostScore": 10.0,
+    "v3": {
+      "queryByDefault": true,
+      "searchLabel": "name",
+      "lowercase": true,
+      "mappings": [
+        { "type": "KEYWORD" },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
+  }
   name: string
 
   /**
-   * What this template ranks or matches. Not searchable.
+   * What this template ranks or matches. Searchable by default, with the {@code description}
+   * search label, as a View's description is.
    */
+  @Searchable = {
+    "fieldType": "TEXT",
+    "hasValuesFieldName": "hasDescription",
+    "v3": {
+      "queryByDefault": true,
+      "searchLabel": "description",
+      "mappings": [
+        { "type": "KEYWORD", "index": false, "docValues": false },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
+  }
   description: optional string
 
   /**
@@ -342,4 +373,36 @@ record SearchTemplateProperties {
     "queryByDefault": false
   }
   editable: boolean = true
+
+  /**
+   * Who the template belongs to. Unset means GLOBAL. A personal template is changed only by its
+   * owners, in the {@code ownership} aspect. A system template is never PERSONAL.
+   */
+  @Searchable = {
+    "fieldName": "type",
+    "fieldType": "KEYWORD",
+    "queryByDefault": false
+  }
+  type: optional SearchTemplateType
+
+  /**
+   * The templates this template names itself, in {@code parent}, {@code routes},
+   * {@code defaultRoute}, {@code ladder.next}, {@code ladder.parallel}, and
+   * {@code ranking.template}. Computed on every write and replaces whatever the writer sent.
+   * Indexed so a delete, or a change to PERSONAL, can find the templates that reference this one.
+   */
+  @Relationship = {
+    "/*": {
+      "name": "ReferencesTemplate",
+      "entityTypes": [ "searchTemplate" ]
+    }
+  }
+  @Searchable = {
+    "/*": {
+      "fieldName": "referencedTemplates",
+      "fieldType": "URN",
+      "queryByDefault": false
+    }
+  }
+  referencedTemplates: optional array[Urn]
 }
