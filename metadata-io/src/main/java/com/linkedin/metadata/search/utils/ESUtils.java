@@ -2051,8 +2051,11 @@ public class ESUtils {
 
   /**
    * Stages whose superseded versions must stay visible: the stages a caller asked to see despite
-   * their hidden flag, mirroring {@link #filterSoftDeletedAndHiddenStages}. Empty by default, so
-   * superseded versions stay hidden.
+   * their hidden flag. These are the same hidden stages {@link #filterSoftDeletedAndHiddenStages}
+   * uses, but an explicit {@code lifecycleStage} filter is deliberately ignored here: it narrows
+   * the results elsewhere and must not widen which superseded versions are admitted. With no entity
+   * names, only stages hidden for every entity type are admitted. Empty by default, so superseded
+   * versions stay hidden.
    */
   @Nonnull
   public static Set<String> resolveNonLatestAdmittedStageUrns(
