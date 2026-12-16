@@ -1,6 +1,9 @@
 package com.linkedin.metadata.graph.cache.store;
 
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -298,8 +301,8 @@ public class EntityGraphDistributedStorePartialTest {
             registry.getDefinition("glossary"), walk("urn:li:glossaryNode:hub", walkEdges));
 
     assertEquals(result, FullWalkPublishResult.PUBLISHED);
-    // One read to resolve the key, one in compute, one to refresh the seed index.
-    assertTrue(snapshotReads.get() <= 3, "snapshot reads: " + snapshotReads.get());
+    // One read to resolve the key, one in compute, one to refresh the seed index, one to verify it.
+    assertTrue(snapshotReads.get() <= 4, "snapshot reads: " + snapshotReads.get());
   }
 
   @Test
@@ -540,6 +543,66 @@ public class EntityGraphDistributedStorePartialTest {
             .candidateKeysForSeeds(
                 "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:republished"))
             .contains(key));
+  }
+
+  @Test
+  public void refreshDoesNotRollBackToAReadThatPredatesAPublish() {
+    String key =
+        EntityGraphCacheKeys.componentCacheKey(
+            "glossary", GraphSnapshotSource.GRAPH, "fp-rollback");
+    store.publish(
+        sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root0"))).build(),
+        CacheStatus.ACTIVE);
+    EntityGraphSnapshot stale = store.getSnapshot(key);
+    store.publish(
+        sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root1"))).build(),
+        CacheStatus.ACTIVE);
+
+    EntityGraphDistributedStore spied = spy(store);
+    doReturn(stale).doCallRealMethod().when(spied).getSnapshot(key);
+    spied.refreshPartialSeedIndex(key);
+
+    assertFalse(seedIndexHas("urn:li:glossaryNode:root0"));
+    assertTrue(seedIndexHas("urn:li:glossaryNode:root1"));
+  }
+
+  @Test
+  public void refreshKeepsAKeyRepublishedBetweenItsReadAndRemoval() {
+    String key =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp-dropped");
+    store.publish(
+        sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root0"))).build(),
+        CacheStatus.ACTIVE);
+
+    EntityGraphDistributedStore spied = spy(store);
+    doAnswer(
+            invocation -> {
+              store.publish(
+                  sampleSnapshot(key).toBuilder().edges(List.of(edge("child0", "root1"))).build(),
+                  CacheStatus.ACTIVE);
+              return null;
+            })
+        .doCallRealMethod()
+        .when(spied)
+        .getSnapshot(key);
+    spied.refreshPartialSeedIndex(key);
+
+    assertTrue(seedIndexHas("urn:li:glossaryNode:root1"));
+  }
+
+  private boolean seedIndexHas(String vertex) {
+    return !store
+        .partialSeedIndex
+        .candidateKeysForSeeds("glossary", GraphSnapshotSource.GRAPH, Set.of(vertex))
+        .isEmpty();
+  }
+
+  private static DirectedEdge edge(String child, String root) {
+    return DirectedEdge.builder()
+        .sourceUrn("urn:li:glossaryNode:" + child)
+        .destinationUrn("urn:li:glossaryNode:" + root)
+        .relationshipType("IsPartOf")
+        .build();
   }
 
   private String publishPair(int i) {
