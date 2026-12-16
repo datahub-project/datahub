@@ -264,6 +264,7 @@ def _with_conflict(
     existing: DataPlatformConnectionInfoClass,
     pipeline_name: str,
     instance_urn: Optional[str],
+    env: Optional[str],
 ) -> DataPlatformConnectionInfoClass:
     """The stored claim with this pipeline listed as using another instance (or none)
     instead of presenting the claim's. What the claim says is unchanged."""
@@ -273,7 +274,7 @@ def _with_conflict(
         [c for c in existing.conflicts if c.pipeline != pipeline_name]
         + [
             DataPlatformConnectionConflictClass(
-                pipeline=pipeline_name, instance=instance_urn
+                pipeline=pipeline_name, instance=instance_urn, env=env
             )
         ],
         key=lambda c: c.pipeline,
@@ -330,12 +331,16 @@ def _desired_claim(
     if pipeline_name:
         claimed_by.add(pipeline_name)
     conflicts: List[DataPlatformConnectionConflictClass] = []
+    # A pipeline that joins the claim on another env, or an env the claim never recorded,
+    # disagrees on env: the claim's env is cleared, as for recipes that claim together.
+    joined_on_other_env = False
     for conflict in existing.conflicts if existing else []:
         if conflict.pipeline == pipeline_name:
             continue
         if conflict.instance == instance_urn:
             # A pipeline that used the instance this claim moves to now agrees with it.
             claimed_by.add(conflict.pipeline)
+            joined_on_other_env = joined_on_other_env or conflict.env != claim.env
         else:
             conflicts.append(conflict)
     if existing is not None and not same_instance:
@@ -347,12 +352,12 @@ def _desired_claim(
             if holder != pipeline_name and holder not in listed:
                 conflicts.append(
                     DataPlatformConnectionConflictClass(
-                        pipeline=holder, instance=existing.instance
+                        pipeline=holder, instance=existing.instance, env=existing.env
                     )
                 )
     fingerprints = set(existing.fingerprints) if existing and same_instance else set()
     fingerprints.update(claim.fingerprints)
-    env: Optional[str] = claim.env
+    env: Optional[str] = None if joined_on_other_env else claim.env
     if existing is not None and same_instance:
         if env != existing.env and not _may_replace(existing, pipeline_name, origin):
             env = None
@@ -770,7 +775,7 @@ def _claim_one(
                 # until the recipes agree, so no recipe's tables get the other's instance.
                 as_conflict = True
                 with_conflict = _with_conflict(
-                    existing, pipeline_name, desired.instance
+                    existing, pipeline_name, desired.instance, claim.env
                 )
                 if with_conflict == existing:
                     unchanged = True
@@ -875,14 +880,15 @@ def _withdraw_instance(
         if existing is None:
             return None
         if existing.instance is None:
-            # The claim already says no instance; this pipeline agrees with it.
-            if any(c.pipeline == pipeline_name for c in existing.conflicts):
-                agreed = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
-                agreed.conflicts = [
-                    c for c in existing.conflicts if c.pipeline != pipeline_name
-                ]
-                return agreed
-            return None
+            # The claim already says no instance; this pipeline agrees with it and is
+            # listed with it, so a recipe that later takes the claim over lists this one
+            # as a conflict instead of forgetting it.
+            agreed = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
+            agreed.conflicts = [
+                c for c in existing.conflicts if c.pipeline != pipeline_name
+            ]
+            agreed.claimedBy = sorted({*existing.claimedBy, pipeline_name})
+            return None if agreed == existing else agreed
         connector = _precedence(DataPlatformConnectionClaimOriginClass.CONNECTOR)
         if _precedence(existing.origin) > connector:
             drop_out = pipeline_name in existing.claimedBy
@@ -892,15 +898,21 @@ def _withdraw_instance(
             withdrawn.instance = None
             withdrawn.env = None
             withdrawn.state = DataPlatformConnectionClaimStateClass.RETIRED
+            # Pipelines already listed as using no instance agree with the withdrawn
+            # claim, so they join it rather than drop off it.
             withdrawn.conflicts = [
                 c for c in existing.conflicts if c.instance is not None
             ]
+            withdrawn.claimedBy = sorted(
+                {*existing.claimedBy}
+                | {c.pipeline for c in existing.conflicts if c.instance is None}
+            )
             withdrew = True
             return withdrawn
         if _precedence(existing.origin) < connector:
             drop_out = pipeline_name in existing.claimedBy
             return None
-        with_conflict = _with_conflict(existing, pipeline_name, None)
+        with_conflict = _with_conflict(existing, pipeline_name, None, None)
         return None if with_conflict == existing else with_conflict
 
     result = _write_versioned(

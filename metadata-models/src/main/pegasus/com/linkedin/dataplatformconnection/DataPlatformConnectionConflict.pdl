@@ -1,6 +1,7 @@
 namespace com.linkedin.dataplatformconnection
 
 import com.linkedin.common.Urn
+import com.linkedin.common.FabricTypeName
 
 /**
  * An ingestion pipeline that reaches a claimed connection with a different platform instance
@@ -16,4 +17,11 @@ record DataPlatformConnectionConflict {
    * The instance that pipeline uses. Absent when its recipe sets no platform instance.
    */
   instance: optional Urn
+
+  /**
+   * The env that pipeline uses. When the claim moves to this pipeline's instance and the
+   * pipeline joins it, an env that differs from the claim's clears the claim's env. Absent when
+   * unknown, which clears it too.
+   */
+  env: optional FabricTypeName
 }

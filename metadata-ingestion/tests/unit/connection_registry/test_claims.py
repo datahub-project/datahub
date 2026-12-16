@@ -391,6 +391,46 @@ def test_conflict_heals_when_the_claimant_moves_to_the_other_instance() -> None:
     assert stored.conflicts == []
 
 
+def test_moving_claim_clears_an_env_a_joining_recipe_does_not_share() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", env="PROD"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b", env="DEV"), pipeline="other")
+
+    _run(graph, _claim("prod_b", env="PROD"), pipeline="sf-prod")
+
+    # "other" joins on DEV: publishing PROD would move its tables until it runs again.
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert stored.claimedBy == ["other", "sf-prod"]
+    assert stored.env is None
+
+
+def test_moving_claim_keeps_an_env_a_joining_recipe_shares() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", env="PROD"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b", env="PROD"), pipeline="other")
+
+    _run(graph, _claim("prod_b", env="PROD"), pipeline="sf-prod")
+
+    assert graph.store[_claim("prod_b").key.urn][0].env == "PROD"
+
+
+def test_takeover_keeps_every_recipe_that_dropped_its_instance() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="first")
+    _run(graph, _claim("prod_a"), pipeline="second")
+    _run(graph, _claim(None), pipeline="first")
+    _run(graph, _claim(None), pipeline="second")
+
+    _run(graph, _claim("prod_b"), pipeline="third")
+    claim_connections(graph, [], ConnectionClaimReport(), pipeline_name="second")
+
+    # "first" still ingests the server without an instance, so the claim must not
+    # resolve to prod_b once "second" leaves.
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert [(c.pipeline, c.instance) for c in stored.conflicts] == [("first", None)]
+    assert is_conflicted(stored)
+
+
 def test_conflict_heals_when_the_other_recipe_stops_ingesting_the_server() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"), pipeline="sf-prod")
