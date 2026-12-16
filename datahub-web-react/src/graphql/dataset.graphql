@@ -225,6 +225,9 @@ fragment nonSiblingDatasetFields on Dataset {
     institutionalMemory {
         ...institutionalMemoryFields
     }
+    documentation {
+        ...documentationFields
+    }
     ...notes
     ...entityProfileVersionProperties
     settings {

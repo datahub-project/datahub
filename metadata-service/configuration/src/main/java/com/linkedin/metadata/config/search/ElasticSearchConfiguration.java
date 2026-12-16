@@ -154,7 +154,15 @@ public class ElasticSearchConfiguration {
       }
     }
     validateClusterMigration();
+    validateBatchSizeOverrides();
     clustersNormalized = true;
+  }
+
+  /** Rejects a malformed {@code elasticsearch.index.batchSizeOverrides} at startup. */
+  private void validateBatchSizeOverrides() {
+    if (index != null) {
+      IndexConfiguration.parseBatchSizeOverrides(index.getBatchSizeOverrides());
+    }
   }
 
   /**

@@ -192,8 +192,8 @@
         "json": {
             "path": [
                 {
-                    "id": "Sales",
-                    "urn": "urn:li:container:39b4d6fa32129c4516404eb7ce2f34e4"
+                    "id": "Global Workspace",
+                    "urn": "urn:li:container:f39fac9b10efc2c82f926267a94beb1c"
                 },
                 {
                     "id": "base_records"
