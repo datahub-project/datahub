@@ -1722,7 +1722,8 @@ class PowerBiAPI:
                     artifact_type=FABRIC_ARTIFACT_WAREHOUSE,
                     workspace_id=workspace.id,
                 )
-        self._record_warehouse_endpoint_host(workspace, items)
+        if self.__config.extract_fabric_endpoint_lineage:
+            self._record_warehouse_endpoint_host(workspace, items)
         for item in items:
             if item.type == FABRIC_ITEM_SQL_ENDPOINT and item.id not in artifacts:
                 # Endpoint whose lakehouse is not in this workspace listing (or

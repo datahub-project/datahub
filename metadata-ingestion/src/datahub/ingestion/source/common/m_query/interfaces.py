@@ -96,6 +96,12 @@ class MQueryLineageConfig(Protocol):
     @property
     def extract_dataflows(self) -> bool: ...
 
+    # Whether M sources over a Fabric SQL analytics endpoint host are mapped
+    # to the OneLake table behind it; a connector without Fabric items to
+    # resolve them against returns False.
+    @property
+    def extract_fabric_endpoint_lineage(self) -> bool: ...
+
 
 class MQueryColumn(Protocol):
     name: str

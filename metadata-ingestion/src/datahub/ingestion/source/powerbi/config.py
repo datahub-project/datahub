@@ -1156,6 +1156,17 @@ class PowerBiDashboardSourceConfig(
         "deliberately unaffected by `include_workspace_name_in_dataset_urn`. Adds one "
         "Fabric getDefinition call per dataflow. Requires `metadata_api_mode: workspace_apis`.",
     )
+    extract_fabric_endpoint_lineage: bool = pydantic.Field(
+        default=False,
+        description="Map M sources that read a Fabric SQL analytics endpoint "
+        "(`Sql.Database` over a `*.datawarehouse.fabric.microsoft.com` host, a "
+        "`Value.NativeQuery` over one, or an ODBC connection to one) to the OneLake "
+        "table of the Lakehouse or Warehouse behind it (`fabric-onelake` platform) "
+        "instead of a generic `mssql` table. Unqualified tables in such queries are "
+        "read as `dbo`, and in `workspace_apis` mode a workspace with only warehouses "
+        "costs one warehouse properties call. Works in both metadata API modes. "
+        "DirectLake lineage does not need this flag.",
+    )
 
     @classmethod
     def probe_provider_class(cls) -> type:

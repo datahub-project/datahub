@@ -3786,7 +3786,7 @@
                         "time": 0,
                         "actor": "urn:li:corpuser:unknown"
                     },
-                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,64ed5cad-7c10-4684-8180-826122881108.9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.dbo.claims_by_state,PROD)",
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:mssql,claims_warehouse.dbo.claims_by_state,PROD)",
                     "type": "TRANSFORMED"
                 }
             ],
@@ -3794,7 +3794,7 @@
                 {
                     "upstreamType": "FIELD_SET",
                     "upstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,64ed5cad-7c10-4684-8180-826122881108.9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.dbo.claims_by_state,PROD),state)"
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mssql,claims_warehouse.dbo.claims_by_state,PROD),state)"
                     ],
                     "downstreamType": "FIELD",
                     "downstreams": [
@@ -3805,7 +3805,7 @@
                 {
                     "upstreamType": "FIELD_SET",
                     "upstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,64ed5cad-7c10-4684-8180-826122881108.9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.dbo.claims_by_state,PROD),claim_count)"
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mssql,claims_warehouse.dbo.claims_by_state,PROD),claim_count)"
                     ],
                     "downstreamType": "FIELD",
                     "downstreams": [

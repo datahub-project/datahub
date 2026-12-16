@@ -31,10 +31,6 @@ def fabric_sql_endpoint_host(server: Optional[str]) -> Optional[str]:
     return host if _FABRIC_SQL_ENDPOINT_HOST_RE.fullmatch(host) else None
 
 
-def is_fabric_sql_endpoint_host(server: Optional[str]) -> bool:
-    return fabric_sql_endpoint_host(server) is not None
-
-
 def endpoint_host_from_connection_string(raw: Any) -> Optional[str]:
     """The host of a Fabric ``connectionString`` property, which is either a
     bare host or an ADO.NET / ODBC ``Server=tcp:<host>,1433;...`` string."""

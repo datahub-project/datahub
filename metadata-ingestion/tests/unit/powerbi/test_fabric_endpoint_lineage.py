@@ -65,7 +65,7 @@ def _mapper(
         client_secret="test-client-secret",
         extract_lineage=True,
         extract_column_level_lineage=True,
-        **config_overrides,
+        **{"extract_fabric_endpoint_lineage": True, **config_overrides},
     )
     return Mapper(
         ctx=PipelineContext(run_id="test-run-id"),
@@ -840,3 +840,51 @@ def test_shared_model_resolves_endpoint_in_its_own_workspace(
     else:
         assert REPORT_WAREHOUSE_ID not in str(lineage["upstreams"])
         assert _report(mapper).fabric_endpoint_references_unresolved == 1
+
+
+@pytest.mark.parametrize(
+    "expression,upstreams,warning_titles",
+    [
+        pytest.param(
+            _m_query(ENDPOINT_HOST, WAREHOUSE_ID),
+            [
+                f"urn:li:dataset:(urn:li:dataPlatform:mssql,{WAREHOUSE_ID}.dbo.claims,PROD)"
+            ],
+            [],
+            id="navigation",
+        ),
+        pytest.param(
+            _query_m(
+                f'Value.NativeQuery(Sql.Database("{ENDPOINT_HOST}", "Claims_Warehouse"),'
+                ' "SELECT claim_id FROM claims", null, [EnableFolding=true])'
+            ),
+            ["urn:li:dataset:(urn:li:dataPlatform:mssql,claims,PROD)"],
+            [],
+            id="native_query_unqualified",
+        ),
+        pytest.param(
+            _query_m(
+                'Odbc.Query("driver={ODBC Driver 18 for SQL Server};'
+                f'server={ENDPOINT_HOST};database=Claims_Warehouse", '
+                '"SELECT claim_id FROM claims")'
+            ),
+            [],
+            ["Can not determine ODBC DSN"],
+            id="odbc_without_dsn",
+        ),
+    ],
+)
+def test_endpoint_queries_are_left_alone_without_the_flag(
+    expression: str, upstreams: List[str], warning_titles: List[str]
+) -> None:
+    """With extract_fabric_endpoint_lineage off an endpoint host is an
+    ordinary SQL Server: no OneLake swap, no dbo or database defaults, no
+    host-as-DSN fallback and no Fabric warnings."""
+    mapper = _mapper(extract_fabric_endpoint_lineage=False)
+    lineage = _lineage(mapper, _workspace([_warehouse()]), expression)
+
+    assert lineage["upstreams"] == upstreams
+    report = _report(mapper)
+    assert [w.title for w in report.warnings] == warning_titles
+    assert report.fabric_endpoint_references_resolved == 0
+    assert report.fabric_endpoint_m_shapes_unsupported == 0

@@ -168,6 +168,10 @@ def _api(
     )
 
 
+def _endpoint_api(**kwargs: Any) -> PowerBiAPI:
+    return _api(config=_config(extract_fabric_endpoint_lineage=True), **kwargs)
+
+
 def test_workspace_type_filter_excludes_workspace_without_api_calls() -> None:
     api = _api()
     workspace = _workspace(workspace_type="PersonalGroup")
@@ -588,7 +592,9 @@ def test_lakehouse_endpoint_host_is_recorded() -> None:
 def test_lakehouse_only_workspace_without_host_is_warned(
     endpoint: Optional[LakehouseSqlEndpoint],
 ) -> None:
-    api = _api(items=[FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)])
+    api = _endpoint_api(
+        items=[FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)]
+    )
     api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.return_value = endpoint  # type: ignore[attr-defined]
     workspace = _workspace()
     api.fill_metadata_from_definitions([workspace])
@@ -626,14 +632,14 @@ def test_warehouse_registered_as_its_own_endpoint() -> None:
 
 
 def test_warehouse_only_workspace_records_endpoint_host() -> None:
-    api = _api(
+    api = _endpoint_api(
         items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
     )
     workspace = _workspace()
     api.fill_metadata_from_definitions([workspace])
     assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
 
-    api = _api(
+    api = _endpoint_api(
         items=[
             FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID),
             FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID),
@@ -642,6 +648,21 @@ def test_warehouse_only_workspace_records_endpoint_host() -> None:
     workspace = _workspace()
     api.fill_metadata_from_definitions([workspace])
     assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
+    api._PowerBiAPI__fabric_resolver.get_warehouse_connection_string.assert_not_called()  # type: ignore[attr-defined]
+
+
+def test_endpoint_host_is_not_fetched_without_endpoint_lineage() -> None:
+    api = _api(
+        items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
+    )
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == set()
+    assert WAREHOUSE_ID in workspace.fabric_artifacts
+    assert "Fabric Endpoint Host Unknown" not in {
+        w.title for w in api.reporter.warnings
+    }
     api._PowerBiAPI__fabric_resolver.get_warehouse_connection_string.assert_not_called()  # type: ignore[attr-defined]
 
 
@@ -655,7 +676,7 @@ def test_warehouse_only_workspace_records_endpoint_host() -> None:
 def test_warehouse_supplies_host_when_lakehouse_endpoint_fails(
     lakehouse_failure: Optional[Exception],
 ) -> None:
-    api = _api(
+    api = _endpoint_api(
         items=[
             FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID),
             FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID),
@@ -683,7 +704,7 @@ def test_warehouse_supplies_host_when_lakehouse_endpoint_fails(
 def test_warehouse_endpoint_host_unknown_leaves_hosts_empty(
     failure: Optional[Exception],
 ) -> None:
-    api = _api(
+    api = _endpoint_api(
         items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
     )
     resolver = api._PowerBiAPI__fabric_resolver  # type: ignore[attr-defined]
