@@ -1,5 +1,6 @@
 package com.linkedin.metadata.structuredproperties.hooks;
 
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
@@ -8,6 +9,7 @@ import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -22,6 +24,7 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
 import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import java.util.Collection;
 import java.util.List;
@@ -159,7 +162,7 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
                                   .getAspectRetriever()
                                   .getEntityRegistry()
                                   .getEntitySpec(entity.getEntity().getEntityType());
-                          MCPItem item =
+                          PatchItemImpl patchItem =
                               PatchItemImpl.builder()
                                   .urn(entity.getEntity())
                                   .entitySpec(entitySpec)
@@ -175,6 +178,20 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
                                           .getJsonPatch())
                                   .auditStamp(auditStamp)
                                   .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+                          // The REMOVE is applied asynchronously, and search can still list an
+                          // entity deleted since (a rollback deletes the carriers and the
+                          // definition together). Without this header the patch would re-create
+                          // such an entity with a new key aspect.
+                          MetadataChangeProposal mcp = patchItem.getMetadataChangeProposal();
+                          mcp.setHeaders(
+                              new StringMap(
+                                  Map.of(IF_ENTITY_EXISTS_HEADER_NAME, Boolean.toString(true))));
+                          MCPItem item =
+                              PatchItemImpl.builder()
+                                  .build(
+                                      mcp,
+                                      patchItem.getAuditStamp(),
+                                      retrieverContext.getAspectRetriever().getEntityRegistry());
                           cascade.recordEntityProcessed();
                           cascade.attachToSystemMetadata(item.getSystemMetadata());
                           return item;
