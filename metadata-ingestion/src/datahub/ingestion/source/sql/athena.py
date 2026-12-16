@@ -19,6 +19,7 @@ from typing import (
     cast,
 )
 
+import boto3
 import pydantic
 from pyathena.common import BaseCursor
 from pyathena.model import AthenaTableMetadata
@@ -45,12 +46,23 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import StructuredLogLevel
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    claim_platform_instance_connections,
+)
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.aws.s3_util import make_s3_urn
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     SourceCapabilityModifier,
 )
 from datahub.ingestion.source.profiling.config import ProfilingConfig
+from datahub.ingestion.source.sql.athena_connection_claims import (
+    build_athena_claims,
+    read_athena_account,
+)
 from datahub.ingestion.source.sql.athena_properties_extractor import (
     AthenaPropertiesExtractor,
 )
@@ -414,7 +426,7 @@ class _ProbeReportRaisesInsteadOfWarning:
         raise AthenaProbeReadFailed(detail) from exc
 
 
-class AthenaConfig(SQLCommonConfig):
+class AthenaConfig(SQLCommonConfig, PlatformInstanceRegistryProducerConfigMixin):
     scheme: HiddenFromDocs[str] = "awsathena+rest"
     username: Optional[str] = pydantic.Field(
         default=None,
@@ -632,6 +644,43 @@ class AthenaSource(SQLAlchemySource):
         with engine.connect() as conn:
             inspector = inspect(conn)
             yield inspector
+
+    def _read_account_id(self) -> Optional[str]:
+        sts = boto3.client(
+            "sts",
+            region_name=self.config.aws_region,
+            aws_access_key_id=self.config.username,
+            aws_secret_access_key=(
+                self.config.password.get_secret_value()
+                if self.config.password
+                else None
+            ),
+        )
+        return sts.get_caller_identity().get("Account")
+
+    def _claim_platform_instance_connections(
+        self, inspector: Optional[Inspector] = None
+    ) -> None:
+        # AthenaConfig is not a BasicSQLAlchemyConfig: the base step would skip it, and
+        # its host_port alone (the region endpoint) does not name the account.
+        def build_claims() -> List[ConnectionClaim]:
+            return build_athena_claims(
+                region=self.config.aws_region,
+                account=read_athena_account(
+                    self.config.aws_role_arn, self._read_account_id
+                ),
+                platform_instance=self.config.platform_instance,
+                env=self.config.env,
+                report=self.report.platform_instance_claims,
+            )
+
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            build_claims,
+            "Athena",
+            enabled=self.config.claim_platform_instance_connections,
+        )
 
     @cached_property
     def _catalog_type(
