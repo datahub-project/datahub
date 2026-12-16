@@ -101,6 +101,38 @@ def test_a_listed_folder_with_a_trailing_slash_is_not_doubled() -> None:
     assert list(resolve_templated_folders("s3://b/*/*/", lister)) == ["s3://b/a/x/"]
 
 
+def test_a_wildcard_inside_a_folder_name_matches_whole_folder_names() -> None:
+    lister = _TreeLister(
+        {
+            "s3://b/data/": [
+                "s3://b/data/events_raw",
+                "s3://b/data/events_clean",
+                "s3://b/data/orders_raw",
+            ],
+        }
+    )
+
+    assert list(resolve_templated_folders("s3://b/data/*_raw/", lister)) == [
+        "s3://b/data/events_raw/",
+        "s3://b/data/orders_raw/",
+    ]
+
+
+def test_a_wildcard_inside_a_bucket_name_matches_whole_bucket_names() -> None:
+    lister = _TreeLister(
+        {
+            "s3://": ["s3://data-a-prod", "s3://data-b-dev", "s3://data-c-prod"],
+            "s3://data-a-prod/": ["s3://data-a-prod/t1"],
+            "s3://data-c-prod/": ["s3://data-c-prod/t2"],
+        }
+    )
+
+    assert list(resolve_templated_folders("s3://data-*-prod/*/", lister)) == [
+        "s3://data-a-prod/t1/",
+        "s3://data-c-prod/t2/",
+    ]
+
+
 def test_an_error_the_lister_does_not_own_is_raised() -> None:
     class _Failing(_TreeLister):
         def list_folders(self, dirname: str, startswith: str) -> Iterable[str]:

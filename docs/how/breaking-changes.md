@@ -69,11 +69,15 @@ A wildcard that covers only part of a folder name, such as `data/*_raw/` or
 | `data/*_raw/` | `data/<any folder>/_raw/`  | usually nothing               | folders ending in `_raw`, such as `data/sales_raw/` |
 | `data/ev*/`   | folders starting with `ev` | the folders inside `data/ev/` | folders starting with `ev`, such as `data/events/`  |
 
-A folder whose own name contains `*` is matched as a name and not expanded again.
+The same applies to a bucket name on S3 and GCS: `s3://data-*-prod/{table}/` used to
+resolve to nothing, and now lists the buckets whose names match, so it starts producing
+datasets. A folder whose own name contains `*` is matched as a name and not expanded again.
 
 **Action:** None for most recipes. If a path spec relied on the old S3 and GCS reading of
 `data/*_raw/` as `data/<folder>/_raw/`, write it as `data/*/_raw/`. On Azure Blob Storage,
-if `data/ev*/` was meant as the folders inside `data/ev/`, write `data/ev/*/`.
+if `data/ev*/` was meant as the folders inside `data/ev/`, write `data/ev/*/`. Rewrite such
+a path spec before the first run on the new version: with stale-metadata removal enabled,
+that run soft-deletes the datasets the old reading found and the new one does not.
 
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 

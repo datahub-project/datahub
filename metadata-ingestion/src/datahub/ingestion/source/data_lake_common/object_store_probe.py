@@ -282,8 +282,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
 
         def skip(dirname: str, exc: Exception) -> None:
             # Ingestion skips a folder whose listing fails and resolves its
-            # siblings, so the probe records it and walks on too. A credential or
-            # configuration error still raises, stopping the walk.
+            # siblings, so the probe records it and walks on too.
             # Through _storage_errors, so a subclass's handling (the GCS token
             # refresh) applies inside the walk too.
             with self._storage_errors(
@@ -293,6 +292,8 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             ):
                 raise exc
 
+        # A credential or configuration error is not a listing error, so it never
+        # reaches `skip`: it is raised here and stops the walk, as in ingestion.
         try:
             with self._storage_errors(
                 f"resolving the wildcards in {self._display(prefix)}",
