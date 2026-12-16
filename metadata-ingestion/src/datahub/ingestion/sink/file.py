@@ -15,8 +15,14 @@ from datahub.metadata.schema_classes import (
     MetadataChangeProposalClass,
     UsageAggregationClass,
 )
+from datahub.utilities.deprecation import called_from_datahub, warn_deprecated
 
 logger = logging.getLogger(__name__)
+
+_WRITE_MCE_FILE_DEPRECATION_MESSAGE = (
+    "Writing MetadataChangeEvents with write_metadata_file is deprecated and will be "
+    "removed in a future release. Use MetadataChangeProposalWrapper instead."
+)
 
 
 def _to_obj_for_file(
@@ -139,6 +145,16 @@ def write_metadata_file(
     # Convert records to JSON string
     content = "[\n"
     record_list = list(records)  # Convert iterable to list
+
+    if (
+        any(
+            isinstance(record, MetadataChangeEventClass)
+            or (isinstance(record, dict) and "proposedSnapshot" in record)
+            for record in record_list
+        )
+        and not called_from_datahub()
+    ):
+        warn_deprecated(_WRITE_MCE_FILE_DEPRECATION_MESSAGE)
 
     for i, record in enumerate(record_list):
         if i > 0:

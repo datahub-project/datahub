@@ -1,6 +1,6 @@
 import logging
 import pathlib
-from typing import Callable, Optional, Union
+from typing import Callable, List, Optional, Union
 
 import filelock
 
@@ -8,7 +8,7 @@ from datahub.emitter.generic_emitter import Emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.sink.file import write_metadata_file
-from datahub.ingestion.source.file import read_metadata_file
+from datahub.ingestion.source.file import _mce_as_mcps, read_metadata_file
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
@@ -37,6 +37,16 @@ class SynchronizedFileEmitter(Closeable, Emitter):
         ],
         callback: Optional[Callable[[Exception, str], None]] = None,
     ) -> None:
+        new_items: List[
+            Union[
+                MetadataChangeEvent,
+                MetadataChangeProposal,
+                MetadataChangeProposalWrapper,
+            ]
+        ] = [item]
+        if isinstance(item, MetadataChangeEvent):
+            new_items = list(_mce_as_mcps(item))
+
         with self._lock:
             if self._filename.exists():
                 metadata = list(read_metadata_file(self._filename))
@@ -44,7 +54,7 @@ class SynchronizedFileEmitter(Closeable, Emitter):
                 metadata = []
 
             logger.debug("Emitting metadata: %s", item)
-            metadata.append(item)
+            metadata.extend(new_items)
 
             write_metadata_file(self._filename, metadata)
 
