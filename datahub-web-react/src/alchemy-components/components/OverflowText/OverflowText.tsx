@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import styled from 'styled-components';
 
-import { Tooltip } from '@components/components/Tooltip';
+import { Tooltip, TooltipProps } from '@components/components/Tooltip';
 
 const TextWrapper = styled.span`
     display: block;
@@ -13,10 +13,15 @@ const TextWrapper = styled.span`
 interface Props {
     text: string;
     className?: string;
+    /**
+     * Overrides for the tooltip that shows the full text, such as a z-index above an open dropdown
+     * or `maxLines={0}` to show long text in full.
+     */
+    tooltipProps?: Omit<TooltipProps, 'title' | 'overlay' | 'children'>;
 }
 
 // Memoized: menus render one per item and re-render them on every hover.
-export const OverflowText = React.memo(({ text, className }: Props) => {
+export const OverflowText = React.memo(({ text, className, tooltipProps }: Props) => {
     const textRef = useRef<HTMLSpanElement>(null);
     const [isTruncated, setIsTruncated] = useState(false);
 
@@ -28,7 +33,7 @@ export const OverflowText = React.memo(({ text, className }: Props) => {
     }, [text]);
 
     return (
-        <Tooltip title={isTruncated ? text : undefined}>
+        <Tooltip {...tooltipProps} title={isTruncated ? text : undefined}>
             <TextWrapper ref={textRef} className={className}>
                 {text}
             </TextWrapper>

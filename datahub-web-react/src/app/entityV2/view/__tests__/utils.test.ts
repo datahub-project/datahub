@@ -3,6 +3,7 @@ import {
     convertStateToUpdateInput,
     convertViewToBuilderState,
     hasAtLeastOneValidCondition,
+    isValidSearchTemplateInput,
     parseJsonToLogicalPredicate,
 } from '@app/entityV2/view/utils';
 import { LogicalOperatorType } from '@app/sharedV2/queryBuilder/builder/types';
@@ -180,6 +181,116 @@ describe('View Utils - JSON Conversion Functions', () => {
             expect(() => convertStateToUpdateInput(stateWithEmptyPredicate)).toThrow(
                 'View must have at least one valid filter condition',
             );
+        });
+    });
+
+    describe('searchTemplate round-trip', () => {
+        const TEMPLATE = 'urn:li:searchTemplate:analysts';
+        const view: DataHubView = {
+            urn: 'urn:li:dataHubView:test-view',
+            type: 'DATAHUB_VIEW' as any,
+            viewType: DataHubViewType.Global,
+            name: 'Analysts',
+            definition: {
+                entityTypes: [],
+                filter: {
+                    operator: LogicalOperator.And,
+                    filters: [{ field: 'field1', values: ['value1'], condition: FilterOperator.Equal }],
+                },
+                searchTemplate: TEMPLATE,
+            },
+        };
+
+        it('loads the template and sends it back, so an edit keeps it', () => {
+            const state = convertViewToBuilderState(view);
+            expect(state.searchTemplate).toBe(TEMPLATE);
+
+            const input = convertStateToUpdateInput({ ...state, name: 'Renamed' });
+            expect(input.definition.searchTemplate).toBe(TEMPLATE);
+        });
+
+        it('sends null for an empty field, which clears the template', () => {
+            const state = convertViewToBuilderState(view);
+            expect(convertStateToUpdateInput({ ...state, searchTemplate: '  ' }).definition.searchTemplate).toBeNull();
+            expect(
+                convertStateToUpdateInput({ ...state, searchTemplate: undefined }).definition.searchTemplate,
+            ).toBeNull();
+        });
+
+        it('trims the template', () => {
+            const state = convertViewToBuilderState(view);
+            expect(
+                convertStateToUpdateInput({ ...state, searchTemplate: ` ${TEMPLATE} ` }).definition.searchTemplate,
+            ).toBe(TEMPLATE);
+        });
+    });
+
+    describe('a View with only a search template', () => {
+        const TEMPLATE = 'urn:li:searchTemplate:analysts';
+        const blankState = {
+            viewType: DataHubViewType.Global,
+            name: 'Ranking only',
+            searchTemplate: TEMPLATE,
+            definition: {
+                entityTypes: [],
+                logicalPredicate: {
+                    type: 'logical' as const,
+                    operator: LogicalOperatorType.AND,
+                    operands: [{ type: 'property' as const }],
+                },
+            },
+        } as any;
+
+        it('saves with an empty filter, which matches everything', () => {
+            const input = convertStateToUpdateInput(blankState);
+
+            expect(input.definition.filter.orFilters).toEqual([]);
+            expect(JSON.parse(input.definition.filter.json)).toEqual({
+                type: 'logical',
+                operator: LogicalOperatorType.AND,
+                operands: [],
+            });
+            expect(input.definition.searchTemplate).toBe(TEMPLATE);
+        });
+
+        it('still needs a condition when there is no template', () => {
+            expect(() => convertStateToUpdateInput({ ...blankState, searchTemplate: ' ' })).toThrow(
+                'View must have at least one valid filter condition',
+            );
+        });
+
+        it('reopens with one blank condition, as a new View starts', () => {
+            const saved = convertStateToUpdateInput(blankState);
+            const view: DataHubView = {
+                urn: 'urn:li:dataHubView:ranking',
+                type: 'DATAHUB_VIEW' as any,
+                viewType: DataHubViewType.Global,
+                name: 'Ranking only',
+                definition: {
+                    entityTypes: [],
+                    filter: { json: saved.definition.filter.json },
+                    searchTemplate: TEMPLATE,
+                },
+            };
+
+            const state = convertViewToBuilderState(view);
+
+            expect(state.definition?.logicalPredicate?.operands).toEqual([{ type: 'property' }]);
+            expect(state.searchTemplate).toBe(TEMPLATE);
+        });
+    });
+
+    describe('isValidSearchTemplateInput', () => {
+        it('accepts an empty value or a search template URN', () => {
+            expect(isValidSearchTemplateInput(undefined)).toBe(true);
+            expect(isValidSearchTemplateInput('')).toBe(true);
+            expect(isValidSearchTemplateInput(' urn:li:searchTemplate:analysts ')).toBe(true);
+        });
+
+        it('rejects another URN type or a bare prefix', () => {
+            expect(isValidSearchTemplateInput('urn:li:dataHubView:analysts')).toBe(false);
+            expect(isValidSearchTemplateInput('urn:li:searchTemplate:')).toBe(false);
+            expect(isValidSearchTemplateInput('analysts')).toBe(false);
         });
     });
 

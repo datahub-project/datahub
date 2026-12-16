@@ -13,7 +13,7 @@ from datahub.emitter.kafka_emitter import (
     MessageTooLargeError,
     _AggregatingKafkaCallback,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, validate_emitted_mce
 from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.emitter.rest_emitter import DataHubRestEmitter, EmitMode
 from datahub.ingestion.api.common import RecordEnvelope, WorkUnit
@@ -27,6 +27,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeProposal,
 )
 from datahub.metadata.schema_classes import ChangeTypeClass
+from datahub.utilities.urns.error import InvalidUrnError
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
@@ -137,7 +138,9 @@ class _KafkaCallback:
         error_str = str(err)
         _log_enhanced_error(error_str, self.auto_register_schemas)
 
-        if self.failure_signal is not None:
+        # A record rejected for its urn was never produced, so it says nothing
+        # about whether earlier Kafka writes landed.
+        if self.failure_signal is not None and not isinstance(err, InvalidUrnError):
             self.failure_signal.set()
         self.reporter.report_failure(err)
         self.write_callback.on_failure(
@@ -341,6 +344,7 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
             # behavior and ensures all aspects are processed by the always-enabled
             # MCP consumer (the MCE consumer is disabled by default).
             if isinstance(record, MetadataChangeEvent):
+                validate_emitted_mce(record)
                 logger.debug(
                     f"Unpacking MCE for {record.proposedSnapshot.urn} into individual MCPs"
                 )
