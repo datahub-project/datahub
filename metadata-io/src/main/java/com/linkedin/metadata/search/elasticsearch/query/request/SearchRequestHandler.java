@@ -306,7 +306,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
             searchableFieldTypes,
             opContext,
             queryFilterRewriteChain,
-            v3SearchFieldResolver);
+            v3SearchFieldResolver,
+            entityNames);
     return applyDefaultSearchFilters(
         opContext, entityNames, filter, filterQuery, entityIndexConfiguration);
   }
@@ -358,7 +359,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
             searchableFieldTypes,
             opContext,
             queryFilterRewriteChain,
-            readV3 ? fieldResolver : null);
+            readV3 ? fieldResolver : null,
+            entityNames);
     return applyDefaultSearchFilters(
         opContext, entityNames, filter, filterQuery, entityIndexConfiguration);
   }

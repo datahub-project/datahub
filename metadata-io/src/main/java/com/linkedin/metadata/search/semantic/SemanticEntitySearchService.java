@@ -382,7 +382,17 @@ public class SemanticEntitySearchService implements SemanticEntitySearch {
             queryFilterRewriteChain,
             readV3 && !entitySpecs.isEmpty() ? new SearchFieldResolver(entitySpecs) : null);
     Map<String, Object> finalFilterMap =
-        filterQuery.hasClauses() ? ESUtils.filterMap(filterQuery) : null;
+        transformedFilters != null
+            ? ESUtils.buildFilterMap(
+                // Use the new method that delegates to buildFilterQuery
+                transformedFilters, // Use transformed filters instead of raw postFilters
+                false, // not timeseries
+                searchableFieldTypes,
+                opContext,
+                queryFilterRewriteChain,
+                readV3 && !entitySpecs.isEmpty() ? new SearchFieldResolver(entitySpecs) : null,
+                entityNames)
+            : null;
     // A shared V3 index holds every entity in its search group. The index name does not identify
     // the type, so restrict hits to the types this call asked for. An entity-named index already
     // identifies the type.
