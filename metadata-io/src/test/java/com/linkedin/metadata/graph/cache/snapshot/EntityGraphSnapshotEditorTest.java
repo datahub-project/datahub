@@ -542,6 +542,50 @@ public class EntityGraphSnapshotEditorTest {
         Set.of(b, parent));
   }
 
+  @Test
+  public void fullWalkKeepsEarlierTrustInOverlappedSnapshotWhenStoredEdgesAgree() {
+    String a = "urn:li:glossaryTerm:a";
+    String b = "urn:li:glossaryTerm:b";
+    String parent = "urn:li:glossaryNode:parent";
+    String root = "urn:li:glossaryNode:root";
+    EntityGraphSnapshot existing =
+        trustedForward(
+            List.of(edge(a, parent), edge(b, parent), edge(parent, root)),
+            List.of(a),
+            List.of(edge(a, parent), edge(parent, root)));
+
+    EntityGraphSnapshot updated =
+        forwardWalk(existing, b, List.of(edge(b, parent), edge(parent, root))).getSnapshot();
+    DirectionCoverage forward =
+        updated.getTraversalCoverage().getDirection(TraversalDirection.FORWARD);
+
+    assertEquals(Set.copyOf(forward.getTrustedSeeds()), Set.of(a, b));
+    assertTrue(hasEdge(updated, a, parent));
+    assertTrue(forward.getTrustedEdgeLines().contains(edge(a, parent).canonicalLine()));
+  }
+
+  @Test
+  public void fullWalkDropsOverlappedEarlierTrustWhenWalkReplacesItsEdge() {
+    String a = "urn:li:glossaryTerm:a";
+    String b = "urn:li:glossaryTerm:b";
+    String parent = "urn:li:glossaryNode:parent";
+    String oldRoot = "urn:li:glossaryNode:oldRoot";
+    String newRoot = "urn:li:glossaryNode:newRoot";
+    EntityGraphSnapshot existing =
+        trustedForward(
+            List.of(edge(a, parent), edge(b, parent), edge(parent, oldRoot)),
+            List.of(a),
+            List.of(edge(a, parent), edge(parent, oldRoot)));
+
+    EntityGraphSnapshot updated =
+        forwardWalk(existing, b, List.of(edge(b, parent), edge(parent, newRoot))).getSnapshot();
+    DirectionCoverage forward =
+        updated.getTraversalCoverage().getDirection(TraversalDirection.FORWARD);
+
+    assertTrue(hasEdge(updated, a, parent));
+    assertEquals(forward.getTrustedSeeds(), List.of(b));
+  }
+
   private static FullWalkEdit forwardWalk(
       EntityGraphSnapshot existing, String seed, List<DirectedEdge> walked) {
     FullWalkEdit edit =

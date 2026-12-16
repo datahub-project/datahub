@@ -77,7 +77,7 @@ public class PartialGraphReadBackendTest {
 
   @Test
   public void ensureFreshForRootUsesExistingKey() {
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("cache-key"));
 
     backend.ensureFreshForRoot(DEFINITION, SOURCE, ROOT, TraversalDirection.FORWARD);
@@ -90,7 +90,8 @@ public class PartialGraphReadBackendTest {
   @Test
   public void ensureFreshForRootSkipsWhenFailureMarkerInCooldown() {
     String markerKey = PartialGraphScopeStrategy.failureMarkerKey(GRAPH_ID, SOURCE, ROOT);
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT))).thenReturn(Optional.empty());
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
+        .thenReturn(Optional.empty());
     when(freshnessEvaluator.shouldSkipRebuild(markerKey, DEFINITION)).thenReturn(true);
 
     backend.ensureFreshForRoot(DEFINITION, SOURCE, ROOT, TraversalDirection.FORWARD);
@@ -102,7 +103,8 @@ public class PartialGraphReadBackendTest {
   @Test
   public void ensureFreshForRootClaimsAndRebuildsWhenMissing() {
     String markerKey = PartialGraphScopeStrategy.failureMarkerKey(GRAPH_ID, SOURCE, ROOT);
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT))).thenReturn(Optional.empty());
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
+        .thenReturn(Optional.empty());
     when(freshnessEvaluator.shouldSkipRebuild(markerKey, DEFINITION)).thenReturn(false);
     when(distributedStore.tryClaimRebuild(eq(markerKey), any(Long.class))).thenReturn(true);
 
@@ -114,9 +116,9 @@ public class PartialGraphReadBackendTest {
 
   @Test
   public void allRootsCacheFreshRequiresEveryRootFresh() {
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key-root"));
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(CHILD)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(CHILD), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key-child"));
     when(freshnessEvaluator.isFresh(DEFINITION, "key-root", TraversalDirection.FORWARD))
         .thenReturn(true);
@@ -130,12 +132,15 @@ public class PartialGraphReadBackendTest {
 
   @Test
   public void allRootsActiveRequiresActiveStatusForEachRoot() {
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key-root"));
     when(distributedStore.getStatus("key-root")).thenReturn(CacheStatus.ACTIVE);
 
-    assertTrue(backend.allRootsActive(DEFINITION, SOURCE, Set.of(ROOT)));
-    assertFalse(backend.allRootsActive(DEFINITION, SOURCE, Set.of(ROOT, CHILD)));
+    assertTrue(
+        backend.allRootsActive(DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT)));
+    assertFalse(
+        backend.allRootsActive(
+            DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT, CHILD)));
   }
 
   @Test
@@ -146,7 +151,7 @@ public class PartialGraphReadBackendTest {
             .scope(EntityGraphScope.builder().mode(ScopeMode.PARTIAL).maxDepth(15).build())
             .rebuildExecution(RebuildExecution.STALE_WHILE_REVALIDATE)
             .build();
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key-root"));
     when(distributedStore.getStatus("key-root")).thenReturn(CacheStatus.BUILDING);
     when(distributedStore.hasServableSnapshot("key-root")).thenReturn(true);
@@ -161,12 +166,15 @@ public class PartialGraphReadBackendTest {
                 .topologyFingerprint("fp")
                 .build());
 
-    assertTrue(backend.allRootsActive(definition, SOURCE, Set.of(ROOT)));
+    assertTrue(
+        backend.allRootsActive(definition, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT)));
 
     when(distributedStore.hasServableSnapshot("key-root")).thenReturn(false);
     when(distributedStore.getSnapshot("key-root")).thenReturn(null);
-    assertFalse(backend.allRootsActive(definition, SOURCE, Set.of(ROOT)));
-    assertFalse(backend.allRootsActive(DEFINITION, SOURCE, Set.of(ROOT)));
+    assertFalse(
+        backend.allRootsActive(definition, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT)));
+    assertFalse(
+        backend.allRootsActive(DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT)));
   }
 
   @Test
@@ -174,14 +182,15 @@ public class PartialGraphReadBackendTest {
     GraphComponentContext component =
         new GraphComponentContext(
             new EntityGraphView(List.of()), TraversalCoverage.fullComplete(), "shared-key");
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("shared-key"));
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(CHILD)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(CHILD), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("shared-key"));
     when(shared.resolveComponent(DEFINITION, "shared-key")).thenReturn(component);
 
     List<GraphComponentContext> contexts =
-        backend.resolveComponentContexts(DEFINITION, SOURCE, Set.of(ROOT, CHILD));
+        backend.resolveComponentContexts(
+            DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT, CHILD));
 
     assertEquals(contexts.size(), 1);
     assertEquals(contexts.get(0).cacheKey(), "shared-key");
@@ -189,16 +198,22 @@ public class PartialGraphReadBackendTest {
 
   @Test
   public void resolveComponentContextsReturnsEmptyWhenAnyRootMisses() {
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key-root"));
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(CHILD))).thenReturn(Optional.empty());
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(CHILD), TraversalDirection.FORWARD))
+        .thenReturn(Optional.empty());
 
-    assertTrue(backend.resolveComponentContexts(DEFINITION, SOURCE, Set.of(ROOT, CHILD)).isEmpty());
+    assertTrue(
+        backend
+            .resolveComponentContexts(
+                DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT, CHILD))
+            .isEmpty());
   }
 
   @Test
   public void firstRootMissReasonReportsAbsentWhenKeyMissing() {
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT))).thenReturn(Optional.empty());
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
+        .thenReturn(Optional.empty());
 
     assertEquals(
         backend.firstRootMissReason(DEFINITION, SOURCE, TraversalDirection.FORWARD, Set.of(ROOT)),
@@ -207,7 +222,7 @@ public class PartialGraphReadBackendTest {
 
   @Test
   public void firstRootMissReasonReportsStaleFromFreshness() {
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key"));
     when(shared.missReasonFromFreshness(DEFINITION, "key", TraversalDirection.FORWARD))
         .thenReturn(ReadMissReason.STALE_BLOCKED);
@@ -232,7 +247,7 @@ public class PartialGraphReadBackendTest {
             .build();
     GraphComponentContext component =
         new GraphComponentContext(new EntityGraphView(List.of()), incomplete, "key");
-    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key"));
     when(shared.missReasonFromFreshness(DEFINITION, "key", TraversalDirection.FORWARD))
         .thenReturn(null);
