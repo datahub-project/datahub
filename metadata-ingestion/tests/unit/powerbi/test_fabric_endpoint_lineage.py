@@ -595,14 +595,22 @@ def test_connection_string_server_forms_resolve_by_display_name(server: str) -> 
     assert _report(mapper).fabric_endpoint_references_resolved == 1
 
 
-def test_value_native_query_over_endpoint_is_swapped() -> None:
+@pytest.mark.parametrize(
+    "table",
+    [
+        pytest.param("dbo.claims", id="schema_qualified"),
+        # Unqualified tables default to dbo, as for [Query=...].
+        pytest.param("claims", id="unqualified"),
+    ],
+)
+def test_value_native_query_over_endpoint_is_swapped(table: str) -> None:
     mapper = _mapper()
     lineage = _lineage(
         mapper,
         _workspace([_warehouse()]),
         _query_m(
             f'Value.NativeQuery(Sql.Database("{ENDPOINT_HOST}", "Claims_Warehouse"),'
-            ' "SELECT claim_id FROM dbo.claims", null, [EnableFolding=true])'
+            f' "SELECT claim_id FROM {table}", null, [EnableFolding=true])'
         ),
     )
 
