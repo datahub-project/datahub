@@ -17,9 +17,15 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
+    SupportedDataPlatform,
 )
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     create_dataplatform_instance_resolver,
+)
+from datahub.ingestion.source.powerbi.m_query.data_classes import (
+    DataflowReference,
+    DataPlatformTable,
+    Lineage,
 )
 from datahub.ingestion.source.powerbi.powerbi import (
     Mapper,
@@ -671,6 +677,114 @@ def test_reference_to_an_entity_the_dataflow_does_not_load_warns() -> None:
     assert mcps == []
     assert api.reporter.dataflow_references_not_ingested == 1
     assert [w.title for w in api.reporter.warnings] == ["Dataflow Not Ingested"]
+
+
+SNOWFLAKE_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.public.orders,PROD)"
+)
+
+
+def _warehouse_and_dataflow_lineage(dataflow_id: str) -> Lineage:
+    """M lineage that reads a warehouse table and a dataflow entity."""
+    return Lineage(
+        upstreams=[
+            DataPlatformTable(SupportedDataPlatform.SNOWFLAKE.value, SNOWFLAKE_URN)
+        ],
+        column_lineage=[],
+        dataflow_references=[
+            DataflowReference(
+                workspace_id=WORKSPACE_ID, dataflow_id=dataflow_id, entity="Policies"
+            )
+        ],
+    )
+
+
+def _fill_with_failing_dataflow(
+    api: PowerBiAPI, workspace: Workspace, failure: str
+) -> None:
+    """DATAFLOW_ID fetches; OTHER_DATAFLOW_ID fails the way *failure* says."""
+    with requests_mock.Mocker() as m:
+        if failure == "listing":
+            m.get(ITEMS_URL, status_code=500, json={})
+        else:
+            _register_items(
+                m,
+                [
+                    _item(DATAFLOW_ID, "Policies Dataflow"),
+                    _item(OTHER_DATAFLOW_ID, "Broken"),
+                ],
+            )
+            m.post(DEFINITION_URL, json=_definition_body())
+            if failure == "mashup":
+                m.post(
+                    definition_url(OTHER_DATAFLOW_ID),
+                    json=_definition_body(mashup=None),
+                )
+            else:
+                m.post(
+                    definition_url(OTHER_DATAFLOW_ID),
+                    status_code=int(failure),
+                    json={},
+                )
+        api.fill_metadata_from_definitions([workspace])
+
+
+@pytest.mark.parametrize(
+    "failure,withheld",
+    [
+        pytest.param("500", True, id="definition_fetch_failed"),
+        pytest.param("mashup", True, id="mashup_not_parsed"),
+        pytest.param("listing", True, id="item_listing_failed"),
+        # A refused call fails on every run; withholding would keep stale
+        # edges forever, so the other sources are emitted.
+        pytest.param("403", False, id="definition_refused"),
+    ],
+)
+def test_table_lineage_withheld_when_a_dataflow_it_reads_failed(
+    failure: str, withheld: bool
+) -> None:
+    """A full-UPSERT aspect without the failed dataflow's edge would replace
+    the edge an earlier run stored."""
+    api = _api()
+    workspace = _workspace()
+    _fill_with_failing_dataflow(api, workspace, failure)
+    table = _model_table("let Source = Snowflake.Databases(...) in Source")
+
+    with mock.patch(
+        "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
+        return_value=[_warehouse_and_dataflow_lineage(OTHER_DATAFLOW_ID)],
+    ):
+        mcps = _mapper(api).extract_lineage(table, MODEL_TABLE_URN, workspace)
+
+    if withheld:
+        assert mcps == []
+        assert api.reporter.dataflow_lineage_withheld == 1
+    else:
+        assert _lineage_by_urn(mcps) == {MODEL_TABLE_URN: [SNOWFLAKE_URN]}
+        assert api.reporter.dataflow_lineage_withheld == 0
+
+
+def test_chained_dataflow_entity_lineage_withheld_when_its_dataflow_failed() -> None:
+    api = _api()
+    workspace = _workspace()
+    _fill_with_failing_dataflow(api, workspace, "500")
+    dataflow = workspace.dataflows[DATAFLOW_ID]
+    entity = dataflow.get_entity("Policies")
+    assert entity is not None
+
+    with mock.patch(
+        "datahub.ingestion.source.powerbi.powerbi.parser.get_upstream_tables",
+        return_value=[_warehouse_and_dataflow_lineage(OTHER_DATAFLOW_ID)],
+    ):
+        mcps = _mapper(api).extract_dataflow_entity_lineage(
+            dataflow,
+            entity,
+            POLICIES_ENTITY_URN,
+            {q.name: q.expression for q in dataflow.queries},
+        )
+
+    assert mcps == []
+    assert api.reporter.dataflow_lineage_withheld == 1
 
 
 # --- Source: dataflows survive a Phase 2 failure ---------------------------
