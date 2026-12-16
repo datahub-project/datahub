@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Power BI: Shared semantic models stay in their owning workspace
+### Power BI: Shared semantic models stay in their owning workspace ([#22288](https://github.com/datahub-project/datahub/pull/22288))
 
 **Before:** A report or dashboard tile that used a semantic model from another workspace could
 place the model or its tables in the report or dashboard's workspace.
