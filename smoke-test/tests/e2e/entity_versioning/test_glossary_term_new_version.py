@@ -13,7 +13,7 @@ from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
 
-pytestmark = pytest.mark.domain(Domain.CATALOG)
+pytestmark = [pytest.mark.domain(Domain.CATALOG), pytest.mark.classic_versioning]
 
 DRAFT = "urn:li:lifecycleStageType:DRAFT"
 
