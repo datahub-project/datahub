@@ -921,8 +921,8 @@ class SnowflakeSemanticModelMapper:
         tags_as_properties = self.config.extract_tags_as_structured_properties
         urn = MetricUrn.from_string(metric_urn)
         # The SDK always writes metricRelationships and metricUpstreams, so an
-        # empty derivedFrom still indexes hasParentMetric as false (the /metrics
-        # sidebar lists root metrics that way). No reverse upstreamMetrics edge
+        # empty derivedFrom still indexes hasParentMetric as false (older
+        # servers list root metrics that way). No reverse upstreamMetrics edge
         # is written on the logical datasets: the logical dataset is already
         # this metric's upstream, so a dataset -> metric edge would close a
         # dataset-metric lineage cycle, which the server rejects.
