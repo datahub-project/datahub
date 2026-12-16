@@ -154,7 +154,7 @@ authorization:
     #   identity: corpuser, corpGroup
     #   platforms: dataPlatform, dataPlatformInstance
     #   metadata model: ownershipType, lifecycleStageType, entityType, dataType, structuredProperty, form, role, dataHubRole
-    #   UI chrome: dataHubPageTemplate, dataHubPageModule, dataHubFile, dataHubPersona, post, searchTemplate
+    #   UI chrome: dataHubPageTemplate, dataHubPageModule, dataHubFile, dataHubPersona, post
     #   settings / internal: globalSettings, dataHubRetention, dataHubOpenAPISchema, telemetry, dataHubUpgrade, dataHubStepState
     unrestrictedEntityTypes:
       value: ${VIEW_UNRESTRICTED_ENTITY_TYPES:dataHubPolicy,dataProcess,dataHubIngestionSource,dataHubSecret,service,dataHubExecutionRequest,assertion,mlModelDeployment,dataHubAccessToken,test,inviteToken,versionSet,incident,erModelRelationship,application,semanticModel,metric,businessAttribute,dataContract,dataHubAction,dataHubConnection,platformResource,aiAgent,api,repository,agentSkill}
@@ -1313,6 +1313,9 @@ elasticsearch:
     settingsOverrides: ${ELASTICSEARCH_INDEX_BUILDER_SETTINGS_OVERRIDES:#{null}}
     minSearchFilterLength: ${ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH:3}
     entitySettingsOverrides: ${ELASTICSEARCH_INDEX_BUILDER_ENTITY_SETTINGS_OVERRIDES:#{null}}
+    # JSON object of logical index name (no tenant prefix) to batch size, applied to the cluster
+    # migration copy and to reindex. Replaces the configured batch size for that index.
+    batchSizeOverrides: ${ELASTICSEARCH_INDEX_BATCH_SIZE_OVERRIDES:#{null}}
   buildIndices:
     allowDocCountMismatch: ${ELASTICSEARCH_BUILD_INDICES_ALLOW_DOC_COUNT_MISMATCH:false} # when cloneIndices is also enabled
     cloneIndices: ${ELASTICSEARCH_BUILD_INDICES_CLONE_INDICES:true}
@@ -1556,6 +1559,10 @@ elasticsearch:
             # postgres: urn:li:searchTemplate:searchPostgres
           structured:
             default: urn:li:searchTemplate:structured
+          # The typeahead template autocomplete renders. It is read even when templates are off,
+          # so it must be set; startup fails on a blank default. Engine slots work as above.
+          autocomplete:
+            default: ${SEARCH_V3_TEMPLATES_DEFAULT_AUTOCOMPLETE:urn:li:searchTemplate:autocomplete}
         surfaces:
           # Entity search starts on searchLight, whose ordinary query is the light template.
           # Scroll and aggregate both pin the complete search router, so a later global-default
@@ -2653,6 +2660,10 @@ metadataChangeProposal:
         enabled: ${MCP_VALIDATION_PRIVILEGE_GRANT:true}
       versionProperties:
         enabled: ${MCP_VALIDATION_VERSION_PROPERTIES:true}
+      viewSearchTemplate:
+        # A global View may name only a system or global search template; a personal View also a
+        # personal template its creator owns. Checked through every write API.
+        enabled: ${MCP_VALIDATION_VIEW_SEARCH_TEMPLATE:true}
     extensions:
       enabled: ${MCP_VALIDATION_EXTENSIONS_ENABLED:false}
     urlValidation:

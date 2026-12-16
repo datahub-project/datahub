@@ -2034,7 +2034,6 @@ def _visual_charts(
     )
     mapper = _mapper(config)
     workspace = _workspace()
-    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
     policies = Table(
         name="Policies", full_name="Model.Policies", columns=[_column("State")]
     )
@@ -2115,8 +2114,10 @@ def test_visual_chart_subtype_container_and_browse_path_under_page() -> None:
     mapper, report, workspace, chart_mcps = _visual_charts()
     bar = _aspects_of(chart_mcps, BAR_URN)
     assert bar["SubTypesClass"].typeNames == [BIAssetSubTypes.POWERBI_VISUAL]
-    assert mapper.workspace_key is not None
-    assert bar["ContainerClass"].container == mapper.workspace_key.as_urn()
+    workspace_key = mapper.make_container_key_for_workspace(
+        workspace_id=workspace.id, workspace_name=workspace.name
+    )
+    assert bar["ContainerClass"].container == workspace_key.as_urn()
     assert [(entry.id, entry.urn) for entry in bar["BrowsePathsV2Class"].path] == [
         (workspace.name, mapper.make_container_urn_for_workspace(workspace)),
         (report.name, mapper.make_dashboard_urn_for_report(report)),
@@ -2233,7 +2234,6 @@ def _page_chart_info(
     mapper: Mapper, report: Report
 ) -> Tuple[ChartInfoClass, PowerBiDashboardSourceReport]:
     workspace = _workspace()
-    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
     chart_mcps = mapper.pages_to_chart(
         report.pages,
         workspace=workspace,
@@ -2331,7 +2331,6 @@ def test_page_with_unmatched_fields_writes_empty_input_fields() -> None:
     report = _three_table_report()
     report.pages[0].field_references = [PageFieldReference("Claims", "Gone", "column")]
     workspace = _workspace()
-    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
     chart_mcps = mapper.pages_to_chart(
         report.pages,
         workspace=workspace,
@@ -2349,7 +2348,6 @@ def test_page_fallback_is_not_reported_when_the_model_was_not_emitted() -> None:
     report = _three_table_report()
     report.pages[0].field_references = [PageFieldReference("Other", "Gone", "column")]
     workspace = _workspace()
-    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
     chart_mcps = mapper.pages_to_chart(
         report.pages, workspace=workspace, ds_mcps=[], report=report
     )
@@ -2383,7 +2381,6 @@ def _tile(
 
 def _tile_chart_infos(mapper: Mapper, tiles: List[Tile]) -> Dict[str, ChartInfoClass]:
     workspace = _workspace()
-    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
     dashboard = Dashboard(
         id="d1",
         displayName="Board",
@@ -2508,7 +2505,6 @@ def test_filtered_out_model_leaves_page_tile_and_visual_without_inputs() -> None
         )
     )
     workspace = _workspace()
-    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
     policies = Table(
         name="Policies", full_name="Model.Policies", columns=[_column("State")]
     )
