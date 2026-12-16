@@ -9,8 +9,7 @@ import com.linkedin.structured.RelationshipDirectionMode
  * A relationship structured property carries an isRelationship flag and a pointer to one of these
  * entities. The predicate identity (and its RDF IRI) lives here, not on the structured property.
  *
- * Graph queries don't apply these semantics yet: every relationship is treated as directed, and
- * transitivity and equivalent properties aren't followed.
+ * These semantics are purely informational: they don't affect graph queries.
  */
 @Aspect = {
    "name": "relationshipTypeInfo"
