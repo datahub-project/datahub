@@ -32,6 +32,7 @@ import com.linkedin.metadata.graph.cache.snapshot.EntityGraphView;
 import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage;
 import com.linkedin.metadata.graph.cache.store.EntityGraphDistributedStore;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -155,6 +156,26 @@ public class PartialGraphReadBackendTest {
         Optional.of(ReadMissReason.ABSENT));
     // The reason comes from the lookup that found the root missing: no second scan.
     verify(shared, times(1)).findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT));
+  }
+
+  @Test
+  public void firstInactiveRootReasonNamesTheRootThatCannotBeServed() {
+    // ROOT is servable but its freshness alone would name a reason; CHILD is not cached. The old
+    // re-lookup reported ROOT's reason, while the miss is caused by CHILD.
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(ROOT)))
+        .thenReturn(Optional.of("key-root"));
+    when(distributedStore.getStatus("key-root")).thenReturn(CacheStatus.ACTIVE);
+    when(shared.missReasonFromFreshness(DEFINITION, "key-root", TraversalDirection.FORWARD))
+        .thenReturn(ReadMissReason.INSUFFICIENT_COVERAGE);
+    when(shared.findCacheKeyForSeeds(GRAPH_ID, SOURCE, Set.of(CHILD))).thenReturn(Optional.empty());
+
+    assertEquals(
+        backend.firstInactiveRootReason(
+            DEFINITION,
+            SOURCE,
+            TraversalDirection.FORWARD,
+            new LinkedHashSet<>(List.of(ROOT, CHILD))),
+        Optional.of(ReadMissReason.ABSENT));
   }
 
   @Test
