@@ -1601,10 +1601,14 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def gen_ml_model_urn(self, name: str) -> str:
         # The platform instance is deliberately not part of the ML model group URN
         # built here, nor of the version URN the SDK MLModel builds: adding it would
-        # change every existing URN, and the ML URN builders and keys have no instance
-        # field. Other ML sources agree: MLflow and SageMaker have no platform
-        # instance, and Vertex AI also sets it only in dataPlatformInstance. Both
-        # entities carry it there (process_ml_model, process_ml_model_version).
+        # change every existing URN (a breaking change), and the ML URN builders and
+        # keys have no instance field. Other ML sources don't put it in the URN
+        # either: MLflow and SageMaker have no platform instance, and Vertex AI sets
+        # it only in dataPlatformInstance. Both entities carry it there
+        # (process_ml_model, process_ml_model_version). Leaving it out means two
+        # workspaces sharing a metastore ingest the same models, so the last run
+        # wins their aspects (documented as a known issue). Revisit if users ask
+        # for per-instance ML URNs.
         return make_ml_model_group_urn(
             platform=self.platform,
             group_name=name,
