@@ -1,4 +1,4 @@
-from typing import Dict, Generator, List, cast
+from typing import Dict, Generator, List, Optional, cast
 
 import pytest
 
@@ -1072,6 +1072,14 @@ def test_incomplete_read_withholds_only_the_aspects_it_feeds(
                 AasTable(
                     name="Sales",
                     measures=[AasMeasure(name="Total", expression="SUM(Sales[A])")],
+                    partitions=[
+                        AasPartition(
+                            name="p",
+                            query_definition="SELECT * FROM sales.orders",
+                            partition_type=constants.PartitionType.QUERY,
+                            data_source_id=1,
+                        )
+                    ],
                 )
             ],
             incomplete_reads=incomplete,
@@ -1094,3 +1102,75 @@ def test_incomplete_read_withholds_only_the_aspects_it_feeds(
         assert expected_missing <= complete[urn]
         assert partial[urn] == complete[urn] - expected_missing
     assert mapper.report.aspects_withheld_after_partial_read == len(withheld)
+
+
+def test_incomplete_data_sources_withhold_only_lineage_missing_its_source() -> None:
+    # Data sources resolve only native SQL partitions, and a row that was read
+    # is attached whole. A partial read must withhold only lineage whose SQL
+    # partition names a data source that did not attach.
+    mapper = _mapper()
+    upstream = UpstreamClass(
+        dataset=builder.make_dataset_urn("databricks", "prod.sales.orders"),
+        type=DatasetLineageTypeClass.TRANSFORMED,
+    )
+    mapper.lineage_extractor.extract_upstream_for_table = (  # type: ignore[method-assign]
+        lambda table, dataset_urn: UpstreamLineageResult(upstreams=[upstream])
+    )
+
+    def sql_table(name: str, data_source: Optional[AasDataSource]) -> AasTable:
+        return AasTable(
+            name=name,
+            partitions=[
+                AasPartition(
+                    name="p",
+                    query_definition="SELECT * FROM sales.returns",
+                    partition_type=constants.PartitionType.QUERY,
+                    data_source_id=1,
+                    data_source=data_source,
+                )
+            ],
+        )
+
+    m_table = AasTable(
+        name="Orders",
+        partitions=[
+            AasPartition(
+                name="p",
+                query_definition="let Source = 1 in Source",
+                partition_type=constants.PartitionType.M,
+            )
+        ],
+    )
+    resolved = sql_table("Resolved", AasDataSource(id=1, name="dw", platform="mssql"))
+    missing = sql_table("Missing", None)
+
+    def lineage_written(tables: List[AasTable]) -> Dict[str, bool]:
+        found = _aspects_by_urn(
+            list(
+                mapper.map_model(
+                    AasTabularModel(
+                        catalog="SalesModel",
+                        name="Model",
+                        tables=tables,
+                        incomplete_reads={constants.DMV_DATA_SOURCES},
+                    )
+                )
+            )
+        )
+        names = {
+            t.name: mapper._table_dataset_urn("SalesModel", t.name) for t in tables
+        }
+        names["cube"] = mapper._dataset_urn("SalesModel")
+        return {n: "upstreamLineage" in found[urn] for n, urn in names.items()}
+
+    assert lineage_written([m_table, resolved]) == {
+        "Orders": True,
+        "Resolved": True,
+        "cube": True,
+    }
+    assert lineage_written([m_table, resolved, missing]) == {
+        "Orders": True,
+        "Resolved": True,
+        "Missing": False,
+        "cube": False,
+    }

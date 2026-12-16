@@ -1,6 +1,6 @@
 import logging
 import re
-from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from datahub.emitter import mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -112,6 +112,23 @@ _ASPECTS_FED_BY_READ: Dict[str, Dict[str, FrozenSet[str]]] = {
         _SEMANTIC_MODEL: frozenset({SemanticModelInfoClass.ASPECT_NAME}),
     },
 }
+
+
+def _misses_a_data_source(tables: Sequence[AasTable]) -> bool:
+    # Only a native SQL partition reads its data source, and only when it names
+    # one and has a query; calculated tables get no source lineage at all. A
+    # data source row that was read is attached whole, so lineage is short only
+    # where a named data source did not attach.
+    return any(
+        partition.is_sql
+        and partition.query_definition
+        and partition.data_source_id is not None
+        and partition.data_source is None
+        for table in tables
+        if not table.is_calculated
+        for partition in table.partitions
+    )
+
 
 # A DAX table name may go unquoted only when it is a plain identifier that is
 # not a keyword; quoting is always valid, so any doubt quotes it.
@@ -356,9 +373,21 @@ class AasMapper:
 
     # Top-level entry
 
-    def _withheld_aspects(self, model: AasTabularModel, entity: str) -> FrozenSet[str]:
+    def _withheld_aspects(
+        self,
+        model: AasTabularModel,
+        entity: str,
+        tables: Optional[Sequence[AasTable]] = None,
+    ) -> FrozenSet[str]:
         withheld: Set[str] = set()
         for read in model.incomplete_reads:
+            # Data sources resolve only native SQL partitions; M partitions name
+            # their source in the expression. Lineage that needed no missing
+            # data source is complete, so a partial data source read leaves it be.
+            if read == constants.DMV_DATA_SOURCES and not _misses_a_data_source(
+                model.tables if tables is None else tables
+            ):
+                continue
             withheld |= _ASPECTS_FED_BY_READ.get(read, {}).get(entity, frozenset())
         return frozenset(withheld)
 
@@ -367,8 +396,9 @@ class AasMapper:
         model: AasTabularModel,
         entity: str,
         workunits: Iterable[MetadataWorkUnit],
+        tables: Optional[Sequence[AasTable]] = None,
     ) -> Iterable[MetadataWorkUnit]:
-        withheld = self._withheld_aspects(model, entity)
+        withheld = self._withheld_aspects(model, entity, tables)
         for wu in workunits:
             if (
                 isinstance(
@@ -444,6 +474,8 @@ class AasMapper:
         # mapping each table, so the cube can point at them directly.
         physical_upstreams: List[str] = []
         emitted_keys: Set[str] = set()
+        # Tables whose mapping ran, so whose upstreams can reach the cube.
+        mapped_tables: List[AasTable] = []
         for table in model.tables:
             if not self.config.table_pattern.allowed(table.name):
                 self.report.report_table_filtered(table.name)
@@ -455,6 +487,7 @@ class AasMapper:
                 # would clobber that dataset's aspects with the duplicate's.
                 continue
             emitted_keys.add(key)
+            mapped_tables.append(table)
             try:
                 # Materialize inside the try so the except only guards the mapping
                 # work. Yielding inside the try would also catch exceptions the
@@ -473,6 +506,7 @@ class AasMapper:
                             intra_model_fgl,
                             physical_upstreams,
                         ),
+                        tables=[table],
                     )
                 )
             except Exception as e:
@@ -496,10 +530,12 @@ class AasMapper:
             yield from self._without_withheld(
                 model, _METRIC, self._map_metrics(model, dataset_urn_by_table)
             )
+        # The cube's lineage is the union of the mapped tables' upstreams.
         yield from self._without_withheld(
             model,
             _CUBE,
             self._map_cube_dataset(model, model_key, physical_upstreams),
+            tables=mapped_tables,
         )
 
     # Model container properties
