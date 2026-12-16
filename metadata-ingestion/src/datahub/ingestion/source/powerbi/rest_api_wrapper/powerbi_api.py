@@ -402,6 +402,10 @@ class PowerBiAPI:
         # Lower-cased ids of workspaces whose Fabric item listing failed, so
         # a dangling dataflow reference into one points at that failure.
         self.dataflow_listing_failed_workspaces: Set[str] = set()
+        # The subset whose listing failed for a reason that does not repeat
+        # on every run (not a refused call); lineage reading their dataflows
+        # keeps what an earlier run stored.
+        self.dataflow_listing_transient_failed_workspaces: Set[str] = set()
         # Lower-cased ids of dataflows that failed this run for a reason that
         # does not repeat on every run (not a refused call): a failed
         # definition fetch, an unparseable mashup or member. Lineage that
@@ -2343,6 +2347,10 @@ class PowerBiAPI:
                     # The listing is the only way to discover dataflows, so
                     # losing it loses their entities, not just enrichment.
                     self.dataflow_listing_failed_workspaces.add(workspace.id.lower())
+                    if not data_resolver.is_permission_error(e):
+                        self.dataflow_listing_transient_failed_workspaces.add(
+                            workspace.id.lower()
+                        )
                     self.reporter.failure(
                         title="Fabric Items Not Listed",
                         message="The Fabric item listing failed; this workspace's dataflows and DirectLake lineage are missing from this run.",
@@ -2459,12 +2467,16 @@ class PowerBiAPI:
         )
 
     def did_dataflow_fail(self, dataflow_id: str, workspace_id: Optional[str]) -> bool:
-        """Whether a dataflow could not be fully read this run for a reason
-        that does not repeat on every run, or its workspace's item listing
-        failed so it could not be discovered at all."""
-        return dataflow_id.lower() in self.dataflows_failed or (
-            self.was_dataflow_listing_failed(workspace_id)
-        )
+        """Whether a dataflow could not be fully read this run, or could not
+        be discovered because its workspace's item listing failed, for a
+        reason that does not repeat on every run. A refused call does: it
+        would keep stale lineage forever. A reference that names no
+        workspace may point into any workspace whose listing failed."""
+        if dataflow_id.lower() in self.dataflows_failed:
+            return True
+        if workspace_id is None:
+            return bool(self.dataflow_listing_transient_failed_workspaces)
+        return workspace_id.lower() in self.dataflow_listing_transient_failed_workspaces
 
     def report_if_no_definitions_fetched(self) -> None:
         """Call once after every batch has been processed: with every
