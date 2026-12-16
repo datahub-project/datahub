@@ -18,13 +18,16 @@ type Props = {
 const useAggregationsQuery = ({ facets, excludeFilters = false, skip }: Props) => {
     const registry = useEntityRegistry();
     const sidebarFilters = useSidebarFilters();
-    const { viewUrn: liveViewUrn } = useGetSearchQueryInputs();
+    const { viewUrn: liveViewUrn, searchTemplate: liveSearchTemplate, searchTemplateReady } = useGetSearchQueryInputs();
     const isViewReady = useIsSearchViewReady();
     // useSidebarFilters copies the live inputs in an effect, so on the render where the
     // default view lands the copy still has no view. Hold view-scoped aggregations until
     // the copy matches, or the first request goes out unfiltered and a second follows.
     // The base aggregation does not send a view, so it does not wait for that copy.
-    const sidebarViewMatchesLive = sidebarFilters.viewUrn === liveViewUrn;
+    // A search template override is held the same way, and so is the wait for app config,
+    // which decides whether the override applies.
+    const sidebarMatchesLive =
+        sidebarFilters.viewUrn === liveViewUrn && sidebarFilters.searchTemplate === liveSearchTemplate;
 
     const {
         data: newData,
@@ -33,7 +36,7 @@ const useAggregationsQuery = ({ facets, excludeFilters = false, skip }: Props) =
         error,
         refetch,
     } = useAggregateAcrossEntitiesQuery({
-        skip: skip || !isViewReady || (!excludeFilters && !sidebarViewMatchesLive),
+        skip: skip || !isViewReady || (!excludeFilters && (!sidebarMatchesLive || !searchTemplateReady)),
         fetchPolicy: 'cache-first',
         variables: {
             input: {
@@ -44,6 +47,9 @@ const useAggregationsQuery = ({ facets, excludeFilters = false, skip }: Props) =
                 query: excludeFilters ? '*' : sidebarFilters.query,
                 searchFlags: {
                     maxAggValues: MAX_AGGREGATION_VALUES,
+                    ...(!excludeFilters && sidebarFilters.searchTemplate
+                        ? { searchTemplate: sidebarFilters.searchTemplate }
+                        : {}),
                 },
             },
         },

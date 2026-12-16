@@ -6,6 +6,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.testng.Assert.*;
 
+import com.linkedin.common.AuditStamp;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringArray;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.ScrollAcrossEntitiesInput;
@@ -13,12 +17,16 @@ import com.linkedin.datahub.graphql.generated.ScrollResults;
 import com.linkedin.datahub.graphql.generated.SearchFlags;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResultMetadata;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.r2.RemoteInvocationException;
+import com.linkedin.view.DataHubViewDefinition;
+import com.linkedin.view.DataHubViewInfo;
+import com.linkedin.view.DataHubViewType;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collections;
@@ -359,6 +367,53 @@ public class ScrollAcrossEntitiesResolverTest {
             eq(10));
     assertFalse(filterContainsField(filterCaptor.getValue(), "state"));
     assertFalse(filterContainsField(filterCaptor.getValue(), "showInGlobalContext"));
+  }
+
+  @Test
+  public void testAViewsSearchTemplateServesAScrollThatNamesNone() throws Exception {
+    Urn viewUrn = UrnUtils.getUrn("urn:li:dataHubView:test");
+    Urn template = UrnUtils.getUrn("urn:li:searchTemplate:view-own");
+    Mockito.when(_viewService.getViewInfo(any(), eq(viewUrn)))
+        .thenReturn(
+            new DataHubViewInfo()
+                .setName("test")
+                .setType(DataHubViewType.GLOBAL)
+                .setCreated(
+                    new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:test")))
+                .setLastModified(
+                    new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:test")))
+                .setDefinition(
+                    new DataHubViewDefinition()
+                        .setEntityTypes(new StringArray())
+                        .setFilter(new Filter().setOr(new ConjunctiveCriterionArray()))
+                        .setSearchTemplate(template)));
+    ScrollResult empty = new ScrollResult();
+    empty.setPageSize(0);
+    empty.setNumEntities(0);
+    empty.setMetadata(new SearchResultMetadata());
+    empty.setEntities(new SearchEntityArray());
+    Mockito.when(
+            _entityClient.scrollAcrossEntities(
+                any(), any(), any(), any(), any(), any(), any(), Mockito.anyInt()))
+        .thenReturn(empty);
+    ScrollAcrossEntitiesInput input = new ScrollAcrossEntitiesInput();
+    input.setTypes(Collections.singletonList(EntityType.DATASET));
+    input.setQuery("orders");
+    input.setCount(5);
+    input.setViewUrn(viewUrn.toString());
+    Mockito.when(_env.getArgument("input")).thenReturn(input);
+    QueryContext context = getMockAllowContext();
+    Mockito.when(_env.getContext()).thenReturn(context);
+
+    _resolver.get(_env).get();
+
+    ArgumentCaptor<OperationContext> scrolled = ArgumentCaptor.forClass(OperationContext.class);
+    verify(_entityClient)
+        .scrollAcrossEntities(
+            scrolled.capture(), any(), any(), any(), any(), any(), any(), Mockito.anyInt());
+    assertEquals(
+        scrolled.getValue().getSearchContext().getSearchFlags().getSearchTemplate(), template);
+    assertTrue(scrolled.getValue().getSearchContext().isSearchTemplateFromView());
   }
 
   @Test
