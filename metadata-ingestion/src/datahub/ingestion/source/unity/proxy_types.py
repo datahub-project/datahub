@@ -41,6 +41,10 @@ def metric_view_supported() -> bool:
     return _TABLE_TYPE_METRIC_VIEW is not None
 
 
+def is_metric_view_type(table_type: object) -> bool:
+    return _TABLE_TYPE_METRIC_VIEW is not None and table_type == _TABLE_TYPE_METRIC_VIEW
+
+
 # TODO: (maybe) Replace with standardized types in sql_types.py
 DATA_TYPE_REGISTRY: dict = {
     ColumnTypeName.BOOLEAN: BooleanTypeClass,
@@ -169,6 +173,23 @@ def make_schema(
 
 
 @dataclass
+class Volume(CommonProperty):
+    schema: Schema
+    volume_type: Optional[str]
+    storage_location: Optional[str]
+    owner: Optional[str]
+    created_at: Optional[datetime]
+    created_by: Optional[str]
+    updated_at: Optional[datetime]
+    updated_by: Optional[str]
+    volume_id: Optional[str]
+    metastore_id: Optional[str]
+    browse_only: Optional[bool]
+    access_point: Optional[str]
+    encryption_algorithm: Optional[str]
+
+
+@dataclass
 class Column(CommonProperty):
     type_text: str
     type_name: Optional[ColumnTypeName]
@@ -178,6 +199,10 @@ class Column(CommonProperty):
     nullable: Optional[bool]
     comment: Optional[str]
     partition_index: Optional[int] = None
+    # For a metric view, Unity Catalog moves a field's comment, display_name,
+    # synonyms, format and window out of the YAML it returns and into this
+    # JSON's `metadata`.
+    type_json: Optional[str] = None
 
 
 @dataclass
@@ -334,10 +359,7 @@ class Table(CommonProperty):
             TableType.MATERIALIZED_VIEW,
             HiveTableType.HIVE_VIEW,
         ]
-        self.is_metric_view = (
-            _TABLE_TYPE_METRIC_VIEW is not None
-            and self.table_type == _TABLE_TYPE_METRIC_VIEW
-        )
+        self.is_metric_view = is_metric_view_type(self.table_type)
 
 
 # Databricks masks statement_text / query_text as this placeholder for principals

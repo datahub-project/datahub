@@ -29,7 +29,10 @@ from datahub.sdk._shared import (
     ParentContainerInputType,
     TagsInputType,
     TermsInputType,
+    parse_dataset_urn_input,
 )
+from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
+from datahub.sdk._utils import is_dataset_urn, replace_edges
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
@@ -45,6 +48,7 @@ class Chart(
     HasTags,
     HasTerms,
     HasDomain,
+    HasUpstreamMetrics,
     Entity,
 ):
     """Represents a chart in DataHub."""
@@ -82,6 +86,7 @@ class Chart(
         chart_type: Optional[Union[str, models.ChartTypeClass]] = None,
         access: Optional[str] = None,
         input_datasets: Optional[Sequence[Union[DatasetUrnOrStr, Dataset]]] = None,
+        upstream_metrics: Optional[UpstreamMetricsInputType] = None,
         # Standard aspects.
         parent_container: ParentContainerInputType | Unset = unset,
         subtype: Optional[str] = None,
@@ -123,6 +128,8 @@ class Chart(
         self._init_standard_aspects(
             parent_container, subtype, owners, links, tags, terms, domain
         )
+        if upstream_metrics is not None:
+            self.set_upstream_metrics(upstream_metrics)
 
     @classmethod
     def _new_from_graph(cls, urn: Urn, current_aspects: models.AspectBag) -> Self:
@@ -342,45 +349,79 @@ class Chart(
 
     @property
     def input_datasets(self) -> List[DatasetUrn]:
-        """Get the input datasets of the chart."""
+        """Get the input datasets of the chart.
+
+        Read from ``inputEdges``, then from the deprecated ``inputs`` field for
+        datasets not already listed: some sources keep datasets in ``inputs``
+        and only chart edges in ``inputEdges``, and the server treats both as
+        lineage. Chart edges in ``inputEdges`` are not returned.
+        """
+        return [DatasetUrn.from_string(urn) for urn in self._input_dataset_urn_strs()]
+
+    def _input_dataset_urn_strs(self) -> List[str]:
+        """The stored input dataset URNs, unparsed, de-duplicated in order."""
         props = self._ensure_chart_props()
-        # Convert all inputs to DatasetUrn
-        return [DatasetUrn.from_string(input_urn) for input_urn in (props.inputs or [])]
+        urns = [
+            edge.destinationUrn
+            for edge in props.inputEdges or []
+            if is_dataset_urn(edge.destinationUrn)
+        ]
+        urns.extend(props.inputs or [])
+        return list(dict.fromkeys(urns))
+
+    def _set_input_dataset_urns(self, urns: Sequence[str]) -> None:
+        props = self._ensure_chart_props()
+        current = props.inputEdges or []
+        # Dataset edges first, then the other edges (charts) in their stored
+        # order, so re-emitting a chart does not reorder its edges.
+        other_urns = [
+            e.destinationUrn for e in current if not is_dataset_urn(e.destinationUrn)
+        ]
+        props.inputEdges = replace_edges(current, [*urns, *other_urns])
+        # Clear the deprecated field so it cannot keep lineage to datasets
+        # that were removed: the server indexes both fields as Consumes.
+        props.inputs = None
 
     def set_input_datasets(
         self, input_datasets: Sequence[Union[DatasetUrnOrStr, Dataset]]
     ) -> None:
         """Set the input datasets of the chart."""
-        # Convert all inputs to strings
-        inputs = []
-        for input_dataset in input_datasets:
-            if isinstance(input_dataset, Dataset):
-                inputs.append(str(input_dataset.urn))
-            else:
-                inputs.append(str(input_dataset))
-        self._ensure_chart_props().inputs = inputs
+        # Parse every input before touching the aspect, so a rejected input
+        # leaves the chart unchanged.
+        urns = [
+            str(
+                input_dataset.urn
+                if isinstance(input_dataset, Dataset)
+                else parse_dataset_urn_input(input_dataset, input_name="input_datasets")
+            )
+            for input_dataset in input_datasets
+        ]
+        self._set_input_dataset_urns(urns)
 
     def add_input_dataset(self, input_dataset: Union[DatasetUrnOrStr, Dataset]) -> None:
         """Add an input to the chart."""
         if isinstance(input_dataset, Dataset):
             input_dataset_urn = input_dataset.urn
-        elif isinstance(input_dataset, str):
-            input_dataset_urn = DatasetUrn.from_string(input_dataset)
-        else:  # isinstance(input_dataset, DatasetUrn)
-            input_dataset_urn = input_dataset
-
-        chart_props = self._ensure_chart_props()
-        inputs = chart_props.inputs or []
-        if str(input_dataset_urn) not in inputs:
-            inputs.append(str(input_dataset_urn))
-        chart_props.inputs = inputs
+        else:
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
+        self._set_input_dataset_urns(
+            [*self._input_dataset_urn_strs(), str(input_dataset_urn)]
+        )
 
     def remove_input_dataset(
         self, input_dataset: Union[DatasetUrnOrStr, Dataset]
     ) -> None:
         """Remove an input from the chart."""
-        chart_props = self._ensure_chart_props()
-        inputs = chart_props.inputs or []
-        if input_dataset in inputs:
-            inputs.remove(str(input_dataset))
-            chart_props.inputs = inputs
+        if isinstance(input_dataset, Dataset):
+            input_dataset_urn = input_dataset.urn
+        else:
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
+        current = self._input_dataset_urn_strs()
+        if str(input_dataset_urn) in current:
+            self._set_input_dataset_urns(
+                [urn for urn in current if urn != str(input_dataset_urn)]
+            )

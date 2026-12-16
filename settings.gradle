@@ -81,15 +81,10 @@ gradle.ext['resolveUvProfileFile'] = { String profile, boolean allowCustom = fal
   return f.absolutePath
 }
 
+apply from: 'repositories.gradle'
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
-    repositories {
-        gradlePluginPortal()
-        mavenLocal()
-        maven { url mavenCentralUrl }
-        maven { url confluentUrl }
-        maven { url linkedinUrl }
-    }
+    gradle.ext.configureDataHubRepositories(repositories)
 }
 
 include 'datahub-web-react'
@@ -97,6 +92,7 @@ include 'datahub-frontend'
 include 'datahub-graphql-core'
 include 'metadata-service:war'
 include 'metadata-service:opensearch-embedded'
+include 'metadata-service:gms-lite'
 include 'metadata-service:servlet'
 include 'metadata-service:factories'
 include 'metadata-service:auth-config'
@@ -176,6 +172,8 @@ include ':metadata-service:iceberg-catalog'
 include ':metadata-service:events-service'
 include ':datahub-actions'
 include ':datahub-agent-context'
+include ':packages:datahub-core-mcp-tools'
+include ':packages:datahub-ai-service'
 // CVE-patched fork of com.linkedin.avroutil1:helper-all (in-repo JAR; see build.gradle dependencySubstitution)
 include 'vendor:avroutil1-helper-all-fork'
 

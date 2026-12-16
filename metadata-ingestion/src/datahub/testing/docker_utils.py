@@ -1,7 +1,10 @@
 import contextlib
 import logging
 import os
+import random
+import re
 import subprocess
+import time
 from typing import Callable, Iterator, List, Optional, Set, Union
 
 import pytest
@@ -181,6 +184,50 @@ def _prune_images(image_ids: Set[str]) -> None:
 
 DOCKER_DEFAULT_UNLIMITED_PARALLELISM = -1
 
+# Seconds to wait before each retry of a setup command that hit a registry error.
+_SETUP_RETRY_BACKOFF_SECONDS = (10, 30)
+
+# Registry-side or network-path failures that clear on their own. Anything else (an
+# unknown tag, denied access, no DNS, an unhealthy container, a port in use) fails the
+# same way on every attempt, so it is raised at once instead of costing the backoff.
+_TRANSIENT_REGISTRY_ERROR = re.compile(
+    r"\b5\d\d (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)|"
+    r"status:? 5\d\d\b|too many (connections|requests)|toomanyrequests|"
+    r"TLS handshake timeout|i/o timeout|connection reset|\bEOF\b|"
+    r"transport connection broken|"
+    r"context deadline exceeded",
+    re.IGNORECASE,
+)
+
+
+def _execute_setup_command(
+    compose: pytest_docker.plugin.DockerComposeExecutor, command: str
+) -> None:
+    """Run a compose setup command, retrying it when a registry fails mid-pull.
+
+    Docker Hub, cgr.dev and container-registry.oracle.com intermittently answer a
+    pull with a 5xx or "too many connections", which used to error the whole suite at
+    setup. Retrying the command itself covers every image `up` pulls, including the
+    base image of a `build:` service, and costs nothing when images are cached.
+    """
+    attempts = len(_SETUP_RETRY_BACKOFF_SECONDS) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            compose.execute(command)
+            return
+        except Exception as e:
+            if attempt == attempts or not _TRANSIENT_REGISTRY_ERROR.search(str(e)):
+                raise
+            base = _SETUP_RETRY_BACKOFF_SECONDS[attempt - 1]
+            # Jitter, so parallel CI jobs hitting the same registry do not retry
+            # in lockstep.
+            delay = base + random.uniform(0, base / 2)
+            logger.warning(
+                f"Setup command `{command}` hit a registry error "
+                f"(attempt {attempt}/{attempts}); retrying in {delay:.0f}s: {e}"
+            )
+            time.sleep(delay)
+
 
 @pytest.fixture(scope="module")
 def docker_compose_runner(
@@ -252,7 +299,7 @@ def docker_compose_runner(
         cleanup_commands = _as_commands(docker_cleanup) if cleanup else []
         try:
             for command in _as_commands(setup):
-                compose.execute(command)
+                _execute_setup_command(compose, command)
             yield pytest_docker.plugin.Services(compose)
         finally:
             if cleanup_commands:

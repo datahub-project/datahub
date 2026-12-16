@@ -9,7 +9,19 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
-from typing import Any, Dict, Generator, Iterable, List, Optional, Sequence, Union, cast
+from typing import (
+    Any,
+    Dict,
+    Generator,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 from unittest.mock import patch
 
 import cachetools
@@ -33,6 +45,7 @@ from databricks.sdk.service.iam import ServicePrincipal as DatabricksServicePrin
 from databricks.sdk.service.ml import (
     ExperimentsAPI,
 )
+from databricks.sdk.service.pipelines import PipelineStateInfo
 from databricks.sdk.service.sql import (
     QueryFilter,
     QueryInfo,
@@ -75,8 +88,10 @@ from datahub.ingestion.source.unity.proxy_types import (
     ServicePrincipal,
     Table,
     TableReference,
+    Volume,
     escape_unity_name,
     make_schema,
+    qualified_table_name,
     usage_statement_types,
 )
 from datahub.ingestion.source.unity.report import UnityCatalogReport
@@ -323,6 +338,11 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         self.usage_data_source = usage_data_source
         self.databricks_api_page_size = databricks_api_page_size
         self._connections_cache: Optional[Dict[str, ConnectionInfo]] = None
+        # Tables listed this run, so column lineage needs no API call for
+        # upstreams that are in scope. Only columns whose stored name differs
+        # from its casefold are kept, which is few or none for most tables.
+        self._listed_tables: Set[str] = set()
+        self._listed_column_case: Dict[str, Dict[str, str]] = {}
         # Initialize MLflow APIs
         self._experiments_api = ExperimentsAPI(self._workspace_client.api_client)
         self._files_api = FilesAPI(self._workspace_client.api_client)
@@ -521,11 +541,22 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return None
 
     def check_basic_connectivity(self) -> bool:
-        return bool(
-            self._workspace_client.catalogs.list(
-                include_browse=True, max_results=self.databricks_api_page_size
-            )
+        """Issue one catalogs.list() request to verify connectivity and auth.
+
+        ``catalogs.list()`` is a lazy generator in the Databricks SDK, so the
+        first page must be pulled to actually contact the API. Auth and network
+        errors propagate so callers can surface the real failure reason. An
+        empty metastore still counts as connected.
+        """
+        next(
+            iter(
+                self._workspace_client.catalogs.list(
+                    include_browse=True, max_results=self.databricks_api_page_size
+                )
+            ),
+            None,
         )
+        return True
 
     def assigned_metastore(self) -> Optional[Metastore]:
         response = self._workspace_client.metastores.summary()
@@ -664,6 +695,42 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             optional_ml_model = self._create_ml_model(schema, ml_model)
             if optional_ml_model:
                 yield optional_ml_model
+
+    def volumes(self, schema: Schema) -> Iterable[Volume]:
+        # Volumes are a Unity Catalog object; hive_metastore schemas have none.
+        if schema.catalog.type == CustomCatalogType.HIVE_METASTORE_CATALOG:
+            return
+        for obj in self._workspace_client.volumes.list(
+            catalog_name=schema.catalog.name,
+            schema_name=schema.name,
+            include_browse=True,
+        ):
+            if not obj.name or not obj.full_name:
+                continue
+            yield Volume(
+                id=obj.full_name,
+                name=obj.name,
+                comment=obj.comment,
+                schema=schema,
+                volume_type=obj.volume_type.value if obj.volume_type else None,
+                storage_location=obj.storage_location,
+                owner=obj.owner,
+                created_at=parse_ts_millis(obj.created_at),
+                created_by=obj.created_by,
+                updated_at=parse_ts_millis(obj.updated_at),
+                updated_by=obj.updated_by,
+                volume_id=obj.volume_id,
+                metastore_id=obj.metastore_id,
+                browse_only=obj.browse_only,
+                access_point=obj.access_point,
+                encryption_algorithm=(
+                    obj.encryption_details.sse_encryption_details.algorithm.value
+                    if obj.encryption_details
+                    and obj.encryption_details.sse_encryption_details
+                    and obj.encryption_details.sse_encryption_details.algorithm
+                    else None
+                ),
+            )
 
     def ml_model_versions(
         self, ml_model: Model, include_aliases: bool = False
@@ -1383,22 +1450,64 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                     for column_name, future in zip(column_names, futures, strict=False)
                 }
 
+            # Databricks column names are case-insensitive, and lineage reports
+            # them in the case the query used, not the case the table stores.
+            lineage_by_column: Dict[str, List[dict]] = {}
+            for name, items in lineage.items():
+                lineage_by_column.setdefault(name.casefold(), []).extend(items)
             for column_name in column_names:
-                for item in lineage.get(column_name) or []:
+                for item in lineage_by_column.get(column_name.casefold()) or []:
                     table_ref = TableReference.create_from_lineage(
                         item,
                         table.schema.catalog.metastore,
                     )
                     if table_ref:
-                        table.upstreams.setdefault(table_ref, {}).setdefault(
-                            column_name, []
-                        ).append(item["name"])
+                        upstream_column = self._stored_column_name(
+                            table_ref.qualified_table_name, item["name"]
+                        )
+                        upstream_columns = table.upstreams.setdefault(
+                            table_ref, {}
+                        ).setdefault(column_name, [])
+                        if upstream_column not in upstream_columns:
+                            upstream_columns.append(upstream_column)
 
         except Exception as e:
             logger.warning(
                 f"Error getting column lineage on table {table.ref}: {e}",
                 exc_info=True,
             )
+
+    def _stored_column_name(self, full_name: str, reported: str) -> str:
+        """The name `full_name` stores the column `reported` under, so column
+        lineage uses the names the table's schema is emitted with. The listing
+        is checked on every call, since an upstream may be listed after a
+        downstream that reads it. Falls back to `reported` when an unlisted
+        table can't be read."""
+        folded = reported.casefold()
+        if full_name in self._listed_tables:
+            return self._listed_column_case.get(full_name, {}).get(folded, folded)
+        return self._fetch_column_names(full_name).get(folded, reported)
+
+    @cached(cachetools.LRUCache(maxsize=10_000))
+    def _fetch_column_names(self, full_name: str) -> Dict[str, str]:
+        """{casefolded name: stored name} for a table not listed this run."""
+        try:
+            columns = self._workspace_client.tables.get(
+                full_name=full_name, include_browse=True
+            ).columns
+        except Exception as e:
+            self.report.warning(
+                message="Unable to read upstream table columns for column lineage; "
+                "its column names are used as the lineage reports them",
+                context=full_name,
+                exc=e,
+                log=False,
+            )
+            return {}
+        if not columns:
+            # e.g. a browse-only table: the reported names are kept.
+            self.report.num_column_lineage_upstream_without_columns += 1
+        return {c.name.casefold(): c.name for c in columns or [] if c.name}
 
     @staticmethod
     def _escape_sequence(value: str) -> str:
@@ -1460,6 +1569,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             nullable=obj.nullable,
             comment=obj.comment,
             partition_index=obj.partition_index,
+            type_json=obj.type_json,
         )
 
     def _create_table(
@@ -1469,6 +1579,15 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self.report.num_tables_missing_name += 1
             return None
         table_id = f"{schema.id}.{self._escape_sequence(obj.name)}"
+        full_name = qualified_table_name(schema.catalog.name, schema.name, obj.name)
+        self._listed_tables.add(full_name)
+        case = {
+            c.name.casefold(): c.name
+            for c in obj.columns or []
+            if c.name and c.name != c.name.casefold()
+        }
+        if case:
+            self._listed_column_case[full_name] = case
         return Table(
             name=obj.name,
             id=table_id,
@@ -1721,20 +1840,55 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self._report_sql_query_failure(e, query, params)
             return []
 
-    def _execute_sql_query_streaming(
-        self,
-        query: str,
-        params: Sequence[Any] = (),
-        batch_size: int = 10000,
-    ) -> Generator[Row, None, None]:
-        """Execute a SQL query and yield rows in batches.
+    def list_pipelines(self) -> List[PipelineStateInfo]:
+        return list(self._workspace_client.pipelines.list_pipelines())
 
-        The connection stays open for the lifetime of iteration — bounded memory in
-        exchange for a longer-held connection. Callers must fully consume or close the
-        generator to release the connection.
-        On failure, reports a warning, increments num_usage_query_fetch_failures, and
-        yields nothing (does not raise). Consumer errors propagate cleanly because yield
-        is never inside a try/except.
+    def get_pipeline_target(self, pipeline_id: str) -> Optional[Tuple[str, str]]:
+        # Expectation events report each dataset by its short name; resolve it to a
+        # UC dataset by prefixing the pipeline's target catalog and schema. Returns
+        # None when the pipeline has no UC target (e.g. legacy HMS publishing), so
+        # the caller can skip it rather than emit an unattached assertion.
+        spec = self._workspace_client.pipelines.get(pipeline_id).spec
+        if spec is None:
+            return None
+        catalog = spec.catalog
+        schema = spec.schema or spec.target
+        if not catalog or not schema:
+            return None
+        return catalog, schema
+
+    def get_pipeline_events(self, pipeline_id: str) -> Iterable[Dict[str, object]]:
+        # Uses the raw REST endpoint rather than pipelines.list_pipeline_events()
+        # because the typed SDK model drops the `details` payload that carries the
+        # data-quality expectation metrics. Events come back newest-first and are
+        # yielded lazily so the caller can stop paging once events fall before its
+        # start_time window instead of draining the whole log — this bounds REST
+        # calls on continuous pipelines while never truncating with a fixed page cap.
+        page_token: Optional[str] = None
+        while True:
+            query: Dict[str, object] = {"max_results": 250}
+            if page_token:
+                query["page_token"] = page_token
+            resp = self._workspace_client.api_client.do(
+                "GET", f"/api/2.0/pipelines/{pipeline_id}/events", query=query
+            )
+            assert isinstance(resp, dict)
+            events = resp.get("events") or []
+            assert isinstance(events, list)
+            yield from (event for event in events if isinstance(event, dict))
+            next_token = resp.get("next_page_token")
+            if not isinstance(next_token, str) or not next_token:
+                break
+            page_token = next_token
+
+    def stream_sql_query_or_raise(
+        self, query: str, params: Sequence[Any] = (), batch_size: int = 10000
+    ) -> Generator[Row, None, None]:
+        """Execute a SQL query and yield rows in batches, raising on failure.
+
+        A caller can tell a query error (missing grant, wrong table) apart from an
+        empty result. The connection stays open for the lifetime of iteration, so
+        callers must fully consume or close the generator to release it.
         """
         logger.debug(f"Executing SQL query (streaming) with {len(params)} parameters")
         if logger.isEnabledFor(logging.DEBUG):
@@ -1746,35 +1900,40 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             return
 
         sql_connection_params = get_sql_connection_params(self._workspace_client)
-
-        try:
-            connection = connect(**sql_connection_params)
-        except Exception as e:
-            self._report_sql_query_failure(
-                e, query, params, count_as_fetch_failure=True
-            )
-            return
-        with closing(connection):
-            try:
-                cursor = connection.cursor()
+        with closing(connect(**sql_connection_params)) as connection:
+            with closing(connection.cursor()) as cursor:
                 cursor.execute(query, list(params))
-            except Exception as e:
-                self._report_sql_query_failure(
-                    e, query, params, count_as_fetch_failure=True
-                )
-                return
-            with closing(cursor):
                 while True:
-                    try:
-                        batch = cursor.fetchmany(batch_size)
-                    except Exception as e:
-                        self._report_sql_query_failure(
-                            e, query, params, count_as_fetch_failure=True
-                        )
-                        return
+                    batch = cursor.fetchmany(batch_size)
                     if not batch:
                         break
-                    yield from batch  # OUTSIDE any try/except — consumer errors propagate cleanly
+                    yield from batch
+
+    def _execute_sql_query_streaming(
+        self,
+        query: str,
+        params: Sequence[Any] = (),
+        batch_size: int = 10000,
+    ) -> Generator[Row, None, None]:
+        """Execute a SQL query and yield rows in batches.
+
+        Same as stream_sql_query_or_raise, except that on failure it reports a warning,
+        increments num_usage_query_fetch_failures, and stops (does not raise). Consumer
+        errors propagate cleanly because yield is never inside a try/except.
+        """
+        rows = self.stream_sql_query_or_raise(query, params, batch_size)
+        with closing(rows):
+            while True:
+                try:
+                    row = next(rows)
+                except StopIteration:
+                    return
+                except Exception as e:
+                    self._report_sql_query_failure(
+                        e, query, params, count_as_fetch_failure=True
+                    )
+                    return
+                yield row  # OUTSIDE any try/except — consumer errors propagate cleanly
 
     @cached(cachetools.FIFOCache(maxsize=_MAX_CONCURRENT_CATALOGS))
     def get_schema_tags(self, catalog: str) -> Dict[str, List[UnityCatalogTag]]:
@@ -1841,6 +2000,22 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             result_dict[table_key].append(
                 UnityCatalogTag(key=tag_name, value=tag_value if tag_value else None)
             )
+
+        return result_dict
+
+    @cached(cachetools.FIFOCache(maxsize=_MAX_CONCURRENT_CATALOGS))
+    def get_volume_tags(self, catalog: str) -> Dict[str, List[UnityCatalogTag]]:
+        logger.info(f"Fetching volume tags for catalog: `{catalog}`")
+
+        query = f"SELECT * FROM `{catalog}`.information_schema.volume_tags"
+        rows = self._execute_sql_query(query)
+
+        result_dict: Dict[str, List[UnityCatalogTag]] = {}
+        for row in rows:
+            catalog_name, schema_name, volume_name, tag_name, tag_value = row
+            result_dict.setdefault(
+                f"{catalog_name}.{schema_name}.{volume_name}", []
+            ).append(UnityCatalogTag(key=tag_name, value=tag_value or None))
 
         return result_dict
 

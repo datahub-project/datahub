@@ -9,6 +9,7 @@ import {
     FilterValueOption,
 } from '@app/searchV2/filters/types';
 import { filterOptionsWithSearch, getStructuredPropFilterDisplayName } from '@app/searchV2/filters/utils';
+import useSearchTemplateOverride from '@app/searchV2/useSearchTemplateOverride';
 import {
     CONTAINER_FILTER_NAME,
     DOMAINS_FILTER_NAME,
@@ -101,14 +102,17 @@ export const useLoadAggregationOptions = ({
     const { entityFilters, query, orFilters, viewUrn } = useGetSearchQueryInputs(
         useMemo(() => [field.field], [field.field]),
     );
-    const { data, loading } = useAggregateAcrossEntitiesQuery({
-        skip: !visible,
+    const { searchTemplate, searchTemplateReady } = useSearchTemplateOverride();
+    const { data, loading: queryLoading } = useAggregateAcrossEntitiesQuery({
+        skip: !visible || !searchTemplateReady,
         variables: {
             input: {
                 query,
                 facets: [field.field],
                 searchFlags: {
                     maxAggValues: MAX_AGGREGATION_COUNT,
+                    // These counts describe the results shown, so they use the same template
+                    ...(searchTemplate ? { searchTemplate } : {}),
                 },
                 types: aggregationsEntityTypes || (field.field === ENTITY_FILTER_NAME ? null : entityFilters),
                 orFilters: extraOrFilters ? combineOrFilters(orFilters, extraOrFilters) : orFilters,
@@ -121,6 +125,7 @@ export const useLoadAggregationOptions = ({
     if (!visible) {
         return { loading: false, options: [] };
     }
+    const loading = queryLoading || !searchTemplateReady;
 
     const requestedAgg = data?.aggregateAcrossEntities?.facets?.find((facet: any) => facet.field === field.field);
 
@@ -143,7 +148,6 @@ export const useLoadAggregationOptions = ({
         return {
             value: aggregation.value,
             entity: aggregation.entity,
-            icon: field.icon,
             count: includeCounts ? aggregation.count : undefined,
             displayName: getStructuredPropFilterDisplayName(field.field, aggregation.value, propertyEntity),
         };
@@ -155,7 +159,6 @@ export const useLoadAggregationOptions = ({
         return {
             options: mergeFilterOptionsInAllowedValuesOrder(options || [], allowedValuesFromDefinition, (rawValue) => ({
                 value: rawValue,
-                icon: field.icon,
                 count: includeCounts ? 0 : undefined,
                 displayName: getStructuredPropFilterDisplayName(field.field, rawValue, propertyEntity),
             })),
@@ -206,13 +209,11 @@ export const useLoadSearchOptions = (field: EntityFilterField, query?: string, s
             return {
                 value: entity.urn,
                 entity,
-                icon: field.icon,
             };
         });
     const searchOptions = searchData?.searchAcrossEntities?.searchResults?.map((result) => ({
         value: result.entity.urn,
         entity: result.entity,
-        icon: field.icon,
     }));
 
     return { options: options || searchOptions || [], loading: loading || searchLoading };

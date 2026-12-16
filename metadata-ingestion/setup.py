@@ -35,6 +35,8 @@ base_requirements = {
     # vulnerability), but Airflow 2.x constraints pin jaraco.context to older versions (e.g., 5.3.0).
     # This constraint is NOT included here to maintain Airflow compatibility.
     # Security is enforced for Docker image builds via docker/snippets/ingestion/constraints.txt.
+    # sentry-sdk 3.0 rejects include_local_variables, which telemetry relies on to keep
+    # frame locals out of events. Find its replacement before raising the ceiling.
     "sentry-sdk>=1.33.1,<3.0.0",
     # For JSON logging support via DATAHUB_LOG_CONFIG_FILE
     "python-json-logger>=2.0.0,<5.0.0",
@@ -155,9 +157,10 @@ kafka_protobuf = {
 
 usage_common = {
     # 0.6.0 fixes CVE-2026-59893, CVE-2026-54284, CVE-2026-71491, CVE-2026-59894 and a
-    # quadratic-CPU DoS in format(reindent=...). Airflow constraints pin sqlparse lower,
-    # but the airflow-plugin pulls no sqlparse-bearing extra, so it is unaffected.
-    "sqlparse>=0.6.0,<1.0.0",
+    # quadratic-CPU DoS in format(reindent=...); 0.6.1 fixes CVE-2026-112307. Airflow
+    # constraints pin sqlparse lower, but the airflow-plugin pulls no sqlparse-bearing
+    # extra, so it is unaffected.
+    "sqlparse>=0.6.1,<1.0.0",
 }
 
 sqlglot_lib = {
@@ -190,9 +193,12 @@ cachetools_lib = {
 }
 
 # Skip pyarrow 0.14.0-14.0.0 due to CVE-2023-47248: https://avd.aquasec.com/nvd/cve-2023-47248
-# Note: feast<=0.47.0 (constrained by numpy<2) requires pyarrow<18.1.0, resolved automatically
+# The cap allows pyarrow 26.0.1, the first release whose bundled Brotli has the decoder
+# out-of-bounds write fix (CVE-2026-111497). pyarrow 26 needs Python >=3.11 and NumPy >=2.0
+# at import time; its metadata does not declare the NumPy floor.
+# Note: feast<=0.47.0 needs numpy<2 and pyarrow<18.1.0; Python 3.10 still resolves it.
 pyarrow_common = {
-    "pyarrow>14.0.0,<24.0.0",
+    "pyarrow>14.0.0,<27.0.0",
 }
 
 sqlalchemy_lib = {
@@ -224,7 +230,7 @@ aws_common = {
 
 path_spec_common = {
     "parse>=1.19.0,<2.0.0",
-    "wcmatch>=10.1,<11.0.0",
+    "wcmatch>=10.1,<13.0.0",
 }
 
 looker_common = {
@@ -685,7 +691,8 @@ plugins: Dict[str, Set[str]] = {
     | postgres_common
     | aws_common
     | {"sqlalchemy-cockroachdb>=2.0.0,<3.0.0"},
-    "csv-enricher": set(),
+    # smart-open backs the http(s) and s3 file systems used to read the CSV.
+    "csv-enricher": aws_common | {"smart-open[s3]>=5.2.1,<8.0.0"},
     "datahub-lineage-file": set(),
     "datahub-business-glossary": set(),
     "dataplex": dataplex_common | cachetools_lib,
@@ -703,7 +710,8 @@ plugins: Dict[str, Set[str]] = {
     "dynamodb": aws_common,
     # opensearch-py, not elasticsearch-py: the latter only supports Elasticsearch and rejects OpenSearch.
     # 3.x generated APIs are keyword-only; require >=3 so 2.x is not installed.
-    "elasticsearch": {"opensearch-py>=3.0.0,<4.0.0", *cachetools_lib},
+    # aws_common provides credential resolution for optional AWS IAM (SigV4) auth.
+    "elasticsearch": {"opensearch-py>=3.0.0,<4.0.0", *aws_common, *cachetools_lib},
     "excel": {
         "openpyxl>=3.1.5,<4.0.0",
         "pandas<3.0.0",
@@ -718,37 +726,33 @@ plugins: Dict[str, Set[str]] = {
         # interpreter shutdown -- intermittently segfaulting the process (exit 139)
         # after ingestion had already succeeded.
         "cassandra-driver>=3.30.1,<4.0.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        # Scoped below 3.13: numpy 1.x has no 3.13 wheels and does not build there.
-        # On 3.13, cap at the next major for the same binary-compatibility reason.
-        'numpy<2; python_version < "3.13"',
-        'numpy<3; python_version >= "3.13"',
+        # The profiler uses only np.mean/std/median/percentile, which behave the same on
+        # NumPy 2. The earlier numpy<2 pin worked around a "numpy.dtype size changed"
+        # error from old compiled wheels; current wheels build against NumPy 2. It also
+        # held "all" on NumPy 1, which blocks pyarrow 26.
+        "numpy<3",
         *cachetools_lib,
     },
     "feast": {
         # 0.47 declares fastapi>=0.68 with no upper bound, so starlette>=1.3.1
         # can resolve. 0.34–0.46 pin a FastAPI that cannot take Starlette 1.3.
-        # feast>=0.48 requires numpy>=2, so numpy<2 below still caps feast at 0.47 on Python < 3.13.
+        # feast>=0.48 requires numpy>=2. Python 3.13 already resolved a NumPy 2 feast; 3.11
+        # and 3.12 now do too. Keeping feast on NumPy 1 held the universal lock, and the
+        # constraints.txt exported from it, on pyarrow 18 for every extra.
         "feast>=0.47.0,<1",
         # feast pulls starlette via fastapi; same CVE floor as datahub-lite.
         "starlette>=1.3.1,<2.0.0",
         "flask-openid>=1.3.0,<2.0.0",
         "dask[dataframe]<2024.7.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        # Scoped below 3.13: numpy 1.x has no 3.13 wheels and does not build there.
-        # On 3.13, cap at the next major for the same binary-compatibility reason.
-        'numpy<2; python_version < "3.13"',
-        'numpy<3; python_version >= "3.13"',
+        "numpy<3",
     },
     "flink": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     "grafana": {"requests<3.0.0", *sqlglot_lib},
     "omni": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     # usage_common (sqlparse) is required by SqlParsingAggregator, used for view lineage.
-    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common,
+    # path_spec_common: storage lineage folds S3 table Locations with the data lake
+    # sources' PathSpec model (datalake_lineage_config).
+    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common | path_spec_common,
     # hdbcli is supported officially by SAP, sqlalchemy-hana is built on top but not officially supported
     "hana": sql_common
     | {
@@ -781,13 +785,13 @@ plugins: Dict[str, Set[str]] = {
     },
     # sqlglot_lib: view lineage reuses datahub.sql_parsing (sqlglot), which is not
     # in the base install; JPype1/jdk4py bridge to the JDBC driver (no SQLAlchemy).
-    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     "json-schema": {"requests<3.0.0"},
     # sqlglot_lib: Flink stream-processing lineage parses transform SQL for
     # best-effort column-level lineage via datahub.sql_parsing.
     "kafka": kafka_common | kafka_protobuf | sqlglot_lib,
     "kafka-connect": sql_common
-    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     # kafka_protobuf reused for Glue Schema Registry PROTOBUF support
     # (kinesis_schema_registry imports protobuf_util at module load).
     "kinesis": aws_common | kafka_protobuf,
@@ -910,7 +914,7 @@ plugins: Dict[str, Set[str]] = {
     "nifi": {"requests<3.0.0", "packaging<26.0.0", "requests-gssapi<2.0.0"},
     "powerbi": (
         microsoft_common
-        | {"sqlparse>=0.6.0,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
+        | {"sqlparse>=0.6.1,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
         | sqlglot_lib
     ),
     "powerbi-report-server": powerbi_report_server,
@@ -922,6 +926,7 @@ plugins: Dict[str, Set[str]] = {
     "confluence": confluence_common,
     "google-drive": google_drive_common,
     "github-documents": set(),
+    "gitlab-documents": {"tenacity>=8.0.1,<9.0.0"},
     "unstructured": unstructured_lib,
     "fivetran": snowflake_common
     | bigquery_common
@@ -1172,6 +1177,7 @@ base_dev_requirements = {
             "nifi",
             "notion",
             "github-documents",
+            "gitlab-documents",
             "vertica",
             "mode",
             "fivetran",
@@ -1278,7 +1284,7 @@ entry_points = {
         "clickhouse = datahub.ingestion.source.sql.clickhouse:ClickHouseSource",
         "clickhouse-usage = datahub.ingestion.source.usage.clickhouse_usage:ClickHouseUsageSource",
         "cockroachdb = datahub.ingestion.source.sql.cockroachdb:CockroachDBSource",
-        "confluence = datahub.ingestion.source.confluence.confluence_source:ConfluenceSource",
+        "confluence = datahub.ingestion.source.confluence.source:ConfluenceSource",
         "google-drive = datahub.ingestion.source.google_drive.google_drive_source:GoogleDriveSource",
         "delta-lake = datahub.ingestion.source.delta_lake:DeltaLakeSource",
         "s3 = datahub.ingestion.source.s3:S3Source",
@@ -1366,6 +1372,7 @@ entry_points = {
         "unity-catalog = datahub.ingestion.source.unity.source:UnityCatalogSource",
         "notion = datahub.ingestion.source.notion.notion_source:NotionSource",
         "github-documents = datahub.ingestion.source.github_documents.github_documents_source:GitHubDocumentsSource",
+        "gitlab-documents = datahub.ingestion.source.gitlab_documents.gitlab_documents_source:GitLabDocumentsSource",
         "gcs = datahub.ingestion.source.gcs.gcs_source:GCSSource",
         "sql-queries = datahub.ingestion.source.sql_queries:SqlQueriesSource",
         "dlt = datahub.ingestion.source.dlt.dlt:DltSource",
@@ -1422,6 +1429,7 @@ entry_points = {
         "add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:AddDatasetDataProduct",
         "simple_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:SimpleAddDatasetDataProduct",
         "pattern_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:PatternAddDatasetDataProduct",
+        "dataproduct_mapping_based_on_tags = datahub.ingestion.transformer.dataset_dataproduct_based_on_tags:DatasetTagDataProductMapper",
         "replace_external_url = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlDataset",
         "replace_external_url_container = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlContainer",
         "pattern_cleanup_dataset_usage_user = datahub.ingestion.transformer.pattern_cleanup_dataset_usage_user:PatternCleanupDatasetUsageUser",
@@ -1451,6 +1459,7 @@ entry_points = {
         "s3 = datahub.ingestion.fs.s3_fs:S3FileSystem",
         "file = datahub.ingestion.fs.local_fs:LocalFileSystem",
         "http = datahub.ingestion.fs.http_fs:HttpFileSystem",
+        "https = datahub.ingestion.fs.http_fs:HttpFileSystem",
     ],
 }
 

@@ -2,11 +2,11 @@ import { Pagination, SearchBar, SimpleSelect, toast } from '@components';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory, useLocation } from 'react-router';
-import { useDebounce, usePrevious } from 'react-use';
+import { useDebounce } from 'react-use';
 import styled from 'styled-components';
 
 import analytics, { EventType } from '@app/analytics';
-import EmptySources from '@app/ingestV2/EmptySources';
+import EmptySources, { EmptySourcesReason } from '@app/ingestV2/EmptySources';
 import { useIngestionContext } from '@app/ingestV2/IngestionContext';
 import { CLI_EXECUTOR_ID, DEFAULT_PAGE_SIZE } from '@app/ingestV2/constants';
 import CancelExecutionConfirmation from '@app/ingestV2/executions/components/columns/CancelExecutionConfirmation';
@@ -14,24 +14,32 @@ import useCancelExecution from '@app/ingestV2/executions/hooks/useCancelExecutio
 import { ExecutionCancelInfo } from '@app/ingestV2/executions/types';
 import { isExecutionRequestActive } from '@app/ingestV2/executions/utils';
 import RefreshButton from '@app/ingestV2/shared/components/RefreshButton';
+import ResultStatusFilter, {
+    RESULT_STATUS_ALL_VALUE,
+} from '@app/ingestV2/shared/components/filters/ResultStatusFilter';
 import SourceTypeFilter from '@app/ingestV2/shared/components/filters/SourceTypeFilter';
 import useCommandS from '@app/ingestV2/shared/hooks/useCommandS';
+import resetPageWith from '@app/ingestV2/shared/resetPageWith';
 import IngestionSourceRefetcher from '@app/ingestV2/source/IngestionSourceRefetcher';
 import IngestionSourceTable from '@app/ingestV2/source/IngestionSourceTable';
 import RecipeViewerModal from '@app/ingestV2/source/RecipeViewerModal';
 import { removeFromListIngestionSourcesCache } from '@app/ingestV2/source/cacheUtils';
 import {
     DEFAULT_SOURCE_SORT_CRITERION,
+    LAST_RUN_SORT_FIELD,
     getIngestionSourceSystemFilter,
+    getLastRunControls,
     getSortInput,
 } from '@app/ingestV2/source/utils';
 import { TabType } from '@app/ingestV2/types';
 import { INGESTION_REFRESH_SOURCES_ID } from '@app/onboarding/config/IngestionOnboardingConfig';
 import { Message } from '@app/sharedV2/Message';
+import { useFeatureFlag } from '@app/sharedV2/hooks/useFeatureFlag';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import useUrlParamsPagination from '@app/sharedV2/pagination/useUrlParamsPagination';
 import { scrollToTop } from '@app/sharedV2/searchUtils';
 import { useQueryParamSortCriterion } from '@app/sharedV2/sorting/useQueryParamSortCriterion';
+import { useAppConfig } from '@app/useAppConfig';
 import { PageRoutes } from '@conf/Global';
 
 import {
@@ -107,6 +115,8 @@ interface Props {
     setSearchQuery: (query: string) => void;
     sourceTypes?: string[];
     setSourceTypes: (sourceTypes: string[]) => void;
+    lastRunStatus?: string;
+    setLastRunStatus: (status: string) => void;
 }
 
 export const IngestionSourceList = ({
@@ -121,6 +131,8 @@ export const IngestionSourceList = ({
     setSearchQuery: setSearchQueryFromUrl,
     sourceTypes: sourceTypesFromUrl,
     setSourceTypes: setSourceTypesFromUrl,
+    lastRunStatus,
+    setLastRunStatus,
 }: Props) => {
     const { t } = useTranslation('ingestion');
     const { t: tc } = useTranslation('common.actions');
@@ -180,13 +192,25 @@ export const IngestionSourceList = ({
     // Set of removed urns used to account for eventual consistency
     const [removedUrns, setRemovedUrns] = useState<string[]>([]);
 
-    const { sort, setSort } = useQueryParamSortCriterion(redirectQueryInputs?.sort);
+    const { sort: sortFromUrl, setSort } = useQueryParamSortCriterion(redirectQueryInputs?.sort);
+    const showLastRunControls = !!useFeatureFlag('showIngestionSourceLastRunControls');
+    const { sort, lastRunStatus: activeLastRunStatus } = getLastRunControls(
+        showLastRunControls,
+        sortFromUrl,
+        lastRunStatus,
+    );
+    const { loaded: appConfigLoaded } = useAppConfig();
+
+    // With the controls off these params are ignored, so drop them rather than leave them in the URL.
+    useEffect(() => {
+        if (!appConfigLoaded || showLastRunControls) return;
+        if (lastRunStatus) setLastRunStatus('');
+        if (sortFromUrl?.field === LAST_RUN_SORT_FIELD) setSort(undefined);
+    }, [appConfigLoaded, showLastRunControls, lastRunStatus, setLastRunStatus, sortFromUrl, setSort]);
 
     const sourceFilter = useMemo(() => sourceFilterFromUrl ?? IngestionSourceType.ALL, [sourceFilterFromUrl]);
-    const prevSourceFilter = usePrevious(sourceFilter);
 
     const sourceTypes = useMemo(() => sourceTypesFromUrl ?? [], [sourceTypesFromUrl]);
-    const prevSourceTypes = usePrevious(sourceTypes);
 
     // Debounce the search query
     useDebounce(
@@ -203,19 +227,9 @@ export const IngestionSourceList = ({
         [searchInput],
     );
 
-    // When source filter changes, reset page to 1
-    useEffect(() => {
-        if (prevSourceFilter !== undefined && prevSourceFilter !== sourceFilter) {
-            setPage(1);
-        }
-    }, [sourceFilter, setPage, prevSourceFilter]);
-
-    // When source type filter changes, reset page to 1
-    useEffect(() => {
-        if (prevSourceTypes !== undefined && prevSourceTypes !== sourceTypes) {
-            setPage(1);
-        }
-    }, [sourceTypes, setPage, prevSourceTypes]);
+    const onSourceFilterChange = resetPageWith(setSourceFilterFromUrl, setPage);
+    const onSourceTypesChange = resetPageWith(setSourceTypesFromUrl, setPage);
+    const onLastRunStatusChange = resetPageWith(setLastRunStatus, setPage);
 
     /**
      * Show or hide system ingestion sources using a hidden command S command.
@@ -235,8 +249,16 @@ export const IngestionSourceList = ({
         if (sourceTypes.length) {
             draftFilters.push({ field: 'type', values: sourceTypes });
         }
+        if (activeLastRunStatus) {
+            draftFilters.push({ field: 'lastRunStatus', values: [activeLastRunStatus] });
+        }
         return draftFilters;
-    }, [sourceFilter, hideSystemSources, sourceTypes]);
+    }, [sourceFilter, hideSystemSources, sourceTypes, activeLastRunStatus]);
+
+    // A status filter is narrower than a search, so it is the more likely reason for no results.
+    let emptyReason: EmptySourcesReason | undefined;
+    if (activeLastRunStatus) emptyReason = 'lastRunFilter';
+    else if (query) emptyReason = 'search';
 
     const queryInputs = useMemo(
         () => ({
@@ -471,7 +493,7 @@ export const IngestionSourceList = ({
                                     { label: t('filters.cli'), value: '2' },
                                 ]}
                                 values={[sourceFilter.toString()]}
-                                onUpdate={(values) => setSourceFilterFromUrl(Number(values[0]))}
+                                onUpdate={(values) => onSourceFilterChange(Number(values[0]))}
                                 showClear={false}
                                 width="fit-content"
                                 size="sm"
@@ -479,9 +501,18 @@ export const IngestionSourceList = ({
                             />
                             <SourceTypeFilter
                                 values={sourceTypes}
-                                onUpdate={setSourceTypesFromUrl}
+                                onUpdate={onSourceTypesChange}
                                 hideSystemSources={hideSystemSources}
                             />
+                            {showLastRunControls && (
+                                <ResultStatusFilter
+                                    includePending
+                                    values={activeLastRunStatus ? [activeLastRunStatus] : undefined}
+                                    onUpdate={(values) =>
+                                        onLastRunStatusChange(values[0] === RESULT_STATUS_ALL_VALUE ? '' : values[0])
+                                    }
+                                />
+                            )}
                         </SearchContainer>
                         <FilterButtonsContainer>
                             <RefreshButton onClick={() => refetch()} id={INGESTION_REFRESH_SOURCES_ID} />
@@ -489,7 +520,7 @@ export const IngestionSourceList = ({
                     </StyledTabToolbar>
                 </HeaderContainer>
                 {!loading && data?.listIngestionSources?.total === 0 ? (
-                    <EmptySources sourceType={t('source.sourcesNoun')} isEmptySearchResult={!!query} />
+                    <EmptySources sourceType={t('source.sourcesNoun')} emptyReason={emptyReason} />
                 ) : (
                     <>
                         <TableContainer>
@@ -502,6 +533,7 @@ export const IngestionSourceList = ({
                                 onView={onView}
                                 onDelete={onDelete}
                                 onChangeSort={onChangeSort}
+                                showLastRunControls={showLastRunControls}
                                 isLoading={
                                     loading && (!data || data?.listIngestionSources?.ingestionSources?.length === 0)
                                 }

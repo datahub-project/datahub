@@ -6,12 +6,12 @@ The DataHub integration for Cassandra covers core metadata entities such as data
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept               | DataHub Concept                                                                         | Notes                                                                                                                                                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Keyspace                     | [Container](../../metamodel/entities/container.md) (subtype: `Keyspace`)                | One container per keyspace; `durable_writes` and `replication` are stored as custom properties. System keyspaces are skipped; filter with `keyspace_pattern`.                |
+| Table                        | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Table`)                       | Named `<keyspace>.<table>`; the table comment becomes the description and table options (compaction, caching, TTL, …) become custom properties. Filter with `table_pattern`. |
+| Materialized view            | [Dataset](../../metamodel/entities/dataset.md) (subtype: `View`)                        | `viewProperties` is set with `materialized: true`, the view's `WHERE` clause as logic and `CQL` as language. Filtered by `table_pattern`.                                    |
+| Columns                      | SchemaField                                                                             | Read from `system_schema.columns`; CQL types are mapped to DataHub types.                                                                                                    |
+| Materialized view base table | Lineage edges (`upstreamLineage`)                                                       | Table-level lineage from the base table to the view, plus column-level lineage matched by column name.                                                                       |
+| Platform instance            | [Data Platform Instance](../../metamodel/entities/dataPlatformInstance.md) (subtype: —) | Set via `platform_instance` (default: none); applied to keyspace containers and datasets.                                                                                    |
+| Table statistics             | `datasetProfile` aspect                                                                 | Row/column counts and per-column stats for tables (not views). Requires `profiling.enabled` (default `false`); filter with `profile_pattern`.                                |
