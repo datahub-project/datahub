@@ -162,6 +162,50 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testAthenaArnNamespaceResolvesThroughTheAccountClaim() {
+    String athenaArn = "arn:aws:athena:us-east-1:123456789012";
+
+    DatasetUrn urn =
+        urn(
+            athenaArn + ":datacatalog/AwsDataCatalog",
+            "sales.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(registry(athenaArn, new Claim("athena_east", null))));
+
+    assertEquals(
+        urn.toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:athena,athena_east.sales.orders,PROD)");
+  }
+
+  @Test
+  public void testGlueSymlinkInAnotherPartitionResolvesThroughTheCatalogArn() {
+    String govArn = "arn:aws-us-gov:glue:us-gov-west-1:123456789012";
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder()
+            .namespace("s3://my-bucket")
+            .name("/warehouse/sales.db/orders")
+            .facets(
+                OL.newDatasetFacetsBuilder()
+                    .symlinks(
+                        OL.newSymlinksDatasetFacet(
+                            List.of(
+                                OL.newSymlinksDatasetFacetIdentifiers(
+                                    govArn, "table/sales/orders", "TABLE"))))
+                    .build())
+            .build();
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .platformInstanceRegistry(registry(govArn, new Claim("glue_gov", null)))
+            .build();
+
+    DatasetUrn urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(dataset, config).get();
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:glue,glue_gov.sales.orders,PROD)");
+  }
+
+  @Test
   public void testSnapshotJsonKeepsInstanceFreeClaims() {
     String key = ConnectionKeys.connectionKey(PG, null).id();
     SnapshotPlatformInstanceRegistry parsed =
