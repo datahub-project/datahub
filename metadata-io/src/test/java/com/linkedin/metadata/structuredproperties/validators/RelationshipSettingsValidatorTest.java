@@ -1,6 +1,8 @@
 package com.linkedin.metadata.structuredproperties.validators;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.Status;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
@@ -18,6 +20,7 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.structuredproperties.validation.RelationshipSettingsValidator;
 import com.linkedin.relationshiptype.RelationshipTypeInfo;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.test.metadata.aspect.MockAspectRetriever;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
@@ -27,6 +30,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -162,6 +166,11 @@ public class RelationshipSettingsValidatorTest {
       SearchRetriever searchRetriever, Map<Urn, StructuredPropertySettings> stored) {
     Map<Urn, List<RecordTemplate>> aspects = new HashMap<>();
     stored.forEach((urn, settings) -> aspects.put(urn, List.of(settings)));
+    return storedAspects(searchRetriever, aspects);
+  }
+
+  private static RetrieverContext storedAspects(
+      SearchRetriever searchRetriever, Map<Urn, List<RecordTemplate>> aspects) {
     return io.datahubproject.metadata.context.RetrieverContext.builder()
         .cachingAspectRetriever(new MockAspectRetriever(aspects))
         .searchRetriever(searchRetriever)
@@ -396,5 +405,158 @@ public class RelationshipSettingsValidatorTest {
                     TEST_REGISTRY))
             .findAny()
             .isEmpty());
+  }
+
+  private static final StructuredPropertyDefinition URN_DEFINITION =
+      new StructuredPropertyDefinition()
+          .setQualifiedName("io.acryl.governance.governedBy")
+          .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn"))
+          .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")));
+
+  /** A search for entities with a value for the property, finding {@code urns}. */
+  private static SearchRetriever valuesSearchReturning(Urn... urns) {
+    SearchEntityArray entities = new SearchEntityArray();
+    for (Urn urn : urns) {
+      entities.add(new SearchEntity().setEntity(urn));
+    }
+    SearchRetriever searchRetriever = Mockito.mock(SearchRetriever.class);
+    Mockito.when(
+            searchRetriever.scroll(
+                Mockito.anyList(), Mockito.any(Filter.class), Mockito.isNull(), Mockito.eq(1)))
+        .thenReturn(new ScrollResult().setEntities(entities));
+    return searchRetriever;
+  }
+
+  @Test
+  public void testFirstRelationshipSettingsAreRejectedWhenThePropertyHasValues() {
+    RetrieverContext context =
+        storedAspects(
+            valuesSearchReturning(NON_RELATIONSHIP_TYPE_URN),
+            Map.of(TEST_PROPERTY_URN, List.of(URN_DEFINITION)));
+
+    Assert.assertTrue(
+        RelationshipSettingsValidator.validateNotYetAssigned(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY),
+                context)
+            .anyMatch(
+                e ->
+                    e.getMessage()
+                        .contains(RelationshipSettingsValidator.ALREADY_ASSIGNED_MESSAGE)));
+  }
+
+  @Test
+  public void testFirstRelationshipSettingsAreAllowedWhenThePropertyHasNoValues() {
+    RetrieverContext context =
+        storedAspects(valuesSearchReturning(), Map.of(TEST_PROPERTY_URN, List.of(URN_DEFINITION)));
+
+    Assert.assertTrue(
+        RelationshipSettingsValidator.validateNotYetAssigned(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY),
+                context)
+            .findAny()
+            .isEmpty());
+  }
+
+  @Test
+  public void testValuesAreNotSearchedWithoutAStoredDefinition() {
+    SearchRetriever searchRetriever = valuesSearchReturning(NON_RELATIONSHIP_TYPE_URN);
+
+    Assert.assertTrue(
+        RelationshipSettingsValidator.validateNotYetAssigned(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY),
+                storedAspects(searchRetriever, Map.of()))
+            .findAny()
+            .isEmpty());
+    Mockito.verifyNoInteractions(searchRetriever);
+  }
+
+  @Test
+  public void testValuesAreNotSearchedWhenSettingsAlreadyExist() {
+    SearchRetriever searchRetriever = valuesSearchReturning(NON_RELATIONSHIP_TYPE_URN);
+
+    Assert.assertTrue(
+        RelationshipSettingsValidator.validateNotYetAssigned(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    TEST_PROPERTY_URN,
+                    relationshipSettings(RELATIONSHIP_TYPE_URN),
+                    relationshipSettings(RELATIONSHIP_TYPE_URN).setIsHidden(true),
+                    TEST_REGISTRY),
+                storedAspects(searchRetriever, Map.of(TEST_PROPERTY_URN, List.of(URN_DEFINITION))))
+            .findAny()
+            .isEmpty());
+    Mockito.verifyNoInteractions(searchRetriever);
+  }
+
+  private static long missingTypeExceptions(
+      Set<ChangeMCP> batch, Map<Urn, List<RecordTemplate>> stored) {
+    Set<ChangeMCP> settingsChanges =
+        batch.stream()
+            .filter(
+                i -> Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME.equals(i.getAspectName()))
+            .collect(Collectors.toSet());
+    return RelationshipSettingsValidator.validateRelationshipTypeExists(
+            OperationFingerprint.EMPTY,
+            settingsChanges,
+            batch,
+            storedAspects(searchReturning(), stored))
+        .count();
+  }
+
+  @Test
+  public void testPointingAtAMissingRelationshipTypeIsRejected() {
+    Assert.assertEquals(
+        missingTypeExceptions(
+            TestMCP.ofOneMCP(
+                TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY),
+            Map.of()),
+        1);
+  }
+
+  @Test
+  public void testPointingAtASoftDeletedRelationshipTypeIsRejected() {
+    Assert.assertEquals(
+        missingTypeExceptions(
+            TestMCP.ofOneMCP(
+                TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY),
+            Map.of(
+                RELATIONSHIP_TYPE_URN,
+                List.of(
+                    new RelationshipTypeInfo().setDisplayName("Governed By"),
+                    new Status().setRemoved(true)))),
+        1);
+  }
+
+  @Test
+  public void testPointingAtALiveRelationshipTypeIsAllowed() {
+    Assert.assertEquals(
+        missingTypeExceptions(
+            TestMCP.ofOneMCP(
+                TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY),
+            Map.of(
+                RELATIONSHIP_TYPE_URN,
+                List.of(new RelationshipTypeInfo().setDisplayName("Governed By")))),
+        0);
+  }
+
+  @Test
+  public void testPointingAtARelationshipTypeCreatedInTheSameBatchIsAllowed() {
+    Set<ChangeMCP> batch =
+        new HashSet<>(
+            TestMCP.ofOneMCP(
+                TEST_PROPERTY_URN, relationshipSettings(RELATIONSHIP_TYPE_URN), TEST_REGISTRY));
+    batch.addAll(
+        TestMCP.ofOneMCP(
+            RELATIONSHIP_TYPE_URN,
+            new RelationshipTypeInfo().setDisplayName("Governed By"),
+            TEST_REGISTRY));
+
+    Assert.assertEquals(missingTypeExceptions(batch, Map.of()), 0);
   }
 }

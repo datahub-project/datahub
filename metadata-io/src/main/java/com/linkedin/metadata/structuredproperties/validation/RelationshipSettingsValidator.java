@@ -2,12 +2,17 @@ package com.linkedin.metadata.structuredproperties.validation;
 
 import static com.linkedin.metadata.Constants.RELATIONSHIP_TYPE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.RELATIONSHIP_TYPE_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
 import com.google.common.annotations.VisibleForTesting;
+import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -16,11 +21,14 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
 import com.linkedin.metadata.structuredproperties.util.RelationshipProperties;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertySettings;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +49,13 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>{@code isRelationship} and {@code relationshipType} can't change once a property has settings:
  * a relationship property's edges are only written as its assignments change, so changing either
- * would leave the graph out of step with the assignments already stored.
+ * would leave the graph out of step with the assignments already stored. For the same reason a
+ * property's first settings can't declare a relationship once the property has values. That check
+ * reads the search index, so a value assigned moments earlier can slip through; restoring indices
+ * writes its edges.
+ *
+ * <p>A relationship property must point at a relationshipType that exists and isn't soft-deleted. A
+ * type written in the same batch counts as existing.
  *
  * <p>Also keeps relationship properties and relationship types one-to-one: a property can't claim a
  * {@code relationshipType} another relationship property already points at, since their edges would
@@ -101,6 +115,17 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
       "relationshipType %s already backs another relationship structured property: %s. Each"
           + " relationship type belongs to one structured property, so their edges don't merge.";
 
+  @VisibleForTesting
+  public static final String ALREADY_ASSIGNED_MESSAGE =
+      "structuredPropertySettings cannot declare isRelationship=true for a property that already"
+          + " has values: edges are only written as values change, so the existing values would"
+          + " have none. Create a new structured property instead.";
+
+  @VisibleForTesting
+  public static final String MISSING_RELATIONSHIP_TYPE_MESSAGE =
+      "relationshipType %s does not exist or is deleted. Create it before pointing a structured"
+          + " property at it.";
+
   @Nonnull private AspectPluginConfig config;
 
   private boolean graphEdgesEnabled = false;
@@ -136,6 +161,9 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
         Stream.of(
                 patchedSettings,
                 validateImmutableRelationship(settingsChanges),
+                validateNotYetAssigned(operationContext, settingsChanges, retrieverContext),
+                validateRelationshipTypeExists(
+                    operationContext, settingsChanges, changeMCPs, retrieverContext),
                 validateOneRelationshipPerType(operationContext, settingsChanges, retrieverContext))
             .flatMap(s -> s);
     if (graphEdgesEnabled) {
@@ -162,6 +190,103 @@ public class RelationshipSettingsValidator extends AspectPayloadValidator {
         exceptions.addException(item, IMMUTABLE_RELATIONSHIP_TYPE_MESSAGE);
       }
     }
+    return exceptions.streamAllExceptions();
+  }
+
+  /** Rejects first settings that declare a relationship on a property that already has values. */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateNotYetAssigned(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Collection<ChangeMCP> settingsChanges,
+      @Nonnull RetrieverContext retrieverContext) {
+    final List<ChangeMCP> declarations =
+        settingsChanges.stream()
+            .filter(item -> item.getPreviousAspect(StructuredPropertySettings.class) == null)
+            .filter(
+                item -> {
+                  final StructuredPropertySettings settings =
+                      item.getAspect(StructuredPropertySettings.class);
+                  return settings != null && settings.isIsRelationship();
+                })
+            .collect(Collectors.toList());
+    if (declarations.isEmpty()) {
+      return Stream.empty();
+    }
+    final Map<Urn, Map<String, Aspect>> definitions =
+        retrieverContext
+            .getAspectRetriever()
+            .getLatestAspectObjects(
+                operationContext,
+                declarations.stream().map(ChangeMCP::getUrn).collect(Collectors.toSet()),
+                Set.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME));
+
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    for (ChangeMCP item : declarations) {
+      final Aspect definition =
+          definitions
+              .getOrDefault(item.getUrn(), Map.of())
+              .get(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME);
+      // Without a stored definition the property can't have values yet.
+      if (definition != null
+          && hasValues(
+              item.getUrn(),
+              new StructuredPropertyDefinition(definition.data()),
+              retrieverContext)) {
+        exceptions.addException(item, ALREADY_ASSIGNED_MESSAGE);
+      }
+    }
+    return exceptions.streamAllExceptions();
+  }
+
+  private static boolean hasValues(
+      @Nonnull Urn propertyUrn,
+      @Nonnull StructuredPropertyDefinition definition,
+      @Nonnull RetrieverContext retrieverContext) {
+    final EntityWithPropertyIterator withProperty =
+        EntityWithPropertyIterator.builder()
+            .propertyUrn(propertyUrn)
+            .definition(definition)
+            .searchRetriever(retrieverContext.getSearchRetriever())
+            .entityRegistry(retrieverContext.getAspectRetriever().getEntityRegistry())
+            .count(1)
+            .build();
+    return withProperty.hasNext() && !withProperty.next().getEntities().isEmpty();
+  }
+
+  /** Rejects a new claim on a relationshipType that doesn't exist or is soft-deleted. */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateRelationshipTypeExists(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Collection<ChangeMCP> settingsChanges,
+      @Nonnull Collection<ChangeMCP> batch,
+      @Nonnull RetrieverContext retrieverContext) {
+    final Set<Urn> writtenInBatch =
+        batch.stream().map(ChangeMCP::getUrn).collect(Collectors.toSet());
+    final Map<ChangeMCP, Urn> claims = new HashMap<>();
+    for (ChangeMCP item : settingsChanges) {
+      final Urn claimed = newlyClaimedRelationshipType(item);
+      if (claimed != null && !writtenInBatch.contains(claimed)) {
+        claims.put(item, claimed);
+      }
+    }
+    if (claims.isEmpty()) {
+      return Stream.empty();
+    }
+    final Set<Urn> types = new HashSet<>(claims.values());
+    final AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
+    final Map<Urn, Boolean> exists = aspectRetriever.entityExists(operationContext, types);
+    final Map<Urn, Map<String, Aspect>> statuses =
+        aspectRetriever.getLatestAspectObjects(operationContext, types, Set.of(STATUS_ASPECT_NAME));
+
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    claims.forEach(
+        (item, type) -> {
+          final Aspect status = statuses.getOrDefault(type, Map.of()).get(STATUS_ASPECT_NAME);
+          final boolean removed = status != null && new Status(status.data()).isRemoved();
+          if (!Boolean.TRUE.equals(exists.get(type)) || removed) {
+            exceptions.addException(item, String.format(MISSING_RELATIONSHIP_TYPE_MESSAGE, type));
+          }
+        });
     return exceptions.streamAllExceptions();
   }
 
