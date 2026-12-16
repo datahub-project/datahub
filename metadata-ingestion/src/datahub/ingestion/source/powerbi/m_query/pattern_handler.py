@@ -95,7 +95,7 @@ _MSSQL_QUALIFIED_NAME_PARTS = 3
 
 
 def _split_mssql_qualified_name(
-    name: str, platform_instance: Optional[str]
+    name: str, platform_instance: Optional[str], database: Optional[str] = None
 ) -> Optional[Tuple[str, str, str]]:
     """``(database, schema, table)`` from an mssql dataset name.
 
@@ -103,12 +103,18 @@ def _split_mssql_qualified_name(
     unescaped dots, so the platform instance the URN was built with is
     stripped first; the first two remaining segments are then the database
     and schema, and the rest is the table, which keeps a bracketed table
-    name containing a dot (``[v1.data]``) whole. None when fewer than three
-    segments remain."""
+    name containing a dot (``[v1.data]``) whole. *database*, when the query
+    named it outside the SQL (a connection argument), is matched as a whole
+    first so a database with a dot in its name is not split. None when fewer
+    than three segments remain."""
     if platform_instance:
         prefix = f"{platform_instance.lower()}."
         if name.lower().startswith(prefix):
             name = name[len(prefix) :]
+    if database and name.lower().startswith(f"{database.lower()}."):
+        schema, sep, table = name[len(database) + 1 :].partition(".")
+        if sep and schema and table:
+            return name[: len(database)], schema, table
     parts = name.split(".")
     if len(parts) < _MSSQL_QUALIFIED_NAME_PARTS:
         return None
@@ -623,13 +629,15 @@ class AbstractLineage(ABC):
         server: str,
         platform_pair: Optional[DataPlatformPair] = None,
         platform_detail: Optional[PlatformDetail] = None,
+        database: Optional[str] = None,
     ) -> None:
         """SQL over a Fabric SQL analytics endpoint (``[Query=...]``,
         ``Value.NativeQuery`` or ODBC): one reference per mssql table
         resolved, read back from the URN as ``[instance.]database.schema.table``.
         A no-op unless `server` is a Fabric endpoint host and the platform
         is mssql. *platform_detail* is the one the URNs were built with when
-        that was not resolved from `server` (an ODBC DSN)."""
+        that was not resolved from `server` (an ODBC DSN); *database* is the
+        one the connection named, kept whole when it contains a dot."""
         pair = platform_pair or self.get_platform_pair()
         endpoint_host = fabric_sql_endpoint_host(server)
         if endpoint_host is None or pair.datahub_data_platform_name != (
@@ -642,7 +650,9 @@ class AbstractLineage(ABC):
         ).platform_instance
         for upstream in lineage.upstreams:
             parts = _split_mssql_qualified_name(
-                DatasetUrn.from_string(upstream.urn).name, platform_instance
+                DatasetUrn.from_string(upstream.urn).name,
+                platform_instance,
+                database,
             )
             if parts is None:
                 self._report_fabric_endpoint_shape_unsupported(
@@ -1993,7 +2003,9 @@ class MSSqlLineage(TwoStepDataAccessPattern):
                     server=server,
                     schema=MSSqlLineage.DEFAULT_SCHEMA,
                 )
-            self._add_fabric_endpoint_references_from_urns(lineage, server)
+            self._add_fabric_endpoint_references_from_urns(
+                lineage, server, database=database
+            )
             return lineage
 
         # It is a regular case of MS-SQL
@@ -2474,7 +2486,9 @@ class NativeQueryLineage(AbstractLineage):
             database=database_name,
             schema=default_schema,
         )
-        self._add_fabric_endpoint_references_from_urns(lineage, server)
+        self._add_fabric_endpoint_references_from_urns(
+            lineage, server, database=database_name
+        )
         return lineage
 
 
@@ -2618,6 +2632,7 @@ class OdbcLineage(AbstractLineage):
             and platform_pair.datahub_data_platform_name
             == SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
         )
+        connect_database = extract_database(connect_string) if fabric_endpoint else None
 
         # Odbc.Query always carries SQL, so it must not fall into navigation when
         # the SQL is not a bare SELECT (e.g. UNION, CALL, or unparseable SQL).
@@ -2633,9 +2648,7 @@ class OdbcLineage(AbstractLineage):
                 server_name,
                 dsn,
                 platform_detail,
-                default_database=(
-                    extract_database(connect_string) if fabric_endpoint else None
-                ),
+                default_database=connect_database,
                 default_schema=(
                     MSSqlLineage.DEFAULT_SCHEMA if fabric_endpoint else None
                 ),
@@ -2654,6 +2667,7 @@ class OdbcLineage(AbstractLineage):
             endpoint_server,
             platform_pair,
             platform_detail,
+            database=connect_database,
         )
         return lineage
 
