@@ -113,21 +113,66 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       @Nonnull OperationFingerprint operationContext,
       Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
+    // A set that VersionPropertiesSideEffect decides for this batch is decided there, once, with
+    // this batch's stage changes as candidates; deciding it here too could pick a second latest.
+    final boolean hasVersionWrites =
+        changeMCPS.stream().anyMatch(i -> VERSION_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()));
+    final Set<Urn> decidedByVersionProperties =
+        hasVersionWrites
+            ? VersioningSideEffectSupport.setsDecidedByVersionProperties(
+                operationContext, changeMCPS, retrieverContext)
+            : Set.of();
     return changeMCPS.stream()
-        .flatMap(item -> processMCP(operationContext, item, retrieverContext));
+        .flatMap(
+            item ->
+                processMCP(operationContext, item, decidedByVersionProperties, retrieverContext));
   }
 
+  /**
+   * After a rollback restored a version's status (its stage or soft delete), its visibility may
+   * have changed: the version's versionProperties are re-sent so the latest rule re-decides its
+   * set. Only for sets without a HEAD; ordinary writes pay nothing here.
+   */
   @Override
   protected Stream<MCPItem> postMCPSideEffect(
       @Nonnull OperationFingerprint operationContext,
       Collection<MCLItem> mclItems,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.of();
+    if (!VersioningSideEffectSupport.isRollback(operationContext)) {
+      return Stream.of();
+    }
+    final List<MCPItem> resends = new ArrayList<>();
+    for (MCLItem mcl : mclItems) {
+      if (mcl.getChangeType() != ChangeType.UPSERT
+          || !STATUS_ASPECT_NAME.equals(mcl.getAspectName())) {
+        continue;
+      }
+      final Aspect vp =
+          retrieverContext
+              .getAspectRetriever()
+              .getLatestAspectObject(
+                  operationContext, mcl.getUrn(), VERSION_PROPERTIES_ASPECT_NAME);
+      if (vp == null) {
+        continue;
+      }
+      VersioningSideEffectSupport.rollbackResend(
+              operationContext,
+              mcl.getUrn(),
+              new VersionProperties(vp.data()),
+              mcl.getSystemMetadata() != null && mcl.getSystemMetadata().hasRunId()
+                  ? mcl.getSystemMetadata().getRunId()
+                  : null,
+              mcl.getAuditStamp(),
+              retrieverContext)
+          .ifPresent(resends::add);
+    }
+    return resends.stream();
   }
 
   private Stream<ChangeMCP> processMCP(
       @Nonnull OperationFingerprint operationContext,
       @Nonnull ChangeMCP item,
+      @Nonnull Set<Urn> decidedByVersionProperties,
       @Nonnull RetrieverContext retrieverContext) {
     if (!STATUS_ASPECT_NAME.equals(item.getAspectName())) {
       return Stream.empty();
@@ -157,6 +202,9 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
     VersionProperties vp = new VersionProperties(vpAspect.data());
+    if (decidedByVersionProperties.contains(vp.getVersionSet())) {
+      return Stream.empty();
+    }
     // One read of the stored set serves the HEAD check, the sibling walk and the set update.
     final SystemAspect storedSet =
         fetchVersionSet(operationContext, vp.getVersionSet(), retrieverContext);

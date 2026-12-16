@@ -16,11 +16,13 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.lifecycle.LifecycleStageSettings;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
@@ -313,9 +315,13 @@ public class VersionPropertiesSideEffectTest {
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    // Verify results
+    // A version linked below latest is written explicitly not latest, so default search hides it.
     assertFalse(properties.hasIsLatest(), "Incoming recordTemplate must not be mutated");
-    assertEquals(sideEffectResults.size(), 0, "Expected no operations");
+    assertEquals(sideEffectResults.size(), 1, "Expected only the trigger's own isLatest=false");
+    MCPItem flag = sideEffectResults.get(0);
+    assertEquals(flag.getUrn(), ENTITY_URN);
+    assertEquals(flag.getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+    assertEquals(flag.getSystemMetadata(), changeItem.getSystemMetadata());
   }
 
   @Test
@@ -527,10 +533,15 @@ public class VersionPropertiesSideEffectTest {
                 retrieverContext)
             .collect(Collectors.toList());
 
-    assertEquals(
-        sideEffectResults.size(),
-        0,
-        "Entity in a hidden lifecycle stage must not be promoted to isLatest");
+    // It is written explicitly not latest, and no version is flagged latest. (The set's stored
+    // latest is a version of another set, so the set is repaired to name its only member.)
+    final List<MCPItem> flags =
+        sideEffectResults.stream()
+            .filter(i -> VERSION_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
+            .collect(Collectors.toList());
+    assertEquals(flags.size(), 1, "Entity in a hidden lifecycle stage must not be promoted");
+    assertEquals(flags.get(0).getUrn(), HIDDEN_STAGE_ENTITY_URN);
+    assertEquals(flags.get(0).getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
   }
 
   @Test
@@ -1110,5 +1121,156 @@ public class VersionPropertiesSideEffectTest {
         ((ChangeMCP) create).getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null),
         ConditionalWriteValidator.UNVERSIONED_ASPECT_VERSION,
         "a first snapshot creates the set create-only");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rollback: re-check a restored version's set after commit
+  // ---------------------------------------------------------------------------
+
+  private static final Urn ROLLBACK_SET = VersionSetFixture.versionSet("rollback");
+  private static final Urn RB_V1 = VersionSetFixture.dataset("rb-v1");
+  private static final Urn RB_V2 = VersionSetFixture.dataset("rb-v2");
+  private static final Urn RB_V3 = VersionSetFixture.dataset("rb-v3");
+
+  private List<MCPItem> afterCommit(
+      OperationFingerprint ctx, VersionSetFixture fixture, MCLItem... changeLogs) {
+    return sideEffect
+        .postMCPSideEffect(ctx, List.of(changeLogs), fixture.context())
+        .collect(Collectors.toList());
+  }
+
+  @Test
+  public void testRollbackRestoreOfAMemberResendsItsVersionProperties() {
+    // Runs A, B, C ingested v1, v2, v3. Rolling back B restores run A's v1 (isLatest=true).
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V3))
+            .stored(RB_V3, VersionSetFixture.version(ROLLBACK_SET, "c", true))
+            .stored(RB_V1, VersionSetFixture.version(ROLLBACK_SET, "a", true));
+    final List<MCPItem> results =
+        afterCommit(
+            VersionSetFixture.rollbackContext(),
+            fixture,
+            VersionSetFixture.changeLog(
+                RB_V1,
+                VERSION_PROPERTIES_ASPECT_NAME,
+                ChangeType.UPSERT,
+                VersionSetFixture.version(ROLLBACK_SET, "a", true),
+                VersionSetFixture.version(ROLLBACK_SET, "a", false),
+                VersionSetFixture.runId("run-A")));
+
+    assertEquals(results.size(), 1);
+    final MCPItem resend = results.get(0);
+    assertEquals(resend.getUrn(), RB_V1);
+    assertEquals(resend.getAspectName(), VERSION_PROPERTIES_ASPECT_NAME);
+    final VersionProperties resent = resend.getAspect(VersionProperties.class);
+    assertEquals(resent.getVersionSet(), ROLLBACK_SET);
+    assertEquals(resent.getSortId(), "a");
+    assertFalse(resent.hasIsLatest(), "a proposal may not carry isLatest");
+    assertEquals(resend.getSystemMetadata().getRunId(), "run-A");
+    assertFalse(VersionSnapshotMarker.hasMarker(resend.getSystemMetadata()));
+    assertTrue(
+        results.stream()
+            .noneMatch(i -> VERSION_SET_PROPERTIES_ASPECT_NAME.equals(i.getAspectName())),
+        "the pointer stays on v3");
+  }
+
+  @Test
+  public void testRollbackRestoreOfTheSetPointerResendsThePointersVersionProperties() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V2))
+            .stored(
+                RB_V2,
+                VersionSetFixture.version(ROLLBACK_SET, "b", false),
+                VersionSetFixture.runId("run-B"));
+    final List<MCPItem> results =
+        afterCommit(
+            VersionSetFixture.rollbackContext(),
+            fixture,
+            VersionSetFixture.changeLog(
+                ROLLBACK_SET,
+                VERSION_SET_PROPERTIES_ASPECT_NAME,
+                ChangeType.UPSERT,
+                VersionSetFixture.classicSet(RB_V2),
+                VersionSetFixture.classicSet(RB_V3),
+                VersionSetFixture.runId("run-B")));
+
+    assertEquals(results.size(), 1);
+    assertEquals(results.get(0).getUrn(), RB_V2);
+    assertFalse(results.get(0).getAspect(VersionProperties.class).hasIsLatest());
+    assertEquals(results.get(0).getSystemMetadata().getRunId(), "run-B");
+  }
+
+  @Test
+  public void testWritesOutsideARollbackAreNotRepairedAfterCommit() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V3))
+            .stored(RB_V1, VersionSetFixture.version(ROLLBACK_SET, "a", true));
+    assertTrue(
+        afterCommit(
+                TestOperationContexts.systemContextNoSearchAuthorization(),
+                fixture,
+                VersionSetFixture.changeLog(
+                    RB_V1,
+                    VERSION_PROPERTIES_ASPECT_NAME,
+                    ChangeType.UPSERT,
+                    VersionSetFixture.version(ROLLBACK_SET, "a", true),
+                    null,
+                    VersionSetFixture.runId("run-A")))
+            .isEmpty());
+  }
+
+  @Test
+  public void testRollbackDeleteOfAVersionIsLeftToTheDeleteRepair() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture().stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V2));
+    assertTrue(
+        afterCommit(
+                VersionSetFixture.rollbackContext(),
+                fixture,
+                VersionSetFixture.changeLog(
+                    RB_V2,
+                    VERSION_PROPERTIES_ASPECT_NAME,
+                    ChangeType.DELETE,
+                    null,
+                    VersionSetFixture.version(ROLLBACK_SET, "b", true),
+                    VersionSetFixture.runId("run-B")))
+            .isEmpty());
+  }
+
+  @Test
+  public void testRollbackRestoreInAHeadSetIsNotResent() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(SNAPSHOT_SET_URN, storedSnapshotSet(SNAPSHOT_1_URN))
+            .stored(SNAPSHOT_1_URN, snapshotProperties("1", "AAAAAAAA").setIsLatest(true));
+    assertTrue(
+        afterCommit(
+                VersionSetFixture.rollbackContext(),
+                fixture,
+                VersionSetFixture.changeLog(
+                    SNAPSHOT_1_URN,
+                    VERSION_PROPERTIES_ASPECT_NAME,
+                    ChangeType.UPSERT,
+                    snapshotProperties("1", "AAAAAAAA").setIsLatest(true),
+                    null,
+                    markedFor(SNAPSHOT_1_URN)))
+            .isEmpty(),
+        "snapshots are read-only");
+    // A member of a HEAD set that is not a snapshot (e.g. HEAD itself) is not re-sent either.
+    assertTrue(
+        afterCommit(
+                VersionSetFixture.rollbackContext(),
+                fixture,
+                VersionSetFixture.changeLog(
+                    SNAPSHOT_2_URN,
+                    VERSION_PROPERTIES_ASPECT_NAME,
+                    ChangeType.UPSERT,
+                    snapshotProperties("2", "AAAAAAAB").setIsSnapshot(false),
+                    null,
+                    VersionSetFixture.runId("run-A")))
+            .isEmpty());
   }
 }

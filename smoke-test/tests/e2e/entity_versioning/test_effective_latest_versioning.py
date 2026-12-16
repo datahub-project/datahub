@@ -528,3 +528,46 @@ class TestEffectiveLatestVersioning:
         logger.info(
             "PASS: v1 re-promoted after returning from DRAFT while v2 remains DRAFT"
         )
+
+    # ── Re-sending every version ──────────────────────────────────────────────
+
+    def test_resend_of_every_version_shows_only_the_latest(self):
+        """
+        v1, v2, v3 created; one batch re-sends all three unchanged (as a re-ingest does):
+        only v3 stays latest, and default search shows only v3.
+        """
+        self._create_v1()
+        self._create_v2()
+        self._create_v3()
+
+        self.graph_client.emit_mcps(
+            [
+                MetadataChangeProposalWrapper(
+                    entityUrn=urn,
+                    aspect=VersionPropertiesClass(
+                        versionSet=self.vs_urn,
+                        version=VersionTagClass(versionTag=tag),
+                        sortId=sort_id,
+                        versioningScheme=VersioningSchemeClass.ALPHANUMERIC_GENERATED_BY_DATAHUB,
+                    ),
+                )
+                for urn, sort_id, tag in [
+                    (self.v1_urn, "AAAAAAAA", "v1"),
+                    (self.v2_urn, "AAAAAAAB", "v2"),
+                    (self.v3_urn, "AAAAAAAC", "v3"),
+                ]
+            ]
+        )
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _only_v3_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.v3_urn
+            assert _get_is_latest(self.graph_client, self.v3_urn) is True
+            assert _get_is_latest(self.graph_client, self.v1_urn) is False
+            assert _get_is_latest(self.graph_client, self.v2_urn) is False
+            assert self.v1_urn not in _search_default(self.graph_client, self.v1_name)
+            assert self.v2_urn not in _search_default(self.graph_client, self.v2_name)
+            assert self.v3_urn in _search_default(self.graph_client, self.v3_name)
+
+        _only_v3_latest()

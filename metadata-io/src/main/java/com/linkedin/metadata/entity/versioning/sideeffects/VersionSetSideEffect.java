@@ -99,8 +99,10 @@ public class VersionSetSideEffect extends MCPSideEffect {
                     VersionProperties.class, previousLatestEntity.data());
         // HEAD is never latest and never carries isLatest; "latest" may name it when a set has no
         // snapshot left.
+        // A previous latest already marked not latest needs no second write.
         if (!newLatest.equals(previousLatest)
             && previousLatestProperties != null
+            && !Boolean.FALSE.equals(previousLatestProperties.isIsLatest())
             && !VersionSnapshotMarker.isHead(previousLatest, previousVersionSetProperties)) {
           EntitySpec entitySpec =
               retrieverContext
@@ -154,7 +156,9 @@ public class VersionSetSideEffect extends MCPSideEffect {
         return mcpItems.stream();
       }
 
-      if (Boolean.FALSE.equals(newLatestProperties.isIsLatest())) {
+      // A version without any flag is shown by default search but not marked latest, so anything
+      // but an explicit true is promoted.
+      if (!Boolean.TRUE.equals(newLatestProperties.isIsLatest())) {
         GenericJsonPatch.PatchOp currentPatch = new GenericJsonPatch.PatchOp();
         currentPatch.setOp(PatchOperationType.ADD.getValue());
         currentPatch.setPath("/isLatest");
