@@ -46,6 +46,8 @@ class InstructionSize(enum.Enum):
 class _Step:
     tool: str
     note: str = ""
+    # The note names this tool, so it is left out when the tool is not served.
+    note_requires: Optional[str] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -54,19 +56,22 @@ class _Route:
     steps: tuple[_Step, ...]
     # Steps run in order unless they are alternatives (any one of them does the job).
     alternatives: bool = False
-    # A route whose later steps read this tool's output is dropped without it.
-    requires: Optional[str] = None
 
 
 # Ordered by how often users bring the job.
 _ROUTES = (
+    # The domain and data product case shares this line rather than taking its own:
+    # every character counts against the 2,048-character client cut.
     _Route(
-        "Find a table, dashboard, or owner", (_Step("search"), _Step("get_entities"))
-    ),
-    _Route(
-        "What is in a domain or data product",
-        (_Step("get_entities"), _Step("search", " with its membersHint filter")),
-        requires="get_entities",
+        "Find a table, dashboard, owner, domain, or data product",
+        (
+            _Step("search"),
+            _Step(
+                "get_entities",
+                "; for members, then `search` with its membersHint filter",
+                note_requires="search",
+            ),
+        ),
     ),
     _Route(
         "What a term or metric means",
@@ -98,12 +103,16 @@ _EMPTY_SEARCH = (
 )
 
 
+def _render_step(step: _Step, served: Collection[str]) -> str:
+    if step.note_requires is not None and step.note_requires not in served:
+        return f"`{step.tool}`"
+    return f"`{step.tool}`{step.note}"
+
+
 def _use_cases(served: Collection[str]) -> list[str]:
     lines = []
     for route in _ROUTES:
-        if route.requires is not None and route.requires not in served:
-            continue
-        steps = [f"`{s.tool}`{s.note}" for s in route.steps if s.tool in served]
+        steps = [_render_step(s, served) for s in route.steps if s.tool in served]
         if not steps:
             continue
         if route.alternatives and len(steps) > 1:
