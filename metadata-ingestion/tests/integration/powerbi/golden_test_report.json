@@ -2837,21 +2837,6 @@
                         "actor": "urn:li:corpuser:unknown"
                     }
                 }
-            },
-            {
-                "op": "remove",
-                "path": "/customProperties/filters",
-                "value": {}
-            },
-            {
-                "op": "remove",
-                "path": "/customProperties/filterCount",
-                "value": {}
-            },
-            {
-                "op": "remove",
-                "path": "/customProperties/filtersTruncated",
-                "value": {}
             }
         ]
     },
@@ -4160,21 +4145,6 @@
                         "actor": "urn:li:corpuser:unknown"
                     }
                 }
-            },
-            {
-                "op": "remove",
-                "path": "/customProperties/filters",
-                "value": {}
-            },
-            {
-                "op": "remove",
-                "path": "/customProperties/filterCount",
-                "value": {}
-            },
-            {
-                "op": "remove",
-                "path": "/customProperties/filtersTruncated",
-                "value": {}
             }
         ]
     },
