@@ -199,8 +199,8 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         if code == "NoSuchBucket" and missing_bucket_skips:
             self.warnings.append(
                 f"{context}: no such bucket; ingestion warns 'Missing "
-                f"bucket', skips this bucket and lets stale-metadata removal "
-                f"remove its datasets"
+                f"bucket', skips this bucket and keeps its datasets from "
+                f"stale-metadata removal"
             )
             return
         if code == "NoSuchBucket":
