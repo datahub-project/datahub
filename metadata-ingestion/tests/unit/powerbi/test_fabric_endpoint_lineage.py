@@ -574,6 +574,40 @@ def _query_m(source: str) -> str:
     return f"let\n    Source = {source}\nin\n    Source"
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param(
+            _m_query(
+                ENDPOINT_HOST,
+                "Claims.Warehouse",
+                navigation="Source",
+                record=', [Query="SELECT claim_id FROM dbo.claims"]',
+            ),
+            id="sql_database_query",
+        ),
+        pytest.param(
+            _query_m(
+                'Odbc.Query("driver={ODBC Driver 18 for SQL Server};'
+                f'server={ENDPOINT_HOST};database=Claims.Warehouse", '
+                '"SELECT claim_id FROM dbo.claims")'
+            ),
+            id="odbc_query",
+        ),
+    ],
+)
+def test_database_with_a_dot_in_its_name_is_kept_whole(expression: str) -> None:
+    mapper = _mapper()
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse(name="Claims.Warehouse")]),
+        expression,
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
 ODBC_CONNECT = (
     "driver={{ODBC Driver 18 for SQL Server}};server={server};dsn=fabric_endpoint"
 )
