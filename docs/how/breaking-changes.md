@@ -62,7 +62,7 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
-### Azure Data Factory and Power BI: Databricks metastore setting removed ([#PRNUM](https://github.com/datahub-project/datahub/pull/PRNUM))
+### Azure Data Factory and Power BI: Databricks metastore setting removed ([#22290](https://github.com/datahub-project/datahub/pull/22290))
 
 **(Ingestion / Azure Data Factory, Power BI)**
 
