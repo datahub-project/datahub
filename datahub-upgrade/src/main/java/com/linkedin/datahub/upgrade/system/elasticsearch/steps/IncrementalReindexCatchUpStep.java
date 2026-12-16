@@ -13,14 +13,13 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
-import com.linkedin.metadata.config.search.SearchComponent;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
-import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.BackfillHeaders;
@@ -32,7 +31,6 @@ import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.shared.ElasticSearchIndexed;
-import com.linkedin.metadata.systemmetadata.ElasticSearchSystemMetadataService;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
@@ -49,6 +47,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -105,6 +104,7 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   private final String upgradeVersion;
   private final BuildIndicesConfiguration buildIndicesConfig;
   @Nullable private final UpdateIndicesService updateIndicesService;
+  @Nonnull private final EntityIndexConfiguration entityIndexConfig;
   private final Urn upgradeIdUrn;
   private final Urn phase1UpgradeIdUrn;
 
@@ -116,7 +116,8 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
       Supplier<Set<Pair<Urn, StructuredPropertyDefinition>>> structuredProperties,
       String upgradeVersion,
       @Nullable BuildIndicesConfiguration buildIndicesConfig,
-      @Nullable UpdateIndicesService updateIndicesService) {
+      @Nullable UpdateIndicesService updateIndicesService,
+      @Nonnull EntityIndexConfiguration entityIndexConfig) {
     this.opContext = opContext;
     this.entityService = entityService;
     this.aspectDao = aspectDao;
@@ -126,6 +127,8 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
     this.buildIndicesConfig =
         buildIndicesConfig != null ? buildIndicesConfig : new BuildIndicesConfiguration();
     this.updateIndicesService = updateIndicesService;
+    this.entityIndexConfig =
+        Objects.requireNonNull(entityIndexConfig, "entityIndexConfig must not be null");
     this.upgradeIdUrn = BootstrapStep.getUpgradeUrn(UPGRADE_ID_PREFIX + "_" + upgradeVersion);
     this.phase1UpgradeIdUrn =
         BootstrapStep.getUpgradeUrn(
@@ -172,7 +175,12 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         if (previousCatchUpResult.isPresent()
             && DataHubUpgradeState.SUCCEEDED.equals(previousCatchUpResult.get().getState())
             && !fillOutstanding(phase1State)
-            && IncrementalReindexState.isCatchUpCompleteForAllIndices(phase1State, catchUpState)) {
+            && IncrementalReindexState.isCatchUpCompleteForAllIndices(
+                phase1State, catchUpState, indexName -> !isEntityIndexDisabled(indexName))) {
+          if (!buildIndicesConfig.isRollbackDualWriteEnabled()) {
+            retireRollbackDualWriteTargets(
+                allIndexStates, catchUpState, phase1Result.get().getState());
+          }
           log.info("Catch-up already completed for all indices, skipping");
           return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
         }
@@ -184,6 +192,13 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         for (Map.Entry<String, Map<String, String>> entry : allIndexStates.entrySet()) {
           String indexName = entry.getKey();
           Map<String, String> indexState = entry.getValue();
+
+          if (isEntityIndexDisabled(indexName)) {
+            log.info(
+                "Index {} is disabled in the current entity index configuration; skipping catch-up",
+                indexName);
+            continue;
+          }
 
           // A fill in flight, or one that failed, is caught up once it completes and the row is
           // COMPLETED. A verdict or resume cursor recorded while it was failed must not survive the
@@ -253,25 +268,8 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         if (!buildIndicesConfig.isRollbackDualWriteEnabled()
             && !anyIndexFailed
             && !fillLeftFailed) {
-          for (Map.Entry<String, Map<String, String>> entry : allIndexStates.entrySet()) {
-            String indexName = entry.getKey();
-            String status = entry.getValue().get(IncrementalReindexState.STATUS);
-            Optional<CatchUpStatus> catchUpStatus =
-                IncrementalReindexState.getCatchUpStatus(catchUpState, indexName);
-            if (IncrementalReindexState.Status.COMPLETED.name().equals(status)
-                && catchUpStatus.isPresent()
-                && catchUpStatus.get() == CatchUpStatus.COMPLETED) {
-              DataHubUpgradeState phaseState = phase1Result.get().getState();
-              DataHubUpgradeResultConditionalPersist.mergeAndPersist(
-                  opContext,
-                  entityService,
-                  phase1UpgradeIdUrn,
-                  IncrementalReindexState.persistDualWriteDisabledMerge(indexName, phaseState));
-              log.info(
-                  "Marked index {} as DUAL_WRITE_DISABLED (rollbackDualWriteEnabled=false)",
-                  indexName);
-            }
-          }
+          retireRollbackDualWriteTargets(
+              allIndexStates, catchUpState, phase1Result.get().getState());
         }
 
         if (anyIndexFailed || fillLeftFailed) {
@@ -288,6 +286,30 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
       }
     };
+  }
+
+  private void retireRollbackDualWriteTargets(
+      Map<String, Map<String, String>> allIndexStates,
+      Map<String, String> catchUpState,
+      DataHubUpgradeState phaseState)
+      throws Exception {
+    for (Map.Entry<String, Map<String, String>> entry : allIndexStates.entrySet()) {
+      String indexName = entry.getKey();
+      String status = entry.getValue().get(IncrementalReindexState.STATUS);
+      Optional<CatchUpStatus> catchUpStatus =
+          IncrementalReindexState.getCatchUpStatus(catchUpState, indexName);
+      if (IncrementalReindexState.Status.COMPLETED.name().equals(status)
+          && catchUpStatus.isPresent()
+          && catchUpStatus.get() == CatchUpStatus.COMPLETED) {
+        DataHubUpgradeResultConditionalPersist.mergeAndPersist(
+            opContext,
+            entityService,
+            phase1UpgradeIdUrn,
+            IncrementalReindexState.persistDualWriteDisabledMerge(indexName, phaseState));
+        log.info(
+            "Marked index {} as DUAL_WRITE_DISABLED (rollbackDualWriteEnabled=false)", indexName);
+      }
+    }
   }
 
   private CatchUpStatus catchUpIndex(
@@ -505,12 +527,25 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
         || IncrementalReindexState.isBackfillStatus(status);
   }
 
-  private static boolean fillOutstanding(@Nonnull Map<String, String> phase1State) {
+  private boolean fillOutstanding(@Nonnull Map<String, String> phase1State) {
     return IncrementalReindexState.getAllIndexStates(phase1State).keySet().stream()
+        .filter(indexName -> !isEntityIndexDisabled(indexName))
         .anyMatch(
             indexName ->
                 fillNotReady(
                     IncrementalReindexState.getStatus(phase1State, indexName).orElse(null)));
+  }
+
+  private boolean isEntityIndexDisabled(@Nonnull String indexName) {
+    IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
+    if (indexConvention.isSemanticEntityIndexOrBackingType(indexName)) {
+      return (entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled())
+          || entityIndexConfig.getSemanticSearch() == null
+          || !entityIndexConfig.getSemanticSearch().isEnabled();
+    }
+    Optional<EntityIndexVersion> version = indexConvention.entityIndexVersionOf(indexName);
+    return version.isPresent()
+        && IncrementalReindexState.isIndexVersionDisabled(version.get(), entityIndexConfig);
   }
 
   /**
@@ -855,20 +890,13 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   }
 
   /**
-   * Returns true for indices that are not entity-scoped and require a global (all-entity) catch-up.
-   * These are the graph and system metadata indices.
+   * Returns true for indices that are not entity-scoped and require a global (all-entity) catch-up:
+   * the global indices (graph, system metadata) of the active Elasticsearch-indexed services. A
+   * store on another backend owns no global index here.
    */
   private boolean isGlobalIndex(String indexName) {
-    IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
-    String graphIndexName =
-        indexConvention.getIndexName(
-            opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
-    String systemMetadataIndexName =
-        indexConvention.getIndexName(
-            opContext,
-            SearchComponent.SYSTEM_METADATA,
-            ElasticSearchSystemMetadataService.INDEX_NAME);
-    return indexName.equals(graphIndexName) || indexName.equals(systemMetadataIndexName);
+    return indexedServices.stream()
+        .anyMatch(service -> service.getGlobalIndexNames(opContext).contains(indexName));
   }
 
   /** Whether the row's index was filled from primary storage, and so carries a migration mark. */

@@ -1,6 +1,8 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
@@ -41,6 +43,7 @@ import javax.annotation.Nullable;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 @Slf4j
 @Builder(toBuilder = true)
@@ -50,7 +53,11 @@ public class AspectsBatchImpl implements AspectsBatch {
   @Nonnull private final Collection<? extends BatchItem> nonRepeatedItems;
   @Getter @Nonnull private final RetrieverContext retrieverContext;
 
+  // Bounds one rejection's reason in an API response, in case an exception quotes a large value.
+  private static final int MAX_REJECTION_REASON_LENGTH = 512;
+  // Bounds the rejections named in an error message or log line.
   private static final int MAX_DESCRIBED_REJECTIONS = 10;
+  private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
   /**
    * Proposals left out of the batch, each with its error. Filled by the {@code mcps} builders and
@@ -70,7 +77,7 @@ public class AspectsBatchImpl implements AspectsBatch {
     return rejectedProposals == null ? List.of() : rejectedProposals;
   }
 
-  /** The rejected proposals and their errors, for an API response. */
+  /** The first rejected proposals and their errors, for an error message or a log line. */
   @Nonnull
   public String describeRejectedProposals() {
     List<Pair<MetadataChangeProposal, Exception>> rejected = getRejectedProposals();
@@ -83,11 +90,31 @@ public class AspectsBatchImpl implements AspectsBatch {
                         "%s %s: %s",
                         r.getFirst().getEntityUrn(),
                         r.getFirst().getAspectName(),
-                        r.getSecond().getMessage()))
+                        StringUtils.abbreviate(
+                            r.getSecond().getMessage(), MAX_REJECTION_REASON_LENGTH)))
             .collect(Collectors.joining("; "));
     return rejected.size() > MAX_DESCRIBED_REJECTIONS
         ? String.format("%s; and %d more", described, rejected.size() - MAX_DESCRIBED_REJECTIONS)
         : described;
+  }
+
+  /**
+   * Every rejected proposal, as a JSON list of {@code {"urn", "aspectName", "reason"}}, for an API
+   * response that clients parse to match each one to the proposal they sent. None is left out; the
+   * batch is bounded by the request, so this is too.
+   */
+  @Nonnull
+  public String rejectedProposalsJson() {
+    ArrayNode json = OBJECT_MAPPER.createArrayNode();
+    for (Pair<MetadataChangeProposal, Exception> r : getRejectedProposals()) {
+      json.addObject()
+          .put("urn", Objects.toString(r.getFirst().getEntityUrn(), null))
+          .put("aspectName", r.getFirst().getAspectName())
+          .put(
+              "reason",
+              StringUtils.abbreviate(r.getSecond().getMessage(), MAX_REJECTION_REASON_LENGTH));
+    }
+    return json.toString();
   }
 
   /**

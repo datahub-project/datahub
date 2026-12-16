@@ -62,6 +62,7 @@ query appConfig {
         }
         searchFlagsConfig {
             defaultSkipHighlighting
+            searchTemplatesEnabled
         }
         homePageConfig {
             firstInPersonalSidebar
@@ -101,6 +102,7 @@ query appConfig {
             showIntroducePage
             showLineageExpandMore
             showLineageFilterNodes
+            lineageToolbarEnabled
             showStatsTabRedesign
             showHomePageRedesign
             showDefaultExternalLinks

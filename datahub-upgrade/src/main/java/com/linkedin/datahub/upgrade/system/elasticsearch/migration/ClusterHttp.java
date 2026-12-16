@@ -215,7 +215,9 @@ public class ClusterHttp {
   /** {@code index -> is_write_index} for every index behind {@code alias}, or empty. */
   @Nonnull
   public List<AliasMember> aliasMembers(@Nonnull final String alias) throws IOException {
-    final JsonNode response = jsonOrNull("GET", "/_alias/" + alias, null);
+    // Scope the lookup to the alias itself; GET /_alias/<alias> evaluates against all indices and
+    // 403s for prefix-scoped tenant roles on shared OpenSearch clusters.
+    final JsonNode response = jsonOrNull("GET", "/" + alias + "/_alias/" + alias, null);
     final List<AliasMember> members = new ArrayList<>();
     if (response == null) {
       return members;

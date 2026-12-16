@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.indexbuilder;
 
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -304,6 +306,18 @@ public final class IncrementalReindexState {
         .orElse(EntityIndexVersion.V2);
   }
 
+  /** Returns true when {@code version} is disabled in {@code entityIndexConfig}. */
+  public static boolean isIndexVersionDisabled(
+      @Nonnull EntityIndexVersion version, @Nullable EntityIndexConfiguration entityIndexConfig) {
+    if (entityIndexConfig == null) {
+      return false;
+    }
+    return switch (version) {
+      case V3 -> entityIndexConfig.getV3() == null || !entityIndexConfig.getV3().isEnabled();
+      case V2 -> entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled();
+    };
+  }
+
   /** Marks {@code indexName}'s old backing index as holding documents under another id scheme. */
   public static Map<String, String> setOldBackingIndexIdSchemeStale(
       @Nonnull Map<String, String> existing, @Nonnull String indexName) {
@@ -573,10 +587,24 @@ public final class IncrementalReindexState {
   /** Returns true when every index with a T0 gap has terminal catch-up status. */
   public static boolean isCatchUpCompleteForAllIndices(
       @Nullable Map<String, String> phase1State, @Nullable Map<String, String> catchUpState) {
+    return isCatchUpCompleteForAllIndices(phase1State, catchUpState, indexName -> true);
+  }
+
+  /**
+   * Returns true when every index matched by {@code includeIndex} with a T0 gap has terminal
+   * catch-up status.
+   */
+  public static boolean isCatchUpCompleteForAllIndices(
+      @Nullable Map<String, String> phase1State,
+      @Nullable Map<String, String> catchUpState,
+      @Nonnull Predicate<String> includeIndex) {
     if (phase1State == null || phase1State.isEmpty()) {
       return true;
     }
     for (Map.Entry<String, Map<String, String>> entry : getAllIndexStates(phase1State).entrySet()) {
+      if (!includeIndex.test(entry.getKey())) {
+        continue;
+      }
       if (hasEmptyCatchUpWindow(entry.getValue())) {
         continue;
       }
@@ -733,15 +761,18 @@ public final class IncrementalReindexState {
 
   /**
    * Merge for Phase 1 {@link DataHubUpgradeResult} after disabling dual-write for {@code
-   * indexName}.
+   * indexName}. Only transitions from {@link Status#COMPLETED}; if a concurrent Phase 1 rebuild or
+   * fill has already moved the row to another status, leaves the latest row untouched.
    */
   @Nonnull
   public static DataHubUpgradeResultConditionalPersist.Merge persistDualWriteDisabledMerge(
       @Nonnull String indexName, @Nullable DataHubUpgradeState phaseState) {
     return (map, existingState) -> {
-      Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
-      map.clear();
-      map.putAll(updated);
+      if (getStatus(map, indexName).orElse(null) == Status.COMPLETED) {
+        Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
+        map.clear();
+        map.putAll(updated);
+      }
       return existingState != null ? existingState : phaseState;
     };
   }

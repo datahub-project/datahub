@@ -972,7 +972,13 @@
       } ]
     },
     "searchTemplate" : {
-      "queryFields" : [ ]
+      "queryFields" : [ {
+        "boost" : 10.0,
+        "field" : "name"
+      }, {
+        "boost" : 1.0,
+        "field" : "description"
+      } ]
     },
     "semanticModel" : {
       "queryFields" : [ {
