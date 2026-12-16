@@ -190,6 +190,27 @@ source:
 - Rate limiting through configurable delays
 - Maximum limits on concurrent operations
 
+#### Platform Instance Claims Cleanup
+
+Takes deleted ingestion sources off the [platform instance](../../../../docs/platform-instances.md) claims they made. A recipe deleted without a last run never releases its claims. When it disagreed with another recipe on a server's instance, consumers stop resolving that server until it is released.
+
+##### Features
+
+- Checks every pipeline on a claim that is named after an ingestion source. That is the default for a recipe run from the UI, unless the recipe sets its own `pipeline_name`.
+- Releases a source that no longer exists, the same way the source's own run would. A source that cannot be looked up is left alone.
+- Reports the claims whose recipes still disagree, and the pipelines on them that are not ingestion sources. DataHub cannot tell whether such a recipe was deleted or has not run yet, so release it with `datahub platform-instance release` if it is gone.
+- Supports `dry_run`.
+
+##### Configuration
+
+```yaml
+source:
+  type: datahub-gc
+  config:
+    platform_instance_claims_cleanup:
+      enabled: true
+```
+
 #### Reporting
 
 Each cleanup task maintains detailed reports including:

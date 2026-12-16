@@ -27,6 +27,11 @@ from datahub.ingestion.source.gc.execution_request_cleanup import (
     DatahubExecutionRequestCleanupConfig,
     DatahubExecutionRequestCleanupReport,
 )
+from datahub.ingestion.source.gc.platform_instance_claims_cleanup import (
+    PlatformInstanceClaimsCleanup,
+    PlatformInstanceClaimsCleanupConfig,
+    PlatformInstanceClaimsCleanupReport,
+)
 from datahub.ingestion.source.gc.query_cleanup import (
     QueryCleanup,
     QueryCleanupConfig,
@@ -47,7 +52,7 @@ logger = logging.getLogger(__name__)
 class DataHubGcSourceConfig(ConfigModel):
     dry_run: bool = Field(
         default=False,
-        description="Whether to perform a dry run or not. This is only supported for dataprocess cleanup, query cleanup, and soft deleted entities cleanup.",
+        description="Whether to perform a dry run or not. This is only supported for dataprocess cleanup, query cleanup, soft deleted entities cleanup, and platform instance claims cleanup.",
     )
 
     cleanup_expired_tokens: bool = Field(
@@ -91,6 +96,11 @@ class DataHubGcSourceConfig(ConfigModel):
         description="Configuration for query cleanup",
     )
 
+    platform_instance_claims_cleanup: PlatformInstanceClaimsCleanupConfig = Field(
+        default_factory=PlatformInstanceClaimsCleanupConfig,
+        description="Configuration for platform instance claims cleanup",
+    )
+
 
 @dataclass
 class DataHubGcSourceReport(
@@ -98,6 +108,7 @@ class DataHubGcSourceReport(
     SoftDeletedEntitiesReport,
     DatahubExecutionRequestCleanupReport,
     QueryCleanupReport,
+    PlatformInstanceClaimsCleanupReport,
 ):
     expired_tokens_revoked: int = 0
 
@@ -113,6 +124,7 @@ class DataHubGcSource(Source):
     1. Cleans up expired tokens.
     2. Truncates Elasticsearch indices based on configuration.
     3. Cleans up data processes and soft-deleted entities if configured.
+    4. Takes deleted ingestion sources off the platform instance claims they made.
 
     """
 
@@ -138,6 +150,12 @@ class DataHubGcSource(Source):
         )
         self.query_cleanup = QueryCleanup(
             ctx, self.config.query_cleanup, self.report, self.config.dry_run
+        )
+        self.platform_instance_claims_cleanup = PlatformInstanceClaimsCleanup(
+            self.graph,
+            self.config.platform_instance_claims_cleanup,
+            self.report,
+            self.config.dry_run,
         )
 
     @classmethod
@@ -190,6 +208,14 @@ class DataHubGcSource(Source):
                     self.execution_request_cleanup.run()
             except Exception as e:
                 self.report.failure("While trying to cleanup execution request ", exc=e)
+        if self.config.platform_instance_claims_cleanup.enabled:
+            try:
+                with self.report.new_stage("Platform Instance Claims Cleanup"):
+                    self.platform_instance_claims_cleanup.run()
+            except Exception as e:
+                self.report.failure(
+                    "While trying to cleanup platform instance claims", exc=e
+                )
         yield from []
 
     def truncate_indices(self) -> None:
