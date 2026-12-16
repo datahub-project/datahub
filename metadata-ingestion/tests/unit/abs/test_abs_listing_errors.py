@@ -96,7 +96,7 @@ def _listed_tables(
     ):
         path_spec = source.source_config.path_specs[0]
         return {
-            listed.name.split("/")[2] for listed in source.abs_browser(path_spec, 100)
+            table.rel_path.split("/")[2] for table in source.abs_browser(path_spec, 100)
         }
 
 
@@ -193,19 +193,59 @@ def test_account_wide_error_still_ends_the_run(error: AzureError) -> None:
         _listed_tables(source, {"data/a/": error})
 
 
-def test_missing_container_keeps_its_datasets() -> None:
-    # A renamed or mistyped container must not have its datasets soft-deleted.
-    source = _source(_TEMPLATED)
+def _missing_container() -> ResourceNotFoundError:
     missing = ResourceNotFoundError("The specified container does not exist.")
     missing.error_code = "ContainerNotFound"  # type: ignore[attr-defined]
+    return missing
 
-    tables = _listed_tables(source, {"data/": missing})
+
+def test_a_missing_container_is_a_failure() -> None:
+    # A recipe reads one container, so a missing one means nothing was read: a
+    # mistyped name or the wrong account must not soft-delete its datasets.
+    source = _source(_TEMPLATED)
+
+    tables = _listed_tables(source, {"data/": _missing_container()})
 
     assert tables == set()
-    _listing_warning(source)
-    assert source.report.is_kept_from_stale_removal(
-        "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
+    assert [f.title for f in source.report.failures] == ["Missing container"]
+    assert not source.report.stale_removal_kept_scopes
+
+
+def test_a_missing_container_in_a_full_scan_is_a_failure() -> None:
+    source = _source("https://acct.blob.core.windows.net/media/data/*.csv")
+    service = MagicMock()
+    service.get_container_client.return_value.list_blobs.side_effect = (
+        _missing_container()
     )
+
+    with patch(
+        "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
+        return_value=service,
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert [f.title for f in source.report.failures] == ["Missing container"]
+
+
+def test_a_table_folder_is_summed_into_one_table() -> None:
+    # Each table folder is reduced to its table while it is listed, not held as
+    # one entry per blob.
+    source = _source(_TEMPLATED)
+
+    with (
+        patch(
+            "datahub.ingestion.source.abs.source.list_folders",
+            side_effect=_list_folders({}),
+        ),
+        patch(
+            "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
+            return_value=_blob_client(),
+        ),
+    ):
+        tables = list(source.abs_browser(source.source_config.path_specs[0], 100))
+
+    assert sorted(t.rel_path.split("/")[2] for t in tables) == ["t1", "t2", "t3"]
+    assert {(t.number_of_files, t.size_in_bytes) for t in tables} == {(2, 20)}
 
 
 def test_a_folder_scoped_permission_error_skips_only_that_folder() -> None:
@@ -265,23 +305,3 @@ def test_a_failed_path_spec_beside_one_that_ingests_stays_a_warning() -> None:
 
     assert "urn:li:dataset:(urn:li:dataPlatform:abs,media/other/t4,PROD)" in urns
     _listing_warning(source)
-
-
-def test_a_missing_container_alone_does_not_fail_the_run() -> None:
-    source = _source(_TEMPLATED)
-    missing = ResourceNotFoundError("The specified container does not exist.")
-    missing.error_code = "ContainerNotFound"  # type: ignore[attr-defined]
-
-    with (
-        patch(
-            "datahub.ingestion.source.abs.source.list_folders",
-            side_effect=_list_folders({"data/": missing}),
-        ),
-        patch(
-            "datahub.ingestion.source.azure.azure_common.AzureConnectionConfig.get_blob_service_client",
-            return_value=_blob_client(),
-        ),
-    ):
-        assert list(source.get_workunits_internal()) == []
-
-    assert not source.report.failures

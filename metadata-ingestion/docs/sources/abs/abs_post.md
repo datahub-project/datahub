@@ -248,7 +248,7 @@ For a path spec with a `{table}` placeholder and `sample_files` on (the default)
 | What happened                                                                                                         | Result                                                                           | Stale-metadata removal                                                                 |
 | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | One folder or table could not be listed (a dropped connection or timeout, or a folder ACL that denies access)         | Warning `Failed to list Azure Blob Storage folder`. Everything else is ingested. | That folder's datasets from the last run are kept. All folder containers are kept too. |
-| The container does not exist (renamed or mistyped)                                                                    | The same warning.                                                                | Its datasets from the last run are kept.                                               |
+| The container does not exist (renamed, mistyped or deleted, or the recipe points at the wrong storage account)        | Failure `Missing container`.                                                     | Nothing is soft-deleted.                                                               |
 | No path spec ingested anything, and each one had a failed listing                                                     | Failure `Nothing ingested after failed listings`.                                | Nothing is soft-deleted.                                                               |
 | Credentials were rejected, a firewall, IP rule or SAS token blocks the account, or the account host cannot be reached | The run stops.                                                                   | Nothing is soft-deleted.                                                               |
 
@@ -256,4 +256,6 @@ Datasets in a skipped folder were not seen in this run. They are kept so that st
 
 Folder containers are named by a hash of their path, so a skipped one cannot be told apart from the rest. In a run with any skipped listing, no stale container is soft-deleted, even under folders that were read. They are cleaned up by the next run without a skipped listing.
 
-A path spec without a `{table}` placeholder, or with `sample_files: false`, lists the container in one pass, so any listing error ends the run.
+A path spec without a `{table}` placeholder, or with `sample_files: false`, lists the container in one pass, so any listing error ends the run. A missing container is reported as the failure above instead.
+
+A recipe reads one container, so a missing container means nothing was read at all, and the run fails rather than soft-deleting every dataset. If you deleted the container on purpose, remove it from the ingestion recipe.
