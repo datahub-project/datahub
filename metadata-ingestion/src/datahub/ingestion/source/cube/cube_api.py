@@ -49,6 +49,7 @@ from datahub.ingestion.source.cube.models import (
     CubeMember,
     CubeReport,
     CubeWorkbook,
+    SqlResponse,
     merge_entities,
 )
 
@@ -300,9 +301,13 @@ class CubeAPIClient:
         # it without running the query against the warehouse.
         key = "measures" if member.is_measure else "dimensions"
         query = json.dumps({key: [f"{cube_name}.{member.name}"]})
-        raw = self._request(HTTP_METHOD_GET, API_ENDPOINT_SQL, params={"query": query})
-        data_source = raw.get("dataSource")
-        return data_source if isinstance(data_source, str) else None
+        raw: object = self._request(
+            HTTP_METHOD_GET, API_ENDPOINT_SQL, params={"query": query}
+        )
+        # A multi-query (e.g. compare date range) answers with a list.
+        if isinstance(raw, list):
+            raw = raw[0] if raw else {}
+        return SqlResponse.model_validate(raw).resolved_data_source
 
     def _can_use_platform_api(self) -> bool:
         # The Platform API (reports/workbooks) is Cube Cloud only and is

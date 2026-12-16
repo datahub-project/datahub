@@ -124,6 +124,7 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
         self.report: CubeSourceReport = CubeSourceReport()
         self.api_client = CubeAPIClient(config, self.report)
         self._cube_data_sources: Dict[str, Optional[str]] = {}
+        self._data_source_lookup_failures: List[str] = []
 
         self._deployment = self._deployment_name()
         self._container_key = CubeDeploymentKey(
@@ -255,6 +256,11 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
     def _resolve_cube_data_source(self, entity: CubeEntity) -> Optional[str]:
         if entity.name in self._cube_data_sources:
             return self._cube_data_sources[entity.name]
+        if entity.is_hidden:
+            # Cube refuses queries on private cubes, so asking would only fail.
+            self.report.data_source_lookups_skipped_private += 1
+            self._cube_data_sources[entity.name] = None
+            return None
         # Any member compiles to the cube's data source; a visible one avoids
         # a query Cube may refuse for a private member.
         member = next((m for m in entity.members if not m.is_hidden), None) or next(
@@ -266,16 +272,10 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
                 self.report.report_api_call()
                 data_source = self.api_client.get_query_data_source(entity.name, member)
             except (RequestException, ValueError) as e:
-                self.report.warning(
-                    title="Could not resolve Cube data source",
-                    message=(
-                        "Lineage of this cube uses the top-level warehouse settings."
-                    ),
-                    context=entity.name,
-                    exc=e,
-                )
+                logger.debug(f"/v1/sql lookup failed for cube {entity.name}: {e}")
         if data_source is None:
             self.report.data_source_resolution_failures += 1
+            self._data_source_lookup_failures.append(entity.name)
         self._cube_data_sources[entity.name] = data_source
         return data_source
 
@@ -373,7 +373,22 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
                     exc=e,
                 )
 
+        self._report_data_source_lookup_failures()
         yield from self._emit_reports_and_workbooks(container)
+
+    def _report_data_source_lookup_failures(self) -> None:
+        failed = self._data_source_lookup_failures
+        if not failed:
+            return
+        examples = ", ".join(failed[:5])
+        self.report.warning(
+            title="Could not resolve Cube data sources",
+            message=(
+                "Cube's /v1/sql did not name a data source for these cubes, so "
+                "their lineage uses the top-level warehouse settings."
+            ),
+            context=f"{len(failed)} cubes, e.g. {examples}",
+        )
 
     def _should_emit(self, entity: CubeEntity) -> bool:
         self.report.report_entity_scanned(entity.name, entity.is_view)

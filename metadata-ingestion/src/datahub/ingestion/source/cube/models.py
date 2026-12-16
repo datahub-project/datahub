@@ -284,6 +284,28 @@ class CloudDataSourcesResponse(BaseModel):
     data: CloudDataSourcesPayload = Field(default_factory=CloudDataSourcesPayload)
 
 
+class SqlQueryResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    data_source: Optional[str] = Field(default=None, alias="dataSource")
+
+
+class SqlResponse(BaseModel):
+    """A /v1/sql response. Cube sets dataSource at the top level and, by
+    spreading the compiled query, usually inside `sql` too."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    data_source: Optional[str] = Field(default=None, alias="dataSource")
+    sql: Optional[SqlQueryResult] = None
+
+    @property
+    def resolved_data_source(self) -> Optional[str]:
+        if self.data_source:
+            return self.data_source
+        return self.sql.data_source if self.sql is not None else None
+
+
 # Cloud Platform API raw models (reports -> charts, workbooks -> dashboards)
 
 

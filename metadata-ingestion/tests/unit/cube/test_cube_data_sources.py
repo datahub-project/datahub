@@ -7,11 +7,13 @@ import requests_mock as rm
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.cube.config import CubeSourceConfig, CubeSourceReport
 from datahub.ingestion.source.cube.cube import CubeSource
+from datahub.ingestion.source.cube.cube_api import CubeAPIClient
 from datahub.ingestion.source.cube.cube_lineage import CubeLineageBuilder
 from datahub.ingestion.source.cube.models import (
     CloudDataSource,
     CubeColumnReference,
     CubeEntity,
+    CubeMember,
 )
 from datahub.metadata.schema_classes import UpstreamLineageClass
 
@@ -21,6 +23,7 @@ _DATA_SOURCES = [
     CloudDataSource(name="default", type="snowflake", database="main_db"),
     CloudDataSource(name="sales", type="snowflake", database="sales_db"),
     CloudDataSource(name="bigquery_src", type="bigquery", database="proj"),
+    CloudDataSource(name="replica", type="snowflake"),
     CloudDataSource(name="legacy", type="some_new_db"),
 ]
 
@@ -70,11 +73,46 @@ def test_reference_data_source_selects_its_warehouse() -> None:
     assert _upstreams(builder.build(_cube("events", "bigquery_src"))) == [
         "urn:li:dataset:(urn:li:dataPlatform:bigquery,proj.public.events,PROD)"
     ]
+    # Same platform as the default and no entry: keeps the default's instance
+    # and, with no database of its own, the default's database.
+    assert _upstreams(builder.build(_cube("visits", "replica"))) == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,main_acct.main_db.public.visits,PROD)"
+    ]
     assert dict(builder.report.cubes_per_data_source) == {
         "default": 1,
         "sales": 1,
         "bigquery_src": 1,
+        "replica": 1,
     }
+
+
+def test_default_override_applies_without_data_source_list() -> None:
+    builder = CubeLineageBuilder(
+        config=_config(data_source_warehouses={"default": {"platform_instance": "x"}}),
+        ctx=PipelineContext(run_id="test"),
+        warehouse_platform="postgres",
+        warehouse_database="analytics",
+        report=CubeSourceReport(),
+    )
+
+    assert _upstreams(builder.build(_cube("orders", None))) == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,x.analytics.public.orders,PROD)"
+    ]
+
+
+def test_sql_api_data_source_read_from_nested_or_list_response() -> None:
+    client = CubeAPIClient(_config(), CubeSourceReport())
+    member = CubeMember(name="count", is_measure=True)
+    with rm.Mocker() as m:
+        m.get(
+            f"{_API_URL}/v1/sql",
+            [
+                {"json": {"sql": {"sql": ["SELECT 1", []], "dataSource": "sales"}}},
+                {"json": [{"sql": {"sql": ["SELECT 1", []]}, "dataSource": "other"}]},
+            ],
+        )
+        assert client.get_query_data_source("orders", member) == "sales"
+        assert client.get_query_data_source("orders", member) == "other"
 
 
 def test_unmapped_data_source_uses_default_warehouse_and_warns_once() -> None:
@@ -98,14 +136,15 @@ def test_unmapped_data_source_uses_default_warehouse_and_warns_once() -> None:
 def _mock_deployment(
     m: rm.Mocker, data_sources: List[Dict[str, str]], sql_data_sources: Dict[str, str]
 ) -> None:
-    cubes = [
+    cubes: List[Dict[str, object]] = [
         {
             "name": name,
             "type": "cube",
             "sql": f"SELECT * FROM public.{name}",
             "measures": [{"name": f"{name}.count", "type": "number"}],
+            "public": name != "secret",
         }
-        for name in ("orders", "events", "broken")
+        for name in ("orders", "events", "broken", "secret")
     ]
     m.get(f"{_API_URL}/v1/meta", json={"cubes": cubes})
     m.get(f"{_API_URL}/v1/data-sources", json={"data": {"data_sources": data_sources}})
@@ -133,7 +172,7 @@ def _lineage_by_cube(source: CubeSource) -> Dict[str, List[str]]:
 
 def test_cube_data_source_resolved_via_sql_api() -> None:
     source = CubeSource(
-        _config(deployment_type="CLOUD", use_metadata_api=False),
+        _config(deployment_type="CLOUD", use_metadata_api=False, include_hidden=True),
         PipelineContext(run_id="test"),
     )
     with rm.Mocker() as m:
@@ -158,10 +197,15 @@ def test_cube_data_source_resolved_via_sql_api() -> None:
     assert lineage["broken"] == [
         "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.public.broken,PROD)"
     ]
+    # The private cube is not looked up: Cube would refuse the query.
     assert len(sql_requests) == 3
+    assert source.report.data_source_lookups_skipped_private == 1
     assert source.report.data_source_resolution_failures == 1
+    assert [w.title for w in source.report.warnings] == [
+        "Could not resolve Cube data sources"
+    ]
     assert dict(source.report.cubes_per_data_source) == {
-        "default": 2,
+        "default": 3,
         "bigquery_src": 1,
     }
 

@@ -492,6 +492,7 @@ class CubeSourceReport(StaleEntityRemovalSourceReport):
         default_factory=int_top_k_dict
     )
     data_source_resolution_failures: int = 0
+    data_source_lookups_skipped_private: int = 0
     filtered_cubes: LossyList[str] = dataclass_field(default_factory=LossyList)
     filtered_views: LossyList[str] = dataclass_field(default_factory=LossyList)
     semantic_models_emitted: int = 0

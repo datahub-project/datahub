@@ -37,9 +37,14 @@ If the Metadata API cannot be reached, the connector logs a warning and continue
 A Cube deployment can read from several data sources, and each cube picks one with `data_source`. The connector finds each cube's data source and builds its warehouse lineage against that data source's warehouse:
 
 - On Cube Cloud with the Metadata API, each table and column reference names its data source, so no extra requests are made.
-- Otherwise, when Cube Cloud lists more than one data source, or `data_source_warehouses` names a data source other than `default`, the connector sends one `/v1/sql` request per cube. Cube compiles the query to SQL and reports its data source without running it against the warehouse. If the request fails, the cube's lineage uses the top-level `warehouse_*` settings and the failure is counted in the report.
+- Otherwise, when Cube Cloud lists more than one data source, or `data_source_warehouses` names a data source other than `default`, the connector sends one `/v1/sql` request per cube. Cube compiles the query to SQL and reports its data source without running it against the warehouse. Private cubes (`public: false`) are not looked up, because Cube refuses queries on them; they use the top-level `warehouse_*` settings unless the Metadata API names their data source. If a request fails, the cube's lineage uses the top-level `warehouse_*` settings and the failure is counted in the report.
 
-The `default` data source uses the top-level `warehouse_*` settings. Any other data source gets the platform and database that Cube Cloud reports for it, `warehouse_env`, and no platform instance. On Cube Core, which does not list its data sources, set `platform` for each one. Override these per data source with `data_source_warehouses`:
+The `default` data source, and any cube whose data source is unknown, uses the top-level `warehouse_*` settings. Any other data source gets the platform Cube Cloud reports for it and its database (or `warehouse_database` if Cube reports none):
+
+- On the same platform as the default, it keeps `warehouse_platform_instance`, `warehouse_env` and `convert_lineage_urns_to_lowercase`. If it is a separate account, such as a second Snowflake account, set its `platform_instance` explicitly.
+- On a different platform, it gets `warehouse_env` and no platform instance.
+
+On Cube Core, which does not list its data sources, set `platform` for each one. Override any of these per data source, including `default`, with `data_source_warehouses`:
 
 ```yaml
 source:

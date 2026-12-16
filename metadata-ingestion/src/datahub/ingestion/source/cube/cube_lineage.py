@@ -100,8 +100,11 @@ class CubeLineageBuilder:
         )
 
     def _target(self, data_source: Optional[str]) -> WarehouseTarget:
-        if data_source is None or not self.config.resolve_data_sources:
+        if not self.config.resolve_data_sources:
             return self._default_target
+        # A cube with no known data source is on the primary one, so an
+        # override for it applies there too.
+        data_source = data_source or self._primary_data_source
         if data_source not in self._targets:
             self._targets[data_source] = self._build_target(data_source)
         return self._targets[data_source]
@@ -132,12 +135,22 @@ class CubeLineageBuilder:
                     context=f"{data_source}: {ds.type if ds else 'unknown type'}",
                 )
                 return self._default_target
-            base = dataclasses.replace(
-                self._default_target,
-                platform=platform,
-                platform_instance=None,
-                database=ds.database if ds is not None else None,
-            )
+            platform = override.platform if override and override.platform else platform
+            database = ds.database if ds is not None else None
+            if platform == self._default_target.platform:
+                # Same platform as the default: keep its instance, env and
+                # casing so upgrading does not silently move existing URNs.
+                base = dataclasses.replace(
+                    self._default_target,
+                    database=database or self._default_target.database,
+                )
+            else:
+                base = dataclasses.replace(
+                    self._default_target,
+                    platform=platform,
+                    platform_instance=None,
+                    database=database,
+                )
         if override is None:
             return base
         return dataclasses.replace(base, **override.model_dump(exclude_none=True))
