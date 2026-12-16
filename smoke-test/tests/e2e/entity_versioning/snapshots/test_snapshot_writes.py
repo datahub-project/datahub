@@ -241,3 +241,40 @@ def test_user_cannot_move_latest_to_older_snapshot(
     )
     assert response.status_code >= 400, response.text
     assert _set_latest(auth_session, version_set) == two_snapshots["s2"]
+
+
+_UNLINK = """
+    mutation Unlink($input: UnlinkVersionInput!) {
+        unlinkAssetVersion(input: $input) { urn }
+    }
+"""
+
+
+def test_unlink_head_and_snapshot_refused(
+    auth_session: TestSessionWrapper, orders: str, two_snapshots: dict
+) -> None:
+    """Unlinking HEAD or a snapshot is refused, and the set is unchanged."""
+    version_set = two_snapshots["versionSet"]
+    before = sh.aspect_value(
+        sh.get_entity(auth_session, "versionSet", version_set),
+        "versionSetProperties",
+    )
+    for member in [orders, two_snapshots["s1"]]:
+        body = sh.graphql(
+            auth_session,
+            _UNLINK,
+            {"input": {"versionSet": version_set, "unlinkedEntity": member}},
+        )
+        assert body.get("errors"), (member, body)
+        props = sh.aspect_value(
+            sh.get_entity(
+                auth_session, "dataset", member, aspects=["versionProperties"]
+            ),
+            "versionProperties",
+        )
+        assert props.get("versionSet") == version_set, (member, props)
+    after = sh.aspect_value(
+        sh.get_entity(auth_session, "versionSet", version_set),
+        "versionSetProperties",
+    )
+    assert after == before

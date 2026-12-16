@@ -4,10 +4,12 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
     DatasetKeyClass,
+    StatusClass,
     VersionPropertiesClass,
     VersionSetPropertiesClass,
 )
 from datahub.metadata.urns import DatasetUrn, VersionSetUrn
+from tests.e2e.utils import unique_suffix, with_test_retry
 from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
@@ -220,3 +222,52 @@ def test_link_unlink_three_versions_unlink_and_relink(graph_client):
         == ENTITY_URNS[2]
     )
     assert graph_client.get_aspect(ENTITY_URNS[2], VersionPropertiesClass).isLatest
+
+
+def test_link_after_latest_hard_deleted(graph_client: DataHubGraph):
+    """
+    Three linked versions; the latest is hard-deleted, and a new version is linked
+    right away, before any repair of the set lands. The link succeeds and the new
+    version becomes latest.
+    """
+    suffix = unique_suffix()
+    version_set = VersionSetUrn(f"smoke-link-{suffix}", DatasetUrn.ENTITY_TYPE).urn()
+    urns = [DatasetUrn("snowflake", f"link_{suffix}_{i}").urn() for i in range(4)]
+    try:
+        for i, urn in enumerate(urns[:3]):
+            graph_client.emit_mcp(
+                MetadataChangeProposalWrapper(
+                    entityUrn=urn, aspect=StatusClass(removed=False)
+                )
+            )
+            assert (
+                graph_client.link_asset_to_version_set(urn, version_set, f"v{i}")
+                == version_set
+            )
+            wait_for_writes_to_sync()
+        graph_client.hard_delete_entity(urns[2])
+
+        graph_client.emit_mcp(
+            MetadataChangeProposalWrapper(
+                entityUrn=urns[3], aspect=StatusClass(removed=False)
+            )
+        )
+        assert graph_client.link_asset_to_version_set(urns[3], version_set, "v3") == (
+            version_set
+        )
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _new_version_latest():
+            vsp = graph_client.get_aspect(version_set, VersionSetPropertiesClass)
+            assert vsp is not None and vsp.latest == urns[3], vsp
+            props = graph_client.get_aspect(urns[3], VersionPropertiesClass)
+            assert props is not None and props.isLatest is True, props
+
+        _new_version_latest()
+    finally:
+        for urn in [*urns, version_set]:
+            try:
+                graph_client.hard_delete_entity(urn)
+            except Exception:
+                pass

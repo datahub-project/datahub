@@ -1,11 +1,13 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -13,7 +15,11 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.mxe.SystemMetadata;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.testng.annotations.Test;
 
 public class VersioningSideEffectSupportTest {
@@ -80,5 +86,55 @@ public class VersioningSideEffectSupportTest {
     assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, forSnapshot));
     assertEquals(forSnapshot.getRunId(), "run");
     assertFalse(VersionSnapshotMarker.hasMarker(statusMetadata));
+  }
+
+  @Test
+  public void testHighestSortIdSkipsUnconfirmedAndNonConformingHits() {
+    final Urn set = VersionSetFixture.versionSet("orders");
+    final Urn other = VersionSetFixture.versionSet("other");
+    final VersionSetFixture fixture = new VersionSetFixture();
+    final List<Urn> indexed = new ArrayList<>();
+    // Page 1: hits the primary store doesn't confirm (moved away, or unversioned), and a member
+    // whose sortId isn't in the 8-letter form (it sorts first in the index).
+    final Urn beta = VersionSetFixture.dataset("beta");
+    fixture.stored(beta, VersionSetFixture.version(set, "beta"), new Status().setRemoved(true));
+    indexed.add(beta);
+    for (int i = 0; i < VersioningSideEffectSupport.FIND_LATEST_PAGE_SIZE - 1; i++) {
+      final Urn ghost = VersionSetFixture.dataset("ghost" + i);
+      if (i % 2 == 0) {
+        fixture.stored(ghost, VersionSetFixture.version(other, "ZZZZZZZZ"));
+      }
+      indexed.add(ghost);
+    }
+    // Page 2: the highest real member. Its stored sortId wins over whatever the index holds.
+    final Urn v2 = VersionSetFixture.dataset("v2");
+    fixture.stored(v2, VersionSetFixture.version(set, "AAAAAAAB"));
+    indexed.add(v2);
+    fixture.indexed(set, indexed.toArray(new Urn[0]));
+
+    final Optional<String> highest =
+        VersioningSideEffectSupport.highestSortId(
+            TestOperationContexts.systemContextNoSearchAuthorization(),
+            set,
+            "dataset",
+            fixture.context());
+
+    assertEquals(highest, Optional.of("AAAAAAAB"));
+    assertEquals(fixture.scrolls(), 2);
+    assertEquals(fixture.reads(STATUS_ASPECT_NAME), List.of(), "no status or stage reads");
+  }
+
+  @Test
+  public void testHighestSortIdOfAnEmptySetIsEmpty() {
+    final Urn set = VersionSetFixture.versionSet("empty");
+    final VersionSetFixture fixture = new VersionSetFixture();
+
+    assertEquals(
+        VersioningSideEffectSupport.highestSortId(
+            TestOperationContexts.systemContextNoSearchAuthorization(),
+            set,
+            "dataset",
+            fixture.context()),
+        Optional.empty());
   }
 }

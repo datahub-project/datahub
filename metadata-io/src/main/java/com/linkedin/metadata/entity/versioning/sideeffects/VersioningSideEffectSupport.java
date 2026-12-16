@@ -29,6 +29,7 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.versioning.AlphanumericSortIdGenerator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.query.SearchFlags;
@@ -335,26 +336,19 @@ public final class VersioningSideEffectSupport {
       @Nonnull Map<Urn, Status> pendingStatus,
       @Nonnull RetrieverContext retrieverContext,
       @Nonnull Map<Urn, Boolean> stageCache) {
-    if (urns.isEmpty()) {
-      return List.of();
-    }
     final Map<Urn, Map<String, Aspect>> stored =
-        AspectRetriever.getLatestAspectObjectsAcrossEntityTypes(
-            retrieverContext.getAspectRetriever(),
+        readStored(
             operationFingerprint,
-            new LinkedHashSet<>(urns),
-            Set.of(VERSION_PROPERTIES_ASPECT_NAME, STATUS_ASPECT_NAME));
+            set,
+            urns,
+            Set.of(VERSION_PROPERTIES_ASPECT_NAME, STATUS_ASPECT_NAME),
+            retrieverContext);
     final List<Member> members = new ArrayList<>();
-    for (Urn urn : urns) {
-      final Map<String, Aspect> aspects = stored.getOrDefault(urn, Map.of());
-      final Aspect vp = aspects.get(VERSION_PROPERTIES_ASPECT_NAME);
-      if (vp == null) {
-        continue;
-      }
-      final VersionProperties properties = new VersionProperties(vp.data());
-      if (!set.equals(properties.getVersionSet())) {
-        continue;
-      }
+    for (Map.Entry<Urn, Map<String, Aspect>> entry : stored.entrySet()) {
+      final Urn urn = entry.getKey();
+      final Map<String, Aspect> aspects = entry.getValue();
+      final VersionProperties properties =
+          new VersionProperties(aspects.get(VERSION_PROPERTIES_ASPECT_NAME).data());
       final Aspect storedStatus = aspects.get(STATUS_ASPECT_NAME);
       final Status status =
           pendingStatus.containsKey(urn)
@@ -365,6 +359,38 @@ public final class VersioningSideEffectSupport {
               urn,
               properties,
               isVisible(operationFingerprint, status, retrieverContext, stageCache)));
+    }
+    return members;
+  }
+
+  /**
+   * The stored {@code aspectNames} of those {@code urns} that are members of {@code set}, in one
+   * read, keyed in the order of {@code urns}. A URN without versionProperties, or whose
+   * versionProperties name another set, is left out.
+   */
+  @Nonnull
+  private static Map<Urn, Map<String, Aspect>> readStored(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull Collection<Urn> urns,
+      @Nonnull Set<String> aspectNames,
+      @Nonnull RetrieverContext retrieverContext) {
+    if (urns.isEmpty()) {
+      return Map.of();
+    }
+    final Map<Urn, Map<String, Aspect>> stored =
+        AspectRetriever.getLatestAspectObjectsAcrossEntityTypes(
+            retrieverContext.getAspectRetriever(),
+            operationFingerprint,
+            new LinkedHashSet<>(urns),
+            aspectNames);
+    final Map<Urn, Map<String, Aspect>> members = new LinkedHashMap<>();
+    for (Urn urn : urns) {
+      final Map<String, Aspect> aspects = stored.getOrDefault(urn, Map.of());
+      final Aspect vp = aspects.get(VERSION_PROPERTIES_ASPECT_NAME);
+      if (vp != null && set.equals(new VersionProperties(vp.data()).getVersionSet())) {
+        members.put(urn, aspects);
+      }
     }
     return members;
   }
@@ -504,22 +530,7 @@ public final class VersioningSideEffectSupport {
     String scrollId = null;
     int pages = 0;
     do {
-      final ScrollResult page =
-          retrieverContext
-              .getSearchRetriever()
-              .scroll(
-                  List.of(entityType),
-                  QueryUtils.newFilter(
-                      CriterionUtils.buildCriterion(
-                          VERSION_SET_FIELD_NAME, Condition.EQUAL, set.toString())),
-                  scrollId,
-                  FIND_LATEST_PAGE_SIZE,
-                  List.of(
-                      new SortCriterion()
-                          .setField(VERSION_SORT_ID_FIELD_NAME)
-                          .setOrder(SortOrder.DESCENDING),
-                      new SortCriterion().setField("urn").setOrder(SortOrder.DESCENDING)),
-                  flags);
+      final ScrollResult page = scrollMembers(set, entityType, scrollId, flags, retrieverContext);
       pages++;
       if (page == null || page.getEntities() == null || page.getEntities().isEmpty()) {
         break;
@@ -543,6 +554,79 @@ public final class VersioningSideEffectSupport {
       scrollId = page.getScrollId();
     } while (scrollId != null && pages < maxPages);
     return new Scan(best, pages);
+  }
+
+  /**
+   * The highest stored sortId among the members of {@code set} that has the generated 8-letter
+   * form, hidden and soft-deleted members included: the floor for the next version's sortId. Walks
+   * the set in the index, highest first, and confirms each page from the primary store, reading
+   * versionProperties only; the stored sortId counts, not the indexed one. Stops at the first page
+   * with a confirmed match. A sortId in another form (ingested by a client) is skipped.
+   *
+   * @param entityType the set's entity type
+   * @return empty when the set has no such member
+   */
+  @Nonnull
+  public static Optional<String> highestSortId(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull String entityType,
+      @Nonnull RetrieverContext retrieverContext) {
+    String scrollId = null;
+    do {
+      final ScrollResult page =
+          scrollMembers(set, entityType, scrollId, ALL_MEMBERS_FLAGS, retrieverContext);
+      if (page == null || page.getEntities() == null || page.getEntities().isEmpty()) {
+        break;
+      }
+      final Set<Urn> hits = new LinkedHashSet<>();
+      page.getEntities().forEach(hit -> hits.add(hit.getEntity()));
+      final Optional<String> highest =
+          readStored(
+                  operationFingerprint,
+                  set,
+                  hits,
+                  Set.of(VERSION_PROPERTIES_ASPECT_NAME),
+                  retrieverContext)
+              .values()
+              .stream()
+              .map(
+                  aspects ->
+                      new VersionProperties(aspects.get(VERSION_PROPERTIES_ASPECT_NAME).data()))
+              .map(VersionProperties::getSortId)
+              .filter(AlphanumericSortIdGenerator::isGenerated)
+              .max(Comparator.naturalOrder());
+      if (highest.isPresent()) {
+        return highest;
+      }
+      scrollId = page.getScrollId();
+    } while (scrollId != null);
+    return Optional.empty();
+  }
+
+  /** One page of the walk over the members of {@code set} the flags select, highest first. */
+  @Nullable
+  private static ScrollResult scrollMembers(
+      @Nonnull Urn set,
+      @Nonnull String entityType,
+      @Nullable String scrollId,
+      @Nonnull SearchFlags flags,
+      @Nonnull RetrieverContext retrieverContext) {
+    return retrieverContext
+        .getSearchRetriever()
+        .scroll(
+            List.of(entityType),
+            QueryUtils.newFilter(
+                CriterionUtils.buildCriterion(
+                    VERSION_SET_FIELD_NAME, Condition.EQUAL, set.toString())),
+            scrollId,
+            FIND_LATEST_PAGE_SIZE,
+            List.of(
+                new SortCriterion()
+                    .setField(VERSION_SORT_ID_FIELD_NAME)
+                    .setOrder(SortOrder.DESCENDING),
+                new SortCriterion().setField("urn").setOrder(SortOrder.DESCENDING)),
+            flags);
   }
 
   /**

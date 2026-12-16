@@ -429,9 +429,15 @@ final class VersionSnapshotCreator {
           checkedLatest);
     }
     final String label = nextServerLabel(primary, liveUrn, spec, urnKeyField, live.set(), latest);
-    final String sortId =
+    // The label is above the set's label high-water mark, and every earlier server snapshot's
+    // sortId is at most the id of its own label, so the label's id sorts above all of them, hidden,
+    // soft-deleted and hard-deleted ones included. Also above the latest member (it may be a
+    // regular version), as before.
+    final String fromLabel = AlphanumericSortIdGenerator.fromNumber(Long.parseLong(label));
+    final String aboveLatest =
         AlphanumericSortIdGenerator.increment(
             latestSortId == null ? INITIAL_VERSION_SORT_ID : latestSortId);
+    final String sortId = fromLabel.compareTo(aboveLatest) >= 0 ? fromLabel : aboveLatest;
     return new Target(
         false,
         versionSetUrn,

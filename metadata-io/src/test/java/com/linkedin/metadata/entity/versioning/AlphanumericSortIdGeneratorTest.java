@@ -59,4 +59,20 @@ public class AlphanumericSortIdGeneratorTest {
   public void testUpperBoundary() {
     assertEquals(AlphanumericSortIdGenerator.increment("ZZZZZZZZ"), "AAAAAAAA");
   }
+
+  @Test
+  public void testFromNumber() {
+    assertEquals(AlphanumericSortIdGenerator.fromNumber(0), INITIAL_VERSION_SORT_ID);
+    assertEquals(AlphanumericSortIdGenerator.fromNumber(1), "AAAAAAAB");
+    assertEquals(
+        AlphanumericSortIdGenerator.fromNumber(1),
+        AlphanumericSortIdGenerator.increment(INITIAL_VERSION_SORT_ID));
+    assertEquals(AlphanumericSortIdGenerator.fromNumber(10), "AAAAAAAK");
+    assertEquals(AlphanumericSortIdGenerator.fromNumber(26), "AAAAAABA");
+    assertEquals(AlphanumericSortIdGenerator.fromNumber(208_827_064_575L), "ZZZZZZZZ");
+    assertThrows(IllegalArgumentException.class, () -> AlphanumericSortIdGenerator.fromNumber(-1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> AlphanumericSortIdGenerator.fromNumber(208_827_064_576L));
+  }
 }
