@@ -1,4 +1,3 @@
-import functools
 import logging
 from dataclasses import dataclass
 from typing import Iterable, Optional, Type, TypeVar, Union, overload
@@ -15,7 +14,7 @@ from datahub.metadata.schema_classes import (
     GenericAspectClass,
     _Aspect,
 )
-from datahub.utilities.deprecation import called_from_datahub, warn_deprecated
+from datahub.utilities.deprecation import warn_deprecated_once
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +22,6 @@ _MCE_WORKUNIT_DEPRECATION_MESSAGE = (
     "Building a MetadataWorkUnit from a MetadataChangeEvent (MetadataWorkUnit(mce=...), "
     "MetadataWorkUnit.from_metadata or auto_workunit) is deprecated and will be removed "
     "in a future release. Use MetadataChangeProposalWrapper(...).as_workunit() instead."
-)
-
-_GENERATE_WORKUNIT_ID_MCE_DEPRECATION_MESSAGE = (
-    "Passing a MetadataChangeEvent to MetadataWorkUnit.generate_workunit_id is deprecated "
-    "and will be removed in a future release. Use MetadataChangeProposalWrapper instead."
 )
 
 T_Aspect = TypeVar("T_Aspect", bound=_Aspect)
@@ -99,7 +93,7 @@ class MetadataWorkUnit(WorkUnit):
             assert not (mce or mcp)
             self.metadata = mcp_raw
         elif mce and not mcp:
-            _warn_mce_workunit_deprecated()
+            warn_deprecated_once(_MCE_WORKUNIT_DEPRECATION_MESSAGE)
             self.metadata = mce
         elif mcp and not mce:
             self.metadata = mcp
@@ -122,8 +116,6 @@ class MetadataWorkUnit(WorkUnit):
         ],
     ) -> str:
         if isinstance(item, MetadataChangeEvent):
-            if not called_from_datahub():
-                warn_deprecated(_GENERATE_WORKUNIT_ID_MCE_DEPRECATION_MESSAGE)
             return f"{item.proposedSnapshot.urn}/mce"
         elif isinstance(item, (MetadataChangeProposalWrapper, MetadataChangeProposal)):
             if item.aspect and item.aspectName in TIMESERIES_ASPECT_MAP:
@@ -207,11 +199,3 @@ class MetadataWorkUnit(WorkUnit):
             return MetadataWorkUnit(id=workunit_id, mcp=metadata)
         else:
             raise ValueError(f"Unexpected metadata type {type(metadata)}")
-
-
-# A work unit is built once per record inside pipelines; Python's per-location dedupe does not
-# survive a warnings-filter change during the run (seen as one line per MCE under datahub
-# ingest), so warn once per process.
-@functools.lru_cache(maxsize=None)
-def _warn_mce_workunit_deprecated() -> None:
-    warn_deprecated(_MCE_WORKUNIT_DEPRECATION_MESSAGE)

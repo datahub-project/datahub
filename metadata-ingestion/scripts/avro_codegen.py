@@ -386,9 +386,9 @@ def deprecate_mce_class(outdir: Path) -> None:
     # __new__, which avrogen's _construct, from_obj, copy and pickle call on every MCE read.
     # The import is deferred because datahub.utilities.deprecation loads pydantic.
     schema_classes_lines[super_init_line] += f"""
-        from datahub.utilities.deprecation import called_from_datahub, warn_deprecated
+        from datahub.utilities.deprecation import called_from_datahub, warn_deprecated_once
         if not called_from_datahub():
-            warn_deprecated({_MCE_CLASS_DEPRECATION_MESSAGE!r})"""
+            warn_deprecated_once({_MCE_CLASS_DEPRECATION_MESSAGE!r})"""
     schema_classes_lines[class_def_line] = (
         f"@typing_extensions.deprecated({_MCE_CLASS_DEPRECATION_MESSAGE!r}, category=None)\n"
         + schema_classes_lines[class_def_line]

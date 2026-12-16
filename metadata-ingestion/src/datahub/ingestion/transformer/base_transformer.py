@@ -1,17 +1,7 @@
 import copy
 import logging
 from abc import ABCMeta, abstractmethod
-from typing import (
-    Any,
-    Dict,
-    Iterable,
-    Iterator,
-    List,
-    Optional,
-    Sequence,
-    Tuple,
-    Union,
-)
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from typing_extensions import deprecated
 
@@ -26,19 +16,10 @@ from datahub.metadata.schema_classes import (
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
 )
-from datahub.utilities.deprecation import (
-    called_from_datahub,
-    deprecation_message,
-    warn_deprecated,
-)
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated
 from datahub.utilities.urns.urn import Urn, guess_entity_type
 
 log = logging.getLogger(__name__)
-
-_MCE_TRANSFORM_DEPRECATION_MESSAGE = (
-    "Passing a MetadataChangeEvent to a transformer's transform() is deprecated and will be "
-    "removed in a future release. Use MetadataChangeProposalWrapper instead."
-)
 
 
 def _update_work_unit_id(
@@ -77,17 +58,6 @@ class LegacyMCETransformer(
     @abstractmethod
     def transform_one(self, mce: MetadataChangeEventClass) -> MetadataChangeEventClass:
         pass
-
-
-def _warn_on_mce_input(
-    record_envelopes: Iterable[RecordEnvelope],
-) -> Iterator[RecordEnvelope]:
-    warned = False
-    for envelope in record_envelopes:
-        if not warned and isinstance(envelope.record, MetadataChangeEventClass):
-            warned = True
-            warn_deprecated(_MCE_TRANSFORM_DEPRECATION_MESSAGE)
-        yield envelope
 
 
 class SingleAspectTransformer(HandleEndOfStreamTransformer, metaclass=ABCMeta):
@@ -663,16 +633,6 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
             )
 
     def transform(
-        self, record_envelopes: Iterable[RecordEnvelope]
-    ) -> Iterable[RecordEnvelope]:
-        # Decided at call time: inside the generator the "caller" would be whichever frame
-        # iterates it. The pipeline calls this from datahub, so recipe MCEs stay silent
-        # (already reported where they entered the pipeline).
-        if not called_from_datahub():
-            record_envelopes = _warn_on_mce_input(record_envelopes)
-        return self._transform_envelopes(record_envelopes)
-
-    def _transform_envelopes(
         self, record_envelopes: Iterable[RecordEnvelope]
     ) -> Iterable[RecordEnvelope]:
         for envelope in record_envelopes:

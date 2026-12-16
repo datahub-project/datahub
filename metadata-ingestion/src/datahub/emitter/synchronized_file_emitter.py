@@ -14,14 +14,8 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
 )
-from datahub.utilities.deprecation import warn_deprecated
 
 logger = logging.getLogger(__name__)
-
-_MCE_DEPRECATION_MESSAGE = (
-    "Passing a MetadataChangeEvent to SynchronizedFileEmitter.emit is deprecated and will be "
-    "removed in a future release. Use MetadataChangeProposalWrapper instead."
-)
 
 
 class SynchronizedFileEmitter(Closeable, Emitter):
@@ -52,9 +46,6 @@ class SynchronizedFileEmitter(Closeable, Emitter):
             ]
         ] = [item]
         if isinstance(item, MetadataChangeEvent):
-            # No caller check: datahub never passes an MCE here on its own, and
-            # CompositeEmitter forwards the user's MCE as it is.
-            warn_deprecated(_MCE_DEPRECATION_MESSAGE)
             # An MCE without aspects has no MCPs; keep it so it is not silently lost.
             new_items = list(mcps_from_mce(item)) or [item]
 
